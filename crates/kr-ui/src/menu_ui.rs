@@ -1797,13 +1797,13 @@ pub fn build_menu_quads(
         [1.0, 1.0, 1.0, 1.0],
     ));
 
-    // 2) Crisp metallic pearl-silver KartRider main window shell (`x=8..792, y=8..552`)
+    // 2) Luminous pearl-alabaster Sapphire-Mist main window shell (`x=8..792, y=8..552`)
     q.push(UiQuad::rect(
         vp.x(12.0),
         vp.y(12.0),
         vp.l(780.0),
         vp.l(544.0),
-        [0.02, 0.06, 0.14, 0.24],
+        [0.02, 0.06, 0.16, 0.24],
     ));
     draw_nine_slice(
         &mut q,
@@ -1817,41 +1817,18 @@ pub fn build_menu_quads(
         [1.0, 1.0, 1.0, 1.0],
     );
 
-    // 3) Glossy deep-sapphire KartRider top header bar (`x=16..784, y=14..40`)
+    // 3) Deep Royal-Sapphire top header bar (`x=13..787, y=12..42`)
     draw_nine_slice(
         &mut q,
         tex.hd.title_bar,
-        vp.x(16.0),
-        vp.y(14.0),
-        vp.l(768.0),
-        vp.l(26.0),
+        vp.x(13.0),
+        vp.y(12.0),
+        vp.l(774.0),
+        vp.l(30.0),
         vp.l(14.0),
         vp.l(10.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-
-    // 4) Recessed beveled white chat / info trough (`x=88..778, y=516..539`)
-    q.push(UiQuad::rect(
-        vp.x(87.5),
-        vp.y(516.5),
-        vp.l(691.0),
-        vp.l(22.0),
-        [0.34, 0.44, 0.58, 0.92],
-    ));
-    q.push(UiQuad::rect(
-        vp.x(88.5),
-        vp.y(517.5),
-        vp.l(689.0),
-        vp.l(20.0),
-        [0.985, 0.992, 1.0, 1.0],
-    ));
-    q.push(UiQuad::rect(
-        vp.x(88.5),
-        vp.y(517.5),
-        vp.l(689.0),
-        vp.l(1.4),
-        [0.82, 0.87, 0.94, 0.85],
-    ));
 
     match menu.screen {
         MenuScreen::Lobby => build_lobby_screen(&mut q, &mut hits, menu, tex, &vp),
@@ -2154,7 +2131,7 @@ fn draw_pill_button(
         tint,
     );
     let text_color = if pill.id == tex.hd.pill_silver.id {
-        [0.08, 0.12, 0.22, 1.0]
+        [0.08, 0.16, 0.34, 1.0]
     } else {
         [1.0, 1.0, 1.0, 1.0]
     };
@@ -2164,22 +2141,25 @@ fn draw_pill_button(
         tex.hd.ui_font
     };
     if let Some(ic) = icon {
-        let isz = (vh * 0.64).min(24.0);
+        let isz = (vh * 0.56).clamp(13.0, 21.0);
+        let gap = 5.0;
+        let lbl_w = measure_hd_text_for(font, font_h, label);
+        let group_w = isz + gap + lbl_w;
+        let start_x = vx + ((vw - group_w) * 0.5).max(8.0);
         q.push(UiQuad::sprite(
             ic.id,
-            vp.x(vx + 7.0),
-            vp.y(vy + (vh - isz) * 0.5),
+            vp.x(start_x),
+            vp.y(vy + (vh - isz) * 0.5 - 0.5),
             vp.l(isz),
             vp.l(isz),
             [0.0, 0.0, 1.0, 1.0],
             [1.0, 1.0, 1.0, 1.0],
         ));
-        let tx = vx + 10.0 + isz + (vw - 14.0 - isz) * 0.5;
-        draw_hd_text_center(
+        draw_hd_text(
             q,
             font,
-            vp.x(tx),
-            vp.y(vy + (vh - font_h) * 0.5 - 1.0),
+            vp.x(start_x + isz + gap),
+            vp.y(vy + (vh - font_h) * 0.5 - 1.5),
             vp.l(font_h),
             label,
             text_color,
@@ -2189,13 +2169,89 @@ fn draw_pill_button(
             q,
             font,
             vp.x(vx + vw * 0.5),
-            vp.y(vy + (vh - font_h) * 0.5 - 1.0),
+            vp.y(vy + (vh - font_h) * 0.5 - 1.5),
             vp.l(font_h),
             label,
             text_color,
         );
     }
     hits.push(UiHitBox { rect, action });
+}
+
+/// Renders translucent royal-sapphire glass `LUCCI` (with gold coin) and `RP` chips on the right of the top header bar.
+fn draw_header_currency_chips(
+    q: &mut Vec<UiQuad>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let chip_h = 22.0;
+    let chip_y = 16.0;
+    let font_h = 10.5;
+
+    let rp_txt = format!("RP {}", menu.rp);
+    let rp_tw = measure_hd_text_for(tex.hd.ui_font, font_h, &rp_txt);
+    let rp_w = (rp_tw + 20.0).max(50.0);
+    let rp_x = 779.0 - rp_w;
+
+    draw_nine_slice(
+        q,
+        tex.hd.pill_glass,
+        vp.x(rp_x),
+        vp.y(chip_y),
+        vp.l(rp_w),
+        vp.l(chip_h),
+        vp.l(10.0),
+        vp.l(9.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(rp_x + rp_w * 0.5),
+        vp.y(chip_y + (chip_h - font_h) * 0.5 - 0.5),
+        vp.l(font_h),
+        &rp_txt,
+        [0.95, 0.98, 1.0, 1.0],
+    );
+
+    let lucci_txt = format!("LUCCI {}", menu.lucci);
+    let lucci_tw = measure_hd_text_for(tex.hd.ui_font, font_h, &lucci_txt);
+    let coin_sz = 13.5;
+    let lucci_w = (lucci_tw + coin_sz + 24.0).max(74.0);
+    let lucci_x = rp_x - 6.0 - lucci_w;
+
+    draw_nine_slice(
+        q,
+        tex.hd.pill_glass,
+        vp.x(lucci_x),
+        vp.y(chip_y),
+        vp.l(lucci_w),
+        vp.l(chip_h),
+        vp.l(10.0),
+        vp.l(9.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let inner_w = lucci_tw + 4.0 + coin_sz;
+    let start_x = lucci_x + (lucci_w - inner_w) * 0.5;
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(start_x),
+        vp.y(chip_y + (chip_h - font_h) * 0.5 - 0.5),
+        vp.l(font_h),
+        &lucci_txt,
+        [0.98, 0.99, 1.0, 1.0],
+    );
+    q.push(UiQuad::sprite(
+        tex.hd.icon_coin.id,
+        vp.x(start_x + lucci_tw + 4.0),
+        vp.y(chip_y + (chip_h - coin_sz) * 0.5),
+        vp.l(coin_sz),
+        vp.l(coin_sz),
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2303,21 +2359,35 @@ fn draw_rail_button(
         tint,
     );
     if let Some(ic) = icon {
-        let isz = 42.0;
+        let isz = 34.0;
         let ic_tint = if style == RailPillStyle::LockedSilver {
-            [0.72, 0.76, 0.84, 0.78]
+            [0.74, 0.78, 0.86, 0.80]
         } else {
             [1.0, 1.0, 1.0, 1.0]
         };
         q.push(UiQuad::sprite(
             ic.id,
             vp.x(vx + (vw - isz) * 0.5),
-            vp.y(vy + (vh - isz) * 0.5),
+            vp.y(vy + 6.0),
             vp.l(isz),
             vp.l(isz),
             [0.0, 0.0, 1.0, 1.0],
             ic_tint,
         ));
+        let (lbl_font, lbl_col) = if style == RailPillStyle::LockedSilver {
+            (tex.hd.ui_font_clean, [0.22, 0.30, 0.44, 0.92])
+        } else {
+            (tex.hd.ui_font, [1.0, 1.0, 1.0, 1.0])
+        };
+        draw_hd_text_center(
+            q,
+            lbl_font,
+            vp.x(vx + vw * 0.5),
+            vp.y(vy + 44.5),
+            vp.l(10.0),
+            label,
+            lbl_col,
+        );
     } else {
         draw_hd_text_center(
             q,
@@ -2441,8 +2511,7 @@ fn build_lobby_screen(
     tex: &UiTextures,
     vp: &Vp,
 ) {
-    // 1) Top dark navy bar (`background.png` header `y=17..38`)
-    //    Keep top-left clean (glove + rider name lives in the `MY RIDER & GARAGE` profile card!).
+    // 1) Top Royal-Sapphire Header Bar (`y=12..42`) with centered title & glass LUCCI/RP chips
     let my_glove = menu.local_glove();
 
     let title = if menu.server_connected {
@@ -2460,23 +2529,12 @@ fn build_lobby_screen(
         if menu.server_connected {
             [1.0, 1.0, 1.0, 1.0]
         } else {
-            [1.0, 0.84, 0.42, 1.0]
+            [1.0, 0.86, 0.44, 1.0]
         },
     );
+    draw_header_currency_chips(q, menu, tex, vp);
 
-    let right_stat = format!("LUCCI {}  |  RP {}", menu.lucci, menu.rp);
-    draw_hd_text_right(
-        q,
-        tex.hd.ui_font,
-        vp.x(770.0),
-        vp.y(20.5),
-        vp.l(12.5),
-        &right_stat,
-        [0.90, 0.96, 1.0, 1.0],
-    );
-
-    // 2) LEFT ZONE: Distinct Horizontal Lobby Action Toolbar (`x=18..548, y=52..82`)
-    //    Purpose-built labeled pills — visually distinct from the Waiting Room's left icon rail!
+    // 2) LEFT ZONE: Modern Glossy Horizontal Lobby Action Toolbar (`x=18..548, y=50..82`)
     draw_pill_button(
         q,
         hits,
@@ -2484,12 +2542,12 @@ fn build_lobby_screen(
         tex,
         vp,
         18.0,
-        52.0,
-        146.0,
-        30.0,
+        50.0,
+        144.0,
+        32.0,
         tex.hd.pill_gold,
         "+ CREATE ROOM",
-        11.5,
+        11.2,
         None,
         MenuHitAction::CreateRoom,
     );
@@ -2499,14 +2557,14 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        172.0,
-        52.0,
-        116.0,
-        30.0,
+        170.0,
+        50.0,
+        122.0,
+        32.0,
         tex.hd.pill_blue,
         "JOIN CODE",
-        11.5,
-        None,
+        11.2,
+        Some(tex.hd.icon_key),
         MenuHitAction::OpenJoinCode,
     );
     draw_pill_button(
@@ -2515,14 +2573,14 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        296.0,
-        52.0,
-        116.0,
-        30.0,
-        tex.hd.pill_blue,
+        300.0,
+        50.0,
+        122.0,
+        32.0,
+        tex.hd.pill_cyan,
         "SOLO RACE",
-        11.5,
-        None,
+        11.2,
+        Some(tex.hd.icon_flag),
         MenuHitAction::QuickSolo,
     );
     if menu.server_connected {
@@ -2532,14 +2590,14 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            420.0,
-            52.0,
-            128.0,
-            30.0,
+            430.0,
+            50.0,
+            118.0,
+            32.0,
             tex.hd.pill_silver,
             "REFRESH",
-            11.5,
-            None,
+            11.2,
+            Some(tex.hd.icon_refresh),
             MenuHitAction::RefreshRooms,
         );
     } else {
@@ -2549,34 +2607,37 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            420.0,
-            52.0,
-            128.0,
-            30.0,
+            430.0,
+            50.0,
+            118.0,
+            32.0,
             tex.hd.pill_gold,
             "RECONNECT",
-            11.5,
+            11.0,
             None,
             MenuHitAction::ReconnectServer,
         );
     }
 
-    // 3) LEFT ZONE: Room Directory Panel (`x=18..548, y=90..504`)
-    q.push(UiQuad::rect(
+    // 3) LEFT ZONE: Airy Cool-Alabaster Room Directory Panel (`x=18..548, y=90..504`)
+    draw_nine_slice(
+        q,
+        tex.hd.panel_well_light,
         vp.x(18.0),
         vp.y(90.0),
         vp.l(530.0),
         vp.l(414.0),
-        [0.07, 0.15, 0.30, 0.90],
-    ));
-    draw_hover_highlight_frame(q, vp, 18.0, 90.0, 530.0, 414.0, [0.28, 0.54, 0.86, 0.72]);
+        vp.l(16.0),
+        vp.l(16.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
     draw_nine_slice(
         q,
         tex.hd.title_bar,
-        vp.x(24.0),
-        vp.y(96.0),
-        vp.l(518.0),
-        vp.l(28.0),
+        vp.x(25.0),
+        vp.y(97.0),
+        vp.l(516.0),
+        vp.l(27.0),
         vp.l(12.0),
         vp.l(9.0),
         [1.0, 1.0, 1.0, 1.0],
@@ -2585,11 +2646,11 @@ fn build_lobby_screen(
     draw_hd_text(
         q,
         tex.hd.ui_font,
-        vp.x(36.0),
-        vp.y(103.5),
-        vp.l(12.5),
+        vp.x(37.0),
+        vp.y(104.0),
+        vp.l(12.0),
         &room_hdr,
-        [1.0, 0.94, 0.56, 1.0],
+        [1.0, 0.96, 0.70, 1.0],
     );
     let dir_hint = if menu.server_connected {
         "CLICK A ROOM TO JOIN"
@@ -2599,32 +2660,53 @@ fn build_lobby_screen(
     draw_hd_text_right(
         q,
         tex.hd.ui_font,
-        vp.x(530.0),
-        vp.y(104.5),
-        vp.l(10.5),
+        vp.x(529.0),
+        vp.y(105.0),
+        vp.l(10.0),
         dir_hint,
         if menu.server_connected {
-            [0.82, 0.92, 1.0, 0.95]
+            [0.86, 0.94, 1.0, 0.96]
         } else {
-            [1.0, 0.72, 0.44, 0.98]
+            [1.0, 0.78, 0.44, 0.98]
         },
     );
 
-    // 2x4 grid of glossy room cards (`x=24..542, y=132..496`)
-    let slot_w = 254.0;
+    // 2x4 grid of elevated snow-white room cards & pale periwinkle empty slots (`x=25..541, y=132..496`)
+    let slot_w = 253.0;
     let slot_h = 78.0;
     let gap_x = 10.0;
     let gap_y = 10.0;
     if !menu.server_connected && menu.lobby_rooms.is_empty() {
+        for i in 0..8usize {
+            let col = i % 2;
+            let row = i / 2;
+            let sx = 25.0 + col as f32 * (slot_w + gap_x);
+            let sy = 132.0 + row as f32 * (slot_h + gap_y);
+            draw_nine_slice(
+                q,
+                tex.hd.slot_empty,
+                vp.x(sx),
+                vp.y(sy),
+                vp.l(slot_w),
+                vp.l(slot_h),
+                vp.l(14.0),
+                vp.l(14.0),
+                [1.0, 1.0, 1.0, 0.85],
+            );
+        }
         // Prominent Reconnect card so a disconnected or previously blocked player is never stranded.
-        q.push(UiQuad::rect(
+        draw_nine_slice(
+            q,
+            tex.hd.panel_sapphire,
             vp.x(58.0),
             vp.y(196.0),
             vp.l(450.0),
             vp.l(196.0),
-            [0.08, 0.14, 0.28, 0.92],
-        ));
-        draw_hover_highlight_frame(q, vp, 58.0, 196.0, 450.0, 196.0, [0.96, 0.62, 0.22, 0.85]);
+            vp.l(18.0),
+            vp.l(18.0),
+            [1.0, 1.0, 1.0, 0.98],
+        );
+        draw_hover_highlight_frame(q, vp, 60.0, 198.0, 446.0, 192.0, [0.98, 0.64, 0.20, 0.80]);
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
@@ -2632,7 +2714,7 @@ fn build_lobby_screen(
             vp.y(224.0),
             vp.l(14.5),
             "MULTIPLAYER CONNECTION OFFLINE",
-            [1.0, 0.86, 0.46, 1.0],
+            [1.0, 0.88, 0.46, 1.0],
         );
         let sub = menu
             .status_error
@@ -2645,7 +2727,7 @@ fn build_lobby_screen(
             vp.y(254.0),
             vp.l(10.5),
             &trunc_str(&sub.to_ascii_uppercase(), 48),
-            [0.86, 0.92, 1.0, 0.95],
+            [0.88, 0.94, 1.0, 0.96],
         );
         draw_pill_button(
             q,
@@ -2673,34 +2755,41 @@ fn build_lobby_screen(
             296.0,
             140.0,
             34.0,
-            tex.hd.pill_blue,
+            tex.hd.pill_cyan,
             "SOLO RACE",
             12.0,
-            None,
+            Some(tex.hd.icon_flag),
             MenuHitAction::QuickSolo,
         );
     } else if menu.lobby_rooms.is_empty() {
         for i in 0..8usize {
             let col = i % 2;
             let row = i / 2;
-            let sx = 24.0 + col as f32 * (slot_w + gap_x);
+            let sx = 25.0 + col as f32 * (slot_w + gap_x);
             let sy = 132.0 + row as f32 * (slot_h + gap_y);
-            q.push(UiQuad::rect(
+            draw_nine_slice(
+                q,
+                tex.hd.slot_empty,
                 vp.x(sx),
                 vp.y(sy),
                 vp.l(slot_w),
                 vp.l(slot_h),
-                [0.12, 0.22, 0.40, 0.50],
-            ));
+                vp.l(14.0),
+                vp.l(14.0),
+                [1.0, 1.0, 1.0, 1.0],
+            );
         }
-        q.push(UiQuad::rect(
+        draw_nine_slice(
+            q,
+            tex.hd.panel_sapphire,
             vp.x(76.0),
             vp.y(214.0),
             vp.l(414.0),
             vp.l(158.0),
-            [0.06, 0.13, 0.26, 0.92],
-        ));
-        draw_hover_highlight_frame(q, vp, 76.0, 214.0, 414.0, 158.0, [0.30, 0.68, 1.0, 0.78]);
+            vp.l(18.0),
+            vp.l(18.0),
+            [1.0, 1.0, 1.0, 0.98],
+        );
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
@@ -2717,7 +2806,7 @@ fn build_lobby_screen(
             vp.y(264.0),
             vp.l(10.5),
             "HOST A ROOM TO INVITE FRIENDS OR PRACTICE IN SOLO RACE",
-            [0.78, 0.90, 1.0, 0.94],
+            [0.82, 0.93, 1.0, 0.96],
         );
         draw_pill_button(
             q,
@@ -2739,7 +2828,7 @@ fn build_lobby_screen(
         for i in 0..8usize {
             let col = i % 2;
             let row = i / 2;
-            let sx = 24.0 + col as f32 * (slot_w + gap_x);
+            let sx = 25.0 + col as f32 * (slot_w + gap_x);
             let sy = 132.0 + row as f32 * (slot_h + gap_y);
 
             if let Some(room) = menu.lobby_rooms.get(i).cloned() {
@@ -2747,7 +2836,7 @@ fn build_lobby_screen(
                 let action = MenuHitAction::JoinListedRoom(room.room_code.clone());
                 let hovered = menu.hover_action.as_ref() == Some(&action);
                 let tint = if hovered {
-                    [1.14, 1.14, 1.14, 1.0]
+                    [1.06, 1.07, 1.09, 1.0]
                 } else {
                     [1.0, 1.0, 1.0, 1.0]
                 };
@@ -2765,6 +2854,21 @@ fn build_lobby_screen(
                     [0.0, 0.0, 1.0, 1.0],
                     tint,
                 ));
+                if hovered {
+                    draw_hover_highlight_frame(
+                        q,
+                        vp,
+                        sx + 1.5,
+                        sy + 1.5,
+                        slot_w - 3.0,
+                        slot_h - 3.0,
+                        if is_item {
+                            [1.0, 0.72, 0.16, 0.92]
+                        } else {
+                            [0.18, 0.72, 1.0, 0.92]
+                        },
+                    );
+                }
                 let top_line = format!(
                     "[{}] {}",
                     room.room_code,
@@ -2774,30 +2878,39 @@ fn build_lobby_screen(
                     q,
                     tex.hd.ui_font,
                     vp.x(sx + 14.0),
-                    vp.y(sy + 15.5),
-                    vp.l(13.0),
+                    vp.y(sy + 14.5),
+                    vp.l(12.2),
                     &top_line,
                     [1.0, 1.0, 1.0, 1.0],
                 );
-                let phase_txt = match room.phase {
-                    NetRoomPhase::Lobby => "WAIT",
-                    NetRoomPhase::Loading => "LOAD",
-                    NetRoomPhase::Racing => "RACE",
+                // Crisp glossy emerald `WAIT` or amber `RACE` pill badge on right of header strip
+                let (phase_txt, phase_pill) = match room.phase {
+                    NetRoomPhase::Lobby => ("WAIT", tex.hd.pill_emerald),
+                    NetRoomPhase::Loading => ("LOAD", tex.hd.pill_amber_tag),
+                    NetRoomPhase::Racing => ("RACE", tex.hd.pill_amber_tag),
                 };
-                let phase_col = match room.phase {
-                    NetRoomPhase::Lobby => [0.58, 1.0, 0.68, 1.0],
-                    _ => [1.0, 0.92, 0.42, 1.0],
-                };
-                draw_hd_text_right(
+                draw_nine_slice(
+                    q,
+                    phase_pill,
+                    vp.x(sx + slot_w - 52.0),
+                    vp.y(sy + 11.5),
+                    vp.l(40.0),
+                    vp.l(19.0),
+                    vp.l(8.0),
+                    vp.l(7.0),
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+                draw_hd_text_center(
                     q,
                     tex.hd.ui_font,
-                    vp.x(sx + slot_w - 14.0),
-                    vp.y(sy + 16.5),
-                    vp.l(11.5),
+                    vp.x(sx + slot_w - 32.0),
+                    vp.y(sy + 14.8),
+                    vp.l(10.0),
                     phase_txt,
-                    phase_col,
+                    [1.0, 1.0, 1.0, 1.0],
                 );
 
+                // Clean crisp dark-navy metadata on pure snow-white card body
                 let bot_line = format!(
                     "{} | {} | {}/{}",
                     trunc_str(&room.owner_name.to_ascii_uppercase(), 10),
@@ -2807,75 +2920,64 @@ fn build_lobby_screen(
                 );
                 draw_hd_text(
                     q,
-                    tex.hd.ui_font,
+                    tex.hd.ui_font_clean,
                     vp.x(sx + 14.0),
                     vp.y(sy + 50.0),
                     vp.l(11.0),
                     &bot_line,
-                    [0.94, 0.97, 1.0, 1.0],
+                    [0.09, 0.17, 0.34, 1.0],
                 );
                 hits.push(UiHitBox {
                     rect: vp.rect(sx, sy, slot_w, slot_h),
                     action,
                 });
             } else {
-                q.push(UiQuad::rect(
+                draw_nine_slice(
+                    q,
+                    tex.hd.slot_empty,
                     vp.x(sx),
                     vp.y(sy),
                     vp.l(slot_w),
                     vp.l(slot_h),
-                    [0.12, 0.22, 0.40, 0.55],
-                ));
-                q.push(UiQuad::rect(
-                    vp.x(sx),
-                    vp.y(sy),
-                    vp.l(slot_w),
-                    vp.l(1.2),
-                    [0.34, 0.56, 0.84, 0.36],
-                ));
+                    vp.l(14.0),
+                    vp.l(14.0),
+                    [1.0, 1.0, 1.0, 1.0],
+                );
             }
         }
     }
 
-    // 4) RIGHT ZONE: Rider Profile & Garage Showcase Card (`x=558..782, y=52..504`)
+    // 4) RIGHT ZONE: Deep Royal-Sapphire Rider Profile & Garage Showcase Bay (`x=558..782, y=50..504`)
     let rx = 558.0;
-    let ry = 52.0;
+    let ry = 50.0;
     let rw = 224.0;
-    let rh = 452.0;
-    q.push(UiQuad::rect(
+    let rh = 454.0;
+    draw_nine_slice(
+        q,
+        tex.hd.panel_sapphire,
         vp.x(rx),
         vp.y(ry),
         vp.l(rw),
         vp.l(rh),
-        [0.07, 0.15, 0.30, 0.92],
-    ));
-    draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.28, 0.54, 0.86, 0.72]);
-    draw_nine_slice(
-        q,
-        tex.hd.title_bar,
-        vp.x(rx + 6.0),
-        vp.y(ry + 6.0),
-        vp.l(rw - 12.0),
-        vp.l(26.0),
-        vp.l(12.0),
-        vp.l(8.0),
+        vp.l(18.0),
+        vp.l(18.0),
         [1.0, 1.0, 1.0, 1.0],
     );
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
         vp.x(rx + rw * 0.5),
-        vp.y(ry + 12.5),
-        vp.l(12.0),
+        vp.y(ry + 12.0),
+        vp.l(12.2),
         "MY RIDER & GARAGE",
-        [1.0, 0.96, 0.62, 1.0],
+        [0.98, 0.99, 1.0, 1.0],
     );
 
-    // Live 3D seated rider sunburst showcase inside the Lobby profile card
-    let pv_x = rx + 8.0;
-    let pv_y = ry + 38.0;
-    let pv_w = rw - 16.0; // 208
-    let pv_h = 196.0;
+    // Live 3D seated rider sunburst + glowing cyan turntable showcase inside Lobby garage card
+    let pv_x = rx + 10.0;
+    let pv_y = ry + 34.0;
+    let pv_w = rw - 20.0; // 204
+    let pv_h = 198.0;
     let pv_rect = vp.rect(pv_x, pv_y, pv_w, pv_h);
     let pv_hovered = menu.modal == RoomModal::None && menu.is_rect_hovered(pv_rect);
     q.push(UiQuad::sprite(
@@ -2892,7 +2994,7 @@ fn build_lobby_screen(
         },
     ));
     if pv_hovered {
-        draw_hover_highlight_frame(q, vp, pv_x, pv_y, pv_w, pv_h, [0.24, 0.78, 1.0, 0.92]);
+        draw_hover_highlight_frame(q, vp, pv_x, pv_y, pv_w, pv_h, [0.24, 0.84, 1.0, 0.94]);
     }
     let my_char = menu.current_char_name().to_string();
     let my_kart = menu.current_kart_dir().to_string();
@@ -2901,9 +3003,9 @@ fn build_lobby_screen(
         tex,
         vp,
         pv_x + pv_w * 0.5,
-        pv_y + pv_h * 0.52,
-        170.0,
-        184.0,
+        pv_y + pv_h * 0.495,
+        166.0,
+        178.0,
         &my_char,
         &my_kart,
         false,
@@ -2913,25 +3015,32 @@ fn build_lobby_screen(
         action: MenuHitAction::OpenCharPicker,
     });
 
-    // Glove Rank + RP Progression Bar + Lucci card (`y=292..378`)
-    let st_x = rx + 8.0;
-    let st_y = ry + 240.0;
-    let st_w = rw - 16.0;
-    let st_h = 86.0;
+    // Glove Rank + Glowing Luminous Cyan RP Progression Bar + Lucci block (`y=288..378`)
+    let st_x = rx + 10.0;
+    let st_y = ry + 238.0;
+    let st_w = rw - 20.0;
+    let st_h = 92.0;
+    q.push(UiQuad::rect(
+        vp.x(st_x - 1.0),
+        vp.y(st_y - 1.0),
+        vp.l(st_w + 2.0),
+        vp.l(st_h + 2.0),
+        [0.32, 0.58, 0.92, 0.42],
+    ));
     q.push(UiQuad::rect(
         vp.x(st_x),
         vp.y(st_y),
         vp.l(st_w),
         vp.l(st_h),
-        [0.08, 0.15, 0.28, 0.94],
+        [0.07, 0.15, 0.34, 0.92],
     ));
-    draw_glove_icon(q, tex, vp, st_x + 8.0, st_y + 8.0, 24.0, my_glove.glove_asset);
+    draw_glove_icon(q, tex, vp, st_x + 9.0, st_y + 8.0, 24.0, my_glove.glove_asset);
     draw_hd_text(
         q,
         tex.hd.ui_font,
-        vp.x(st_x + 38.0),
+        vp.x(st_x + 39.0),
         vp.y(st_y + 7.5),
-        vp.l(11.5),
+        vp.l(11.8),
         &trunc_str(&menu.rider_name.to_ascii_uppercase(), 12),
         [1.0, 1.0, 1.0, 1.0],
     );
@@ -2939,18 +3048,18 @@ fn build_lobby_screen(
     draw_hd_text(
         q,
         tex.hd.ui_font,
-        vp.x(st_x + 38.0),
+        vp.x(st_x + 39.0),
         vp.y(st_y + 22.0),
         vp.l(9.5),
         &rank_line,
         [1.0, 0.88, 0.44, 1.0],
     );
 
-    // RP progress bar toward next glove tier
-    let bar_x = st_x + 8.0;
-    let bar_y = st_y + 39.0;
-    let bar_w = st_w - 16.0;
-    let bar_h = 8.0;
+    // Luminous glowing cyan RP progress bar toward next glove tier
+    let bar_x = st_x + 9.0;
+    let bar_y = st_y + 40.0;
+    let bar_w = st_w - 18.0;
+    let bar_h = 9.0;
     let rp_ratio = match my_glove.next_rp {
         Some(next) if next > my_glove.prev_rp => {
             ((menu.rp.saturating_sub(my_glove.prev_rp)) as f32
@@ -2959,20 +3068,35 @@ fn build_lobby_screen(
         }
         _ => 1.0,
     };
+    // Subtle outer cyan glow halo + bright neon cyan outline + deep sapphire inner trough
+    q.push(UiQuad::rect(
+        vp.x(bar_x - 1.2),
+        vp.y(bar_y - 1.2),
+        vp.l(bar_w + 2.4),
+        vp.l(bar_h + 2.4),
+        [0.14, 0.78, 1.0, 0.32],
+    ));
     q.push(UiQuad::rect(
         vp.x(bar_x),
         vp.y(bar_y),
         vp.l(bar_w),
         vp.l(bar_h),
-        [0.03, 0.06, 0.14, 0.95],
+        [0.24, 0.86, 1.0, 0.92],
+    ));
+    q.push(UiQuad::rect(
+        vp.x(bar_x + 1.3),
+        vp.y(bar_y + 1.3),
+        vp.l(bar_w - 2.6),
+        vp.l(bar_h - 2.6),
+        [0.05, 0.13, 0.30, 0.98],
     ));
     if rp_ratio > 0.005 {
         q.push(UiQuad::rect(
-            vp.x(bar_x + 1.0),
-            vp.y(bar_y + 1.0),
-            vp.l((bar_w - 2.0) * rp_ratio),
-            vp.l(bar_h - 2.0),
-            [0.24, 0.82, 1.0, 1.0],
+            vp.x(bar_x + 1.6),
+            vp.y(bar_y + 1.6),
+            vp.l((bar_w - 3.2) * rp_ratio),
+            vp.l(bar_h - 3.2),
+            [0.24, 0.90, 1.0, 1.0],
         ));
     }
     let rp_lbl = match my_glove.next_rp {
@@ -2982,20 +3106,20 @@ fn build_lobby_screen(
     draw_hd_text(
         q,
         tex.hd.ui_font,
-        vp.x(st_x + 8.0),
-        vp.y(st_y + 52.0),
+        vp.x(st_x + 9.0),
+        vp.y(st_y + 54.5),
         vp.l(9.5),
         &rp_lbl,
-        [0.74, 0.92, 1.0, 0.96],
+        [0.80, 0.94, 1.0, 0.98],
     );
     draw_hd_text_right(
         q,
         tex.hd.ui_font,
-        vp.x(st_x + st_w - 8.0),
-        vp.y(st_y + 52.0),
+        vp.x(st_x + st_w - 9.0),
+        vp.y(st_y + 54.5),
         vp.l(9.5),
         &format!("LUCCI {}", menu.lucci),
-        [1.0, 0.90, 0.36, 1.0],
+        [1.0, 0.88, 0.38, 1.0],
     );
     let loadout_line = format!(
         "{}  |  {}",
@@ -3006,22 +3130,22 @@ fn build_lobby_screen(
         q,
         tex.hd.ui_font,
         vp.x(st_x + st_w * 0.5),
-        vp.y(st_y + 68.5),
+        vp.y(st_y + 72.5),
         vp.l(9.5),
         &loadout_line,
-        [0.82, 0.90, 1.0, 0.92],
+        [0.86, 0.93, 1.0, 0.94],
     );
 
-    // Clear, labeled Garage customization buttons
+    // Clear, labeled glossy Garage customization buttons
     draw_pill_button(
         q,
         hits,
         menu,
         tex,
         vp,
-        rx + 8.0,
-        ry + 334.0,
-        rw - 16.0,
+        rx + 10.0,
+        ry + 338.0,
+        rw - 20.0,
         32.0,
         tex.hd.pill_blue,
         "CHANGE KART",
@@ -3035,9 +3159,9 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        rx + 8.0,
-        ry + 372.0,
-        rw - 16.0,
+        rx + 10.0,
+        ry + 376.0,
+        rw - 20.0,
         32.0,
         tex.hd.pill_blue,
         "CHANGE RIDER",
@@ -3052,9 +3176,9 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            rx + 8.0,
-            ry + 410.0,
-            rw - 16.0,
+            rx + 10.0,
+            ry + 414.0,
+            rw - 20.0,
             32.0,
             tex.hd.pill_gold,
             "RESUME RACE",
@@ -3069,9 +3193,9 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            rx + 8.0,
-            ry + 410.0,
-            rw - 16.0,
+            rx + 10.0,
+            ry + 414.0,
+            rw - 20.0,
             32.0,
             tex.hd.pill_silver,
             "EDIT CALLSIGN",
@@ -3081,14 +3205,14 @@ fn build_lobby_screen(
         );
     } else {
         let status_bg = if menu.server_connected {
-            [0.06, 0.24, 0.18, 0.88]
+            [0.06, 0.28, 0.22, 0.90]
         } else {
-            [0.26, 0.14, 0.08, 0.88]
+            [0.30, 0.16, 0.08, 0.90]
         };
         q.push(UiQuad::rect(
-            vp.x(rx + 8.0),
-            vp.y(ry + 412.0),
-            vp.l(rw - 16.0),
+            vp.x(rx + 10.0),
+            vp.y(ry + 416.0),
+            vp.l(rw - 20.0),
             vp.l(28.0),
             status_bg,
         ));
@@ -3096,7 +3220,7 @@ fn build_lobby_screen(
             q,
             tex.hd.ui_font,
             vp.x(rx + rw * 0.5),
-            vp.y(ry + 420.0),
+            vp.y(ry + 424.0),
             vp.l(10.0),
             if menu.server_connected {
                 "ONLINE - READY TO RACE"
@@ -3111,7 +3235,18 @@ fn build_lobby_screen(
         );
     }
 
-    // 5) Bottom white status bar inside `background.png` (`x=89..777, y=518..537`)
+    // 5) Bottom snow-white rounded info bar (`x=88..778, y=515..540`)
+    draw_nine_slice(
+        q,
+        tex.hd.panel_well_light,
+        vp.x(88.0),
+        vp.y(515.0),
+        vp.l(690.0),
+        vp.l(25.0),
+        vp.l(10.0),
+        vp.l(10.0),
+        [1.03, 1.03, 1.03, 1.0],
+    );
     let info_line = if let Some(ref err) = menu.status_error {
         err.clone()
     } else if let Some(ref note) = menu.status_notice {
@@ -3121,14 +3256,14 @@ fn build_lobby_screen(
             .to_string()
     };
     let info_col = if menu.status_error.is_some() {
-        [0.78, 0.10, 0.12, 1.0]
+        [0.78, 0.10, 0.14, 1.0]
     } else {
-        [0.10, 0.18, 0.34, 1.0]
+        [0.10, 0.20, 0.38, 1.0]
     };
     draw_hd_text(
         q,
         tex.hd.ui_font_clean,
-        vp.x(96.0),
+        vp.x(98.0),
         vp.y(522.0),
         vp.l(10.5),
         &trunc_str(&info_line, 76),
@@ -3147,46 +3282,100 @@ fn build_room_screen(
     let is_owner = menu.is_room_owner();
     let is_ready = menu.local_is_ready();
 
-    // 1) Top dark navy title bar (`background.png` header `y=17..38`)
-    //    Keep top-left clean — player glove + name is displayed once on the Hero Card below!
+    // 1) Top Royal-Sapphire Header Bar (`y=12..42`) with Back button, Room Code + Mode/Speed pills, & glass LUCCI/RP chips
     let my_glove = menu.local_glove();
 
-    let room_title = if let Some(ref snap) = menu.room_snapshot {
-        format!(
-            "ROOM [{}] - {} - {}",
-            snap.room_code,
+    // Sleek circular Back arrow on top-left of header bar (matching Option 3!)
+    draw_icon_pill_button(
+        q,
+        hits,
+        menu,
+        vp,
+        20.0,
+        15.5,
+        24.0,
+        23.0,
+        tex.hd.pill_blue,
+        tex.icon_back,
+        MenuHitAction::LeaveToLobby,
+    );
+
+    let (code_title, mode_txt, speed_txt) = if let Some(ref snap) = menu.room_snapshot {
+        (
+            format!("ROOM [{}]", snap.room_code),
             mode_label(&snap.settings.mode),
-            speed_label(snap.settings.speed_type)
+            speed_label(snap.settings.speed_type),
         )
     } else {
-        format!(
-            "SOLO ROOM - {} - {}",
+        (
+            "SOLO ROOM".to_string(),
             mode_label(menu.current_mode_str()),
-            speed_label(menu.speed_type)
+            speed_label(menu.speed_type),
         )
     };
+    let code_fh = 13.5;
+    let tag_fh = 9.5;
+    let code_w = measure_hd_text_for(tex.hd.ui_font, code_fh, &code_title);
+    let mode_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, mode_txt) + 18.0).max(66.0);
+    let speed_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, speed_txt) + 16.0).max(52.0);
+    let cluster_w = code_w + 10.0 + mode_w + 6.0 + speed_w;
+    let cluster_x = (388.0 - cluster_w * 0.5).max(54.0);
+
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(cluster_x),
+        vp.y(19.5),
+        vp.l(code_fh),
+        &code_title,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let mode_x = cluster_x + code_w + 10.0;
+    draw_nine_slice(
+        q,
+        tex.hd.pill_cyan,
+        vp.x(mode_x),
+        vp.y(16.5),
+        vp.l(mode_w),
+        vp.l(21.0),
+        vp.l(9.0),
+        vp.l(8.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
-        vp.x(400.0),
-        vp.y(19.5),
-        vp.l(14.0),
-        &room_title,
+        vp.x(mode_x + mode_w * 0.5),
+        vp.y(20.6),
+        vp.l(tag_fh),
+        mode_txt,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let speed_x = mode_x + mode_w + 6.0;
+    draw_nine_slice(
+        q,
+        tex.hd.pill_amber_tag,
+        vp.x(speed_x),
+        vp.y(16.5),
+        vp.l(speed_w),
+        vp.l(21.0),
+        vp.l(9.0),
+        vp.l(8.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(speed_x + speed_w * 0.5),
+        vp.y(20.6),
+        vp.l(tag_fh),
+        speed_txt,
         [1.0, 1.0, 1.0, 1.0],
     );
 
-    let right_stat = format!("LUCCI {}  |  RP {}", menu.lucci, menu.rp);
-    draw_hd_text_right(
-        q,
-        tex.hd.ui_font,
-        vp.x(770.0),
-        vp.y(20.5),
-        vp.l(12.5),
-        &right_stat,
-        [0.90, 0.96, 1.0, 1.0],
-    );
+    draw_header_currency_chips(q, menu, tex, vp);
 
-    // 2) Left vertical KartRider tool rail (`x=16..80`, matching `stage_gameReady`!)
+    // 2) Left vertical KartRider labeled tool rail (`x=16..80`, matching Option 3!)
     let start_label = if is_owner {
         "START"
     } else if is_ready {
@@ -3217,7 +3406,7 @@ fn build_room_screen(
         menu,
         tex,
         vp,
-        52.0,
+        50.0,
         start_label,
         start_icon,
         start_style,
@@ -3229,7 +3418,7 @@ fn build_room_screen(
         menu,
         tex,
         vp,
-        126.0,
+        124.0,
         "TRACK",
         tex.icon_track,
         RailPillStyle::Blue,
@@ -3241,7 +3430,7 @@ fn build_room_screen(
         menu,
         tex,
         vp,
-        200.0,
+        198.0,
         "KART",
         tex.icon_kart,
         RailPillStyle::Blue,
@@ -3253,8 +3442,8 @@ fn build_room_screen(
         menu,
         tex,
         vp,
-        274.0,
-        "CHAR",
+        272.0,
+        "RIDER",
         tex.icon_char,
         RailPillStyle::Blue,
         MenuHitAction::OpenCharPicker,
@@ -3265,7 +3454,7 @@ fn build_room_screen(
         menu,
         tex,
         vp,
-        348.0,
+        346.0,
         "MODE",
         tex.icon_mode,
         RailPillStyle::Blue,
@@ -3360,7 +3549,7 @@ fn build_room_screen(
         draw_hover_highlight_frame(q, vp, hero_x, hero_y, hero_w, hero_h, [0.24, 0.78, 1.0, 0.95]);
     }
 
-    // Large 3D seated character riding kart inside the Hero Card, positioned cleanly beneath the top name+glove bar
+    // Large 3D seated character riding kart inside the Hero Card, resting cleanly on the glowing cyan turntable bay!
     let my_char = menu.current_char_name().to_string();
     let my_kart = menu.current_kart_dir().to_string();
     draw_rider_kart_portrait(
@@ -3368,9 +3557,9 @@ fn build_room_screen(
         tex,
         vp,
         hero_x + hero_w * 0.5,
-        hero_y + hero_h * 0.545,
-        158.0,
-        192.0,
+        hero_y + hero_h * 0.530,
+        156.0,
+        186.0,
         &my_char,
         &my_kart,
         false,
@@ -3380,20 +3569,20 @@ fn build_room_screen(
         action: MenuHitAction::OpenCharPicker,
     });
 
-    // Sleek Hero Card top bar (`[glove] RIDERNAME`) matching Slots 2..8
+    // Sleek Royal-Sapphire Hero Card top header bar (`[crown/glove] RIDERNAME`) matching Slots 2..8
     q.push(UiQuad::rect(
-        vp.x(hero_x + 3.0),
-        vp.y(hero_y + 3.0),
-        vp.l(hero_w - 6.0),
-        vp.l(23.0),
-        [0.05, 0.13, 0.28, 0.80],
+        vp.x(hero_x + 2.5),
+        vp.y(hero_y + 2.5),
+        vp.l(hero_w - 5.0),
+        vp.l(24.5),
+        [0.11, 0.23, 0.48, 0.94],
     ));
     q.push(UiQuad::rect(
-        vp.x(hero_x + 3.0),
-        vp.y(hero_y + 25.0),
-        vp.l(hero_w - 6.0),
+        vp.x(hero_x + 2.5),
+        vp.y(hero_y + 26.2),
+        vp.l(hero_w - 5.0),
         vp.l(1.2),
-        [0.44, 0.80, 1.0, 0.72],
+        [0.42, 0.78, 1.0, 0.76],
     ));
     {
         let hero_name_up = trunc_str(&menu.rider_name.to_ascii_uppercase(), 12);
@@ -3405,31 +3594,43 @@ fn build_room_screen(
             11.5
         };
         let hero_nw = measure_hd_text_for(tex.hd.ui_font, hero_name_sz, &hero_name_up);
-        let g_sz = if hero_name_up.len() > 10 { 15.0 } else { 16.0 };
-        let tot_w = g_sz + 4.0 + hero_nw;
-        let zone_x0 = if is_owner { hero_x + 36.0 } else { hero_x + 6.0 };
+        let badge_sz = if is_owner { 14.5 } else if hero_name_up.len() > 10 { 15.0 } else { 16.0 };
+        let tot_w = badge_sz + 4.5 + hero_nw;
+        let zone_x0 = if is_owner { hero_x + 35.0 } else { hero_x + 6.0 };
         let zone_w = (hero_x + hero_w - 6.0) - zone_x0;
         let gx = zone_x0 + ((zone_w - tot_w) * 0.5).max(0.0);
-        draw_glove_icon(q, tex, vp, gx, hero_y + 6.5, g_sz, my_glove.glove_asset);
+        if is_owner {
+            q.push(UiQuad::sprite(
+                tex.hd.icon_crown.id,
+                vp.x(gx),
+                vp.y(hero_y + 7.0),
+                vp.l(badge_sz),
+                vp.l(badge_sz),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        } else {
+            draw_glove_icon(q, tex, vp, gx, hero_y + 6.5, badge_sz, my_glove.glove_asset);
+        }
         draw_hd_text(
             q,
             tex.hd.ui_font,
-            vp.x(gx + g_sz + 4.0),
-            vp.y(hero_y + 14.5 - hero_name_sz * 0.52),
+            vp.x(gx + badge_sz + 4.5),
+            vp.y(hero_y + 15.0 - hero_name_sz * 0.52),
             vp.l(hero_name_sz),
             &hero_name_up,
-            [1.0, 0.98, 0.78, 1.0],
+            [1.0, 0.99, 0.90, 1.0],
         );
     }
 
-    // Clean signature red Host checkmark (`bossTag` Retina redraw) OR glossy gold READY ribbon
+    // Crisp glossy emerald-green Host checkmark badge (`bossTag` Sapphire-Mist redraw) OR golden READY pill
     if is_owner {
         q.push(UiQuad::sprite(
             tex.hd.host_badge.id,
-            vp.x(hero_x + 4.0),
-            vp.y(hero_y - 2.0),
-            vp.l(34.0),
-            vp.l(26.0),
+            vp.x(hero_x + 2.0),
+            vp.y(hero_y - 3.0),
+            vp.l(33.0),
+            vp.l(29.0),
             [0.0, 0.0, 1.0, 1.0],
             [1.0, 1.0, 1.0, 1.0],
         ));
@@ -3504,13 +3705,13 @@ fn build_room_screen(
                 vp.l(rh),
                 [0.0, 0.0, 1.0, 1.0],
                 if slot_hovered {
-                    [1.04, 1.06, 1.10, 1.0]
+                    [1.04, 1.06, 1.08, 1.0]
                 } else {
                     [1.0, 1.0, 1.0, 1.0]
                 },
             ));
             if slot_hovered {
-                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.24, 0.78, 1.0, 0.95]);
+                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.24, 0.78, 1.0, 0.92]);
             }
             let peer_name_up = trunc_str(&peer.name.to_ascii_uppercase(), 11);
             let peer_name_sz = if peer_name_up.len() > 9 {
@@ -3530,10 +3731,10 @@ fn build_room_screen(
                 q,
                 tex.hd.ui_font_clean,
                 vp.x(gx + g_sz + 3.0),
-                vp.y(ry + 34.0),
+                vp.y(ry + 34.5),
                 vp.l(peer_name_sz),
                 &peer_name_up,
-                [0.05, 0.12, 0.28, 1.0],
+                [0.06, 0.14, 0.30, 1.0],
             );
             draw_rider_kart_portrait(
                 q,
@@ -3551,18 +3752,18 @@ fn build_room_screen(
                 q,
                 tex.hd.ui_font_clean,
                 vp.x(rx + rw * 0.5),
-                vp.y(ry + 183.0),
-                vp.l(11.0),
+                vp.y(ry + 181.5),
+                vp.l(10.8),
                 &trunc_str(&peer.kart_folder.to_ascii_uppercase(), 10),
-                [0.08, 0.28, 0.66, 1.0],
+                [0.10, 0.28, 0.62, 1.0],
             );
             if peer.is_owner {
                 q.push(UiQuad::sprite(
                     tex.hd.host_badge.id,
                     vp.x(rx + 6.0),
-                    vp.y(ry + 3.0),
-                    vp.l(28.0),
-                    vp.l(21.0),
+                    vp.y(ry + 2.0),
+                    vp.l(26.0),
+                    vp.l(23.0),
                     [0.0, 0.0, 1.0, 1.0],
                     [1.0, 1.0, 1.0, 1.0],
                 ));
@@ -3570,10 +3771,10 @@ fn build_room_screen(
                 draw_nine_slice(
                     q,
                     tex.hd.ready_badge,
-                    vp.x(rx + 25.0),
-                    vp.y(ry + 197.0),
-                    vp.l(73.0),
-                    vp.l(20.0),
+                    vp.x(rx + 22.0),
+                    vp.y(ry + 196.0),
+                    vp.l(79.0),
+                    vp.l(21.0),
                     vp.l(9.0),
                     vp.l(8.0),
                     [1.0, 1.0, 1.0, 1.0],
@@ -3582,8 +3783,8 @@ fn build_room_screen(
                     q,
                     tex.hd.ui_font,
                     vp.x(rx + rw * 0.5),
-                    vp.y(ry + 201.5),
-                    vp.l(10.5),
+                    vp.y(ry + 201.0),
+                    vp.l(10.2),
                     "READY",
                     [1.0, 1.0, 1.0, 1.0],
                 );
@@ -3591,22 +3792,22 @@ fn build_room_screen(
                 draw_nine_slice(
                     q,
                     tex.hd.pill_silver,
-                    vp.x(rx + 23.0),
-                    vp.y(ry + 197.0),
-                    vp.l(77.0),
-                    vp.l(20.0),
+                    vp.x(rx + 21.0),
+                    vp.y(ry + 196.0),
+                    vp.l(81.0),
+                    vp.l(21.0),
                     vp.l(9.0),
                     vp.l(8.0),
-                    [0.86, 0.89, 0.95, 0.92],
+                    [0.92, 0.95, 0.99, 0.96],
                 );
                 draw_hd_text_center(
                     q,
                     tex.hd.ui_font_clean,
                     vp.x(rx + rw * 0.5),
-                    vp.y(ry + 201.5),
+                    vp.y(ry + 201.0),
                     vp.l(9.5),
                     "WAITING",
-                    [0.24, 0.30, 0.42, 0.96],
+                    [0.24, 0.34, 0.50, 0.96],
                 );
             }
             if is_team_mode {
@@ -3619,13 +3820,13 @@ fn build_room_screen(
                     menu,
                     tex,
                     vp,
-                    rx + rw - 24.0,
-                    ry + 4.0,
-                    20.0,
+                    rx + rw - 23.0,
+                    ry + 4.5,
+                    19.0,
                     18.0,
                     tex.hd.pill_red,
                     "X",
-                    10.5,
+                    9.8,
                     None,
                     MenuHitAction::KickSlot(peer.slot),
                 );
@@ -3657,23 +3858,48 @@ fn build_room_screen(
                 vp.l(rh),
                 [0.0, 0.0, 1.0, 1.0],
                 if slot_hovered && is_owner {
-                    [1.04, 1.06, 1.10, 1.0]
+                    [1.04, 1.06, 1.08, 1.0]
                 } else {
                     [1.0, 1.0, 1.0, 1.0]
                 },
             ));
             if is_owner && slot_hovered {
-                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.24, 0.78, 1.0, 0.95]);
+                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.24, 0.78, 1.0, 0.92]);
             }
             let bot_name = format!("AI BOT {}", ai_seq + 1);
-            draw_hd_text_center(
+            let bot_nw = measure_hd_text_for(tex.hd.ui_font_clean, 11.2, &bot_name);
+            let badge_w = 27.0;
+            let total_w = bot_nw + 5.0 + badge_w;
+            let bx0 = rx + (rw - total_w) * 0.5;
+            draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(rx + rw * 0.5),
-                vp.y(ry + 33.5),
-                vp.l(12.5),
+                vp.x(bx0),
+                vp.y(ry + 34.5),
+                vp.l(11.2),
                 &bot_name,
-                [0.08, 0.14, 0.26, 1.0],
+                [0.08, 0.16, 0.32, 1.0],
+            );
+            // Crisp sky-azure `BOT` pill tag right inside the name plate (matching Option 3!)
+            draw_nine_slice(
+                q,
+                tex.hd.pill_cyan,
+                vp.x(bx0 + bot_nw + 5.0),
+                vp.y(ry + 32.5),
+                vp.l(badge_w),
+                vp.l(15.5),
+                vp.l(6.0),
+                vp.l(6.0),
+                [1.0, 1.0, 1.0, 1.0],
+            );
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(bx0 + bot_nw + 5.0 + badge_w * 0.5),
+                vp.y(ry + 35.0),
+                vp.l(8.5),
+                "BOT",
+                [1.0, 1.0, 1.0, 1.0],
             );
             draw_rider_kart_portrait(
                 q,
@@ -3697,7 +3923,7 @@ fn build_room_screen(
                 });
             }
         } else {
-            // Open slot: crisp Retina pearl-silver card with frosted vector racer silhouette
+            // Open slot: crisp snow-white & sapphire card with metallic circular pit-ring emblem & glossy `+ ADD AI` pill!
             let hovered = is_owner && slot_hovered;
             q.push(UiQuad::sprite(
                 tex.hd.rider_card.id,
@@ -3707,41 +3933,60 @@ fn build_room_screen(
                 vp.l(rh),
                 [0.0, 0.0, 1.0, 1.0],
                 if hovered {
-                    [1.04, 1.06, 1.10, 1.0]
+                    [1.04, 1.06, 1.09, 1.0]
                 } else {
                     [1.0, 1.0, 1.0, 1.0]
                 },
             ));
             if hovered {
-                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [1.0, 0.80, 0.20, 0.96]);
+                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.22, 0.78, 1.0, 0.94]);
             }
             q.push(UiQuad::sprite(
                 tex.hd.open_silhouette.id,
-                vp.x(rx + 33.0),
-                vp.y(ry + 86.0),
-                vp.l(57.0),
-                vp.l(72.0),
+                vp.x(rx + 27.5),
+                vp.y(ry + 85.0),
+                vp.l(68.0),
+                vp.l(68.0),
                 [0.0, 0.0, 1.0, 1.0],
-                [1.0, 1.0, 1.0, if hovered { 0.92 } else { 0.55 }],
+                [1.0, 1.0, 1.0, if hovered { 1.0 } else { 0.92 }],
             ));
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font_clean,
                 vp.x(rx + rw * 0.5),
-                vp.y(ry + 33.5),
-                vp.l(12.0),
+                vp.y(ry + 34.0),
+                vp.l(11.8),
                 "OPEN",
-                [0.30, 0.38, 0.50, 1.0],
+                [0.16, 0.28, 0.48, 1.0],
             );
             if is_owner {
+                let btn_w = 96.0;
+                let btn_h = 22.0;
+                let btn_x = rx + (rw - btn_w) * 0.5;
+                let btn_y = ry + 192.0;
+                draw_nine_slice(
+                    q,
+                    tex.hd.pill_blue,
+                    vp.x(btn_x),
+                    vp.y(btn_y),
+                    vp.l(btn_w),
+                    vp.l(btn_h),
+                    vp.l(10.0),
+                    vp.l(9.0),
+                    if hovered {
+                        [1.14, 1.14, 1.14, 1.0]
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    },
+                );
                 draw_hd_text_center(
                     q,
-                    tex.hd.ui_font_clean,
+                    tex.hd.ui_font,
                     vp.x(rx + rw * 0.5),
-                    vp.y(ry + 183.0),
-                    vp.l(11.5),
+                    vp.y(btn_y + 4.4),
+                    vp.l(10.2),
                     "+ ADD AI",
-                    [0.14, 0.38, 0.72, 1.0],
+                    [1.0, 1.0, 1.0, 1.0],
                 );
                 hits.push(UiHitBox {
                     rect: slot_rect,
@@ -3751,7 +3996,7 @@ fn build_room_screen(
         }
     }
 
-    // 5) BOTTOM-LEFT TRACK CARD (`트랙카드`, `x=94..393, y=279..504`, `299x225` aligned flush with Slot 1!)
+    // 5) BOTTOM-LEFT DEEP ROYAL-SAPPHIRE TRACK CARD (`트랙카드`, `x=94..393, y=279..504`, `299x225`!)
     let tx = 94.0;
     let ty = 279.0;
     let tw = 299.0;
@@ -3778,23 +4023,23 @@ fn build_room_screen(
     let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
     let stars = "*".repeat(diff as usize);
     let track_hdr = format!(
-        "{} ({}L {})",
+        "{}  |  {}L {}",
         trunc_str(&track_folder.to_ascii_uppercase(), 14),
         laps,
         stars
     );
     draw_hd_text_center(
         q,
-        tex.hd.ui_font_clean,
+        tex.hd.ui_font,
         vp.x(tx + tw * 0.5),
-        vp.y(ty + 17.5),
-        vp.l(13.5),
+        vp.y(ty + 14.0),
+        vp.l(13.0),
         &track_hdr,
-        [0.06, 0.12, 0.26, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
     );
-    let map_px = tx + 6.0;
-    let map_py = ty + 41.0;
-    let map_pw = tw - 12.0; // 287.0
+    let map_px = tx + 8.0;
+    let map_py = ty + 40.0;
+    let map_pw = tw - 16.0; // 283.0
     let map_ph = th - 48.0; // 177.0
     if let Some(&thumb) = tex.thumbs.get(&track_folder.to_ascii_lowercase()) {
         q.push(UiQuad::rect(
@@ -3802,7 +4047,7 @@ fn build_room_screen(
             vp.y(map_py),
             vp.l(map_pw),
             vp.l(map_ph),
-            [0.04, 0.08, 0.16, 0.96],
+            [0.04, 0.09, 0.18, 0.96],
         ));
         let tar = (thumb.width.max(1) as f32) / (thumb.height.max(1) as f32);
         let (dw, dh) = if (map_pw / map_ph) > tar {
@@ -3883,22 +4128,34 @@ fn build_room_screen(
         }
     }
     if is_owner {
-        // Subtle "CHANGE TRACK" corner badge on Track Card
-        q.push(UiQuad::rect(
-            vp.x(tx + tw - 118.0),
-            vp.y(ty + th - 30.0),
-            vp.l(108.0),
-            vp.l(20.0),
-            [0.04, 0.14, 0.34, 0.84],
-        ));
+        // Glossy sapphire-azure `CHANGE TRACK` pill button anchored cleanly at bottom-right of Track Card (Option 3!)
+        let ct_w = 114.0;
+        let ct_h = 23.0;
+        let ct_x = tx + tw - ct_w - 11.0;
+        let ct_y = ty + th - ct_h - 11.0;
+        draw_nine_slice(
+            q,
+            tex.hd.pill_blue,
+            vp.x(ct_x),
+            vp.y(ct_y),
+            vp.l(ct_w),
+            vp.l(ct_h),
+            vp.l(10.0),
+            vp.l(9.0),
+            if track_hovered {
+                [1.14, 1.14, 1.14, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            },
+        );
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
-            vp.x(tx + tw - 64.0),
-            vp.y(ty + th - 26.0),
-            vp.l(10.5),
+            vp.x(ct_x + ct_w * 0.5),
+            vp.y(ct_y + 5.0),
+            vp.l(10.2),
             "CHANGE TRACK",
-            [1.0, 0.94, 0.52, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
         );
         hits.push(UiHitBox {
             rect: vp.rect(tx, ty, tw, th),
@@ -3906,34 +4163,33 @@ fn build_room_screen(
         });
     }
 
-    // 6) BOTTOM CHAT INPUT BOX + INTEGRATED SEND BUTTON
-    //    `background.png` already renders the crisp beveled white bar interior at `x=89..777, y=518..537`.
-    //    Keep both the text field and flat beveled SEND button strictly inside that exact white trough
-    //    with zero overlapping outer borders and zero vertical/horizontal overflow!
-    let trough_y = 518.0;
-    let trough_h = 19.0; // y=518..537 inclusive of pure white interior
-    let input_x = 89.0;
-    let input_w = 623.0; // x=89..712
-    let input_bg = if menu.chat_focused {
-        [0.955, 0.980, 1.0, 1.0]
-    } else {
-        [0.992, 0.995, 1.0, 1.0]
-    };
-    q.push(UiQuad::rect(
+    // 6) MODERN ROUNDED SNOW-WHITE CHAT INPUT BAR + GLOSSY SAPPHIRE `SEND` PILL (`y=515..540`)
+    let trough_y = 515.0;
+    let trough_h = 25.0;
+    let input_x = 88.0;
+    let input_w = 620.0; // x=88..708
+    draw_nine_slice(
+        q,
+        tex.hd.panel_well_light,
         vp.x(input_x),
         vp.y(trough_y),
         vp.l(input_w),
         vp.l(trough_h),
-        input_bg,
-    ));
+        vp.l(10.0),
+        vp.l(10.0),
+        if menu.chat_focused {
+            [1.00, 1.03, 1.06, 1.0]
+        } else {
+            [1.04, 1.04, 1.04, 1.0]
+        },
+    );
     if menu.chat_focused {
-        // Sleek 1.5px cobalt bottom accent underline inside the white field (no double outer border!)
         q.push(UiQuad::rect(
-            vp.x(input_x + 1.0),
-            vp.y(trough_y + trough_h - 1.5),
-            vp.l(input_w - 2.0),
-            vp.l(1.5),
-            [0.12, 0.50, 0.94, 0.92],
+            vp.x(input_x + 8.0),
+            vp.y(trough_y + trough_h - 2.2),
+            vp.l(input_w - 16.0),
+            vp.l(1.6),
+            [0.14, 0.56, 0.98, 0.92],
         ));
     }
     hits.push(UiHitBox {
@@ -3941,7 +4197,7 @@ fn build_room_screen(
         action: MenuHitAction::FocusChatInput,
     });
 
-    let text_x = input_x + 7.0;
+    let text_x = input_x + 11.0;
     let text_h = 10.5;
     let text_y = trough_y + (trough_h - text_h) * 0.5;
     if !menu.chat_input.is_empty() || menu.chat_focused {
@@ -3954,7 +4210,7 @@ fn build_room_screen(
                 vp.y(text_y),
                 vp.l(text_h),
                 &display_txt,
-                [0.06, 0.12, 0.24, 1.0],
+                [0.06, 0.14, 0.30, 1.0],
             );
         }
         if menu.chat_focused && ((menu.chat_caret_s * 2.0) as u32) % 2 == 0 {
@@ -3965,10 +4221,10 @@ fn build_room_screen(
             };
             q.push(UiQuad::rect(
                 vp.x(text_x + caret_off),
-                vp.y(trough_y + 3.0),
+                vp.y(trough_y + 5.0),
                 vp.l(1.4),
-                vp.l(trough_h - 6.0),
-                [0.10, 0.42, 0.88, 0.96],
+                vp.l(trough_h - 10.0),
+                [0.10, 0.44, 0.90, 0.96],
             ));
         }
     } else {
@@ -3978,9 +4234,9 @@ fn build_room_screen(
             "TYPE A MESSAGE AND PRESS ENTER..."
         };
         let ph_col = if menu.status_error.is_some() {
-            [0.78, 0.10, 0.12, 1.0]
+            [0.78, 0.10, 0.14, 1.0]
         } else {
-            [0.44, 0.50, 0.62, 0.90]
+            [0.42, 0.50, 0.64, 0.92]
         };
         draw_hd_text(
             q,
@@ -3993,75 +4249,23 @@ fn build_room_screen(
         );
     }
 
-    // Crisp hairline separator + sleek rectangular beveled cobalt SEND button strictly inset inside `x=716..776, y=519..536`
-    q.push(UiQuad::rect(
-        vp.x(713.5),
-        vp.y(trough_y + 2.5),
-        vp.l(1.0),
-        vp.l(trough_h - 5.0),
-        [0.74, 0.78, 0.86, 0.90],
-    ));
-    let send_x = 716.0;
-    let send_y = 519.0;
-    let send_w = 60.0; // x=716..776 (1px white inset from background.png right bezel at 778!)
-    let send_h = 17.0; // y=519..536 (1px white inset from top 518 & bottom 537!)
-    let send_rect = vp.rect(send_x, send_y, send_w, send_h);
-    let send_hovered = no_modal && menu.is_rect_hovered(send_rect);
-    let (rim_col, top_col, bot_col) = if send_hovered {
-        (
-            [0.04, 0.24, 0.56, 1.0],
-            [0.24, 0.64, 1.0, 1.0],
-            [0.10, 0.46, 0.90, 1.0],
-        )
-    } else {
-        (
-            [0.06, 0.26, 0.58, 0.96],
-            [0.16, 0.54, 0.94, 1.0],
-            [0.07, 0.38, 0.80, 1.0],
-        )
-    };
-    q.push(UiQuad::rect(
-        vp.x(send_x),
-        vp.y(send_y),
-        vp.l(send_w),
-        vp.l(send_h),
-        rim_col,
-    ));
-    q.push(UiQuad::rect(
-        vp.x(send_x + 1.0),
-        vp.y(send_y + 1.0),
-        vp.l(send_w - 2.0),
-        vp.l((send_h - 2.0) * 0.48),
-        top_col,
-    ));
-    q.push(UiQuad::rect(
-        vp.x(send_x + 1.0),
-        vp.y(send_y + 1.0 + (send_h - 2.0) * 0.48),
-        vp.l(send_w - 2.0),
-        vp.l((send_h - 2.0) * 0.52),
-        bot_col,
-    ));
-    // Crisp top specular hairline inside button
-    q.push(UiQuad::rect(
-        vp.x(send_x + 1.0),
-        vp.y(send_y + 1.0),
-        vp.l(send_w - 2.0),
-        vp.l(1.0),
-        [0.62, 0.86, 1.0, 0.65],
-    ));
-    draw_hd_text_center(
+    // Glossy sapphire-azure `SEND` pill cleanly aligned right beside the chat input (`x=714..778`)
+    draw_pill_button(
         q,
-        tex.hd.ui_font,
-        vp.x(send_x + send_w * 0.5),
-        vp.y(send_y + 3.5),
-        vp.l(10.0),
+        hits,
+        menu,
+        tex,
+        vp,
+        714.0,
+        515.5,
+        64.0,
+        24.0,
+        tex.hd.pill_blue,
         "SEND",
-        [1.0, 1.0, 1.0, 1.0],
+        10.5,
+        None,
+        MenuHitAction::SendChatButton,
     );
-    hits.push(UiHitBox {
-        rect: send_rect,
-        action: MenuHitAction::SendChatButton,
-    });
 
     // 7) FLOATING CHARACTER SPEECH BUBBLES (drawn above cards so tails point cleanly at riders!)
     let local_slot = menu.local_slot_id();
@@ -4154,27 +4358,30 @@ fn build_bottom_taskbar(
     ));
 
     if menu.screen == MenuScreen::Room {
-        draw_icon_pill_button(
+        draw_pill_button(
             q,
             hits,
             menu,
+            tex,
             vp,
             16.0,
             568.0,
-            26.0,
+            78.0,
             24.0,
-            tex.hd.pill_blue,
-            tex.icon_back,
+            tex.hd.pill_silver,
+            "< LOBBY",
+            10.2,
+            None,
             MenuHitAction::LeaveToLobby,
         );
         if let Some(ref note) = menu.status_notice {
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(52.0),
+                vp.x(104.0),
                 vp.y(574.0),
                 vp.l(10.5),
-                &trunc_str(&note.to_ascii_uppercase(), 76),
+                &trunc_str(&note.to_ascii_uppercase(), 70),
                 [0.10, 0.20, 0.40, 0.96],
             );
         }
@@ -4515,27 +4722,27 @@ fn build_track_picker_modal(
         let is_cur = tid.eq_ignore_ascii_case(menu.current_track_id());
         let action = MenuHitAction::PickTrack(tid.clone());
         let hovered = menu.hover_action.as_ref() == Some(&action);
-        let border = if is_cur {
-            [1.0, 0.78, 0.14, 1.0]
-        } else if hovered {
-            [0.34, 0.78, 1.0, 1.0]
-        } else {
-            [0.18, 0.24, 0.36, 1.0]
-        };
-        q.push(UiQuad::rect(
-            vp.x(cx - 2.0),
-            vp.y(cy - 2.0),
-            vp.l(cw + 4.0),
-            vp.l(ch + 4.0),
-            border,
-        ));
-        q.push(UiQuad::rect(
+        // Deep royal-sapphire rounded Track tile with luminous cyan hover / tangerine selected frame
+        draw_nine_slice(
+            q,
+            tex.hd.panel_sapphire,
             vp.x(cx),
             vp.y(cy),
             vp.l(cw),
             vp.l(ch),
-            [0.09, 0.14, 0.25, 0.98],
-        ));
+            vp.l(12.0),
+            vp.l(12.0),
+            if hovered {
+                [1.10, 1.12, 1.16, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            },
+        );
+        if is_cur {
+            draw_hover_highlight_frame(q, vp, cx - 1.5, cy - 1.5, cw + 3.0, ch + 3.0, [1.0, 0.72, 0.14, 1.0]);
+        } else if hovered {
+            draw_hover_highlight_frame(q, vp, cx - 1.5, cy - 1.5, cw + 3.0, ch + 3.0, [0.24, 0.80, 1.0, 1.0]);
+        }
         let meta = catalog.get(tid);
         let folder = meta.map(|m| m.folder.as_str()).unwrap_or(tid.as_str());
         if let Some(&thumb) = tex.thumbs.get(&folder.to_ascii_lowercase()) {
@@ -4722,21 +4929,21 @@ fn build_kart_picker_modal(
             [0.0, 0.0, 1.0, 1.0],
             tint,
         ));
-        // Kart folder title inside the card's crisp white header strip (`y=10..29`)
+        // Kart folder title inside the card's deep royal-sapphire (or active tangerine) header bar (`y=0..30`)
         draw_hd_text_center(
             q,
-            tex.hd.ui_font_clean,
+            tex.hd.ui_font,
             vp.x(cx + cw * 0.5),
-            vp.y(cy + 13.5),
-            vp.l(12.5),
+            vp.y(cy + 8.5),
+            vp.l(12.2),
             &trunc_str(&k.folder.to_ascii_uppercase(), 14),
-            [0.05, 0.12, 0.26, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
         );
         // Genuine 3D kart preview inside each Garage card (`stage_flow.rs` renders `kart:<folder>` on demand)
         let kart_key = format!("kart:{}", k.folder.to_ascii_lowercase());
         if let Some(&prev) = tex.previews.get(&kart_key) {
             let box_w = 126.0;
-            let box_h = 60.0;
+            let box_h = 56.0;
             let kar = (prev.width.max(1) as f32) / (prev.height.max(1) as f32);
             let (pw, ph) = if (box_w / box_h) > kar {
                 (box_h * kar, box_h)
@@ -4746,7 +4953,7 @@ fn build_kart_picker_modal(
             q.push(UiQuad::sprite(
                 prev.id,
                 vp.x(cx + (cw - pw) * 0.5),
-                vp.y(cy + 25.0 + (box_h - ph) * 0.5),
+                vp.y(cy + 30.0 + (box_h - ph) * 0.5),
                 vp.l(pw),
                 vp.l(ph),
                 [0.0, 0.0, 1.0, 1.0],
@@ -4756,7 +4963,7 @@ fn build_kart_picker_modal(
             q.push(UiQuad::sprite(
                 ic.id,
                 vp.x(cx + cw * 0.5 - 22.0),
-                vp.y(cy + 36.0),
+                vp.y(cy + 38.0),
                 vp.l(44.0),
                 vp.l(38.0),
                 [0.0, 0.0, 1.0, 1.0],
@@ -4768,57 +4975,65 @@ fn build_kart_picker_modal(
             q,
             tex.hd.ui_font_clean,
             vp.x(cx + cw * 0.5),
-            vp.y(cy + 84.0),
-            vp.l(10.0),
+            vp.y(cy + 84.5),
+            vp.l(9.5),
             &id_str,
-            [0.12, 0.34, 0.68, 1.0],
+            [0.14, 0.34, 0.68, 1.0],
         );
         let owned = menu.owns_kart(k.kart_id);
         if is_cur {
-            q.push(UiQuad::rect(
-                vp.x(cx + cw * 0.5 - 36.0),
-                vp.y(cy + 95.0),
-                vp.l(72.0),
-                vp.l(15.0),
-                [0.95, 0.52, 0.04, 0.96],
-            ));
+            draw_nine_slice(
+                q,
+                tex.hd.ready_badge,
+                vp.x(cx + cw * 0.5 - 39.0),
+                vp.y(cy + 95.5),
+                vp.l(78.0),
+                vp.l(18.0),
+                vp.l(8.0),
+                vp.l(7.0),
+                [1.0, 1.0, 1.0, 1.0],
+            );
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font,
                 vp.x(cx + cw * 0.5),
-                vp.y(cy + 97.5),
-                vp.l(10.0),
+                vp.y(cy + 98.2),
+                vp.l(9.5),
                 "EQUIPPED",
                 [1.0, 1.0, 1.0, 1.0],
             );
         } else if !owned {
             let price = kr_store::kart_shop_price(k.kart_id, &k.folder);
             let tag = format!("BUY {price} L");
-            q.push(UiQuad::rect(
-                vp.x(cx + cw * 0.5 - 42.0),
-                vp.y(cy + 95.0),
-                vp.l(84.0),
-                vp.l(15.0),
-                [0.10, 0.42, 0.78, 0.94],
-            ));
+            draw_nine_slice(
+                q,
+                tex.hd.pill_blue,
+                vp.x(cx + cw * 0.5 - 44.0),
+                vp.y(cy + 95.5),
+                vp.l(88.0),
+                vp.l(18.0),
+                vp.l(8.0),
+                vp.l(7.0),
+                [1.0, 1.0, 1.0, 1.0],
+            );
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font,
                 vp.x(cx + cw * 0.5),
-                vp.y(cy + 97.5),
+                vp.y(cy + 99.0),
                 vp.l(9.5),
                 &tag,
-                [1.0, 0.92, 0.42, 1.0],
+                [1.0, 0.94, 0.54, 1.0],
             );
         } else if menu.profile.is_some() {
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font_clean,
                 vp.x(cx + cw * 0.5),
-                vp.y(cy + 97.5),
+                vp.y(cy + 99.0),
                 vp.l(9.5),
                 "OWNED",
-                [0.12, 0.52, 0.24, 1.0],
+                [0.10, 0.54, 0.26, 1.0],
             );
         }
         hits.push(UiHitBox {
@@ -4949,77 +5164,90 @@ fn build_char_picker_modal(
         let card_rect = vp.rect(cx, cy, cw, ch);
         let action = MenuHitAction::PickChar(idx);
         let hovered = menu.is_rect_hovered(card_rect);
-        let border = if is_cur {
-            [1.0, 0.74, 0.10, 1.0]
-        } else if hovered {
-            [0.24, 0.70, 1.0, 1.0]
+        // Harmonized Sapphire-Mist rounded portrait card for Character Picker!
+        let card_tex = if is_cur || hovered {
+            tex.hd.garage_card_active
         } else {
-            [0.20, 0.24, 0.34, 1.0]
+            tex.hd.garage_card
         };
-        q.push(UiQuad::rect(
-            vp.x(cx - 2.5),
-            vp.y(cy - 2.5),
-            vp.l(cw + 5.0),
-            vp.l(ch + 5.0),
-            border,
-        ));
-        q.push(UiQuad::rect(
+        q.push(UiQuad::sprite(
+            card_tex.id,
             vp.x(cx),
             vp.y(cy),
             vp.l(cw),
             vp.l(ch),
-            [0.94, 0.96, 0.99, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            if hovered && !is_cur {
+                [1.04, 1.06, 1.10, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            },
         ));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(cx + cw * 0.5),
+            vp.y(cy + 14.5),
+            vp.l(12.2),
+            &ch_name.to_ascii_uppercase(),
+            [1.0, 1.0, 1.0, 1.0],
+        );
         draw_rider_kart_portrait(
             q,
             tex,
             vp,
             cx + cw * 0.5,
-            cy + 67.0,
-            116.0,
-            124.0,
+            cy + 94.0,
+            106.0,
+            108.0,
             ch_name,
             &cur_kart,
             false,
         );
-        draw_hd_text_center(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(cx + cw * 0.5),
-            vp.y(cy + 132.0),
-            vp.l(13.0),
-            &ch_name.to_ascii_uppercase(),
-            [0.05, 0.12, 0.26, 1.0],
-        );
         let ch_owned = menu.owns_char(ch_name);
         if is_cur {
+            draw_nine_slice(
+                q,
+                tex.hd.ready_badge,
+                vp.x(cx + cw * 0.5 - 40.0),
+                vp.y(cy + 147.0),
+                vp.l(80.0),
+                vp.l(18.0),
+                vp.l(8.0),
+                vp.l(7.0),
+                [1.0, 1.0, 1.0, 1.0],
+            );
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font,
                 vp.x(cx + cw * 0.5),
-                vp.y(cy + 150.0),
-                vp.l(10.0),
+                vp.y(cy + 149.8),
+                vp.l(9.5),
                 "SELECTED",
-                [1.0, 0.80, 0.14, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
             );
         } else if !ch_owned {
             let price = kr_store::char_shop_price(ch_name);
             let tag = format!("BUY {price} L");
-            q.push(UiQuad::rect(
-                vp.x(cx + cw * 0.5 - 40.0),
-                vp.y(cy + 148.0),
-                vp.l(80.0),
-                vp.l(15.0),
-                [0.10, 0.42, 0.78, 0.94],
-            ));
+            draw_nine_slice(
+                q,
+                tex.hd.pill_blue,
+                vp.x(cx + cw * 0.5 - 42.0),
+                vp.y(cy + 147.0),
+                vp.l(84.0),
+                vp.l(18.0),
+                vp.l(8.0),
+                vp.l(7.0),
+                [1.0, 1.0, 1.0, 1.0],
+            );
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font,
                 vp.x(cx + cw * 0.5),
-                vp.y(cy + 150.5),
+                vp.y(cy + 150.8),
                 vp.l(9.5),
                 &tag,
-                [1.0, 0.92, 0.42, 1.0],
+                [1.0, 0.94, 0.54, 1.0],
             );
         } else if menu.profile.is_some() {
             draw_hd_text_center(
@@ -5029,7 +5257,7 @@ fn build_char_picker_modal(
                 vp.y(cy + 150.5),
                 vp.l(9.5),
                 "OWNED",
-                [0.12, 0.52, 0.24, 1.0],
+                [0.10, 0.54, 0.26, 1.0],
             );
         }
         hits.push(UiHitBox {
