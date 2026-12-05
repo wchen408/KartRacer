@@ -1,0 +1,13 @@
+[package]
+name = "kr-game"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glam = "0.34"
+kr-audio = { path = "../kr-audio" }
+kr-net = { path = "../kr-net" }
+kr-physics = { path = "../kr-physics" }
+kr-proto = { path = "../kr-proto" }
+kr-rho = { path = "../kr-rho" }
+kr-store = { path = "../kr-store" }

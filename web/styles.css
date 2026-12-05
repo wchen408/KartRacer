@@ -1,0 +1,476 @@
+:root {
+  --bg: #071124;
+  --accent: #38bdf8;
+  --gold: #e5be46;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 25%, #0e2449 0%, #060e1e 100%);
+  color: #f8fafc;
+  font-family: "Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+  user-select: none;
+}
+
+.stage-viewport {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.canvas-frame {
+  position: relative;
+  width: min(100vw, calc(100vh * 4 / 3));
+  height: min(100vh, calc(100vw * 3 / 4));
+  aspect-ratio: 4 / 3;
+  background: #040915;
+}
+
+#kartrider-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  cursor: default;
+  contain: strict;
+}
+
+/* Centered framed Forest Drift login scene (strict 1376:768 aspect ratio) */
+.login-gate {
+  position: fixed;
+  inset: 0;
+  padding: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 35%, #0f1b2d 0%, #070d18 100%);
+  z-index: 25;
+  transition: opacity 0.22s ease;
+}
+
+.login-gate.hidden {
+  opacity: 0;
+  pointer-events: none;
+  display: none;
+}
+
+.login-scene {
+  position: relative;
+  width: min(86vw, 1120px, calc(84vh * 1376 / 768));
+  aspect-ratio: 1376 / 768;
+  container-type: inline-size;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  background: #0c1624;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.68);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.login-bg-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Pure squared PopKart login box positioned tightly over the right panel area */
+.login-box {
+  position: absolute;
+  left: 64.1%;
+  top: 22.8%;
+  width: 29.95%;
+  background: linear-gradient(180deg, #dce3ec 0%, #cbd5e1 100%);
+  border: 3px solid #334155;
+  border-radius: 0;
+  box-shadow: 0 8px 24px rgba(9, 13, 22, 0.38);
+  color: #334155;
+}
+
+.login-box-header {
+  position: relative;
+  height: clamp(24px, 2.76cqw, 40px);
+  background: linear-gradient(90deg, #223042 0%, #2b3d54 65%, #3a5578 100%);
+  border-bottom: 1.5px solid #475569;
+  overflow: hidden;
+}
+
+.login-header-checker {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 52%;
+  height: 100%;
+  display: block;
+}
+
+.login-box-body {
+  padding: clamp(14px, 2.15cqw, 30px) clamp(16px, 2.76cqw, 38px) clamp(14px, 2.05cqw, 28px);
+}
+
+.login-field-group {
+  text-align: left;
+  margin-bottom: clamp(12px, 1.85cqw, 26px);
+}
+
+.login-field-group:last-of-type {
+  margin-bottom: clamp(14px, 2.1cqw, 28px);
+}
+
+.field-label {
+  display: block;
+  margin: 0 0 clamp(4px, 0.65cqw, 9px);
+  font-size: clamp(11px, 1.09cqw, 15px);
+  font-weight: 700;
+  letter-spacing: 0.055em;
+  color: #334155;
+  transition: color 0.16s ease;
+}
+
+.field-input {
+  width: 100%;
+  height: clamp(32px, 3.34cqw, 46px);
+  padding: 0 clamp(9px, 1.02cqw, 14px);
+  border-radius: 0;
+  border: 1.8px solid #475569;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: clamp(13px, 1.24cqw, 17px);
+  font-weight: 500;
+  outline: none;
+  user-select: text;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.field-input::placeholder {
+  color: #64748b;
+}
+
+.field-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+/* Greyed-out typing boxes while loading after PLAY */
+.login-box.is-loading .field-label {
+  color: #64748b;
+}
+
+.login-box.is-loading .field-input,
+.field-input:disabled {
+  background: #c8d1dc;
+  border-color: #94a3b8;
+  color: #64748b;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.login-error {
+  margin: calc(-1 * clamp(6px, 0.8cqw, 10px)) 0 clamp(10px, 1.2cqw, 16px);
+  padding: 6px 10px;
+  border-radius: 0;
+  background: rgba(220, 38, 38, 0.12);
+  border: 1.5px solid #dc2626;
+  color: #991b1b;
+  font-size: clamp(11px, 0.92cqw, 13px);
+  font-weight: 700;
+  text-align: left;
+}
+
+.login-error.hidden {
+  display: none;
+}
+
+.login-action-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.login-btn {
+  width: 42%;
+  min-width: 112px;
+  height: clamp(34px, 3.49cqw, 48px);
+  padding: 0 14px;
+  border-radius: 0;
+  border: 1.5px solid #b3861b;
+  background: linear-gradient(180deg, #e5be46 0%, #cfa22b 100%);
+  color: #ffffff;
+  font-family: "Bahnschrift", "Segoe UI", "Inter", Arial, sans-serif;
+  font-size: clamp(16px, 1.74cqw, 24px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 250, 215, 0.5), 0 2px 6px rgba(9, 13, 22, 0.22);
+  transition: filter 0.12s ease, transform 0.08s ease;
+}
+
+.login-btn:hover {
+  filter: brightness(1.06);
+}
+
+.login-btn:active {
+  transform: translateY(1px);
+  filter: brightness(0.97);
+}
+
+.login-btn.hidden,
+.login-box.is-loading .login-btn {
+  display: none;
+}
+
+/* Inline horizontal yellow progress bar with shadow stripes + glossy highlight */
+.login-progress {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.login-progress.hidden {
+  display: none;
+}
+
+.progress-track {
+  position: relative;
+  width: 100%;
+  height: clamp(18px, 1.75cqw, 24px);
+  border-radius: 0;
+  background: linear-gradient(180deg, #243245 0%, #334155 100%);
+  border: 1.5px solid #475569;
+  box-shadow: inset 0 2px 5px rgba(9, 13, 22, 0.55);
+  overflow: hidden;
+}
+
+.progress-fill {
+  position: relative;
+  height: 100%;
+  width: 4%;
+  background-color: #d8ac33;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(255, 252, 225, 0.58) 0%,
+      rgba(255, 244, 180, 0.24) 36%,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(128, 86, 10, 0.22) 100%
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(148, 102, 12, 0.30) 0px,
+      rgba(148, 102, 12, 0.30) 9px,
+      rgba(255, 244, 180, 0.07) 9px,
+      rgba(255, 244, 180, 0.07) 18px
+    ),
+    linear-gradient(180deg, #e5be46 0%, #cfa22b 100%);
+  background-size: 100% 100%, 25.46px 25.46px, 100% 100%;
+  animation: krStripeScroll 0.85s linear infinite;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 253, 228, 0.72),
+    inset 0 -1px 0 rgba(140, 96, 10, 0.45),
+    inset -1px 0 3px rgba(255, 248, 200, 0.55);
+  transition: width 0.16s ease;
+}
+
+@keyframes krStripeScroll {
+  from {
+    background-position: 0 0, 0 0, 0 0;
+  }
+  to {
+    background-position: 0 0, 25.46px 0, 0 0;
+  }
+}
+
+.boot-status {
+  margin: clamp(7px, 0.8cqw, 11px) 0 0;
+  font-size: clamp(11px, 0.96cqw, 13.5px);
+  font-weight: 700;
+  color: #334155;
+  text-align: center;
+  letter-spacing: 0.015em;
+  min-height: 1.3em;
+}
+
+/* Keep the art stage aspect-locked on narrower screens */
+@media (max-width: 720px) {
+  .login-gate {
+    padding: 12px;
+  }
+
+  .login-scene {
+    width: min(94vw, calc(88vh * 1376 / 768));
+  }
+}
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: 62px;
+  transform: translateX(-50%);
+  padding: 8px 18px;
+  border-radius: 999px;
+  background: rgba(11, 24, 48, 0.92);
+  border: 1.5px solid rgba(56, 189, 248, 0.85);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  z-index: 30;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.toast.hidden {
+  display: none;
+}
+
+/* Pre-race NanoBanana illustrated transition overlay (mimics Forest Drift login screen aesthetic) */
+.race-transition {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  background: #081326;
+  container-type: inline-size;
+  opacity: 1;
+  transition: opacity 0.24s ease;
+  pointer-events: auto;
+}
+
+.race-transition.fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.race-transition.hidden {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.race-transition-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
+
+.race-transition-top {
+  position: absolute;
+  top: clamp(12px, 2.2cqw, 22px);
+  left: clamp(14px, 2.5cqw, 24px);
+  z-index: 2;
+}
+
+.race-transition-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(6px, 0.9cqw, 10px);
+  padding: clamp(5px, 0.8cqw, 9px) clamp(12px, 1.8cqw, 18px);
+  background: linear-gradient(180deg, rgba(21, 38, 66, 0.92) 0%, rgba(11, 22, 42, 0.95) 100%);
+  border: 2px solid rgba(147, 197, 253, 0.72);
+  box-shadow: 0 6px 18px rgba(4, 10, 24, 0.55);
+  color: #f8fafc;
+  font-size: clamp(11px, 1.35cqw, 16px);
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.race-transition-track {
+  color: #fde047;
+}
+
+.race-transition-sep {
+  color: #7dd3fc;
+}
+
+.race-transition-mode {
+  color: #e2e8f0;
+}
+
+/* Bottom loading card matching `.login-box` metallic chrome + checkered navy header + striped gold bar */
+.race-transition-dock {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(14px, 2.6cqw, 28px);
+  transform: translateX(-50%);
+  width: min(86%, 760px);
+  z-index: 2;
+  background: linear-gradient(180deg, rgba(226, 232, 240, 0.96) 0%, rgba(203, 213, 225, 0.97) 100%);
+  border: 3px solid #263548;
+  box-shadow: 0 12px 32px rgba(5, 11, 24, 0.62);
+  color: #1e293b;
+}
+
+.race-transition-dock-hdr {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(5px, 0.75cqw, 9px) clamp(12px, 1.6cqw, 18px);
+  background: linear-gradient(90deg, #1d2d44 0%, #273e5c 62%, #35547c 100%);
+  border-bottom: 1.5px solid #475569;
+  overflow: hidden;
+}
+
+.race-transition-dock-title {
+  position: relative;
+  z-index: 1;
+  color: #f8fafc;
+  font-size: clamp(10.5px, 1.2cqw, 14px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.race-transition-pct {
+  position: relative;
+  z-index: 1;
+  color: #fde047;
+  font-size: clamp(11px, 1.25cqw, 14.5px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.race-transition-checker {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44%;
+  height: 100%;
+  display: block;
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.race-transition-dock-body {
+  padding: clamp(10px, 1.45cqw, 16px) clamp(14px, 1.9cqw, 22px) clamp(9px, 1.3cqw, 14px);
+}
+
+.race-transition-step {
+  margin: clamp(7px, 0.95cqw, 11px) 0 0;
+  font-size: clamp(11px, 1.2cqw, 14px);
+  font-weight: 700;
+  color: #1e293b;
+  text-align: center;
+  letter-spacing: 0.015em;
+  min-height: 1.3em;
+}

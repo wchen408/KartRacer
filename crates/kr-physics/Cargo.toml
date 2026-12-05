@@ -1,0 +1,9 @@
+[package]
+name = "kr-physics"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glam = "0.34"
+kr-proto = { path = "../kr-proto" }
+kr-rho = { path = "../kr-rho" }

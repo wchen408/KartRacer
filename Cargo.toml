@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kr-proto",
+    "crates/kr-launcher",
+    "crates/kr-rho",
+    "crates/kr-render",
+    "crates/kr-physics",
+    "crates/kr-game",
+    "crates/kr-audio",
+    "crates/kr-ui",
+    "crates/kr-net",
+    "crates/kr-store",
+    "crates/kr-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.wasm-release]
+inherits = "release"
+lto = "fat"
+panic = "abort"
+strip = "debuginfo"

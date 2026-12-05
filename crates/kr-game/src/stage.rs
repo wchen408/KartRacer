@@ -1,0 +1,3616 @@
+//! Unified single-player & race stage orchestration (`TimeAttackStage`, `SpeedIndiGameStage`,
+//! `ItemIndiGameStage`, `SpeedTeamGameStage`, `ItemTeamGameStage`).
+
+use glam::{Mat3, Quat, Vec3};
+use kr_net::{GameKartBumpPacket, GameKartPacket, GoNetKart};
+use kr_physics::{
+    BoostKind, GoPlayKart, KartInput, KartKey, KartKeyEvent, KartPhysOverride, KartPhysSpec,
+    N2oSlotKind, StartPose, SurfaceKind, TrackCollisionWorld,
+};
+use kr_rho::{ReObject, Vfs};
+
+use crate::ai::AiKart;
+use crate::course::{CourseGraph, KartCourseProgress, TrackCatalog};
+use crate::items::{
+    ActiveHazard, AiLevelTier, HazardKind, ItemKind, ItemSlotInventory, ItemTableConfig,
+    RacerItemStatus, RankTier, WorldItemCube, load_ai_levels,
+};
+
+/// Team assignment matching KartRider Red (`0`) vs Blue (`1`) team rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TeamId {
+    #[default]
+    Red = 0,
+    Blue = 1,
+}
+
+impl TeamId {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        if v == 1 { Self::Blue } else { Self::Red }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[inline]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Red => Self::Blue,
+            Self::Blue => Self::Red,
+        }
+    }
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Red => "RED TEAM",
+            Self::Blue => "BLUE TEAM",
+        }
+    }
+
+    #[inline]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Red => "RED",
+            Self::Blue => "BLUE",
+        }
+    }
+}
+
+/// Authentic KartRider SpeedTeam finish points by 1-based rank (`1st..8th`, Retire = `0`).
+pub const SPEED_TEAM_POINTS: [u32; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
+
+#[inline]
+pub fn speed_team_points_for_rank(rank_1based: usize, finished: bool) -> u32 {
+    if !finished || rank_1based == 0 {
+        0
+    } else {
+        SPEED_TEAM_POINTS
+            .get(rank_1based - 1)
+            .copied()
+            .unwrap_or(1)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameMode {
+    TimeAttack,
+    SpeedIndi,
+    ItemIndi,
+    SpeedTeam,
+    ItemTeam,
+}
+
+impl GameMode {
+    pub fn is_item_mode(self) -> bool {
+        matches!(self, Self::ItemIndi | Self::ItemTeam)
+    }
+
+    pub fn is_team_mode(self) -> bool {
+        matches!(self, Self::SpeedTeam | Self::ItemTeam)
+    }
+}
+
+/// Phase progression matching `TimeAttackStage` (`0x58f710`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RacePhase {
+    Init,
+    Countdown(u8),
+    Racing,
+    FinishHold,
+    Finished,
+}
+
+/// Audio/UI events emitted by `RaceWorld::step`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RaceEvent {
+    CountdownTick(u8),
+    RaceGo,
+    LapAdvance {
+        racer_idx: usize,
+        new_lap: i32,
+        total_laps: i32,
+        is_final: bool,
+    },
+    WrongWayChanged {
+        racer_idx: usize,
+        wrong_way: bool,
+    },
+    Respawn {
+        racer_idx: usize,
+    },
+    ItemPickedUp {
+        racer_idx: usize,
+        item: ItemKind,
+    },
+    ItemUsed {
+        racer_idx: usize,
+        item: ItemKind,
+    },
+    ItemHit {
+        attacker_idx: usize,
+        target_idx: usize,
+        item: ItemKind,
+        blocked: bool,
+    },
+    MiniBoost {
+        racer_idx: usize,
+    },
+    StartBoost {
+        racer_idx: usize,
+    },
+    BoostZone {
+        racer_idx: usize,
+    },
+    JumpZone {
+        racer_idx: usize,
+    },
+    WallCrash {
+        racer_idx: usize,
+        impact_speed: f32,
+    },
+    KartBump {
+        racer_idx: usize,
+        impact_speed: f32,
+    },
+    N2oEarned {
+        racer_idx: usize,
+    },
+    /// Fired when a team's shared SpeedTeam gauge hits `100%`, upgrading held Red N2O to Blue Team Boosters!
+    TeamBoosterReady {
+        team: TeamId,
+    },
+    RacerFinished {
+        racer_idx: usize,
+        rank: usize,
+        time_ms: u32,
+    },
+    RaceOver,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteKartConfig {
+    pub slot: u8,
+    pub name: String,
+    pub team: TeamId,
+    pub kart_id: i16,
+    pub kart_folder: String,
+    pub char_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteKart {
+    pub slot: u8,
+    pub name: String,
+    pub team: TeamId,
+    pub kart_id: i16,
+    pub kart_folder: String,
+    pub char_name: String,
+    pub net: GoNetKart,
+    pub steer_angle: f32,
+    pub progress: KartCourseProgress,
+    pub inventory: ItemSlotInventory,
+    pub status: RacerItemStatus,
+    pub finished: bool,
+    pub finish_time_ms: Option<u32>,
+    pub last_bump_ms: u32,
+    pub last_local_impulse_ms: u32,
+    pub last_remote_impulse_ms: u32,
+    pub last_bump_tx_ms: u32,
+    pub n2o_charges: u8,
+    pub ping_ms: u16,
+    pub disconnected: bool,
+    last_rx_world_ms: u32,
+    has_rx_packet: bool,
+}
+
+impl RemoteKart {
+    pub fn spawn_at(cfg: &RemoteKartConfig, start: &StartPose, course: &CourseGraph) -> Self {
+        let mut net = GoNetKart::default();
+        let quat = quat_from_start_pose(start);
+        net.pos = start.pos;
+        net.target_pos = start.pos;
+        net.quat = quat;
+        net.target_quat = quat;
+        net.rot = Mat3::from_quat(quat);
+        net.forward = (-net.rot.y_axis).normalize_or(start.forward.normalize_or(Vec3::Y));
+        net.up = net.rot.z_axis.normalize_or(start.up.normalize_or(Vec3::Z));
+        Self {
+            slot: cfg.slot,
+            name: cfg.name.clone(),
+            team: cfg.team,
+            kart_id: cfg.kart_id,
+            kart_folder: cfg.kart_folder.clone(),
+            char_name: cfg.char_name.clone(),
+            net,
+            steer_angle: 0.0,
+            progress: KartCourseProgress::at_start(course),
+            inventory: ItemSlotInventory::new(),
+            status: RacerItemStatus::default(),
+            finished: false,
+            finish_time_ms: None,
+            last_bump_ms: 0,
+            last_local_impulse_ms: 0,
+            last_remote_impulse_ms: 0,
+            last_bump_tx_ms: 0,
+            n2o_charges: 0,
+            ping_ms: 0,
+            disconnected: false,
+            last_rx_world_ms: 0,
+            has_rx_packet: false,
+        }
+    }
+
+    pub fn boost_kind(&self) -> BoostKind {
+        boost_kind_from_u8(self.net.boost_state)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RaceConfig {
+    pub track_id: String,
+    pub mode: GameMode,
+    pub speed_type: u8,
+    pub kart_id: i16,
+    /// Optional explicit VFS kart model folder (synchronized via [`crate::KartCatalog`]).
+    pub kart_folder: Option<String>,
+    /// Optional per-kart physics overrides loaded from JSON (`--kart-config`).
+    pub kart_override: Option<KartPhysOverride>,
+    pub ai_count: usize,
+    pub ai_difficulty_pt: u32,
+    pub laps_override: Option<i32>,
+    pub skip_countdown: bool,
+    pub local_slot: u8,
+    pub player_team: TeamId,
+    pub player_name: String,
+    pub char_name: String,
+    pub remote_racers: Vec<RemoteKartConfig>,
+    /// Optional Time Attack (`计时赛`) shadow / ghost replay to race alongside.
+    pub ghost_track: Option<kr_store::GhostTrack>,
+    /// True when `ghost_track` is the #1 Server/Friend Record (gold shadow) instead of PB (cyan).
+    pub ghost_is_server_record: bool,
+    /// Persistent Personal Best finish time from the control-plane database (displayed in HUD `BEST`).
+    pub db_best_time_ms: Option<u32>,
+}
+
+impl Default for RaceConfig {
+    fn default() -> Self {
+        Self {
+            track_id: "village_R01".into(),
+            mode: GameMode::TimeAttack,
+            speed_type: 2,
+            kart_id: 0,
+            kart_folder: None,
+            kart_override: None,
+            ai_count: 0,
+            ai_difficulty_pt: 65,
+            laps_override: None,
+            skip_countdown: false,
+            local_slot: 0,
+            player_team: TeamId::Red,
+            player_name: "Player".into(),
+            char_name: "dao".into(),
+            remote_racers: Vec::new(),
+            ghost_track: None,
+            ghost_is_server_record: false,
+            db_best_time_ms: None,
+        }
+    }
+}
+
+/// Unified snapshot of either the player kart (`0`) or an AI opponent (`1..=N`).
+#[derive(Debug, Clone)]
+pub struct RacerSummary {
+    pub index: usize,
+    pub name: String,
+    pub is_player: bool,
+    pub team: TeamId,
+    pub pos: Vec3,
+    pub rot: Mat3,
+    pub forward: Vec3,
+    pub speed_kmh: f32,
+    pub lap: i32,
+    pub total_progress: f32,
+    pub rank: usize,
+    pub finished: bool,
+    pub finish_time_ms: Option<u32>,
+    pub is_wrong_way: bool,
+    pub is_drifting: bool,
+    pub is_boosting: bool,
+    pub boost_kind: BoostKind,
+    pub drift_gauge: f32,
+    pub drift_gauge_pending: f32,
+    pub mini_boost_window_s: f32,
+    pub slots: [Option<ItemKind>; 2],
+    pub n2o_charges: u8,
+    pub n2o_slots: [N2oSlotKind; 3],
+    pub team_points: u32,
+    pub reward_rp: u32,
+    pub reward_lucci: u32,
+    pub ping_ms: u16,
+    pub disconnected: bool,
+    pub status: RacerItemStatus,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SafeRespawnPose {
+    sec_id: usize,
+    sec_s: f32,
+    pos: Vec3,
+    dir: Vec3,
+}
+
+pub struct RaceWorld {
+    pub config: RaceConfig,
+    pub track: TrackCollisionWorld,
+    pub course: CourseGraph,
+    pub start_pose: StartPose,
+    /// Precomputed minimum drivable (non-`Reset`) road `Z` per `CourseSection` for fast
+    /// zero-allocation cliff/chasm fall detection without false-triggering on downhill jumps.
+    section_min_road_z: Vec<f32>,
+    /// Cumulative ms the player has been falling below or stranded off the active track corridor.
+    off_track_fall_ms: u32,
+    /// Most recent verified flat drivable road pose snapshot (fallback if spline rewind fails).
+    last_safe_road: Option<SafeRespawnPose>,
+    last_safe_record_ms: u32,
+    pub item_tables: ItemTableConfig,
+    pub cubes: Vec<WorldItemCube>,
+    pub hazards: Vec<ActiveHazard>,
+
+    pub player: GoPlayKart,
+    pub player_progress: KartCourseProgress,
+    pub player_inventory: ItemSlotInventory,
+    pub player_status: RacerItemStatus,
+    pub player_finished: bool,
+    pub player_finish_ms: Option<u32>,
+    /// Race clock (`elapsed_race_ms`) when the first racer (player, remote, or AI) finished.
+    pub first_finish_ms: Option<u32>,
+    /// Local `now_ms` deadline (10,000 ms after the first racer finishes) for remaining racers.
+    pub finish_deadline_ms: Option<u32>,
+    /// Authoritative server remaining ms before the room returns to Waiting Lobby.
+    pub server_finish_countdown_ms: Option<u32>,
+    player_prev_pos: Vec3,
+    player_n2o_cooldown_ms: u32,
+    last_wall_sfx_ms: u32,
+    last_bump_sfx_ms: u32,
+
+    pub ai_karts: Vec<AiKart>,
+    pub remote_karts: Vec<RemoteKart>,
+    pub local_ping_ms: u16,
+    pub local_disconnected: bool,
+    pub bumped_last_step: bool,
+    /// Outbound PvP elastic reaction impulses queued by `resolve_kart_bumps()` for binary relay.
+    pub pending_remote_bumps: Vec<GameKartBumpPacket>,
+    pub racers_order: Vec<usize>,
+    pub lap_splits_ms: Vec<u32>,
+    /// Shared `SpeedTeam` blue team booster gauge (`0.0..=1.0`, `[0] = Red`, `[1] = Blue`, `0x80656f`).
+    pub team_booster_gauge: [f32; 2],
+    /// Remaining ms for HUD team-booster upgrade celebration pulse (`[0] = Red`, `[1] = Blue`).
+    pub team_booster_flash_ms: [u32; 2],
+
+    pub now_ms: u32,
+    pub phase: RacePhase,
+    race_start_ms: u32,
+    finish_hold_until_ms: u32,
+    prev_start_throttle: bool,
+    start_boost_armed: bool,
+    start_boost_fired: bool,
+    /// True while server microsecond clock sync owns countdown phase transitions (`Init -> 3 -> 2 -> 1 -> GO!`)
+    /// so local `step()` never advances countdown ticks a frame early.
+    pub network_countdown_locked: bool,
+    /// True once countdown tones (`count_n` x3 + `count_go`) have been pre-scheduled sample-accurately
+    /// into `AudioMixer`, preventing duplicate immediate triggers in `dispatch_audio`.
+    pub countdown_audio_scheduled: bool,
+    prev_wrong_way: bool,
+    last_wrong_way_sfx_ms: u32,
+    rng_state: u64,
+    pub events: Vec<RaceEvent>,
+    /// Recorded 20 Hz ghost keyframes of the local player's current attempt.
+    pub ghost_samples: Vec<kr_store::GhostSample>,
+    ghost_last_sample_ms: u32,
+    /// Loaded Time Attack shadow replay racing alongside the player (zero physical collision).
+    pub active_ghost: Option<kr_store::GhostTrack>,
+    pub ghost_is_server_record: bool,
+    pub ghost_pose: Option<kr_store::GhostPose>,
+    /// Completed `GhostTrack` populated once on finish for control-plane upload (`POST /api/runs`).
+    pub pending_finished_ghost: Option<kr_store::GhostTrack>,
+    /// Per-kart engine/booster audio family from `kart/<folder>/param.bml` (`EngineSound`,
+    /// e.g. `"lovelove1"`, `"cotton6"`, `"sweepi1"`, `"bike"`, fallback `"pro"`).
+    pub engine_sound_family: String,
+}
+
+impl RaceWorld {
+    pub fn from_vfs(vfs: &Vfs, config: RaceConfig) -> Result<Self, String> {
+        let catalog = TrackCatalog::load(vfs);
+        let meta = catalog.get(&config.track_id).cloned();
+        let folder = meta
+            .as_ref()
+            .map(|m| m.folder.clone())
+            .unwrap_or_else(|| config.track_id.clone());
+        let laps = config
+            .laps_override
+            .unwrap_or_else(|| meta.as_ref().map(|m| m.laps).unwrap_or(2));
+
+        let track_path = format!("track/{folder}/track.1s");
+        let bytes = vfs
+            .read(&track_path)
+            .or_else(|_| vfs.read(&format!("track/{folder}/track_cn.1s")))
+            .map_err(|e| format!("failed to read {track_path}: {e}"))?;
+        let root =
+            kr_rho::parse_reobject(&bytes).map_err(|e| format!("parse {track_path}: {e}"))?;
+
+        let item_tables = ItemTableConfig::load(vfs);
+        let ai_tiers = load_ai_levels(vfs);
+        let ai_tier = ai_tiers
+            .iter()
+            .find(|t| config.ai_difficulty_pt >= t.min_pt && config.ai_difficulty_pt <= t.max_pt)
+            .cloned()
+            .unwrap_or(AiLevelTier {
+                min_pt: 50,
+                max_pt: 55,
+                difficulty: "normal".into(),
+                min_interval_ms: 4000,
+                max_interval_ms: 10000,
+                speed: 50.0,
+                accel: 18.0,
+            });
+
+        let resolved_engine = config.kart_folder.as_deref().and_then(|kf| {
+            vfs.read_bml(&format!("KartRider/kart/{kf}/param@cn.bml"))
+                .or_else(|_| vfs.read_bml(&format!("KartRider/kart/{kf}/param.bml")))
+                .ok()
+                .and_then(|bml| {
+                    fn find_eng(n: &kr_rho::BinXmlNode) -> Option<String> {
+                        for (k, v) in &n.attrs {
+                            if k.eq_ignore_ascii_case("enginesound") && !v.trim().is_empty() {
+                                return Some(v.trim().to_string());
+                            }
+                        }
+                        for c in &n.children {
+                            if let Some(found) = find_eng(c) {
+                                return Some(found);
+                            }
+                        }
+                        None
+                    }
+                    find_eng(&bml)
+                })
+        });
+
+        let mut world = Self::from_track_object(&root, laps, item_tables, &ai_tier, config)?;
+        if let Some(eng) = resolved_engine {
+            world.engine_sound_family = eng;
+        }
+        Ok(world)
+    }
+
+    pub fn from_track_object(
+        root: &ReObject,
+        total_laps: i32,
+        item_tables: ItemTableConfig,
+        ai_tier: &AiLevelTier,
+        config: RaceConfig,
+    ) -> Result<Self, String> {
+        let track = TrackCollisionWorld::from_track(root);
+        let course = CourseGraph::from_track(root, total_laps)?;
+        let cubes = WorldItemCube::collect_from_track(root);
+
+        // Matching `GoCourse::init` (`0x774e62..0x774fa7`): use the primary course section's
+        // starting waypoint (`wp0.pos - 0.5 * fwd`, `wp0.dir`, `Z`) instead of `ToDummy "start"`,
+        // which may be rotated 180° or placed off the track road (`northeu_R01`, `forest_R02`, etc.).
+        let start_pose = course
+            .sections
+            .get(course.start_section)
+            .and_then(|first| {
+                let pos = first
+                    .waypoints
+                    .first()
+                    .copied()
+                    .or_else(|| (!first.portal_tris.is_empty()).then_some(first.portal_center))?;
+                let fwd = first
+                    .wp_dirs
+                    .first()
+                    .copied()
+                    .filter(|d| d.length_squared() > 0.01)
+                    .unwrap_or(first.portal_normal);
+                if fwd.length_squared() < 0.01 {
+                    return None;
+                }
+                let fwd = fwd.normalize();
+                Some(pose_from_pos_dir_up(
+                    "start",
+                    pos - fwd * 0.5,
+                    fwd,
+                    Vec3::Z,
+                ))
+            })
+            .or_else(|| track.primary_start().cloned())
+            .unwrap_or_else(|| pose_from_pos_dir_up("start", Vec3::Z * 1.2, Vec3::Y, Vec3::Z));
+
+        let mut spec = KartPhysSpec::from_kart_id(config.kart_id, config.speed_type)
+            .or_else(|| KartPhysSpec::rider_school(config.speed_type))
+            .expect("valid KartPhysSpec");
+        if let Some(ov) = &config.kart_override {
+            spec.apply_override(ov);
+        }
+
+        let mut player = GoPlayKart::new(spec);
+        let player_start = grid_slot_pose(&start_pose, config.local_slot as usize, Some(&track));
+        player.spawn_at(&player_start, Some(&track));
+
+        let mut used_slots = vec![config.local_slot as usize];
+        let mut remote_karts = Vec::with_capacity(config.remote_racers.len());
+        for rc in &config.remote_racers {
+            used_slots.push(rc.slot as usize);
+            let slot_pose = grid_slot_pose(&start_pose, rc.slot as usize, Some(&track));
+            remote_karts.push(RemoteKart::spawn_at(rc, &slot_pose, &course));
+        }
+
+        let mut ai_karts = Vec::with_capacity(config.ai_count);
+        let ai_names = ["Bazzi", "Dao", "Dizni", "Marid", "Mos", "Ethi", "Uni"];
+        let start_delay = if config.skip_countdown { 0 } else { 7000 };
+        let ai_base = 1 + remote_karts.len();
+        let mut team_counts = [0usize; 2];
+        team_counts[config.player_team.index()] += 1;
+        for rc in &config.remote_racers {
+            team_counts[rc.team.index()] += 1;
+        }
+        let mut next_grid_slot = 0usize;
+        for i in 0..config.ai_count {
+            while used_slots.contains(&next_grid_slot) {
+                next_grid_slot += 1;
+            }
+            used_slots.push(next_grid_slot);
+            let slot_pose = grid_slot_pose(&start_pose, next_grid_slot, Some(&track));
+            let name = ai_names.get(i).copied().unwrap_or("Bot");
+            let mut ai = AiKart::spawn_at(
+                ai_base + i,
+                name,
+                &slot_pose,
+                &course,
+                ai_tier,
+                start_delay,
+            );
+            // Balance Red vs Blue teams; ties break opposite the player first so 1v1 / 2v2 / 4v4 stay fair!
+            let assign_team = if team_counts[0] < team_counts[1] {
+                TeamId::Red
+            } else if team_counts[1] < team_counts[0] {
+                TeamId::Blue
+            } else {
+                config.player_team.other()
+            };
+            ai.team = assign_team;
+            team_counts[assign_team.index()] += 1;
+            ai_karts.push(ai);
+        }
+
+        let phase = if config.skip_countdown {
+            RacePhase::Racing
+        } else {
+            RacePhase::Init
+        };
+        let total = 1 + remote_karts.len() + ai_karts.len();
+        let prog = KartCourseProgress::at_start(&course);
+
+        let active_ghost = config.ghost_track.clone();
+        let ghost_is_server_record = config.ghost_is_server_record;
+        let ghost_pose = active_ghost.as_ref().and_then(|g| g.sample_at(0));
+
+        // Precompute per-section minimum drivable (non-Reset) road Z once at load time so
+        // per-frame cliff/chasm fall detection does zero raycasts and ignores broken-bridge
+        // VOID/Reset waypoints (e.g. `desert_R01` `sec=114` `断桥`) while tracking real downhills.
+        let section_min_road_z = precompute_section_min_road_z(&course, &track);
+        let initial_safe_road = Some(SafeRespawnPose {
+            sec_id: course.start_section,
+            sec_s: 0.0,
+            pos: player.pos,
+            dir: player.forward,
+        });
+
+        let default_engine_family = if config.kart_id == 114 {
+            "cotton6".to_string()
+        } else {
+            "pro".to_string()
+        };
+
+        Ok(Self {
+            config,
+            track,
+            course,
+            start_pose,
+            section_min_road_z,
+            off_track_fall_ms: 0,
+            last_safe_road: initial_safe_road,
+            last_safe_record_ms: 0,
+            item_tables,
+            cubes,
+            hazards: Vec::new(),
+            player_prev_pos: player.pos,
+            player,
+            player_progress: prog,
+            player_inventory: ItemSlotInventory::new(),
+            player_status: RacerItemStatus::default(),
+            player_finished: false,
+            player_finish_ms: None,
+            first_finish_ms: None,
+            finish_deadline_ms: None,
+            server_finish_countdown_ms: None,
+            player_n2o_cooldown_ms: 0,
+            last_wall_sfx_ms: 0,
+            last_bump_sfx_ms: 0,
+            ai_karts,
+            remote_karts,
+            local_ping_ms: 0,
+            local_disconnected: false,
+            bumped_last_step: false,
+            pending_remote_bumps: Vec::with_capacity(8),
+            racers_order: (0..total).collect(),
+            lap_splits_ms: Vec::new(),
+            team_booster_gauge: [0.0, 0.0],
+            team_booster_flash_ms: [0, 0],
+            now_ms: 0,
+            phase,
+            race_start_ms: start_delay,
+            finish_hold_until_ms: 0,
+            prev_start_throttle: false,
+            start_boost_armed: false,
+            start_boost_fired: false,
+            network_countdown_locked: false,
+            countdown_audio_scheduled: false,
+            prev_wrong_way: false,
+            last_wrong_way_sfx_ms: 0,
+            rng_state: 0x9e37_79b9_7f4a_7c15,
+            events: Vec::new(),
+            ghost_samples: Vec::with_capacity(2048),
+            ghost_last_sample_ms: 0,
+            active_ghost,
+            ghost_is_server_record,
+            ghost_pose,
+            pending_finished_ghost: None,
+            engine_sound_family: default_engine_family,
+        })
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
+    }
+
+    #[inline]
+    fn arm_finish_countdown(&mut self) {
+        if self.finish_deadline_ms.is_none() {
+            self.first_finish_ms = Some(self.elapsed_race_ms());
+            self.finish_deadline_ms = Some(self.now_ms.saturating_add(10_000));
+        }
+    }
+
+    /// Remaining milliseconds in the 10-second post-finish window (prefers server authority when connected).
+    pub fn finish_remaining_ms(&self) -> Option<u32> {
+        if let Some(srv) = self.server_finish_countdown_ms {
+            return Some(srv);
+        }
+        self.finish_deadline_ms
+            .map(|dl| dl.saturating_sub(self.now_ms))
+    }
+
+    pub fn total_racers(&self) -> usize {
+        1 + self.remote_karts.len() + self.ai_karts.len()
+    }
+
+    #[inline]
+    pub fn ai_base(&self) -> usize {
+        1 + self.remote_karts.len()
+    }
+
+    pub fn mark_remote_disconnected(&mut self, slot: u8, disconnected: bool) {
+        if let Some(r) = self.remote_karts.iter_mut().find(|r| r.slot == slot) {
+            r.disconnected = disconnected;
+        }
+    }
+
+    pub fn build_local_kart_packet(&self, is_half: bool) -> GameKartPacket {
+        let mut pkt = GameKartPacket::from_go_play_kart(
+            &self.player,
+            self.now_ms,
+            self.player_progress.lap.max(1) as u32,
+            self.player_progress.section_id as u32,
+            self.player_progress.total_progress,
+            is_half,
+        );
+        let local_n2o: u8 = if self.config.mode.is_item_mode() {
+            self.player_inventory
+                .slots
+                .iter()
+                .filter(|s| matches!(s, Some(ItemKind::Booster)))
+                .count() as u8
+        } else {
+            self.player.n2o_stock
+        };
+        pkt.ext_flags =
+            ((local_n2o as u16) & 0x000F) | (((self.local_ping_ms.min(4095)) & 0x0FFF) << 4);
+        pkt.course_state[3] = self
+            .player_finish_ms
+            .map(|ms| 0x8000_0000 | (ms & 0x7FFF_FFFF))
+            .unwrap_or(0);
+        pkt
+    }
+
+    pub fn apply_remote_kart_packet(&mut self, slot: u8, pkt: &GameKartPacket) -> bool {
+        self.apply_remote_kart_packet_with_latency(slot, pkt, 0)
+    }
+
+    pub fn apply_remote_kart_packet_with_latency(
+        &mut self,
+        slot: u8,
+        pkt: &GameKartPacket,
+        one_way_ms: u32,
+    ) -> bool {
+        let Some(pos) = self.remote_karts.iter().position(|r| r.slot == slot) else {
+            return false;
+        };
+        let idx = 1 + pos;
+        let total_laps = self.course.total_laps;
+        let r = &mut self.remote_karts[pos];
+        let prev_lap = r.progress.lap;
+        let was_finished = r.finished;
+
+        r.net.apply_packet_with_latency(pkt, self.now_ms, one_way_ms);
+        r.steer_angle = r.steer_angle * 0.4 + pkt.wheel_vec.x * 0.6;
+        r.n2o_charges = (pkt.ext_flags & 0x000F) as u8;
+        r.ping_ms = (pkt.ext_flags >> 4) & 0x0FFF;
+        r.disconnected = false;
+        r.has_rx_packet = true;
+        r.last_rx_world_ms = self.now_ms;
+        if pkt.course_state[0] > 0 {
+            r.progress.lap = (pkt.course_state[0] as i32).max(1);
+        }
+        r.progress.section_id = pkt.course_state[1] as usize;
+        let prog = f32::from_bits(pkt.course_state[2]);
+        if prog.is_finite() {
+            r.progress.total_progress = prog;
+        }
+
+        if (pkt.course_state[3] & 0x8000_0000) != 0 && !r.finished {
+            r.finished = true;
+            r.finish_time_ms = Some(pkt.course_state[3] & 0x7FFF_FFFF);
+        }
+
+        let cur_lap = r.progress.lap;
+        let newly_finished = !was_finished && r.finished;
+        let finish_ms = r.finish_time_ms;
+
+        if cur_lap > prev_lap && cur_lap <= total_laps {
+            self.events.push(RaceEvent::LapAdvance {
+                racer_idx: idx,
+                new_lap: cur_lap,
+                total_laps,
+                is_final: cur_lap == total_laps,
+            });
+        }
+        if newly_finished {
+            self.arm_finish_countdown();
+            self.recompute_rankings();
+            let rank = self.rank_of(idx);
+            self.events.push(RaceEvent::RacerFinished {
+                racer_idx: idx,
+                rank,
+                time_ms: finish_ms.unwrap_or_else(|| self.elapsed_race_ms()),
+            });
+        }
+        true
+    }
+
+    /// Applies a peer-relayed elastic collision reaction impulse (`GameKartBumpPacket`) so PvP
+    /// collisions bounce symmetrically across RTT even when the sender's next `GameKartPacket`
+    /// arrives already post-bounce. Deduplicated against recent local collisions (`140 ms`) so a
+    /// single bump never double-impulses either player.
+    pub fn apply_remote_kart_bump(&mut self, sender_slot: u8, bp: &GameKartBumpPacket) -> bool {
+        if bp.target_slot != self.config.local_slot
+            || self.phase != RacePhase::Racing
+            || self.player_finished
+            || !bp.dv.is_finite()
+            || !bp.d_omega.is_finite()
+            || !bp.impact_speed.is_finite()
+        {
+            return false;
+        }
+        let now_ms = self.now_ms;
+        let Some(r) = self.remote_karts.iter_mut().find(|r| r.slot == sender_slot) else {
+            return false;
+        };
+        if r.disconnected {
+            return false;
+        }
+        // Skip if we already resolved this collision locally or applied a relayed bump recently.
+        if (r.last_local_impulse_ms > 0 && now_ms.saturating_sub(r.last_local_impulse_ms) < 140)
+            || (r.last_remote_impulse_ms > 0 && now_ms.saturating_sub(r.last_remote_impulse_ms) < 120)
+        {
+            return false;
+        }
+        // Proximity guard: allow up to 10 m horizontal RTT drift at 200+ km/h while rejecting
+        // stale or out-of-range packets.
+        let delta_xy = Vec3::new(self.player.pos.x - r.net.pos.x, self.player.pos.y - r.net.pos.y, 0.0);
+        if delta_xy.length_squared() > 10.0 * 10.0 || (self.player.pos.z - r.net.pos.z).abs() > 3.0 {
+            return false;
+        }
+        let ping_scale = high_ping_collision_scale(r.ping_ms.max(self.local_ping_ms));
+        let mut dv = (bp.dv * ping_scale).clamp_length_max(18.0);
+        dv.z = dv.z.clamp(-2.0, 2.0);
+        let d_omega = Vec3::new(
+            (bp.d_omega.x * ping_scale * 0.25).clamp(-0.6, 0.6),
+            (bp.d_omega.y * ping_scale * 0.25).clamp(-0.6, 0.6),
+            (bp.d_omega.z * ping_scale).clamp(-2.2, 2.2),
+        );
+        self.player.vel += dv;
+        self.player.ang_vel += d_omega;
+        // Exact `0x67cd00` (`in_ECX + 0x70c = 0`): disarm pending mini-boost, keep N2O gauge!
+        self.player.mini_boost_armed = false;
+        r.last_remote_impulse_ms = now_ms.max(1);
+        r.last_bump_ms = now_ms.max(1);
+        self.bumped_last_step = true;
+
+        let impact = (bp.impact_speed * ping_scale).clamp(0.0, 40.0);
+        if impact > 1.2 && (self.last_bump_sfx_ms == 0 || now_ms.saturating_sub(self.last_bump_sfx_ms) > 220) {
+            self.last_bump_sfx_ms = now_ms.max(1);
+            self.events.push(RaceEvent::KartBump {
+                racer_idx: 0,
+                impact_speed: impact,
+            });
+        }
+        true
+    }
+
+    /// Hold the race parked on the starting grid while waiting for all room members to finish
+    /// loading packs/audio/GPU pipelines and microsecond clock calibration before `3-2-1-GO`.
+    /// Remaining milliseconds until `GO!` during `RacePhase::Init` / `RacePhase::Countdown(_)`.
+    #[inline]
+    pub fn countdown_remaining_ms(&self) -> u32 {
+        self.race_start_ms.saturating_sub(self.now_ms)
+    }
+
+    pub fn hold_for_network_sync(&mut self) {
+        if matches!(
+            self.phase,
+            RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
+        ) {
+            return;
+        }
+        self.network_countdown_locked = true;
+        self.countdown_audio_scheduled = false;
+        self.phase = RacePhase::Init;
+        self.race_start_ms = self.now_ms.saturating_add(10_000);
+    }
+
+    /// Releases a solo race from its pre-race loading transition screen into a fresh full
+    /// `READY -> 3 -> 2 -> 1 -> GO!` countdown (`3.6 s` lead).
+    pub fn release_solo_countdown_from_transition(&mut self) {
+        if matches!(
+            self.phase,
+            RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
+        ) {
+            return;
+        }
+        self.network_countdown_locked = false;
+        self.countdown_audio_scheduled = false;
+        self.phase = RacePhase::Init;
+        self.race_start_ms = self.now_ms.saturating_add(3_600);
+    }
+
+    /// Synchronize the local countdown phase and start timestamp to authoritative server-remaining
+    /// microseconds (`server_race_start_us - server_now_us`, signed so `<= 0` means past `GO!`).
+    ///
+    /// Returns the sub-frame overshoot milliseconds past `GO!` on the exact transition frame so
+    /// callers know how far past `T_go` the current VSync landed.
+    pub fn sync_countdown_to_server_remaining_us(&mut self, remaining_us: i64) -> u32 {
+        if matches!(
+            self.phase,
+            RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
+        ) {
+            self.network_countdown_locked = false;
+            return 0;
+        }
+        if remaining_us <= 0 {
+            let overshoot_ms = ((-remaining_us) / 1000).clamp(0, 120) as u32;
+            self.network_countdown_locked = false;
+            self.phase = RacePhase::Racing;
+            self.race_start_ms = self.now_ms.saturating_sub(overshoot_ms);
+            self.events.push(RaceEvent::RaceGo);
+            if !self.start_boost_fired && self.start_boost_armed && self.prev_start_throttle {
+                self.start_boost_fired = true;
+                let dur_ms = (self.player.spec.start_booster_time_ms.round() as u32).clamp(900, 1500);
+                self.player.trigger_boost(dur_ms, BoostKind::Start);
+                self.events.push(RaceEvent::StartBoost { racer_idx: 0 });
+            }
+            return overshoot_ms;
+        }
+        self.network_countdown_locked = true;
+        let rem_ms = ((remaining_us + 500) / 1000).min(u32::MAX as i64) as u32;
+        self.race_start_ms = self.now_ms.saturating_add(rem_ms);
+        if remaining_us <= 1_000_000 {
+            if !matches!(self.phase, RacePhase::Countdown(1)) {
+                self.phase = RacePhase::Countdown(1);
+                self.events.push(RaceEvent::CountdownTick(1));
+            }
+        } else if remaining_us <= 2_000_000 {
+            if matches!(self.phase, RacePhase::Init | RacePhase::Countdown(3)) {
+                self.phase = RacePhase::Countdown(2);
+                self.events.push(RaceEvent::CountdownTick(2));
+            }
+        } else if remaining_us <= 3_000_000 {
+            if matches!(self.phase, RacePhase::Init) {
+                self.phase = RacePhase::Countdown(3);
+                self.events.push(RaceEvent::CountdownTick(3));
+            }
+        } else {
+            self.phase = RacePhase::Init;
+        }
+        0
+    }
+
+    /// Legacy millisecond wrapper delegating to exact microsecond countdown sync.
+    pub fn sync_countdown_to_server_remaining(&mut self, remaining_ms: u32) {
+        self.sync_countdown_to_server_remaining_us(remaining_ms as i64 * 1000);
+    }
+
+    pub fn step(
+        &mut self,
+        dt_ms: u32,
+        input: KartInput,
+        item_trigger: bool,
+        reset_trigger: bool,
+    ) {
+        self.step_with_events(dt_ms, input, &[], item_trigger, reset_trigger);
+    }
+
+    /// Advances simulation by `dt_ms` while replaying chronological discrete `key_events` into
+    /// `GoPlayKart` (`0x5aa680` -> `0x836ba0` -> `0x836c50`) with zero heap allocation.
+    pub fn step_with_events(
+        &mut self,
+        dt_ms: u32,
+        mut input: KartInput,
+        key_events: &[KartKeyEvent],
+        item_trigger: bool,
+        reset_trigger: bool,
+    ) {
+        let step_ms = dt_ms.max(1);
+        self.now_ms = self.now_ms.saturating_add(step_ms);
+        self.bumped_last_step = false;
+
+        // Authentic `0x591111..0x59118c` Start Boost rising-edge tracking:
+        // pressing Up/W when Countdown hits `1` (or within +180ms of `GO!`) arms/triggers
+        // `BoostKind::Start` with `spec.start_booster_time_ms` + `boosterStart.ogg` SFX!
+        let throttle_down = input.throttle > 0.5;
+        let throttle_event_press = key_events
+            .iter()
+            .any(|ev| ev.key == KartKey::Accel && ev.down);
+        let throttle_edge = (throttle_down && !self.prev_start_throttle) || throttle_event_press;
+        self.prev_start_throttle = throttle_down;
+        if matches!(self.phase, RacePhase::Countdown(1)) && throttle_edge {
+            self.start_boost_armed = true;
+        } else if !matches!(self.phase, RacePhase::Countdown(1) | RacePhase::Racing) {
+            self.start_boost_armed = false;
+        }
+
+        let trigger_start_boost = |player: &mut GoPlayKart, events: &mut Vec<RaceEvent>| {
+            let dur_ms = (player.spec.start_booster_time_ms.round() as u32).clamp(900, 1500);
+            player.trigger_boost(dur_ms, BoostKind::Start);
+            events.push(RaceEvent::StartBoost { racer_idx: 0 });
+        };
+
+        match self.phase {
+            RacePhase::Init => {
+                if !self.network_countdown_locked
+                    && self.now_ms.saturating_add(3000) >= self.race_start_ms
+                {
+                    self.phase = RacePhase::Countdown(3);
+                    self.events.push(RaceEvent::CountdownTick(3));
+                }
+            }
+            RacePhase::Countdown(3) => {
+                if !self.network_countdown_locked
+                    && self.now_ms.saturating_add(2000) >= self.race_start_ms
+                {
+                    self.phase = RacePhase::Countdown(2);
+                    self.events.push(RaceEvent::CountdownTick(2));
+                }
+            }
+            RacePhase::Countdown(2) => {
+                if !self.network_countdown_locked
+                    && self.now_ms.saturating_add(1000) >= self.race_start_ms
+                {
+                    self.phase = RacePhase::Countdown(1);
+                    self.events.push(RaceEvent::CountdownTick(1));
+                }
+            }
+            RacePhase::Countdown(1) => {
+                if !self.network_countdown_locked && self.now_ms >= self.race_start_ms {
+                    self.phase = RacePhase::Racing;
+                    self.events.push(RaceEvent::RaceGo);
+                    if !self.start_boost_fired && ((self.start_boost_armed && throttle_down) || throttle_edge) {
+                        self.start_boost_fired = true;
+                        trigger_start_boost(&mut self.player, &mut self.events);
+                    }
+                }
+            }
+            RacePhase::FinishHold => {
+                let all_others_finished = self.remote_karts.iter().all(|r| r.finished)
+                    && self.ai_karts.iter().all(|a| a.finished);
+                let timed_out = self
+                    .finish_deadline_ms
+                    .is_some_and(|dl| self.now_ms >= dl);
+                if self.now_ms >= self.finish_hold_until_ms && (all_others_finished || timed_out)
+                {
+                    self.phase = RacePhase::Finished;
+                    self.events.push(RaceEvent::RaceOver);
+                }
+            }
+            RacePhase::Racing => {
+                // `0x591130` (`race_start_ms + 100ms` window, +180ms for 60Hz browser cadence):
+                // tapping Up/W right as `GO!` appears still fires the Start Boost cleanly!
+                if !self.start_boost_fired
+                    && !self.config.skip_countdown
+                    && self.now_ms <= self.race_start_ms.saturating_add(180)
+                    && ((self.start_boost_armed && throttle_down) || throttle_edge)
+                {
+                    self.start_boost_fired = true;
+                    trigger_start_boost(&mut self.player, &mut self.events);
+                }
+                // If someone else crossed first and the 10-second grace window expired, retire race!
+                if self
+                    .finish_deadline_ms
+                    .is_some_and(|dl| self.now_ms >= dl)
+                {
+                    self.phase = RacePhase::Finished;
+                    self.events.push(RaceEvent::RaceOver);
+                }
+            }
+            RacePhase::Countdown(_) | RacePhase::Finished => {}
+        }
+
+        let can_move = matches!(self.phase, RacePhase::Racing | RacePhase::FinishHold);
+        let sim_player_physics = matches!(
+            self.phase,
+            RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
+        );
+
+        // Lock player controls once finished or retired (`FUN_00493450(1)` -> `kart+0x142 = 1`),
+        // letting `FUN_00676c40` decelerate the kart smoothly to a halt under authentic racing inertia!
+        self.player.is_locked = self.player_finished || self.phase == RacePhase::Finished;
+        let mut ev_buf = [KartKeyEvent {
+            key: KartKey::Accel,
+            down: false,
+        }; 32];
+        let mut ev_len = 0usize;
+        if !can_move || self.player_finished || self.player_status.is_immobilized(self.now_ms) {
+            input.throttle = 0.0;
+            input.brake = 0.0;
+            input.steer = 0.0;
+            input.drift = false;
+            input.trigger_booster = false;
+        } else {
+            let inverted = self.player_status.invert_steering(self.now_ms);
+            if inverted {
+                input.steer = -input.steer;
+                std::mem::swap(&mut input.left_down, &mut input.right_down);
+            }
+            for &ev in key_events.iter().take(ev_buf.len()) {
+                let mapped_key = if inverted {
+                    match ev.key {
+                        KartKey::Left => KartKey::Right,
+                        KartKey::Right => KartKey::Left,
+                        other => other,
+                    }
+                } else {
+                    ev.key
+                };
+                ev_buf[ev_len] = KartKeyEvent {
+                    key: mapped_key,
+                    down: ev.down,
+                };
+                ev_len += 1;
+            }
+        }
+
+        if can_move && reset_trigger && !self.player_finished {
+            self.respawn_player();
+        }
+
+        if can_move && item_trigger && !self.player_finished {
+            if self.config.mode.is_item_mode() {
+                if let Some(kind) = self.player_inventory.consume_front() {
+                    self.activate_item(0, kind);
+                }
+            } else if self.player_n2o_cooldown_ms <= self.now_ms && self.player.n2o_stock > 0 {
+                input.trigger_booster = true;
+                self.player_n2o_cooldown_ms = self.now_ms + 300;
+                self.events.push(RaceEvent::ItemUsed {
+                    racer_idx: 0,
+                    item: ItemKind::Booster,
+                });
+            }
+        }
+
+        self.player_prev_pos = self.player.pos;
+        if sim_player_physics {
+            self.player
+                .update_with_events(step_ms, input, &ev_buf[..ev_len], &self.track);
+            if self.player.mini_boost_triggered_last_step {
+                self.events.push(RaceEvent::MiniBoost { racer_idx: 0 });
+            }
+            if self.player.boost_zone_triggered_last_step {
+                self.events.push(RaceEvent::BoostZone { racer_idx: 0 });
+            }
+            if self.player.jump_zone_triggered_last_step {
+                self.events.push(RaceEvent::JumpZone { racer_idx: 0 });
+            }
+            if self.player.n2o_bottle_gained_last_step {
+                self.events.push(RaceEvent::N2oEarned { racer_idx: 0 });
+            }
+            if self.player.hit_wall_last_step
+                && self.player.wall_impact_speed > 4.0
+                && self.now_ms.saturating_sub(self.last_wall_sfx_ms) > 280
+            {
+                self.last_wall_sfx_ms = self.now_ms;
+                self.events.push(RaceEvent::WallCrash {
+                    racer_idx: 0,
+                    impact_speed: self.player.wall_impact_speed,
+                });
+            }
+            let sscale = self.player_status.speed_scale(self.now_ms);
+            if sscale < 0.99 {
+                self.player.vel *= sscale.powf(step_ms as f32 * 0.004);
+            }
+            let ce = self.course.update_kart(
+                &mut self.player_progress,
+                self.player_prev_pos,
+                self.player.pos,
+                self.player.forward,
+                self.player.vel,
+                self.now_ms,
+            );
+            if self.player_progress.is_wrong_way != self.prev_wrong_way && !self.player_finished {
+                self.prev_wrong_way = self.player_progress.is_wrong_way;
+                if !self.prev_wrong_way {
+                    self.last_wrong_way_sfx_ms = 0;
+                }
+                self.events.push(RaceEvent::WrongWayChanged {
+                    racer_idx: 0,
+                    wrong_way: self.prev_wrong_way,
+                });
+            }
+            if !self.player_finished && can_move {
+                // Record verified safe road pose periodically (~8 Hz) while cleanly driving on road.
+                if self.now_ms.saturating_sub(self.last_safe_record_ms) >= 120
+                    && self.player.on_ground
+                    && self.player.ground_surface != SurfaceKind::Reset
+                    && !matches!(
+                        self.player.ground_surface,
+                        SurfaceKind::JumpPad { .. } | SurfaceKind::DirectionalJump { .. }
+                    )
+                    && self.player.up.z >= 0.78
+                    && self.player_progress.lap >= 1
+                {
+                    let cor_z = self.corridor_min_road_z(self.player_progress.section_id);
+                    if self.player.pos.z >= cor_z - 5.0
+                        && (self
+                            .course
+                            .min_xy_dist_to_section(self.player_progress.section_id, self.player.pos)
+                            <= 24.0
+                            || self.course.is_near_aux_road(self.player.pos, 48.0, 28.0))
+                        && validate_respawn_spot(&self.track, self.player.pos, self.player.forward, true)
+                            .is_some()
+                    {
+                        self.last_safe_road = Some(SafeRespawnPose {
+                            sec_id: self.player_progress.section_id,
+                            sec_s: self.player_progress.section_progress,
+                            pos: self.player.pos,
+                            dir: self.player.forward,
+                        });
+                        self.last_safe_record_ms = self.now_ms;
+                    }
+                }
+
+                // Auto-recovery triggers:
+                // 1) Original `ToBlackPlane` (`ce.hit_black_plane`) or `>5s` wrong-way reset.
+                // 2) Original `"리셋"` / `"retire"` / `"reset"` surface (`SurfaceKind::Reset`,
+                //    e.g. under `desert_R01` 断桥, `mine_R01`, `northeu_R01`, `forest_R04`).
+                // 3) Hard void floor below track AABB (`bounds_min.z - 8m`).
+                // 4) Cliff/chasm drop below active corridor road deck (falling OR landed on canyon
+                //    scenery / wrong lower deck) or stranded far outside the track corridor.
+                let hit_reset_surface =
+                    self.player.on_ground && self.player.ground_surface == SurfaceKind::Reset;
+                let fell_below_world =
+                    !self.player.on_ground && self.player.pos.z < self.track.bounds_min.z - 8.0;
+
+                let mut trigger_auto_respawn =
+                    ce.hit_black_plane || ce.request_wrong_way_reset || hit_reset_surface || fell_below_world;
+
+                if !trigger_auto_respawn {
+                    let cor_z = self.corridor_min_road_z(self.player_progress.section_id);
+                    let falling_below_corridor = !self.player.on_ground
+                        && self.player.pos.z < cor_z - 8.5
+                        && (self.player.vel.z < -3.0 || self.player.airborne_ms >= 800);
+                    let sustained_abyss_fall = !self.player.on_ground
+                        && self.player.airborne_ms >= 2400
+                        && self.player.vel.z < -4.0
+                        && self.player.pos.z < cor_z - 3.5;
+                    let stranded_below_deck =
+                        self.player.on_ground && self.player.pos.z < cor_z - 9.5;
+                    let stranded_far_off_corridor =
+                        self.player.on_ground && self.is_far_outside_corridor(self.player.pos);
+
+                    if falling_below_corridor || sustained_abyss_fall {
+                        self.off_track_fall_ms = self.off_track_fall_ms.saturating_add(step_ms);
+                        if self.off_track_fall_ms >= 300 {
+                            trigger_auto_respawn = true;
+                        }
+                    } else if stranded_below_deck {
+                        self.off_track_fall_ms = self.off_track_fall_ms.saturating_add(step_ms);
+                        if self.off_track_fall_ms >= 600 {
+                            trigger_auto_respawn = true;
+                        }
+                    } else if stranded_far_off_corridor {
+                        self.off_track_fall_ms = self.off_track_fall_ms.saturating_add(step_ms);
+                        if self.off_track_fall_ms >= 900 {
+                            trigger_auto_respawn = true;
+                        }
+                    } else {
+                        self.off_track_fall_ms = 0;
+                    }
+                }
+
+                if trigger_auto_respawn {
+                    self.respawn_player();
+                }
+            } else if (ce.hit_black_plane || ce.request_wrong_way_reset) && !self.player_finished {
+                self.respawn_player();
+            }
+            if let Some((_old, new_lap)) = ce.lap_changed {
+                if !self.player_finished {
+                    let race_ms = self.elapsed_race_ms();
+                    if new_lap > 1 && new_lap <= self.course.total_laps + 1 {
+                        self.lap_splits_ms.push(race_ms);
+                    }
+                    if new_lap <= self.course.total_laps {
+                        self.events.push(RaceEvent::LapAdvance {
+                            racer_idx: 0,
+                            new_lap,
+                            total_laps: self.course.total_laps,
+                            is_final: new_lap == self.course.total_laps,
+                        });
+                    }
+                }
+            }
+            if ce.finished_race && !self.player_finished {
+                self.player_finished = true;
+                self.player.is_locked = true;
+                self.player.trigger_boost(0, BoostKind::None);
+                let finish_t = self.elapsed_race_ms();
+                self.player_finish_ms = Some(finish_t);
+                // Record final exact finish-crossing ghost sample & package `GhostTrack` for upload!
+                self.record_ghost_sample(finish_t, true);
+                let kart_folder = self
+                    .config
+                    .kart_folder
+                    .clone()
+                    .unwrap_or_else(|| "cotton7".to_string());
+                self.pending_finished_ghost = Some(kr_store::GhostTrack {
+                    track_id: self.config.track_id.clone(),
+                    speed_type: self.config.speed_type,
+                    kart_id: self.config.kart_id,
+                    kart_folder,
+                    char_name: self.config.char_name.clone(),
+                    rider_name: self.config.player_name.clone(),
+                    finish_time_ms: finish_t,
+                    samples: self.ghost_samples.clone(),
+                });
+                let rank = self.rank_of(0);
+                self.events.push(RaceEvent::RacerFinished {
+                    racer_idx: 0,
+                    rank,
+                    time_ms: finish_t,
+                });
+                self.arm_finish_countdown();
+                self.phase = RacePhase::FinishHold;
+                self.finish_hold_until_ms = self.now_ms + 3200;
+            }
+        }
+
+        // Record 20 Hz ghost keyframes during active race & advance live shadow playback.
+        if can_move {
+            let race_ms = self.elapsed_race_ms();
+            if !self.player_finished
+                && (self.ghost_samples.is_empty()
+                    || race_ms.saturating_sub(self.ghost_last_sample_ms)
+                        >= kr_store::GHOST_SAMPLE_INTERVAL_MS)
+            {
+                self.record_ghost_sample(race_ms, false);
+                self.ghost_last_sample_ms = race_ms;
+            }
+            if let Some(ref gt) = self.active_ghost {
+                self.ghost_pose = gt.sample_at(race_ms);
+            }
+        } else if let Some(ref gt) = self.active_ghost {
+            self.ghost_pose = gt.sample_at(0);
+        }
+
+        let race_active = self.phase == RacePhase::Racing;
+        let race_elapsed_ms = self.elapsed_race_ms();
+        for r in &mut self.remote_karts {
+            r.net.update(self.now_ms);
+            if race_active && !r.finished {
+                if r.has_rx_packet {
+                    if self.now_ms.saturating_sub(r.last_rx_world_ms) > 5_000 {
+                        r.disconnected = true;
+                    }
+                } else if race_elapsed_ms > 6_000 {
+                    r.disconnected = true;
+                }
+            }
+        }
+
+        let ai_base = self.ai_base();
+        let total = self.total_racers();
+        let is_item_mode = self.config.mode.is_item_mode();
+        for i in 0..self.ai_karts.len() {
+            let idx = ai_base + i;
+            let prev_lap = self.ai_karts[i].progress.lap;
+            let was_finished = self.ai_karts[i].finished;
+            self.ai_karts[i].step_with_mode(
+                step_ms,
+                self.now_ms,
+                can_move,
+                is_item_mode,
+                &self.course,
+                &self.track,
+            );
+            let cur_lap = self.ai_karts[i].progress.lap;
+            if cur_lap > prev_lap && cur_lap <= self.course.total_laps {
+                self.events.push(RaceEvent::LapAdvance {
+                    racer_idx: idx,
+                    new_lap: cur_lap,
+                    total_laps: self.course.total_laps,
+                    is_final: cur_lap == self.course.total_laps,
+                });
+            }
+            if !was_finished && self.ai_karts[i].finished {
+                self.arm_finish_countdown();
+                let rank = self.rank_of(idx);
+                self.events.push(RaceEvent::RacerFinished {
+                    racer_idx: idx,
+                    rank,
+                    time_ms: self.elapsed_race_ms(),
+                });
+            }
+            if can_move && self.config.mode.is_item_mode() {
+                let seed = self.next_rand();
+                let rank = self.rank_of(idx);
+                if let Some(kind) = self.ai_karts[i].poll_use_item(self.now_ms, rank, total, seed) {
+                    self.activate_item(idx, kind);
+                }
+            }
+        }
+
+        if can_move && self.config.mode.is_item_mode() {
+            self.step_item_cubes();
+            self.step_hazards();
+        }
+
+        // Authentic `SpeedTeamGameStage` shared Blue Team Booster Gauge (`0x80656f..0x807489`,
+        // `0x47a120`, `0x47a1b0`): clean drift commits from teammates charge the team's blue bar
+        // (`0.0..=1.0`); hitting `1.0` flashes the HUD and upgrades every teammate's held Red N2O
+        // bottles into longer, faster electric-blue Team Boosters (`0x0e` / `BoostKind::Team`)!
+        for fl in &mut self.team_booster_flash_ms {
+            *fl = fl.saturating_sub(step_ms);
+        }
+        if can_move && self.config.mode == GameMode::SpeedTeam {
+            let max_g = self.player.spec.drift_max_gauge.max(1.0);
+            let team_sizes = [
+                self.team_member_count(TeamId::Red).max(1) as f32,
+                self.team_member_count(TeamId::Blue).max(1) as f32,
+            ];
+            // Scale full team gauge so 1v1 fills in ~1.25 bottles, 2v2 in ~1.75, 4v4 in ~2.85!
+            let team_denom = [
+                max_g * (1.25 + 0.52 * (team_sizes[0] - 1.0)),
+                max_g * (1.25 + 0.52 * (team_sizes[1] - 1.0)),
+            ];
+            let p_delta = self.player.consume_team_gauge_delta();
+            if p_delta > 0.0 && !self.player_finished {
+                let ti = self.config.player_team.index();
+                self.team_booster_gauge[ti] += p_delta / team_denom[ti];
+            }
+            for ai in &mut self.ai_karts {
+                let a_delta = ai.consume_team_gauge_delta();
+                if a_delta > 0.0 && !ai.finished {
+                    let ti = ai.team.index();
+                    self.team_booster_gauge[ti] += a_delta / team_denom[ti];
+                }
+            }
+            let dt_s = step_ms as f32 * 0.001;
+            for r in &self.remote_karts {
+                if !r.disconnected && !r.finished && r.net.is_drifting {
+                    let ti = r.team.index();
+                    self.team_booster_gauge[ti] += (dt_s * 720.0) / team_denom[ti];
+                }
+            }
+            for ti in 0..2 {
+                if self.team_booster_gauge[ti] >= 1.0 {
+                    self.team_booster_gauge[ti] = 0.0;
+                    self.team_booster_flash_ms[ti] = 2200;
+                    let team = TeamId::from_u8(ti as u8);
+                    if self.config.player_team == team {
+                        self.player.convert_all_n2o_to_team();
+                    }
+                    for ai in &mut self.ai_karts {
+                        if ai.team == team {
+                            ai.convert_all_n2o_to_team();
+                        }
+                    }
+                    self.events.push(RaceEvent::TeamBoosterReady { team });
+                }
+            }
+        } else {
+            // Drain any stale drift deltas in non-SpeedTeam modes so they never accumulate.
+            let _ = self.player.consume_team_gauge_delta();
+            for ai in &mut self.ai_karts {
+                let _ = ai.consume_team_gauge_delta();
+            }
+        }
+
+        if can_move && (!self.ai_karts.is_empty() || !self.remote_karts.is_empty()) {
+            self.resolve_kart_bumps(dt_ms as f32 * 0.001);
+        }
+
+        self.recompute_rankings();
+    }
+
+    pub fn elapsed_race_ms(&self) -> u32 {
+        self.now_ms.saturating_sub(self.race_start_ms)
+    }
+
+    /// Local player's displayed race clock: freezes at the exact finish-line crossing timestamp
+    /// once finished (`player_finish_ms`), or at the 10-second `finish_deadline_ms` on DNF/RETIRE.
+    pub fn player_race_time_ms(&self) -> u32 {
+        if let Some(fin) = self.player_finish_ms {
+            return fin;
+        }
+        if self.phase == RacePhase::Finished {
+            if let Some(dl) = self.finish_deadline_ms {
+                return dl.saturating_sub(self.race_start_ms);
+            }
+        }
+        self.elapsed_race_ms()
+    }
+
+    /// Best record time for the top-right `BEST` HUD: prefers the player's persistent DB record
+    /// (`db_best_time_ms`), beaten live if the player finishes faster in this attempt, or falls
+    /// back to the fastest completed lap split.
+    pub fn best_display_ms(&self) -> u32 {
+        let live_finish = self.player_finish_ms;
+        let db_best = self.config.db_best_time_ms;
+        match (db_best, live_finish) {
+            (Some(db), Some(fin)) => db.min(fin),
+            (Some(db), None) => db,
+            (None, Some(fin)) => fin,
+            (None, None) => self
+                .lap_splits_ms
+                .windows(2)
+                .map(|w| w[1].saturating_sub(w[0]))
+                .chain(self.lap_splits_ms.first().copied())
+                .min()
+                .unwrap_or(0),
+        }
+    }
+
+    fn record_ghost_sample(&mut self, t_ms: u32, finished: bool) {
+        // Cap recorded length at 10 minutes (12,000 samples @ 20 Hz) to bound memory/blob size.
+        if self.ghost_samples.len() >= 12_000 {
+            return;
+        }
+        let rot = glam::Quat::from_mat3(&self.player.rot).normalize();
+        let mut flags = 0u8;
+        if self.player.is_drifting {
+            flags |= kr_store::GHOST_FLAG_DRIFTING;
+        }
+        if self.player.is_boosting() {
+            flags |= kr_store::GHOST_FLAG_BOOSTING;
+        }
+        if matches!(self.player.boost_kind, BoostKind::Normal | BoostKind::Team) {
+            flags |= kr_store::GHOST_FLAG_TRANSFORMED;
+        }
+        if self.player.on_ground {
+            flags |= kr_store::GHOST_FLAG_GROUNDED;
+        }
+        if finished {
+            flags |= kr_store::GHOST_FLAG_FINISHED;
+        }
+        self.ghost_samples.push(kr_store::GhostSample {
+            t_ms,
+            pos: self.player.pos.to_array(),
+            quat: [rot.x, rot.y, rot.z, rot.w],
+            speed_kmh: self.player.speed_kmh,
+            steer: self.player.visual_steer_rad.clamp(-1.0, 1.0),
+            flags,
+            lap: self.player_progress.lap.clamp(1, 99) as u8,
+        });
+    }
+
+    /// Returns the team assignment (`Red` or `Blue`) for any racer index (`0` = player,
+    /// `1..=remotes`, `ai_base..total`).
+    #[inline]
+    pub fn racer_team(&self, idx: usize) -> TeamId {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            self.config.player_team
+        } else if idx < remote_end {
+            self.remote_karts[idx - 1].team
+        } else {
+            self.ai_karts
+                .get(idx - remote_end)
+                .map(|a| a.team)
+                .unwrap_or(TeamId::Red)
+        }
+    }
+
+    #[inline]
+    pub fn same_team(&self, a: usize, b: usize) -> bool {
+        self.config.mode.is_team_mode() && self.racer_team(a) == self.racer_team(b)
+    }
+
+    pub fn team_member_count(&self, team: TeamId) -> usize {
+        let mut count = 0usize;
+        for idx in 0..self.total_racers() {
+            if self.racer_team(idx) == team {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Returns whether racer `idx` crossed the finish line (vs `RETIRE`/racing).
+    #[inline]
+    pub fn racer_finished(&self, idx: usize) -> bool {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            self.player_finished
+        } else if idx < remote_end {
+            self.remote_karts[idx - 1].finished
+        } else {
+            self.ai_karts
+                .get(idx - remote_end)
+                .map(|a| a.finished)
+                .unwrap_or(false)
+        }
+    }
+
+    /// Computes authentic `SpeedTeam` team scores (`[Red, Blue]`):
+    /// Finished racers award `[10, 8, 6, 5, 4, 3, 2, 1]` by rank; un-finished racers score `0`
+    /// after finish (during live racing, projects live points from current race order so the HUD
+    /// scoreboard updates dynamically as players overtake!).
+    pub fn team_scores(&self) -> [u32; 2] {
+        let live_projection = !matches!(self.phase, RacePhase::Finished);
+        let mut scores = [0u32; 2];
+        for (pos_0, &r_idx) in self.racers_order.iter().enumerate() {
+            let counts = if live_projection {
+                true
+            } else {
+                self.racer_finished(r_idx)
+            };
+            let pts = speed_team_points_for_rank(pos_0 + 1, counts);
+            scores[self.racer_team(r_idx).index()] += pts;
+        }
+        scores
+    }
+
+    /// Determines the winning team:
+    /// - `ItemTeam`: the team of the 1st-place racer wins for the entire team!
+    /// - `SpeedTeam`: higher total team points wins; exact tie breaks to the 1st-place racer's team!
+    pub fn winning_team(&self) -> TeamId {
+        let first_team = self
+            .racers_order
+            .first()
+            .map(|&r| self.racer_team(r))
+            .unwrap_or(self.config.player_team);
+        if self.config.mode == GameMode::ItemTeam {
+            return first_team;
+        }
+        let scores = self.team_scores();
+        if scores[0] > scores[1] {
+            TeamId::Red
+        } else if scores[1] > scores[0] {
+            TeamId::Blue
+        } else {
+            first_team
+        }
+    }
+
+    /// True in `SpeedTeam` when the winning team has >= 2 racers and sweeps all top finishing spots
+    /// ahead of every opposing racer (triggers `game_result_perfect` fanfare & Perfect Victory badge!).
+    pub fn is_perfect_team_victory(&self) -> bool {
+        if self.config.mode != GameMode::SpeedTeam {
+            return false;
+        }
+        let win = self.winning_team();
+        let win_count = self.team_member_count(win);
+        let lose_count = self.team_member_count(win.other());
+        if win_count < 2 || lose_count == 0 || self.racers_order.len() < win_count {
+            return false;
+        }
+        self.racers_order
+            .iter()
+            .take(win_count)
+            .all(|&r| self.racer_team(r) == win && self.racer_finished(r))
+    }
+
+    /// Authentic KartRider post-match `(+RP, +LUCCI)` reward calculation per racer.
+    pub fn racer_match_reward(&self, racer_idx: usize) -> (u32, u32) {
+        let rank_0 = self.rank_of(racer_idx);
+        let finished = self.racer_finished(racer_idx);
+        if !finished && matches!(self.phase, RacePhase::Finished) {
+            return if self.total_racers() <= 1 {
+                (0, 0)
+            } else {
+                (10, 20)
+            };
+        }
+        if self.config.mode.is_team_mode() {
+            let win = self.winning_team();
+            let my_team = self.racer_team(racer_idx);
+            let rank_bonus = (8usize.saturating_sub(rank_0)) as u32;
+            if my_team == win {
+                let perfect_rp = if self.is_perfect_team_victory() { 50 } else { 0 };
+                let rp = 110 + rank_bonus * 10 + perfect_rp;
+                let lucci = 220 + rank_bonus * 20 + perfect_rp * 2;
+                (rp, lucci)
+            } else {
+                let rp = 45 + rank_bonus * 5;
+                let lucci = 90 + rank_bonus * 10;
+                (rp, lucci)
+            }
+        } else {
+            const SOLO_RP: [u32; 8] = [120, 90, 70, 55, 45, 38, 32, 25];
+            let rp = SOLO_RP.get(rank_0).copied().unwrap_or(25);
+            (rp, rp * 2)
+        }
+    }
+
+    /// Returns whether the local player's finish rank qualifies as a WIN (`0x0c`: `f49.1s` cheer +
+    /// `f01` smiling face + `game_win`) vs LOSE (`0x0d`: `f50.1s` slump + `f03` disappointed face
+    /// + `game_lose`).
+    /// - Team mode: WIN iff local player's team won (`winning_team() == player_team`).
+    /// - Solo (1 racer): WIN
+    /// - 2..3 racers: 1st = WIN, 2nd..3rd = LOSE
+    /// - 4..5 racers: 1st..2nd = WIN, 3rd..5th = LOSE
+    /// - 6..8 racers: 1st..3rd (podium) = WIN, 4th..8th = LOSE
+    pub fn player_won_finish(&self) -> bool {
+        if self.config.mode.is_team_mode() {
+            return self.winning_team() == self.config.player_team;
+        }
+        // In Solo modes, a racer who did not cross the finish line (RETIRE / DNF) never wins!
+        if !self.player_finished {
+            return false;
+        }
+        let total = self.total_racers();
+        if total <= 1 {
+            return true;
+        }
+        let rank = self.rank_of(0);
+        let win_slots = (total / 2).clamp(1, 3);
+        rank < win_slots
+    }
+
+    /// Minimum drivable road `Z` across `sec_id`, its immediate predecessors, and forward reachable
+    /// sections up to `130m` ahead (zero-allocation stack BFS). Ensures legit downhill jumps
+    /// (like `northeu_R01`'s 120m jump coil) stay safe while cliff drops off elevated bridges
+    /// (like `desert_R01` `断桥`) are caught promptly.
+    fn corridor_min_road_z(&self, start_sec: usize) -> f32 {
+        let n = self.section_min_road_z.len();
+        if n == 0 {
+            return self.track.bounds_min.z;
+        }
+        let s0 = start_sec.min(n - 1);
+        let mut min_z = self.section_min_road_z[s0];
+        for &p in &self.course.sections[s0].prevs {
+            if p < n {
+                min_z = min_z.min(self.section_min_road_z[p]);
+            }
+        }
+        let mut queue: [(usize, f32, u8); 24] = [(0, 0.0, 0); 24];
+        let mut head = 0usize;
+        let mut tail = 0usize;
+        queue[tail] = (s0, 0.0, 0);
+        tail += 1;
+        while head < tail {
+            let (u, dist, hops) = queue[head];
+            head += 1;
+            if hops >= 6 || dist >= 130.0 {
+                continue;
+            }
+            let next_dist = dist + self.course.sections[u].length;
+            for &v in &self.course.sections[u].nexts {
+                if v < n {
+                    min_z = min_z.min(self.section_min_road_z[v]);
+                    let mut seen = false;
+                    for item in &queue[..tail] {
+                        if item.0 == v {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if !seen && tail < queue.len() {
+                        queue[tail] = (v, next_dist, hops + 1);
+                        tail += 1;
+                    }
+                }
+            }
+        }
+        if min_z.is_finite() {
+            min_z
+        } else {
+            self.track.bounds_min.z
+        }
+    }
+
+    /// Returns true if `pos` is far outside the horizontal XY corridor of the active section and
+    /// its immediate neighbors AND not near any other drivable course section.
+    fn is_far_outside_corridor(&self, pos: Vec3) -> bool {
+        let s0 = self
+            .player_progress
+            .section_id
+            .min(self.course.sections.len().saturating_sub(1));
+        let mut d = self.course.min_xy_dist_to_section(s0, pos);
+        if d <= 52.0 {
+            return false;
+        }
+        for &p in &self.course.sections[s0].prevs {
+            d = d.min(self.course.min_xy_dist_to_section(p, pos));
+            if d <= 52.0 {
+                return false;
+            }
+        }
+        for &nx in &self.course.sections[s0].nexts {
+            d = d.min(self.course.min_xy_dist_to_section(nx, pos));
+            if d <= 52.0 {
+                return false;
+            }
+        }
+        // Auxiliary `ToRoad` sections omitted from `<course>` XML (e.g. `ice_R01`'s 3-way ice
+        // tunnels `RoadObj02/04/08/10/11`) are valid drivable corridors and must never false-trigger!
+        if self.course.is_near_aux_road(pos, 48.0, 28.0) {
+            return false;
+        }
+        // Double-check against all sections so wide open arenas never false-trigger.
+        for si in 0..self.course.sections.len() {
+            if self.course.min_xy_dist_to_section(si, pos) <= 42.0 {
+                let sz = self
+                    .section_min_road_z
+                    .get(si)
+                    .copied()
+                    .unwrap_or(pos.z);
+                if (pos.z - sz).abs() <= 9.0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Finds a verified, flat, non-`Reset` drivable road pose near `player_progress` so respawning
+    /// never lands in mid-air over a broken bridge chasm (`desert_R01` `断桥`), inside a wall, or
+    /// on canyon scenery below the road.
+    fn find_safe_respawn_pose(&self) -> (usize, f32, Vec3, Vec3) {
+        // If the player reversed behind the start line (`lap <= 0`), snap cleanly to start!
+        if self.player_progress.lap <= 0 {
+            let (pt, dir) = self.course.sample_section_at(self.course.start_section, 0.0);
+            if let Some(gp) = validate_respawn_spot(&self.track, pt, dir, false) {
+                return (self.course.start_section, 0.0, gp, flatten_dir(dir, self.start_pose.forward));
+            }
+            return (
+                self.course.start_section,
+                0.0,
+                self.start_pose.pos,
+                self.start_pose.forward,
+            );
+        }
+
+        let start_sec = self
+            .player_progress
+            .section_id
+            .min(self.course.sections.len().saturating_sub(1));
+        let start_s = self.player_progress.section_progress.max(0.0);
+
+        // Pass 1 (Strict 5-probe wide road check): walk backward in 3m steps up to 180m.
+        // If `d = 0` was invalid (e.g. broken bridge gap / Reset plane), step an extra 6m..3m
+        // backward past the cliff lip when valid so the kart gets clean run-up before the jump!
+        let mut first_strict: Option<(f32, usize, f32, Vec3, Vec3)> = None;
+        for step_idx in 0..=60usize {
+            let back_m = (step_idx as f32) * 3.0;
+            let (sec_id, sec_s) = self.course.step_backward_no_wrap(start_sec, start_s, back_m);
+            let (pt, raw_dir) = self.course.sample_section_at(sec_id, sec_s);
+            let dir = flatten_dir(raw_dir, self.course.sections[sec_id].portal_normal);
+            if let Some(gp) = try_validated_offsets(&self.track, pt, dir, true) {
+                first_strict = Some((back_m, sec_id, sec_s, gp, dir));
+                break;
+            }
+            if sec_id == self.course.start_section && sec_s <= 0.01 {
+                break;
+            }
+        }
+        if let Some((found_back_m, sec_id, sec_s, gp, dir)) = first_strict {
+            if found_back_m > 0.5 {
+                // We skipped a void/Reset/cliff edge — try giving 6m (or 3m) extra run-up!
+                for extra in [6.0f32, 3.0] {
+                    let (rsec, rs) = self
+                        .course
+                        .step_backward_no_wrap(start_sec, start_s, found_back_m + extra);
+                    let (rpt, rdir_raw) = self.course.sample_section_at(rsec, rs);
+                    let rdir = flatten_dir(rdir_raw, self.course.sections[rsec].portal_normal);
+                    if let Some(rgp) = try_validated_offsets(&self.track, rpt, rdir, true) {
+                        return (rsec, rs, rgp, rdir);
+                    }
+                }
+            }
+            return (sec_id, sec_s, gp, dir);
+        }
+
+        // Pass 2: Try the most recent verified live safe road pose snapshot!
+        if let Some(safe) = self.last_safe_road {
+            if let Some(gp) = validate_respawn_spot(&self.track, safe.pos, safe.dir, false) {
+                return (safe.sec_id, safe.sec_s, gp, flatten_dir(safe.dir, self.start_pose.forward));
+            }
+        }
+
+        // Pass 3 (Relaxed center-only check): walk backward up to 180m (for ultra-narrow beams).
+        for step_idx in 0..=60usize {
+            let back_m = (step_idx as f32) * 3.0;
+            let (sec_id, sec_s) = self.course.step_backward_no_wrap(start_sec, start_s, back_m);
+            let (pt, raw_dir) = self.course.sample_section_at(sec_id, sec_s);
+            let dir = flatten_dir(raw_dir, self.course.sections[sec_id].portal_normal);
+            if let Some(gp) = try_validated_offsets(&self.track, pt, dir, false) {
+                return (sec_id, sec_s, gp, dir);
+            }
+            if sec_id == self.course.start_section && sec_s <= 0.01 {
+                break;
+            }
+        }
+
+        // Pass 4: Walk forward (without crossing finish/final portal) up to 90m.
+        for step_idx in 1..=30usize {
+            let fwd_m = (step_idx as f32) * 3.0;
+            let (sec_id, sec_s) = self.course.step_forward_no_wrap(start_sec, start_s, fwd_m);
+            let (pt, raw_dir) = self.course.sample_section_at(sec_id, sec_s);
+            let dir = flatten_dir(raw_dir, self.course.sections[sec_id].portal_normal);
+            if let Some(gp) = try_validated_offsets(&self.track, pt, dir, false) {
+                return (sec_id, sec_s, gp, dir);
+            }
+        }
+
+        // Final fallback: starting grid pose.
+        (
+            self.course.start_section,
+            0.0,
+            self.start_pose.pos,
+            self.start_pose.forward,
+        )
+    }
+
+    pub fn respawn_player(&mut self) {
+        let (safe_sec, safe_s, safe_pos, safe_dir) = self.find_safe_respawn_pose();
+        let pose = pose_from_pos_dir_up("respawn", safe_pos + Vec3::Z * 0.45, safe_dir, Vec3::Z);
+        // Preserve already-banked N2O gauge across respawn (original KartRider only discards
+        // unbanked `drift_gauge_pending` while keeping committed `drift_gauge` and `n2o_stock`).
+        let saved_drift_gauge = if self.player.drift_gauge.is_finite() {
+            self.player
+                .drift_gauge
+                .clamp(0.0, self.player.spec.drift_max_gauge)
+        } else {
+            0.0
+        };
+        self.player.spawn_at(&pose, Some(&self.track));
+        self.player.drift_gauge = saved_drift_gauge;
+        self.player_prev_pos = self.player.pos;
+        if self.player_progress.lap <= 0 {
+            self.player_progress.lap = 1;
+            self.player_progress.lap_sector_mask = 0;
+        }
+        self.player_progress.section_id = safe_sec;
+        self.player_progress.section_progress = safe_s;
+        let sec = &self.course.sections[safe_sec];
+        self.player_progress.total_progress = ((self.player_progress.lap - 1) as f32)
+            * self.course.primary_loop_length
+            + sec.cumulative_dist
+            + safe_s;
+        self.player_progress.clear_wrong_way();
+        self.prev_wrong_way = false;
+        self.last_wrong_way_sfx_ms = 0;
+        self.off_track_fall_ms = 0;
+        self.events.push(RaceEvent::Respawn { racer_idx: 0 });
+    }
+
+    fn racer_pos(&self, idx: usize) -> Vec3 {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            self.player.pos
+        } else if idx < remote_end {
+            self.remote_karts[idx - 1].net.pos
+        } else {
+            self.ai_karts[idx - remote_end].pos
+        }
+    }
+
+    fn racer_fwd(&self, idx: usize) -> Vec3 {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            self.player.forward
+        } else if idx < remote_end {
+            self.remote_karts[idx - 1].net.forward
+        } else {
+            self.ai_karts[idx - remote_end].forward
+        }
+    }
+
+    fn racer_progress(&self, idx: usize) -> f32 {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            self.player_progress.total_progress
+        } else if idx < remote_end {
+            self.remote_karts[idx - 1].progress.total_progress
+        } else {
+            self.ai_karts[idx - remote_end].progress.total_progress
+        }
+    }
+
+    fn racer_finish_and_progress(&self, idx: usize) -> (Option<u32>, f32) {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            (self.player_finish_ms, self.player_progress.total_progress)
+        } else if idx < remote_end {
+            let r = &self.remote_karts[idx - 1];
+            (r.finish_time_ms, r.progress.total_progress)
+        } else {
+            let a = &self.ai_karts[idx - remote_end];
+            (a.finish_time_ms, a.progress.total_progress)
+        }
+    }
+
+    pub fn rank_of(&self, racer_idx: usize) -> usize {
+        self.racers_order
+            .iter()
+            .position(|&r| r == racer_idx)
+            .unwrap_or(0)
+    }
+
+    fn recompute_rankings(&mut self) {
+        let mut order = std::mem::take(&mut self.racers_order);
+        order.sort_by(|&a, &b| {
+            let (ta, pa) = self.racer_finish_and_progress(a);
+            let (tb, pb) = self.racer_finish_and_progress(b);
+            match (ta, tb) {
+                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal),
+            }
+        });
+        self.racers_order = order;
+    }
+
+    fn step_item_cubes(&mut self) {
+        let total = self.total_racers();
+        let remote_end = self.ai_base();
+        let now = self.now_ms;
+        let team = self.config.mode.is_team_mode();
+        for c_idx in 0..self.cubes.len() {
+            if !self.cubes[c_idx].is_active(now) {
+                continue;
+            }
+            let cpos = self.cubes[c_idx].pos;
+            for r_idx in 0..total {
+                let rpos = self.racer_pos(r_idx);
+                if (rpos - cpos).length_squared() <= 2.4 * 2.4 {
+                    self.cubes[c_idx].respawn_at_ms = now + 3000;
+                    let rank = self.rank_of(r_idx);
+                    let tier = RankTier::from_rank(rank, total);
+                    let seed = self.next_rand();
+                    let rolled = self.item_tables.roll_item(team, tier, seed);
+                    let pushed = if r_idx == 0 {
+                        self.player_inventory.push_item(rolled)
+                    } else if r_idx < remote_end {
+                        self.remote_karts[r_idx - 1].inventory.push_item(rolled)
+                    } else {
+                        self.ai_karts[r_idx - remote_end].inventory.push_item(rolled)
+                    };
+                    if pushed {
+                        self.events.push(RaceEvent::ItemPickedUp {
+                            racer_idx: r_idx,
+                            item: rolled,
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn status_mut(&mut self, idx: usize) -> &mut RacerItemStatus {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            &mut self.player_status
+        } else if idx < remote_end {
+            &mut self.remote_karts[idx - 1].status
+        } else {
+            &mut self.ai_karts[idx - remote_end].status
+        }
+    }
+
+    fn damp_racer_velocity(&mut self, idx: usize, factor: f32, extra_z: f32) {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            self.player.vel *= factor;
+            self.player.vel.z += extra_z;
+        } else if idx < remote_end {
+            self.remote_karts[idx - 1].net.vel *= factor;
+        } else {
+            self.ai_karts[idx - remote_end].speed *= factor;
+        }
+    }
+
+    pub fn activate_item(&mut self, caster_idx: usize, kind: ItemKind) {
+        self.events.push(RaceEvent::ItemUsed {
+            racer_idx: caster_idx,
+            item: kind,
+        });
+        let now = self.now_ms;
+        let spec = self.item_tables.spec(kind).clone();
+        let caster_pos = self.racer_pos(caster_idx);
+        let caster_fwd = self.racer_fwd(caster_idx);
+        let remote_end = self.ai_base();
+        let total = self.total_racers();
+
+        match kind {
+            ItemKind::Booster => {
+                if caster_idx == 0 {
+                    self.player.trigger_boost(spec.use_ms, BoostKind::Normal);
+                } else if caster_idx >= remote_end {
+                    self.ai_karts[caster_idx - remote_end].trigger_boost(spec.use_ms, now, 1.5);
+                }
+            }
+            ItemKind::Shield => {
+                self.status_mut(caster_idx).shield_until_ms = now + spec.use_ms;
+            }
+            ItemKind::Angel => {
+                if self.config.mode.is_team_mode() {
+                    let caster_team = self.racer_team(caster_idx);
+                    for r in 0..total {
+                        if self.racer_team(r) == caster_team {
+                            self.status_mut(r).angel_until_ms = now + spec.affect_ms;
+                        }
+                    }
+                } else {
+                    self.status_mut(caster_idx).angel_until_ms = now + spec.affect_ms;
+                }
+            }
+            ItemKind::Emp => {
+                let st = self.status_mut(caster_idx);
+                st.ufo_until_ms = 0;
+                st.devil_until_ms = 0;
+            }
+            ItemKind::Magnet => {
+                self.status_mut(caster_idx).magnet_until_ms = now + spec.use_ms;
+                if caster_idx == 0 {
+                    self.player.trigger_boost(1500, BoostKind::Normal);
+                } else if caster_idx >= remote_end {
+                    self.ai_karts[caster_idx - remote_end].trigger_boost(1500, now, 1.35);
+                }
+            }
+            ItemKind::Banana => {
+                self.hazards.push(ActiveHazard {
+                    kind: HazardKind::Banana,
+                    owner_idx: caster_idx,
+                    pos: caster_pos - caster_fwd * 2.5,
+                    radius: spec.size.max(2.0),
+                    activate_at_ms: now + spec.use_ms,
+                    expires_at_ms: now + spec.use_ms + spec.set_ms,
+                    triggered: false,
+                });
+            }
+            ItemKind::Cloud => {
+                self.hazards.push(ActiveHazard {
+                    kind: HazardKind::Cloud,
+                    owner_idx: caster_idx,
+                    pos: caster_pos - caster_fwd * 4.0,
+                    radius: 8.0,
+                    activate_at_ms: now + spec.use_ms,
+                    expires_at_ms: now + spec.use_ms + spec.set_ms,
+                    triggered: false,
+                });
+            }
+            ItemKind::WaterBomb | ItemKind::TimeBomb => {
+                let prog = if caster_idx == 0 {
+                    self.player_progress.clone()
+                } else if caster_idx < remote_end {
+                    self.remote_karts[caster_idx - 1].progress.clone()
+                } else {
+                    self.ai_karts[caster_idx - remote_end].progress.clone()
+                };
+                let (drop_pt, _) = self.course.sample_ahead(&prog, 45.0);
+                self.hazards.push(ActiveHazard {
+                    kind: if kind == ItemKind::WaterBomb {
+                        HazardKind::WaterBomb
+                    } else {
+                        HazardKind::TimeBomb
+                    },
+                    owner_idx: caster_idx,
+                    pos: drop_pt,
+                    radius: spec.size.max(10.0),
+                    activate_at_ms: now + spec.use_ms,
+                    expires_at_ms: now + spec.use_ms + spec.set_ms,
+                    triggered: false,
+                });
+            }
+            ItemKind::Rocket | ItemKind::WaterFly => {
+                let rank = self.rank_of(caster_idx);
+                let target_opt = if self.config.mode.is_team_mode() {
+                    let caster_team = self.racer_team(caster_idx);
+                    // Target the closest ENEMY ahead of caster; never shoot a teammate!
+                    (0..rank)
+                        .rev()
+                        .map(|r| self.racers_order[r])
+                        .find(|&idx| self.racer_team(idx) != caster_team)
+                } else if rank > 0 {
+                    Some(self.racers_order[rank - 1])
+                } else {
+                    None
+                };
+                if let Some(target_idx) = target_opt {
+                    let blocked = self.status_mut(target_idx).try_block_attack(now);
+                    if !blocked {
+                        self.status_mut(target_idx).trapped_until_ms = now + spec.affect_ms;
+                        let factor = if target_idx == 0 { 0.25 } else { 0.2 };
+                        let z_kick = if target_idx == 0 { 7.5 } else { 0.0 };
+                        self.damp_racer_velocity(target_idx, factor, z_kick);
+                    }
+                    self.events.push(RaceEvent::ItemHit {
+                        attacker_idx: caster_idx,
+                        target_idx,
+                        item: kind,
+                        blocked,
+                    });
+                }
+            }
+            ItemKind::Ufo => {
+                let target_opt = if self.config.mode.is_team_mode() {
+                    let caster_team = self.racer_team(caster_idx);
+                    // Lock onto the highest-ranked ENEMY racer!
+                    self.racers_order
+                        .iter()
+                        .copied()
+                        .find(|&idx| self.racer_team(idx) != caster_team)
+                } else {
+                    self.racers_order.first().copied().filter(|&idx| idx != caster_idx)
+                };
+                if let Some(target_idx) = target_opt {
+                    let blocked = self.status_mut(target_idx).try_block_attack(now);
+                    if !blocked {
+                        self.status_mut(target_idx).ufo_until_ms = now + spec.affect_ms;
+                    }
+                    self.events.push(RaceEvent::ItemHit {
+                        attacker_idx: caster_idx,
+                        target_idx,
+                        item: kind,
+                        blocked,
+                    });
+                }
+            }
+            ItemKind::Devil => {
+                let is_team = self.config.mode.is_team_mode();
+                let caster_team = self.racer_team(caster_idx);
+                for r in 0..total {
+                    if r != caster_idx && (!is_team || self.racer_team(r) != caster_team) {
+                        let blocked = self.status_mut(r).try_block_attack(now);
+                        if !blocked {
+                            self.status_mut(r).devil_until_ms = now + spec.affect_ms;
+                        }
+                        self.events.push(RaceEvent::ItemHit {
+                            attacker_idx: caster_idx,
+                            target_idx: r,
+                            item: kind,
+                            blocked,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn step_hazards(&mut self) {
+        let now = self.now_ms;
+        let total = self.total_racers();
+        let is_team_mode = self.config.mode.is_team_mode();
+        let player_team = self.config.player_team;
+        let remote_len = self.remote_karts.len();
+        let mut hits: Vec<(usize, usize, HazardKind)> = Vec::new();
+
+        for h in &mut self.hazards {
+            if h.triggered || now < h.activate_at_ms || now >= h.expires_at_ms {
+                continue;
+            }
+            let owner_team = if h.owner_idx == 0 {
+                player_team
+            } else if h.owner_idx <= remote_len {
+                self.remote_karts[h.owner_idx - 1].team
+            } else {
+                self.ai_karts
+                    .get(h.owner_idx - 1 - remote_len)
+                    .map(|a| a.team)
+                    .unwrap_or(TeamId::Red)
+            };
+            for r_idx in 0..total {
+                let (rpos, rteam) = if r_idx == 0 {
+                    (self.player.pos, player_team)
+                } else if r_idx <= remote_len {
+                    let rk = &self.remote_karts[r_idx - 1];
+                    (rk.net.pos, rk.team)
+                } else {
+                    let ai = &self.ai_karts[r_idx - 1 - remote_len];
+                    (ai.pos, ai.team)
+                };
+                if (rpos - h.pos).length_squared() <= h.radius * h.radius {
+                    let is_friendly = is_team_mode && owner_team == rteam;
+                    match h.kind {
+                        HazardKind::Banana => {
+                            if r_idx != h.owner_idx && !is_friendly {
+                                h.triggered = true;
+                                hits.push((h.owner_idx, r_idx, h.kind));
+                                break;
+                            }
+                        }
+                        HazardKind::WaterBomb | HazardKind::TimeBomb => {
+                            if !is_friendly {
+                                hits.push((h.owner_idx, r_idx, h.kind));
+                                h.triggered = true;
+                            }
+                        }
+                        HazardKind::Cloud => {
+                            if r_idx != h.owner_idx && !is_friendly {
+                                hits.push((h.owner_idx, r_idx, h.kind));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (owner_idx, target_idx, kind) in hits {
+            let item = match kind {
+                HazardKind::Banana => ItemKind::Banana,
+                HazardKind::WaterBomb => ItemKind::WaterBomb,
+                HazardKind::TimeBomb => ItemKind::TimeBomb,
+                HazardKind::Cloud => ItemKind::Cloud,
+            };
+            match kind {
+                HazardKind::Cloud => {
+                    self.status_mut(target_idx).cloud_until_ms = now + 2000;
+                }
+                HazardKind::Banana => {
+                    let blocked = self.status_mut(target_idx).try_block_attack(now);
+                    if !blocked {
+                        self.status_mut(target_idx).spin_until_ms = now + 2000;
+                    }
+                    self.events.push(RaceEvent::ItemHit {
+                        attacker_idx: owner_idx,
+                        target_idx,
+                        item,
+                        blocked,
+                    });
+                }
+                HazardKind::WaterBomb | HazardKind::TimeBomb => {
+                    let blocked = self.status_mut(target_idx).try_block_attack(now);
+                    if !blocked {
+                        self.status_mut(target_idx).trapped_until_ms = now + 2000;
+                        self.damp_racer_velocity(target_idx, 0.15, 0.0);
+                    }
+                    self.events.push(RaceEvent::ItemHit {
+                        attacker_idx: owner_idx,
+                        target_idx,
+                        item,
+                        blocked,
+                    });
+                }
+            }
+        }
+
+        self.hazards
+            .retain(|h| !h.triggered && now < h.expires_at_ms);
+    }
+
+    /// Exact decompiled KartRider kart-vs-kart collision & bouncing:
+    /// - PvP (`GoPlayKart::collideKart`, `FUN_0067cd00`): true OBB overlap, center-to-center linear
+    ///   normal (`n_lin = normalize(pos_b - pos_a)`), restitution `e = 0.4`, velocity-aligned angular
+    ///   normal (`|v_rel|^2 >= 6.25`), full world `I_inv` rigid-body yaw impulse (`* 0.05`),
+    ///   high-ping dampener (`0x4f3b40`), frame-0 local recoil on `GoNetKart`, and symmetric
+    ///   `GameKartBumpPacket` relay so both peers bounce crisply across RTT.
+    /// - PvAI (`GoPlayKart::collideAiKart`, `FUN_0067dd60` with `1.1x` AI box) + `GoAiKart::onCollide`
+    ///   (`0x511f60` / `0x50fcd0` / `0x5127d0`) for Player-vs-AI, Remote-vs-AI, and AI-vs-AI traffic.
+    fn resolve_kart_bumps(&mut self, dt_s: f32) {
+        let now_ms = self.now_ms;
+
+        // 1) Local Player vs Remote Human Peers (`FUN_0067cd00`)
+        for r in &mut self.remote_karts {
+            if r.disconnected {
+                continue;
+            }
+            // If we just received a relayed reaction impulse from this peer, allow positional
+            // depenetration but don't apply a second impulse on top of it.
+            let allow_impulse =
+                r.last_remote_impulse_ms == 0 || now_ms.saturating_sub(r.last_remote_impulse_ms) >= 100;
+            let other_right = r.net.rot.x_axis;
+            let peer_ping = r.ping_ms.max(self.local_ping_ms);
+            let res = bump_player_obb_against(
+                &mut self.player,
+                r.net.pos,
+                r.net.rot,
+                r.net.forward,
+                other_right,
+                r.net.vel,
+                r.net.ang_vel,
+                0.70,
+                1.05,
+                100.0,
+                1.0,
+                peer_ping,
+                allow_impulse,
+                now_ms,
+                &mut self.last_bump_sfx_ms,
+                &mut self.events,
+            );
+            if res.collided {
+                // Immediately recoil remote kart visually on frame 0 without corrupting its
+                // authoritative network target state; decays seamlessly as peer packets arrive!
+                r.net.apply_local_bump_recoil(
+                    res.other_sep,
+                    res.other_dv,
+                    res.other_d_omega.z,
+                );
+                if res.applied_impulse {
+                    r.last_bump_ms = now_ms.max(1);
+                    r.last_local_impulse_ms = now_ms.max(1);
+                    self.bumped_last_step = true;
+                    // Relay exact reaction impulse to the impacted peer (throttled >= 60 ms/peer).
+                    if r.last_bump_tx_ms == 0 || now_ms.saturating_sub(r.last_bump_tx_ms) >= 60 {
+                        r.last_bump_tx_ms = now_ms.max(1);
+                        if self.pending_remote_bumps.len() < 16 {
+                            self.pending_remote_bumps.push(GameKartBumpPacket {
+                                target_slot: r.slot,
+                                sim_time_ms: now_ms,
+                                dv: res.other_dv,
+                                d_omega: res.other_d_omega,
+                                impact_speed: res.impact_speed,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2) Local Player vs AI Karts (`FUN_0067dd60` 1.1x AI box + `GoAiKart::onCollide` `0x511f60`)
+        for ai in &mut self.ai_karts {
+            let ai_vel = if ai.velocity.length_squared() > 0.25 {
+                ai.velocity
+            } else {
+                ai.forward * ai.speed
+            };
+            let ai_right = ai.rot.x_axis;
+            let ai_up = ai.rot.z_axis;
+            let ai_rot_rh = Mat3::from_cols(ai_right, -ai.forward, ai_up);
+            let res = bump_player_obb_against(
+                &mut self.player,
+                ai.pos,
+                ai_rot_rh,
+                ai.forward,
+                ai_right,
+                ai_vel,
+                Vec3::ZERO,
+                0.70,
+                1.05,
+                100.0,
+                1.1,
+                0,
+                true,
+                now_ms,
+                &mut self.last_bump_sfx_ms,
+                &mut self.events,
+            );
+            if res.collided {
+                ai.apply_bump_separation(res.other_sep, dt_s);
+                if res.applied_impulse {
+                    ai.on_collide(0, self.player.pos, self.player.vel, false, now_ms);
+                    ai.speed = (ai_vel + res.other_dv).dot(ai.forward).clamp(0.0, ai.target_speed * 1.65);
+                    self.bumped_last_step = true;
+                }
+            }
+        }
+
+        // 3) Remote Human Peers vs AI Karts (`GoAiKart::onCollide` with `base_kick = 20.0`)
+        const AI_HW: f32 = 0.72;
+        const AI_HL: f32 = 1.08;
+        for r in &self.remote_karts {
+            if r.disconnected {
+                continue;
+            }
+            let r_right = r.net.rot.x_axis;
+            for ai in &mut self.ai_karts {
+                if (r.net.pos.z - ai.pos.z).abs() >= 1.85 {
+                    continue;
+                }
+                if let Some((n_to_r, pen)) = obb2d_overlap(
+                    r.net.pos,
+                    r_right,
+                    r.net.forward,
+                    0.70,
+                    1.05,
+                    ai.pos,
+                    ai.rot.x_axis,
+                    ai.forward,
+                    AI_HW,
+                    AI_HL,
+                ) {
+                    ai.apply_bump_separation(-n_to_r * pen.min(0.45), dt_s);
+                    if !ai.bounce_active || now_ms.saturating_sub(ai.bounce_start_ms) >= 160 {
+                        ai.on_collide(1 + r.slot as u32, r.net.pos, r.net.vel, false, now_ms);
+                    }
+                }
+            }
+        }
+
+        // 4) AI vs AI Bouncing Traffic (`GoAiKart::onCollide` `0x511f60` with `base_kick = 15.0`)
+        let ai_len = self.ai_karts.len();
+        for i in 0..ai_len {
+            for j in (i + 1)..ai_len {
+                let pos_i = self.ai_karts[i].pos;
+                let pos_j = self.ai_karts[j].pos;
+                if (pos_i.z - pos_j.z).abs() >= 1.85 {
+                    continue;
+                }
+                let dx = pos_i.x - pos_j.x;
+                let dy = pos_i.y - pos_j.y;
+                if dx * dx + dy * dy >= 3.8 * 3.8 {
+                    continue;
+                }
+                let (right_i, fwd_i, vel_i) = (
+                    self.ai_karts[i].rot.x_axis,
+                    self.ai_karts[i].forward,
+                    self.ai_karts[i].velocity,
+                );
+                let (right_j, fwd_j, vel_j) = (
+                    self.ai_karts[j].rot.x_axis,
+                    self.ai_karts[j].forward,
+                    self.ai_karts[j].velocity,
+                );
+                if let Some((n_j_to_i, pen)) = obb2d_overlap(
+                    pos_i, right_i, fwd_i, AI_HW, AI_HL, pos_j, right_j, fwd_j, AI_HW, AI_HL,
+                ) {
+                    let half_sep = n_j_to_i * (pen.min(0.45) * 0.5);
+                    self.ai_karts[i].apply_bump_separation(half_sep, dt_s);
+                    self.ai_karts[j].apply_bump_separation(-half_sep, dt_s);
+                    let can_i = !self.ai_karts[i].bounce_active
+                        || now_ms.saturating_sub(self.ai_karts[i].bounce_start_ms) >= 180;
+                    let can_j = !self.ai_karts[j].bounce_active
+                        || now_ms.saturating_sub(self.ai_karts[j].bounce_start_ms) >= 180;
+                    if can_i {
+                        self.ai_karts[i].on_collide(100 + j as u32, pos_j, vel_j, true, now_ms);
+                    }
+                    if can_j {
+                        self.ai_karts[j].on_collide(100 + i as u32, pos_i, vel_i, true, now_ms);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn racer_summaries(&self) -> Vec<RacerSummary> {
+        let mut out = Vec::with_capacity(self.total_racers());
+        self.racer_summaries_into(&mut out);
+        out
+    }
+
+    pub fn racer_summaries_into(&self, out: &mut Vec<RacerSummary>) {
+        #[inline]
+        fn write_summary(
+            out: &mut Vec<RacerSummary>,
+            slot_idx: usize,
+            name: &str,
+            summary: RacerSummary,
+        ) {
+            if let Some(existing) = out.get_mut(slot_idx) {
+                let mut reused_name = std::mem::take(&mut existing.name);
+                if reused_name != name {
+                    reused_name.clear();
+                    reused_name.push_str(name);
+                }
+                *existing = summary;
+                existing.name = reused_name;
+            } else {
+                let mut s = summary;
+                s.name.push_str(name);
+                out.push(s);
+            }
+        }
+
+        let total = self.total_racers();
+        out.reserve(total.saturating_sub(out.len()));
+        out.truncate(total);
+
+        let local_n2o = if self.config.mode.is_item_mode() {
+            self.player_inventory
+                .slots
+                .iter()
+                .filter(|s| matches!(s, Some(ItemKind::Booster)))
+                .count() as u8
+        } else {
+            self.player.n2o_stock
+        };
+        let live_projection = !matches!(self.phase, RacePhase::Finished);
+        let is_speed_team = self.config.mode == GameMode::SpeedTeam;
+        let p_rank = self.rank_of(0) + 1;
+        let p_pts = if is_speed_team {
+            speed_team_points_for_rank(p_rank, live_projection || self.player_finished)
+        } else {
+            0
+        };
+        let (p_rp, p_lucci) = self.racer_match_reward(0);
+        write_summary(
+            out,
+            0,
+            &self.config.player_name,
+            RacerSummary {
+                index: 0,
+                name: String::new(),
+                is_player: true,
+                team: self.config.player_team,
+                pos: self.player.pos,
+                rot: self.player.rot,
+                forward: self.player.forward,
+                speed_kmh: self.player.speed_kmh,
+                lap: self.player_progress.lap.clamp(1, self.course.total_laps),
+                total_progress: self.racer_progress(0),
+                rank: p_rank,
+                finished: self.player_finished,
+                finish_time_ms: self.player_finish_ms,
+                is_wrong_way: self.player_progress.is_wrong_way,
+                is_drifting: self.player.is_sliding_visually,
+                is_boosting: self.player.is_boosting(),
+                boost_kind: self.player.boost_kind,
+                drift_gauge: self.player.drift_gauge,
+                drift_gauge_pending: self.player.drift_gauge_pending,
+                mini_boost_window_s: self.player.mini_boost_window_s,
+                slots: self.player_inventory.slots,
+                n2o_charges: local_n2o,
+                n2o_slots: self.player.n2o_slots,
+                team_points: p_pts,
+                reward_rp: p_rp,
+                reward_lucci: p_lucci,
+                ping_ms: self.local_ping_ms,
+                disconnected: self.local_disconnected,
+                status: self.player_status.clone(),
+            },
+        );
+        let mut cursor = 1usize;
+        for (i, r) in self.remote_karts.iter().enumerate() {
+            let idx = i + 1;
+            let r_rank = self.rank_of(idx) + 1;
+            let r_pts = if is_speed_team {
+                speed_team_points_for_rank(r_rank, live_projection || r.finished)
+            } else {
+                0
+            };
+            let (r_rp, r_lucci) = self.racer_match_reward(idx);
+            let mut r_n2o_slots = [N2oSlotKind::Empty; 3];
+            for slot in r_n2o_slots.iter_mut().take((r.n2o_charges as usize).min(3)) {
+                *slot = N2oSlotKind::Normal;
+            }
+            write_summary(
+                out,
+                cursor,
+                &r.name,
+                RacerSummary {
+                    index: idx,
+                    name: String::new(),
+                    is_player: false,
+                    team: r.team,
+                    pos: r.net.pos,
+                    rot: r.net.rot,
+                    forward: r.net.forward,
+                    speed_kmh: r.net.speed_kmh,
+                    lap: r.progress.lap.clamp(1, self.course.total_laps),
+                    total_progress: r.progress.total_progress,
+                    rank: r_rank,
+                    finished: r.finished,
+                    finish_time_ms: r.finish_time_ms,
+                    is_wrong_way: false,
+                    is_drifting: r.net.is_drifting,
+                    is_boosting: r.net.is_boosting,
+                    boost_kind: boost_kind_from_u8(r.net.boost_state),
+                    drift_gauge: 0.0,
+                    drift_gauge_pending: 0.0,
+                    mini_boost_window_s: 0.0,
+                    slots: r.inventory.slots,
+                    n2o_charges: r.n2o_charges,
+                    n2o_slots: r_n2o_slots,
+                    team_points: r_pts,
+                    reward_rp: r_rp,
+                    reward_lucci: r_lucci,
+                    ping_ms: r.ping_ms,
+                    disconnected: r.disconnected,
+                    status: r.status.clone(),
+                },
+            );
+            cursor += 1;
+        }
+        let ai_base = self.ai_base();
+        for (i, ai) in self.ai_karts.iter().enumerate() {
+            let idx = ai_base + i;
+            let ai_n2o = if self.config.mode.is_item_mode() {
+                ai.inventory
+                    .slots
+                    .iter()
+                    .filter(|s| matches!(s, Some(ItemKind::Booster)))
+                    .count() as u8
+            } else {
+                ai.n2o_stock
+            };
+            let ai_boost_kind = ai.active_boost_kind(self.now_ms);
+            let a_rank = self.rank_of(idx) + 1;
+            let a_pts = if is_speed_team {
+                speed_team_points_for_rank(a_rank, live_projection || ai.finished)
+            } else {
+                0
+            };
+            let (a_rp, a_lucci) = self.racer_match_reward(idx);
+            write_summary(
+                out,
+                cursor,
+                &ai.name,
+                RacerSummary {
+                    index: idx,
+                    name: String::new(),
+                    is_player: false,
+                    team: ai.team,
+                    pos: ai.pos,
+                    rot: ai.rot,
+                    forward: ai.visual_forward,
+                    speed_kmh: ai.speed * 3.6,
+                    lap: ai.progress.lap.clamp(1, self.course.total_laps),
+                    total_progress: ai.progress.total_progress,
+                    rank: a_rank,
+                    finished: ai.finished,
+                    finish_time_ms: ai.finish_time_ms,
+                    is_wrong_way: false,
+                    is_drifting: ai.is_sliding_visually,
+                    is_boosting: ai.is_boosting(self.now_ms),
+                    boost_kind: ai_boost_kind,
+                    drift_gauge: ai.drift_gauge,
+                    drift_gauge_pending: ai.drift_gauge_pending,
+                    mini_boost_window_s: 0.0,
+                    slots: ai.inventory.slots,
+                    n2o_charges: ai_n2o,
+                    n2o_slots: ai.n2o_slots(),
+                    team_points: a_pts,
+                    reward_rp: a_rp,
+                    reward_lucci: a_lucci,
+                    ping_ms: 15,
+                    disconnected: false,
+                    status: ai.status.clone(),
+                },
+            );
+            cursor += 1;
+        }
+    }
+
+    pub fn drain_events(&mut self) -> Vec<RaceEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn drain_events_into(&mut self, out: &mut Vec<RaceEvent>) {
+        out.clear();
+        if !self.events.is_empty() {
+            out.append(&mut self.events);
+        }
+    }
+
+    /// Pre-decode all core race SFX clips into `AudioBank`'s PCM cache during track load so the
+    /// very first drift, start boost, mini-boost, crash, or finish never stalls on OGG/FLAC decode.
+    pub fn prewarm_audio_bank(&self, vfs: &Vfs, bank: &mut kr_audio::AudioBank) {
+        let engine_family = if !self.engine_sound_family.is_empty() {
+            self.engine_sound_family.as_str()
+        } else if self.config.kart_id == 114 {
+            "cotton6"
+        } else {
+            "pro"
+        };
+        for cue in [
+            "motor",
+            "booster",
+            "boosterDrift",
+            "boosterStart",
+            "boosterZone",
+            "boosterJumpZone",
+        ] {
+            if let Some(p) = bank
+                .resolve_kart_engine(engine_family, cue)
+                .or_else(|| bank.resolve_kart_engine("pro", cue))
+                .map(str::to_string)
+            {
+                let _ = bank.load(vfs, &p);
+            }
+        }
+        for path in [
+            "sound/fx/kart/engine_common/boosterZone",
+            "sound/fx/kart/engine_common/boosterJumpZone",
+            "sound/fx/kart/drift",
+            "sound/fx/kart/crash",
+            "sound/fx/kart/collide",
+            "sound/fx/etc/count_n",
+            "sound/fx/etc/count_go",
+            "sound/fx/etc/lab_count",
+            "sound/fx/etc/final_lab",
+            "sound/fx/etc/race_over",
+            "sound/fx/etc/wrongway",
+            "sound/fx/etc/reset",
+            "sound/fx/item/itemCube/eaten",
+            "sound/bgm/main/game_win",
+            "sound/bgm/main/game_lose",
+            "sound/bgm/main/game_result",
+            "sound/bgm/main/game_result_victory",
+            "sound/bgm/main/game_result_perfect",
+        ] {
+            let _ = bank.load(vfs, path);
+        }
+    }
+
+    /// Translate race events and kart telemetry into `kr-audio` SFX/engine calls.
+    pub fn dispatch_audio(
+        &mut self,
+        events: &[RaceEvent],
+        vfs: &Vfs,
+        bank: &mut kr_audio::AudioBank,
+        mixer: &kr_audio::AudioMixer,
+    ) {
+        // Cotton SR-X9 (`kart_id = 114`) uses `EngineSound="cotton6"` per `kart/cotton7/param@cn.bml`.
+        let engine_family = if !self.engine_sound_family.is_empty() {
+            self.engine_sound_family.as_str()
+        } else if self.config.kart_id == 114 {
+            "cotton6"
+        } else {
+            "pro"
+        };
+        if let Some(motor_path) = bank
+            .resolve_kart_engine(engine_family, "motor")
+            .or_else(|| bank.resolve_kart_engine("pro", "motor"))
+            .map(str::to_string)
+        {
+            if let Ok(clip) = bank.load(vfs, &motor_path) {
+                mixer.set_engine_loop(clip, self.player.speed_kmh, self.player.is_boosting());
+            }
+        }
+        // Continuous looping drift tire screech (`sound/fx/kart/drift.ogg`) — engages immediately
+        // on `is_drifting` OR `is_sliding_visually` so there is zero delay on Shift+Steer!
+        if let Ok(drift_clip) = bank.load(vfs, "sound/fx/kart/drift") {
+            let drift_active = self.player.on_ground
+                && (self.player.is_drifting || self.player.is_sliding_visually)
+                && self.player.speed_kmh > 32.0;
+            let slip_norm = (self.player.drift_slip_ratio / 0.85).clamp(0.25, 1.0);
+            let speed_norm = (self.player.speed_kmh / 180.0).clamp(0.4, 1.15);
+            mixer.set_drift_loop(
+                drift_clip,
+                drift_active,
+                0.55 * slip_norm,
+                0.85 + 0.25 * speed_norm,
+            );
+        }
+        for ev in events {
+            match ev {
+                RaceEvent::CountdownTick(_) => {
+                    if !self.countdown_audio_scheduled {
+                        let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/count_n", 0.9, 0.0);
+                    }
+                }
+                RaceEvent::RaceGo => {
+                    if !self.countdown_audio_scheduled {
+                        let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/count_go", 1.0, 0.0);
+                    }
+                }
+                RaceEvent::MiniBoost { racer_idx: 0 } => {
+                    let cue = bank
+                        .resolve_kart_engine(engine_family, "boosterDrift")
+                        .or_else(|| bank.resolve_kart_engine("pro", "boosterDrift"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "sound/fx/kart/engine_pro/boosterDrift".to_string());
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.85, 0.0);
+                }
+                RaceEvent::StartBoost { racer_idx: 0 } => {
+                    // Authentic launch boost cue (`sound/fx/kart/engine_*/boosterStart.ogg`,
+                    // matching `0x5633ac` / `0x591149`).
+                    let cue = bank
+                        .resolve_kart_engine(engine_family, "boosterStart")
+                        .or_else(|| bank.resolve_kart_engine("pro", "boosterStart"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "sound/fx/kart/engine_common/boosterStart".to_string());
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.95, 0.0);
+                }
+                RaceEvent::BoostZone { racer_idx: 0 } => {
+                    // Authentic green boost pad & speed-tunnel SFX (`0x5633f4`: `boosterZone.ogg`).
+                    let cue = bank
+                        .resolve_kart_engine(engine_family, "boosterZone")
+                        .or_else(|| bank.resolve_kart_engine("pro", "boosterZone"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "sound/fx/kart/engine_common/boosterZone".to_string());
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.95, 0.0);
+                }
+                RaceEvent::JumpZone { racer_idx: 0 } => {
+                    // Authentic jump coil / directional jump pad SFX (`0x56343d`: `boosterJumpZone.ogg`).
+                    let cue = bank
+                        .resolve_kart_engine(engine_family, "boosterJumpZone")
+                        .or_else(|| bank.resolve_kart_engine("pro", "boosterJumpZone"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            "sound/fx/kart/engine_common/boosterJumpZone".to_string()
+                        });
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.95, 0.0);
+                }
+                RaceEvent::WallCrash {
+                    racer_idx: 0,
+                    impact_speed,
+                } => {
+                    let vol = (*impact_speed / 25.0).clamp(0.35, 0.95);
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/kart/crash", vol, 0.0);
+                }
+                RaceEvent::KartBump {
+                    racer_idx: 0,
+                    impact_speed,
+                } => {
+                    let vol = (*impact_speed / 20.0).clamp(0.35, 0.9);
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/kart/collide", vol, 0.0);
+                }
+                RaceEvent::N2oEarned { racer_idx: 0 } => {
+                    // Authentic N2O bottle earned chime (`sound/fx/item/itemCube/eaten.ogg`),
+                    // NOT the countdown beep (`count_n`)!
+                    let _ = kr_audio::trigger_cue(
+                        bank,
+                        vfs,
+                        mixer,
+                        "sound/fx/item/itemCube/eaten",
+                        0.72,
+                        0.0,
+                    );
+                }
+                RaceEvent::TeamBoosterReady { team } => {
+                    if *team == self.config.player_team {
+                        let _ = kr_audio::trigger_cue(
+                            bank,
+                            vfs,
+                            mixer,
+                            "sound/fx/etc/lab_count",
+                            0.92,
+                            0.0,
+                        );
+                    }
+                }
+                RaceEvent::LapAdvance {
+                    racer_idx: 0,
+                    is_final,
+                    ..
+                } => {
+                    let cue = if *is_final {
+                        "sound/fx/etc/final_lab"
+                    } else {
+                        "sound/fx/etc/lab_count"
+                    };
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, cue, 0.95, 0.0);
+                }
+                RaceEvent::WrongWayChanged {
+                    racer_idx: 0,
+                    wrong_way: true,
+                } => {
+                    self.last_wrong_way_sfx_ms = self.now_ms;
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/wrongway", 0.9, 0.0);
+                }
+                RaceEvent::Respawn { racer_idx: 0 } => {
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/reset", 0.85, 0.0);
+                }
+                RaceEvent::RacerFinished {
+                    racer_idx: 0,
+                    ..
+                } => {
+                    // Authentic finish-line crossing audio (`FUN_0058f710`: `race_over` chime +
+                    // `sound/bgm/main/game_win` / `game_lose` finish fanfare!).
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/race_over", 0.95, 0.0);
+                    let fanfare = if self.player_won_finish() {
+                        "sound/bgm/main/game_win"
+                    } else {
+                        "sound/bgm/main/game_lose"
+                    };
+                    if let Ok(clip) = bank.load(vfs, fanfare) {
+                        mixer.play_bgm_once(clip, 0.52);
+                    }
+                }
+                RaceEvent::RaceOver => {
+                    if !self.player_finished {
+                        let _ = kr_audio::trigger_cue(
+                            bank,
+                            vfs,
+                            mixer,
+                            "sound/fx/etc/race_over",
+                            0.95,
+                            0.0,
+                        );
+                        let fanfare = if self.player_won_finish() {
+                            "sound/bgm/main/game_win"
+                        } else {
+                            "sound/bgm/main/game_lose"
+                        };
+                        if let Ok(clip) = bank.load(vfs, fanfare) {
+                            mixer.play_bgm_once(clip, 0.52);
+                        }
+                    }
+                }
+                RaceEvent::ItemUsed { item, .. } => {
+                    let booster_cue = bank
+                        .resolve_kart_engine(engine_family, "booster")
+                        .or_else(|| bank.resolve_kart_engine("pro", "booster"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "sound/fx/kart/engine_pro/booster".to_string());
+                    let path = match item {
+                        ItemKind::Rocket => "sound/fx/item/rocket/shooting",
+                        ItemKind::WaterFly => "sound/fx/item/waterFly/fired",
+                        ItemKind::WaterBomb => "sound/fx/item/waterBomb/set",
+                        ItemKind::Devil => "sound/fx/item/devil/using",
+                        ItemKind::Emp => "sound/fx/item/emp/using",
+                        ItemKind::Magnet => "sound/fx/item/magnet/using",
+                        ItemKind::Ufo => "sound/fx/item/areaUfo/using",
+                        ItemKind::Shield | ItemKind::Angel => "sound/fx/item/angel/using",
+                        ItemKind::Booster => booster_cue.as_str(),
+                        ItemKind::Cloud => "sound/fx/item/cloud/disappear",
+                        ItemKind::Banana => "sound/fx/kart/throw",
+                        ItemKind::TimeBomb => "sound/fx/item/timeBomb/trapped",
+                    };
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.85, 0.0);
+                }
+                _ => {}
+            }
+        }
+        // Match `Stage::update` (`0x4cdc88`): repeat non-overlapping `"sound/fx/etc/wrongway"`
+        // chime while confirmed wrong-way remains active.
+        if self.player_progress.is_wrong_way
+            && !self.player_finished
+            && self.now_ms.saturating_sub(self.last_wrong_way_sfx_ms) >= 1100
+        {
+            self.last_wrong_way_sfx_ms = self.now_ms;
+            let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/wrongway", 0.9, 0.0);
+        }
+    }
+}
+
+/// Construct an orthonormal `StartPose` (`right`, `forward`, `up`) from a world position and forward direction.
+fn pose_from_pos_dir_up(
+    name: impl Into<String>,
+    pos: Vec3,
+    forward: Vec3,
+    up_hint: Vec3,
+) -> StartPose {
+    let fwd = forward.normalize_or(Vec3::Y);
+    let up_ref = if up_hint.length_squared() > 1e-4 {
+        up_hint.normalize()
+    } else {
+        Vec3::Z
+    };
+    let right_raw = fwd.cross(up_ref);
+    let right = if right_raw.length_squared() > 1e-4 {
+        right_raw.normalize()
+    } else {
+        fwd.cross(Vec3::X).normalize_or(Vec3::X)
+    };
+    let up = right.cross(fwd).normalize_or(Vec3::Z);
+    StartPose {
+        name: name.into(),
+        pos,
+        rot: Mat3::from_cols(right, fwd, up),
+        right,
+        forward: fwd,
+        up,
+    }
+}
+
+/// Compute starting grid slot pose matching `GoCourse` (`0x779cd0`):
+/// Compact staggered KartRider starting grid (`±2.1 m` width across 3 tidy rows) so all 8 karts
+/// fit squarely inside narrow tracks with zero wall clipping, zero Frame-0 overlap, and slot 0
+/// anchored at exact `(0.0, 0.0)`.
+fn grid_slot_pose(
+    base: &StartPose,
+    slot_idx: usize,
+    track: Option<&TrackCollisionWorld>,
+) -> StartPose {
+    const SLOTS: [(f32, f32); 8] = [
+        (0.0, 0.0),
+        (2.1, 0.0),
+        (-2.1, 0.0),
+        (2.1, -3.8),
+        (-2.1, -3.8),
+        (2.1, -7.4),
+        (-2.1, -7.4),
+        (0.0, -11.0),
+    ];
+    let (lateral, back) = if slot_idx < SLOTS.len() {
+        SLOTS[slot_idx]
+    } else {
+        let row = (slot_idx / 3) as f32;
+        let col = match slot_idx % 3 {
+            0 => 0.0,
+            1 => 2.1,
+            _ => -2.1,
+        };
+        (col, -row * 3.8)
+    };
+    let mut pos = base.pos + base.right * lateral + base.forward * back;
+    if let Some(t) = track {
+        if let Some(hit) = t.raycast_track(pos + Vec3::Z * 10.0, Vec3::NEG_Z * 100.0, false) {
+            pos = hit.point;
+        }
+    }
+    StartPose {
+        name: format!("grid_{slot_idx}"),
+        pos,
+        rot: base.rot,
+        forward: base.forward,
+        right: base.right,
+        up: base.up,
+    }
+}
+
+struct KartBumpResult {
+    collided: bool,
+    applied_impulse: bool,
+    other_sep: Vec3,
+    other_dv: Vec3,
+    other_d_omega: Vec3,
+    impact_speed: f32,
+}
+
+/// Exact decompiled high-ping collision attenuation (`0x4f3b40` / `0x67f1a0`):
+/// full impulse up to `180 ms` RTT, decaying by `0.5^((ping - 180) * 0.025)` for severely lagging peers.
+#[inline]
+fn high_ping_collision_scale(ping_ms: u16) -> f32 {
+    if ping_ms <= 180 {
+        1.0
+    } else {
+        0.5_f32.powf((ping_ms - 180) as f32 * 0.025).clamp(0.15, 1.0)
+    }
+}
+
+/// 2D Separating Axis Theorem (SAT) OBB-vs-OBB overlap test on the ground plane (`FUN_00785470`).
+/// Returns `Some((normal_b_to_a, penetration_depth))` when the oriented kart footprints overlap.
+fn obb2d_overlap(
+    pos_a: Vec3,
+    right_a: Vec3,
+    fwd_a: Vec3,
+    hw_a: f32,
+    hl_a: f32,
+    pos_b: Vec3,
+    right_b: Vec3,
+    fwd_b: Vec3,
+    hw_b: f32,
+    hl_b: f32,
+) -> Option<(Vec3, f32)> {
+    let norm2 = |v: Vec3, fallback: [f32; 2]| -> [f32; 2] {
+        let len_sq = v.x * v.x + v.y * v.y;
+        if len_sq > 1e-6 {
+            let inv = 1.0 / len_sq.sqrt();
+            [v.x * inv, v.y * inv]
+        } else {
+            fallback
+        }
+    };
+    let ax0 = norm2(right_a, [1.0, 0.0]);
+    let ax1 = norm2(fwd_a, [0.0, 1.0]);
+    let bx0 = norm2(right_b, [1.0, 0.0]);
+    let bx1 = norm2(fwd_b, [0.0, 1.0]);
+
+    let d = [pos_a.x - pos_b.x, pos_a.y - pos_b.y];
+    let axes = [ax0, ax1, bx0, bx1];
+    let mut min_pen = f32::INFINITY;
+    let mut best_axis = [1.0f32, 0.0];
+
+    for axis in axes {
+        let dot2 = |u: [f32; 2], v: [f32; 2]| u[0] * v[0] + u[1] * v[1];
+        let ra = hw_a * dot2(ax0, axis).abs() + hl_a * dot2(ax1, axis).abs();
+        let rb = hw_b * dot2(bx0, axis).abs() + hl_b * dot2(bx1, axis).abs();
+        let dist = dot2(d, axis);
+        let pen = (ra + rb) - dist.abs();
+        if pen <= 0.0 {
+            return None;
+        }
+        if pen < min_pen {
+            min_pen = pen;
+            best_axis = if dist >= 0.0 {
+                axis
+            } else {
+                [-axis[0], -axis[1]]
+            };
+        }
+    }
+    Some((Vec3::new(best_axis[0], best_axis[1], 0.0), min_pen))
+}
+
+/// Exact decompiled KartRider rigid-body OBB kart-vs-kart contact resolution matching
+/// `GoPlayKart::collideKart` (`FUN_0067cd00`) and `GoPlayKart::collideAiKart` (`FUN_0067dd60`):
+/// - Box overlap test (`0x785470`, AI box scaled by `other_box_scale = 1.1` per `_DAT_009c3eb4`).
+/// - Weighted contact point `P`, lever arms `r_a = P - pos_a`, `r_b = P - pos_b`.
+/// - Center-to-center linear normal `n_lin = normalize(pos_b - pos_a)` (`A -> B`).
+/// - Angular normal `n_ang = normalize(v_rel)` when `|v_rel|^2 >= 6.25` (`_DAT_009c3eb0`), else `n_lin`.
+/// - Exact elastic impulses (`e = 0.4`, `0x3ecccccd`):
+///   - `j_lin = -(1 + 0.4) * v_approach / (1/m_a + 1/m_b)`
+///   - `j_ang = -(1 + 0.4) * (v_rel · n_ang) / (1/m_a + 1/m_b + (r_a × n_ang)·(I_a^-1 (r_a × n_ang)) + (r_b × n_ang)·(I_b^-1 (r_b × n_ang)))`
+///   - `dv_a = (n_lin * j_lin) / m_a`, `d_omega_a = R_a^T * (I_a^-1 * (r_a × (n_ang * j_ang)) * 0.05)`.
+/// - Disarms pending mini-boost (`0x70c = 0`) while preserving N2O gauge & pending drift gauge!
+#[allow(clippy::too_many_arguments)]
+fn bump_player_obb_against(
+    player: &mut GoPlayKart,
+    other_pos: Vec3,
+    other_rot: Mat3,
+    other_fwd: Vec3,
+    other_right: Vec3,
+    other_vel: Vec3,
+    other_ang_vel: Vec3,
+    other_hw: f32,
+    other_hl: f32,
+    other_mass: f32,
+    other_box_scale: f32,
+    peer_ping_ms: u16,
+    allow_impulse: bool,
+    now_ms: u32,
+    last_bump_sfx_ms: &mut u32,
+    events: &mut Vec<RaceEvent>,
+) -> KartBumpResult {
+    const RESTITUTION: f32 = 0.4; // `0x3ecccccd`
+    const ANG_IMPULSE_SCALE: f32 = 0.05; // `0x3d4ccccd`
+    const VEL_ALIGN_SQ_THRESH: f32 = 6.25; // `_DAT_009c3eb0` (`2.5^2`)
+    let no_hit = KartBumpResult {
+        collided: false,
+        applied_impulse: false,
+        other_sep: Vec3::ZERO,
+        other_dv: Vec3::ZERO,
+        other_d_omega: Vec3::ZERO,
+        impact_speed: 0.0,
+    };
+
+    if (player.pos.z - other_pos.z).abs() >= 1.85 {
+        return no_hit;
+    }
+    let hw_a = (player.half_width * 0.92).clamp(0.58, 0.92);
+    let hl_a = (player.half_length * 0.96).clamp(0.88, 1.32);
+    let hw_b = (other_hw * other_box_scale).clamp(0.58, 1.05);
+    let hl_b = (other_hl * other_box_scale).clamp(0.88, 1.48);
+
+    // Quick broadphase rejection before 4-axis SAT.
+    let dx = player.pos.x - other_pos.x;
+    let dy = player.pos.y - other_pos.y;
+    let max_r = (hw_a + hl_a) + (hw_b + hl_b);
+    if dx * dx + dy * dy >= max_r * max_r {
+        return no_hit;
+    }
+
+    let Some((sat_n, pen)) = obb2d_overlap(
+        player.pos,
+        player.right,
+        player.forward,
+        hw_a,
+        hl_a,
+        other_pos,
+        other_right,
+        other_fwd,
+        hw_b,
+        hl_b,
+    ) else {
+        return no_hit;
+    };
+
+    // Bounded positional depenetration along SAT minimum translation vector (`B -> A`) prevents
+    // karts from clipping through each other while staying smooth on network jitter.
+    let sep = pen.min(0.48);
+    player.pos += sat_n * (sep * 0.55);
+    let other_sep = -sat_n * (sep * 0.45);
+
+    if !allow_impulse {
+        return KartBumpResult {
+            collided: true,
+            applied_impulse: false,
+            other_sep,
+            other_dv: Vec3::ZERO,
+            other_d_omega: Vec3::ZERO,
+            impact_speed: 0.0,
+        };
+    }
+
+    // Exact `0x67ce29..0x67d0e9` weighted contact point `P` and center-to-center normal (`A -> B`).
+    let r_a_diag = (hw_a * hw_a + hl_a * hl_a).sqrt();
+    let r_b_diag = (hw_b * hw_b + hl_b * hl_b).sqrt();
+    let contact_pt = (other_pos * r_a_diag + player.pos * r_b_diag) / (r_a_diag + r_b_diag).max(1e-3);
+    let r_a = contact_pt - player.pos;
+    let r_b = contact_pt - other_pos;
+
+    let mut diff_ab = other_pos - player.pos;
+    if diff_ab.z.abs() < 0.6 {
+        diff_ab.z = 0.0;
+    }
+    let n_lin = if diff_ab.length_squared() > 1e-4 {
+        diff_ab.normalize()
+    } else {
+        -sat_n
+    };
+
+    // World-space contact velocities: `v = vel + (R * ang_vel_local) x r`.
+    let w_a_world = player.rot * player.ang_vel;
+    let w_b_world = other_rot * other_ang_vel;
+    let v_a = player.vel + w_a_world.cross(r_a);
+    let v_b = other_vel + w_b_world.cross(r_b);
+    let v_rel = v_a - v_b;
+    let v_approach = v_rel.dot(n_lin);
+
+    // Exact `0x67cd00` triggers whenever `v_approach > 0.0` (no deadzone!).
+    // When two karts squeeze slowly side-by-side (`pen > 0.04` and `-1.0 < v_approach <= 0.0`),
+    // impart a modest elastic separation bounce so karts visibly pop apart instead of grinding/gluing.
+    let v_lin_eff = if v_approach > 0.0 {
+        let min_sep_kick = if pen > 0.06 { (pen * 4.5).min(2.2) } else { 0.0 };
+        v_approach.max(min_sep_kick)
+    } else if pen > 0.04 && v_approach > -1.0 {
+        (pen * 4.5).clamp(0.45, 2.0)
+    } else {
+        return KartBumpResult {
+            collided: true,
+            applied_impulse: false,
+            other_sep,
+            other_dv: Vec3::ZERO,
+            other_d_omega: Vec3::ZERO,
+            impact_speed: 0.0,
+        };
+    };
+
+    let m_a = player.spec.mass.max(50.0);
+    let m_b = other_mass.max(50.0);
+    let inv_m_sum = 1.0 / m_a + 1.0 / m_b;
+
+    // Exact linear impulse (`j_lin < 0`, pushes A along `-n_lin` and B along `+n_lin`).
+    let j_lin = -(1.0 + RESTITUTION) * v_lin_eff / inv_m_sum;
+
+    // Exact angular normal (`0x67cd00`: align to `v_rel` if `|v_rel|^2 >= 6.25`, else `n_lin`).
+    let v_rel_sq = v_rel.length_squared();
+    let n_ang = if v_rel_sq >= VEL_ALIGN_SQ_THRESH {
+        v_rel / v_rel_sq.sqrt()
+    } else {
+        n_lin
+    };
+
+    // World-space inverse inertia tensors (`R * diag(I_inv) * R^T`).
+    let inv_i_a = if player.inv_inertia.length_squared() > 1e-8 {
+        player.inv_inertia
+    } else {
+        Vec3::splat(12.0 / m_a)
+    };
+    let inv_i_b = Vec3::splat(12.0 / m_b);
+    let i_a_world = player.rot * Mat3::from_diagonal(inv_i_a) * player.rot.transpose();
+    let i_b_world = other_rot * Mat3::from_diagonal(inv_i_b) * other_rot.transpose();
+
+    let ra_x_n = r_a.cross(n_ang);
+    let rb_x_n = r_b.cross(n_ang);
+    let denom_ang =
+        inv_m_sum + ra_x_n.dot(i_a_world * ra_x_n) + rb_x_n.dot(i_b_world * rb_x_n);
+    let v_ang_eff = v_rel.dot(n_ang).max(0.0);
+    let j_ang = -(1.0 + RESTITUTION) * v_ang_eff / denom_ang.max(1e-4);
+
+    let ping_scale = high_ping_collision_scale(peer_ping_ms);
+
+    let mut dv_a = (n_lin * (j_lin / m_a) * ping_scale).clamp_length_max(18.0);
+    dv_a.z = dv_a.z.clamp(-2.0, 2.0);
+    let mut dv_b = (-n_lin * (j_lin / m_b) * ping_scale).clamp_length_max(18.0);
+    dv_b.z = dv_b.z.clamp(-2.0, 2.0);
+
+    let d_omega_a_world = (i_a_world * r_a.cross(n_ang * j_ang)) * (ANG_IMPULSE_SCALE * ping_scale);
+    let d_omega_a_raw = player.rot.transpose() * d_omega_a_world;
+    let d_omega_a = Vec3::new(
+        (d_omega_a_raw.x * 0.25).clamp(-0.6, 0.6),
+        (d_omega_a_raw.y * 0.25).clamp(-0.6, 0.6),
+        d_omega_a_raw.z.clamp(-2.2, 2.2),
+    );
+
+    let d_omega_b_world = (i_b_world * r_b.cross(-n_ang * j_ang)) * (ANG_IMPULSE_SCALE * ping_scale);
+    let d_omega_b_raw = other_rot.transpose() * d_omega_b_world;
+    let d_omega_b = Vec3::new(
+        (d_omega_b_raw.x * 0.25).clamp(-0.6, 0.6),
+        (d_omega_b_raw.y * 0.25).clamp(-0.6, 0.6),
+        d_omega_b_raw.z.clamp(-2.2, 2.2),
+    );
+
+    player.vel += dv_a;
+    player.ang_vel += d_omega_a;
+
+    // Exact `0x67cd00` (`in_ECX + 0x70c = 0`): disarm pending mini-boost without wiping N2O gauge!
+    let impact_speed = (j_lin.abs() / m_a) * ping_scale;
+    player.mini_boost_armed = false;
+
+    if impact_speed > 1.2 && (*last_bump_sfx_ms == 0 || now_ms.saturating_sub(*last_bump_sfx_ms) > 220) {
+        *last_bump_sfx_ms = now_ms.max(1);
+        events.push(RaceEvent::KartBump {
+            racer_idx: 0,
+            impact_speed,
+        });
+    }
+
+    KartBumpResult {
+        collided: true,
+        applied_impulse: true,
+        other_sep,
+        other_dv: dv_b,
+        other_d_omega: d_omega_b,
+        impact_speed,
+    }
+}
+
+fn quat_from_start_pose(start: &StartPose) -> Quat {
+    let fwd = start.forward.normalize_or(Vec3::Y);
+    let up = start.up.normalize_or(Vec3::Z);
+    let left_geo = if start.right.length_squared() >= 0.5 {
+        -start.right.normalize()
+    } else {
+        up.cross(fwd).normalize_or(Vec3::NEG_X)
+    };
+    let mut rot = Mat3::from_cols(left_geo, -fwd, up);
+    if rot.determinant() <= 0.0 {
+        rot = Mat3::IDENTITY;
+    }
+    Quat::from_mat3(&rot)
+}
+
+fn boost_kind_from_u8(v: u8) -> BoostKind {
+    match v {
+        1 => BoostKind::Normal,
+        2 => BoostKind::Team,
+        3 => BoostKind::Mini,
+        4 => BoostKind::Animal,
+        5 => BoostKind::BoostPad,
+        6 => BoostKind::JumpPad,
+        7 => BoostKind::Start,
+        9 => BoostKind::DirectionalJump,
+        10 => BoostKind::MovingZone,
+        11 => BoostKind::TwistJump,
+        _ => BoostKind::None,
+    }
+}
+
+fn precompute_section_min_road_z(course: &CourseGraph, track: &TrackCollisionWorld) -> Vec<f32> {
+    let mut out = Vec::with_capacity(course.sections.len());
+    // Probe from `+1.4m` first (strictly underneath low tunnel ceilings!) before falling back to `+4.0m`
+    // so tunnel roofs never corrupt a section's floor height.
+    let probe_road_z = |p: Vec3| -> Option<f32> {
+        for z_off in [1.4f32, 4.0f32] {
+            if let Some(h) = track.raycast_track(
+                Vec3::new(p.x, p.y, p.z + z_off),
+                Vec3::new(0.0, 0.0, -(18.0 + z_off)),
+                false,
+            ) && h.surface != SurfaceKind::Reset
+                && h.normal.z >= 0.65
+                && h.point.z <= p.z + z_off
+                && h.point.z >= p.z - 18.0
+            {
+                return Some(h.point.z);
+            }
+        }
+        None
+    };
+    for sec in &course.sections {
+        let mut min_z = f32::INFINITY;
+        for i in 0..sec.waypoints.len() {
+            let p = sec.waypoints[i];
+            if let Some(z) = probe_road_z(p) {
+                min_z = min_z.min(z);
+            }
+            if i + 1 < sec.waypoints.len() {
+                let mid = 0.5 * (p + sec.waypoints[i + 1]);
+                if let Some(z) = probe_road_z(mid) {
+                    min_z = min_z.min(z);
+                }
+            }
+        }
+        out.push(min_z);
+    }
+    // Fill any pure mid-air gap section from its closest valid neighbor so fallback is always finite.
+    if out.iter().any(|z| !z.is_finite()) {
+        for pass in 0..4 {
+            let _ = pass;
+            for i in 0..out.len() {
+                if out[i].is_finite() {
+                    continue;
+                }
+                let mut nz = f32::INFINITY;
+                for &p in &course.sections[i].prevs {
+                    if p < out.len() && out[p].is_finite() {
+                        nz = nz.min(out[p]);
+                    }
+                }
+                for &nx in &course.sections[i].nexts {
+                    if nx < out.len() && out[nx].is_finite() {
+                        nz = nz.min(out[nx]);
+                    }
+                }
+                if nz.is_finite() {
+                    out[i] = nz;
+                }
+            }
+        }
+        for (i, z) in out.iter_mut().enumerate() {
+            if !z.is_finite() {
+                *z = course.sections[i]
+                    .waypoints
+                    .iter()
+                    .map(|w| w.z)
+                    .fold(f32::INFINITY, f32::min);
+                if !z.is_finite() {
+                    *z = track.bounds_min.z;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+fn flatten_dir(dir: Vec3, fallback: Vec3) -> Vec3 {
+    let d = Vec3::new(dir.x, dir.y, 0.0);
+    if d.length_squared() > 1e-4 {
+        return d.normalize();
+    }
+    let f = Vec3::new(fallback.x, fallback.y, 0.0);
+    if f.length_squared() > 1e-4 {
+        f.normalize()
+    } else {
+        Vec3::Y
+    }
+}
+
+fn try_validated_offsets(
+    track: &TrackCollisionWorld,
+    pt: Vec3,
+    dir: Vec3,
+    strict_footprint: bool,
+) -> Option<Vec3> {
+    if let Some(gp) = validate_respawn_spot(track, pt, dir, strict_footprint) {
+        return Some(gp);
+    }
+    let right = Vec3::new(dir.y, -dir.x, 0.0).normalize_or_zero();
+    if right.length_squared() > 0.5 {
+        for lat in [-2.0f32, 2.0, -3.5, 3.5] {
+            if let Some(gp) = validate_respawn_spot(track, pt + right * lat, dir, strict_footprint) {
+                return Some(gp);
+            }
+        }
+    }
+    None
+}
+
+/// Validates that `pt` sits directly over safe, flat, non-`Reset`, non-jump-pad drivable road at
+/// the course deck elevation (not a void gap, not a `"리셋"` floor, not a canyon 20m below).
+/// When `strict_footprint` is true, also confirms solid road under the kart's left/right tires and
+/// `2.5m` ahead so respawning never teeters on a broken bridge lip!
+fn validate_respawn_spot(
+    track: &TrackCollisionWorld,
+    pt: Vec3,
+    dir: Vec3,
+    strict_footprint: bool,
+) -> Option<Vec3> {
+    // Probe from `+1.4m` first so respawning inside low-ceiling tunnels never snaps onto the roof,
+    // falling back to `+3.5m` for uneven outdoor hills.
+    let hit = track
+        .raycast_track(
+            Vec3::new(pt.x, pt.y, pt.z + 1.4),
+            Vec3::new(0.0, 0.0, -12.4),
+            false,
+        )
+        .filter(|h| h.normal.z >= 0.72)
+        .or_else(|| {
+            track.raycast_track(
+                Vec3::new(pt.x, pt.y, pt.z + 3.5),
+                Vec3::new(0.0, 0.0, -14.5),
+                false,
+            )
+        })?;
+    if hit.surface == SurfaceKind::Reset
+        || matches!(
+            hit.surface,
+            SurfaceKind::JumpPad { .. } | SurfaceKind::DirectionalJump { .. }
+        )
+        || hit.normal.z < 0.72
+        || hit.point.z > pt.z + 3.5
+        || hit.point.z < pt.z - 11.0
+    {
+        return None;
+    }
+
+    if !strict_footprint {
+        return Some(hit.point);
+    }
+
+    let fwd = flatten_dir(dir, Vec3::Y);
+    let right = Vec3::new(fwd.y, -fwd.x, 0.0).normalize_or_zero();
+    let probes = [
+        hit.point - right * 0.95,
+        hit.point + right * 0.95,
+        hit.point + fwd * 2.5,
+        hit.point - fwd * 1.2,
+    ];
+    for pr in probes {
+        let ph = track.raycast_track(
+            Vec3::new(pr.x, pr.y, hit.point.z + 2.5),
+            Vec3::new(0.0, 0.0, -5.0),
+            false,
+        )?;
+        if ph.surface == SurfaceKind::Reset
+            || matches!(
+                ph.surface,
+                SurfaceKind::JumpPad { .. } | SurfaceKind::DirectionalJump { .. }
+            )
+            || ph.normal.z < 0.68
+            || (ph.point.z - hit.point.z).abs() > 1.8
+        {
+            return None;
+        }
+    }
+    Some(hit.point)
+}
+
+#[cfg(test)]
+mod collision_tests {
+    use super::*;
+
+    #[test]
+    fn obb2d_matches_rectangular_kart_footprint() {
+        let right = Vec3::X;
+        let fwd = Vec3::Y;
+        let hw = 0.70;
+        let hl = 1.05;
+
+        // Side-by-side at 1.65m (> 2 * 0.70 = 1.40m): must NOT collide in thin air!
+        assert!(
+            obb2d_overlap(
+                Vec3::new(0.0, 0.0, 0.0), right, fwd, hw, hl,
+                Vec3::new(1.65, 0.0, 0.0), right, fwd, hw, hl,
+            ).is_none()
+        );
+
+        // Side-by-side at 1.25m (< 1.40m): must collide with X normal and 0.15m penetration.
+        let (n, pen) = obb2d_overlap(
+            Vec3::new(1.25, 0.0, 0.0), right, fwd, hw, hl,
+            Vec3::new(0.0, 0.0, 0.0), right, fwd, hw, hl,
+        ).expect("expected side-by-side OBB overlap");
+        assert!(n.x > 0.99 && n.y.abs() < 1e-3, "unexpected normal {n:?}");
+        assert!((pen - 0.15).abs() < 1e-3, "unexpected pen {pen}");
+
+        // Nose-to-tail at 1.90m (< 2 * 1.05 = 2.10m): must collide cleanly at bumper!
+        let (n2, pen2) = obb2d_overlap(
+            Vec3::new(0.0, 1.90, 0.0), right, fwd, hw, hl,
+            Vec3::new(0.0, 0.0, 0.0), right, fwd, hw, hl,
+        ).expect("expected nose-to-tail OBB overlap");
+        assert!(n2.y > 0.99 && n2.x.abs() < 1e-3, "unexpected normal {n2:?}");
+        assert!((pen2 - 0.20).abs() < 1e-3, "unexpected pen {pen2}");
+    }
+}

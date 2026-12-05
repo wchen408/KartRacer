@@ -1,0 +1,5522 @@
+//! Authentic KartRider Lobby & Waiting Room UI (`800x600` classic 4:3 BML layout rendered at full
+//! Retina clarity with original 2x/4x upscaled art + vector SDF fonts & KartRider chrome).
+//!
+//! Runs identically inside native macOS Metal (`kartrider`) and WebAssembly/WebGPU (`kr-web`),
+//! talking directly to the centralized control/data-plane server over WebSocket/UDP.
+
+use std::cell::RefCell;
+
+use kr_game::{GameMode, KartCatalog, KartEntry, RaceConfig, TeamId, TrackCatalog, TrackMeta};
+use kr_net::room::{RoomListing, RoomPhase as NetRoomPhase, RoomSettings, RoomSnapshot};
+use kr_proto::protocol::RiderState;
+use kr_render::overlay::UiQuad;
+use kr_rho::Vfs;
+
+use crate::hd_hud::{
+    draw_hd_text, draw_hd_text_center, draw_hd_text_right, draw_nine_slice, measure_hd_text,
+    measure_hd_text_for,
+};
+use crate::overlay_builder::UiTextures;
+
+pub const MODES: [GameMode; 5] = [
+    GameMode::SpeedIndi,
+    GameMode::ItemIndi,
+    GameMode::TimeAttack,
+    GameMode::SpeedTeam,
+    GameMode::ItemTeam,
+];
+
+/// Shipped core characters (available immediately on both native & WASM without extra downloads).
+pub const CORE_CHARACTERS: [(&str, &str, [f32; 4]); 8] = [
+    ("dao", "DAO", [0.06, 0.52, 0.98, 1.0]),
+    ("bazzi", "BAZZI", [0.92, 0.16, 0.20, 1.0]),
+    ("dizni", "DIZNI", [0.96, 0.34, 0.66, 1.0]),
+    ("marid", "MARID", [0.88, 0.18, 0.44, 1.0]),
+    ("mos", "MOS", [0.16, 0.72, 0.28, 1.0]),
+    ("ethi", "ETHI", [0.10, 0.68, 0.88, 1.0]),
+    ("uni", "UNI", [0.96, 0.56, 0.10, 1.0]),
+    ("kaphae", "KAPHAE", [0.56, 0.32, 0.86, 1.0]),
+];
+
+pub const TRACK_THEMES: [&str; 12] = [
+    "ALL", "VILLAGE", "CASTLE", "FOREST", "ICE", "DESERT", "NORTHEU", "TOMB", "CHINA", "MINE",
+    "PIRATE", "FACTORY",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuScreen {
+    Lobby,
+    Room,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomModal {
+    None,
+    TrackPicker,
+    KartPicker,
+    CharPicker,
+    JoinCode,
+    EditName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowMode {
+    /// Race against your own Personal Best shadow on this track & speed class.
+    Pb,
+    /// Race against the #1 Server / Friend Record shadow on this track & speed class.
+    ServerRecord,
+    /// Disable shadow racer.
+    Off,
+}
+
+impl ShadowMode {
+    #[allow(dead_code)]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Pb => Self::ServerRecord,
+            Self::ServerRecord => Self::Off,
+            Self::Off => Self::Pb,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Pb => "GHOST:PB",
+            Self::ServerRecord => "GHOST:#1",
+            Self::Off => "GHOST:OFF",
+        }
+    }
+
+    pub fn api_target(self) -> Option<&'static str> {
+        match self {
+            Self::Pb => Some("pb"),
+            Self::ServerRecord => Some("wr"),
+            Self::Off => None,
+        }
+    }
+}
+
+/// Platform-agnostic action emitted by in-canvas Lobby / Room UI clicks or keystrokes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    CreateRoom,
+    JoinRoom(String),
+    LeaveRoom,
+    RefreshRooms,
+    QuickSolo,
+    UpdateSettings(RoomSettings),
+    UpdateMember {
+        name: Option<String>,
+        kart_id: Option<i16>,
+        kart_folder: Option<String>,
+        char_name: Option<String>,
+        ready: Option<bool>,
+        team: Option<u8>,
+    },
+    BuyKart {
+        kart_id: i16,
+        kart_folder: String,
+    },
+    BuyChar {
+        char_name: String,
+    },
+    KickMember(u8),
+    StartRace,
+    ResumeRace,
+    RaceRetry,
+    RaceReturnToRoom,
+    RaceForfeitToLobby,
+    SendChat(String),
+    SignOut,
+    ReconnectServer,
+    SetAudio {
+        master_pct: u8,
+        bgm_pct: u8,
+        sfx_pct: u8,
+        audio_enabled: bool,
+        bgm_muted: bool,
+        sfx_muted: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MenuHitAction {
+    // Lobby actions
+    CreateRoom,
+    OpenJoinCode,
+    QuickSolo,
+    RefreshRooms,
+    ReconnectServer,
+    SignOut,
+    JoinListedRoom(String),
+    // Room rail / bottom bar
+    StartOrReady,
+    OpenTrackPicker,
+    OpenKartPicker,
+    OpenCharPicker,
+    OpenEditName,
+    CycleMode,
+    ToggleTeam,
+    ToggleAiSlot(u8),
+    LeaveToLobby,
+    ResumeRace,
+    FocusChatInput,
+    SendChatButton,
+    ToggleAudioPopup,
+    ToggleMasterMute,
+    ToggleBgmMute,
+    ToggleSfxMute,
+    AudioSliderTrack(u8),
+    KickSlot(u8),
+    // Modal actions
+    CloseModal,
+    ConsumeModal,
+    SelectTheme(usize),
+    PickTrack(String),
+    PickKart(usize),
+    PickChar(usize),
+    PrevPage,
+    NextPage,
+    ConfirmTextModal,
+    // In-race Esc confirmation popup (Solo Retry/To Room OR Multiplayer Resume/Leave Race)
+    CloseRacePausePopup,
+    RacePauseRetry,
+    RacePauseReturnToRoom,
+    RacePauseForfeit,
+}
+
+#[derive(Debug, Clone)]
+struct UiHitBox {
+    rect: [f32; 4], // [x, y, w, h] in actual canvas pixels
+    action: MenuHitAction,
+}
+
+/// Active speech bubble floating above a speaking character in the Waiting Room.
+#[derive(Debug, Clone)]
+pub struct RoomChatBubble {
+    pub slot: u8,
+    pub text: String,
+    pub elapsed_s: f32,
+    pub duration_s: f32,
+    /// Original KartRider `character/common/fXX.1s` clip index (`10` = default talking hand wave,
+    /// `1..=6` = classic `emotionPatterns` smile/surprised/cry/angry/wink/love gestures).
+    pub anim_idx: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct MenuState {
+    pub open: bool,
+    pub screen: MenuScreen,
+    pub modal: RoomModal,
+    pub cursor: usize,
+    pub track_ids: Vec<String>,
+    pub track_idx: usize,
+    pub mode_idx: usize,
+    pub player_team: TeamId,
+    pub speed_type: u8,
+    pub ai_count: usize,
+    /// Per-slot AI occupancy matching the 7 Waiting Room slots (`idx 0..7`).
+    pub ai_slots: [bool; 7],
+    /// Synchronized playable karts from `itemTable.xml` + VFS `kart/<folder>/model.1s`.
+    pub karts: Vec<KartEntry>,
+    pub kart_idx: usize,
+    /// Playable character folders (`dao`, `bazzi`, `dizni`, ...).
+    pub characters: Vec<String>,
+    pub char_idx: usize,
+    pub rider_name: String,
+    pub lucci: u32,
+    pub rp: u32,
+    pub chat_input: String,
+    pub chat_focused: bool,
+    pub chat_caret_s: f32,
+    pub chat_bubbles: Vec<RoomChatBubble>,
+    pub status_error: Option<String>,
+    pub status_notice: Option<String>,
+    pub audio_enabled: bool,
+    pub audio_popup_open: bool,
+    pub master_volume: f32,
+    pub bgm_volume: f32,
+    pub sfx_volume: f32,
+    pub bgm_muted: bool,
+    pub sfx_muted: bool,
+    dragging_audio_channel: Option<u8>,
+    pub race_loaded: bool,
+    pub race_pause_open: bool,
+    pub race_pause_is_mp: bool,
+
+    // Control-plane network & stateful account data (populated by native or WASM client)
+    pub server_connected: bool,
+    pub lobby_rooms: Vec<RoomListing>,
+    pub room_snapshot: Option<RoomSnapshot>,
+    pub profile: Option<kr_store::PlayerProfile>,
+    pub active_leaderboard: Option<kr_store::TrackLeaderboard>,
+    pub shadow_mode: ShadowMode,
+
+    // Modal pagination / filtering / text input
+    pub track_theme_idx: usize,
+    pub track_page: usize,
+    pub kart_page: usize,
+    pub text_buf: String,
+
+    // Interactive pointer hit-testing cache (refreshed every frame by `build_menu_quads`)
+    hit_boxes: RefCell<Vec<UiHitBox>>,
+    hover_action: Option<MenuHitAction>,
+    hover_pos: Option<(f32, f32)>,
+}
+
+impl MenuState {
+    pub fn from_catalog(
+        catalog: &TrackCatalog,
+        kart_catalog: &KartCatalog,
+        rider: Option<&RiderState>,
+    ) -> Self {
+        Self::from_catalog_vfs(catalog, kart_catalog, rider, None)
+    }
+
+    pub fn from_catalog_vfs(
+        catalog: &TrackCatalog,
+        kart_catalog: &KartCatalog,
+        rider: Option<&RiderState>,
+        vfs: Option<&Vfs>,
+    ) -> Self {
+        let has_track = |id: &str| {
+            vfs.is_none_or(|v| {
+                if cfg!(target_arch = "wasm32") {
+                    catalog.has_track_pack_in_manifest(v, id)
+                } else {
+                    catalog.has_track_assets(v, id)
+                }
+            })
+        };
+        let is_race_track = |id: &str| {
+            catalog.get(id).is_some_and(|m| {
+                !m.game_type.eq_ignore_ascii_case("flag")
+                    && !m.game_type.eq_ignore_ascii_case("bigBonus")
+            })
+        };
+        let mut seen_folders: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut preferred: Vec<String> = Vec::new();
+        for id in [
+            "village_R01",
+            "northeu_R01",
+            "castle_I01",
+            "castle_R01",
+            "forest_R02",
+            "ice_R01",
+            "desert_R01",
+            "china_I04",
+            "tomb_R01",
+        ] {
+            if let Some(meta) = catalog.get(id) {
+                let folder_key = meta.folder.to_ascii_lowercase();
+                if is_race_track(id) && has_track(id) && seen_folders.insert(folder_key) {
+                    preferred.push(id.to_string());
+                }
+            }
+        }
+        // Prefer canonical IDs (`id == folder`) over alias IDs (`village_A01` -> `village_R01`, etc.)
+        // and exclude non-race Flag/BigBonus arena maps so every Track Picker card is a unique,
+        // drivable racing circuit with its own distinct preview artwork.
+        let mut remaining: Vec<(&str, bool)> = catalog
+            .all_ids()
+            .into_iter()
+            .map(|id| {
+                let is_canonical = catalog
+                    .get(id)
+                    .is_some_and(|m| m.folder.eq_ignore_ascii_case(id));
+                (id, is_canonical)
+            })
+            .collect();
+        remaining.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        });
+        for (id, _) in remaining {
+            let folder_key = catalog
+                .get(id)
+                .map(|m| m.folder.to_ascii_lowercase())
+                .unwrap_or_else(|| id.to_ascii_lowercase());
+            if is_race_track(id) && has_track(id) && seen_folders.insert(folder_key) {
+                preferred.push(id.to_string());
+            }
+        }
+        if preferred.is_empty() {
+            preferred.push("village_R01".to_string());
+        }
+
+        let karts = kart_catalog.playable().to_vec();
+        let kart_idx = karts
+            .iter()
+            .position(|k| k.kart_id == 114 || k.folder.eq_ignore_ascii_case("cotton7"))
+            .unwrap_or(0);
+
+        let mut characters: Vec<String> = CORE_CHARACTERS
+            .iter()
+            .map(|(id, _, _)| (*id).to_string())
+            .collect();
+        if let Some(v) = vfs {
+            for extra in ["neo", "brodi", "lodumani", "taki"] {
+                if v.read(&format!("KartRider/character/{extra}/model.1s")).is_ok()
+                    && !characters.iter().any(|c| c.eq_ignore_ascii_case(extra))
+                {
+                    characters.push(extra.to_string());
+                }
+            }
+        }
+
+        let (rider_name, lucci) = match rider {
+            Some(r) => (r.nickname.clone(), r.lucci),
+            None => ("Racer".to_string(), 0),
+        };
+
+        Self {
+            open: false,
+            screen: MenuScreen::Room,
+            modal: RoomModal::None,
+            cursor: 0,
+            track_ids: preferred,
+            track_idx: 0,
+            mode_idx: 0,
+            player_team: TeamId::Red,
+            speed_type: 3,
+            ai_count: 0,
+            ai_slots: [false; 7],
+            karts,
+            kart_idx,
+            characters,
+            char_idx: 0,
+            rider_name,
+            lucci,
+            rp: 0,
+            chat_input: String::new(),
+            chat_focused: false,
+            chat_caret_s: 0.0,
+            chat_bubbles: Vec::new(),
+            status_error: None,
+            status_notice: None,
+            audio_enabled: true,
+            audio_popup_open: false,
+            master_volume: 1.0,
+            bgm_volume: 0.65,
+            sfx_volume: 0.85,
+            bgm_muted: false,
+            sfx_muted: false,
+            dragging_audio_channel: None,
+            race_loaded: true,
+            race_pause_open: false,
+            race_pause_is_mp: false,
+            server_connected: false,
+            lobby_rooms: Vec::new(),
+            room_snapshot: None,
+            profile: None,
+            active_leaderboard: None,
+            shadow_mode: ShadowMode::Pb,
+            track_theme_idx: 0,
+            track_page: 0,
+            kart_page: 0,
+            text_buf: String::new(),
+            hit_boxes: RefCell::new(Vec::with_capacity(64)),
+            hover_action: None,
+            hover_pos: None,
+        }
+    }
+
+    pub fn select_track_id(&mut self, track_id: &str) {
+        if let Some(pos) = self
+            .track_ids
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case(track_id))
+        {
+            self.track_idx = pos;
+        }
+    }
+
+    pub fn apply_profile(&mut self, profile: kr_store::PlayerProfile) {
+        self.rider_name = profile.username.clone();
+        self.lucci = profile.lucci;
+        self.rp = profile.rp;
+        if !profile.equipped_kart_folder.is_empty() {
+            self.select_kart_folder(&profile.equipped_kart_folder);
+        } else {
+            self.select_kart_id(profile.equipped_kart_id);
+        }
+        if !profile.equipped_char.is_empty() {
+            self.select_char_name(&profile.equipped_char);
+        }
+        self.profile = Some(profile);
+    }
+
+    pub fn owns_kart(&self, kart_id: i16) -> bool {
+        self.profile
+            .as_ref()
+            .map(|p| p.owns_kart(kart_id))
+            .unwrap_or(true)
+    }
+
+    pub fn owns_char(&self, char_name: &str) -> bool {
+        self.profile
+            .as_ref()
+            .map(|p| p.owns_char(char_name))
+            .unwrap_or(true)
+    }
+
+    pub fn current_track_pb_ms(&self) -> Option<u32> {
+        let tid = self.current_track_id();
+        if let Some(ref lb) = self.active_leaderboard {
+            if lb.track_id.eq_ignore_ascii_case(tid) && lb.speed_type == self.speed_type {
+                if let Some(ref pb) = lb.personal_best {
+                    return Some(pb.best_time_ms);
+                }
+            }
+        }
+        self.profile
+            .as_ref()
+            .and_then(|p| p.best_for_track(tid, self.speed_type))
+            .map(|r| r.best_time_ms)
+    }
+
+    pub fn select_kart_id(&mut self, kart_id: i16) {
+        if let Some(pos) = self.karts.iter().position(|k| k.kart_id == kart_id) {
+            self.kart_idx = pos;
+        }
+    }
+
+    pub fn select_kart_folder(&mut self, folder: &str) {
+        if let Some(pos) = self
+            .karts
+            .iter()
+            .position(|k| k.folder.eq_ignore_ascii_case(folder))
+        {
+            self.kart_idx = pos;
+        }
+    }
+
+    pub fn select_char_name(&mut self, char_name: &str) {
+        if let Some(pos) = self
+            .characters
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(char_name))
+        {
+            self.char_idx = pos;
+        }
+    }
+
+    pub fn current_track_id(&self) -> &str {
+        self.track_ids
+            .get(self.track_idx)
+            .map(String::as_str)
+            .unwrap_or("village_R01")
+    }
+
+    pub fn current_kart(&self) -> Option<&KartEntry> {
+        self.karts.get(self.kart_idx)
+    }
+
+    pub fn current_kart_dir(&self) -> &str {
+        self.current_kart()
+            .map(|k| k.folder.as_str())
+            .unwrap_or("cotton7")
+    }
+
+    pub fn current_kart_id(&self) -> i16 {
+        self.current_kart().map(|k| k.kart_id).unwrap_or(114)
+    }
+
+    pub fn current_char_name(&self) -> &str {
+        self.characters
+            .get(self.char_idx)
+            .map(String::as_str)
+            .unwrap_or("dao")
+    }
+
+    pub fn current_mode(&self) -> GameMode {
+        MODES[self.mode_idx % MODES.len()]
+    }
+
+    pub fn current_mode_str(&self) -> &'static str {
+        match self.current_mode() {
+            GameMode::SpeedIndi => "speed",
+            GameMode::ItemIndi => "item",
+            GameMode::TimeAttack => "time",
+            GameMode::SpeedTeam => "speedteam",
+            GameMode::ItemTeam => "itemteam",
+        }
+    }
+
+    pub fn set_mode_str(&mut self, s: &str) {
+        self.mode_idx = match s.trim().to_ascii_lowercase().as_str() {
+            "item" | "itemindi" => 1,
+            "time" | "timeattack" => 2,
+            "speedteam" => 3,
+            "itemteam" => 4,
+            _ => 0,
+        };
+    }
+
+    pub fn is_room_owner(&self) -> bool {
+        self.room_snapshot
+            .as_ref()
+            .map(|s| s.you_slot == s.owner_slot)
+            .unwrap_or(true)
+    }
+
+    pub fn local_is_ready(&self) -> bool {
+        self.room_snapshot
+            .as_ref()
+            .and_then(|s| s.members.iter().find(|m| m.slot == s.you_slot))
+            .map(|m| m.ready)
+            .unwrap_or(true)
+    }
+
+    /// Returns `(ready_guests, total_guests)` for non-owner human players in the current room.
+    pub fn ready_guest_counts(&self) -> (usize, usize) {
+        let Some(ref snap) = self.room_snapshot else {
+            return (0, 0);
+        };
+        let mut ready = 0usize;
+        let mut total = 0usize;
+        for m in &snap.members {
+            if m.slot != snap.owner_slot {
+                total += 1;
+                if m.ready {
+                    ready += 1;
+                }
+            }
+        }
+        (ready, total)
+    }
+
+    /// True when every non-owner human player in the room has pressed READY (always true solo/offline).
+    pub fn all_guests_ready(&self) -> bool {
+        let (ready, total) = self.ready_guest_counts();
+        ready >= total
+    }
+
+    pub fn room_settings(&self) -> RoomSettings {
+        RoomSettings {
+            track_id: self.current_track_id().to_string(),
+            mode: self.current_mode_str().to_string(),
+            speed_type: self.speed_type,
+            ai_count: self.ai_count,
+        }
+    }
+
+    /// Returns the 7-slot AI occupancy mask, keeping exact user-clicked slot placements whenever
+    /// the total count matches `self.ai_count`, and gracefully reconciling any external change.
+    pub fn effective_ai_slots(&self, remote_len: usize) -> [bool; 7] {
+        let mut slots = self.ai_slots;
+        for s in slots.iter_mut().take(remote_len.min(7)) {
+            *s = false;
+        }
+        let target = self.ai_count.min(7usize.saturating_sub(remote_len));
+        let mut cur = slots.iter().skip(remote_len).filter(|&&b| b).count();
+        if cur < target {
+            for s in slots.iter_mut().skip(remote_len) {
+                if !*s {
+                    *s = true;
+                    cur += 1;
+                    if cur >= target {
+                        break;
+                    }
+                }
+            }
+        } else if cur > target {
+            for s in slots.iter_mut().skip(remote_len).rev() {
+                if *s {
+                    *s = false;
+                    cur -= 1;
+                    if cur <= target {
+                        break;
+                    }
+                }
+            }
+        }
+        slots
+    }
+
+    /// Synchronizes local UI state when a fresh `RoomSnapshot` arrives from the server.
+    pub fn apply_room_snapshot(&mut self, snap: RoomSnapshot) {
+        self.select_track_id(&snap.settings.track_id);
+        self.set_mode_str(&snap.settings.mode);
+        self.speed_type = snap.settings.speed_type;
+        self.ai_count = snap.settings.ai_count.min(7);
+        let remote_len = snap.members.len().saturating_sub(1);
+        self.ai_slots = self.effective_ai_slots(remote_len);
+        if let Some(me) = snap.members.iter().find(|m| m.slot == snap.you_slot) {
+            if !me.name.is_empty() {
+                self.rider_name = me.name.clone();
+            }
+            self.player_team = TeamId::from_u8(me.team);
+            self.select_kart_folder(&me.kart_folder);
+            self.select_char_name(&me.char_name);
+        }
+        if let Some(ref notice) = snap.notice {
+            self.status_notice = Some(notice.clone());
+        }
+        self.status_error = None;
+        self.screen = MenuScreen::Room;
+        self.room_snapshot = Some(snap);
+    }
+
+    /// Synchronizes the Lobby directory from a server `RoomList` message.
+    pub fn apply_room_list(&mut self, rooms: Vec<RoomListing>) {
+        self.server_connected = true;
+        self.lobby_rooms = rooms;
+    }
+
+    pub fn local_team(&self) -> TeamId {
+        if let Some(ref snap) = self.room_snapshot {
+            if let Some(me) = snap.members.iter().find(|m| m.slot == snap.you_slot) {
+                return TeamId::from_u8(me.team);
+            }
+        }
+        self.player_team
+    }
+
+    pub fn is_team_mode(&self) -> bool {
+        self.current_mode().is_team_mode()
+    }
+
+    pub fn to_race_config(&self) -> RaceConfig {
+        RaceConfig {
+            track_id: self.current_track_id().to_string(),
+            mode: self.current_mode(),
+            speed_type: self.speed_type,
+            kart_id: self.current_kart_id(),
+            kart_folder: Some(self.current_kart_dir().to_string()),
+            kart_override: None,
+            ai_count: self.ai_count,
+            ai_difficulty_pt: 75,
+            laps_override: None,
+            skip_countdown: false,
+            local_slot: 0,
+            player_team: self.local_team(),
+            player_name: self.rider_name.clone(),
+            char_name: self.current_char_name().to_string(),
+            remote_racers: Vec::new(),
+            db_best_time_ms: self.current_track_pb_ms(),
+            ..Default::default()
+        }
+    }
+
+    pub fn filtered_track_ids(&self) -> Vec<&str> {
+        let theme = TRACK_THEMES[self.track_theme_idx % TRACK_THEMES.len()];
+        if theme == "ALL" {
+            self.track_ids.iter().map(String::as_str).collect()
+        } else {
+            let prefix = format!("{}_", theme.to_ascii_lowercase());
+            self.track_ids
+                .iter()
+                .map(String::as_str)
+                .filter(|id| id.to_ascii_lowercase().starts_with(&prefix))
+                .collect()
+        }
+    }
+
+    /// Returns the track IDs currently visible on screen (active room track + any visible TrackPicker page)
+    /// so `stage_flow.rs` can ensure their `xt_trackCard.png` preview textures are uploaded on demand.
+    pub fn visible_preview_track_ids(&self) -> Vec<String> {
+        let mut out = vec![self.current_track_id().to_string()];
+        if self.modal == RoomModal::TrackPicker {
+            let list = self.filtered_track_ids();
+            let total_pages = (list.len().max(1) + 8) / 9;
+            let cur_page = self.track_page.min(total_pages - 1);
+            let start = cur_page * 9;
+            for tid in list.iter().skip(start).take(9) {
+                if !out.iter().any(|x| x.eq_ignore_ascii_case(tid)) {
+                    out.push((*tid).to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns the kart folders needing standalone 3D previews (`KartPicker` 3x3 page).
+    pub fn visible_preview_kart_dirs(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.modal == RoomModal::KartPicker {
+            let start = self.kart_page * 9;
+            for k in self.karts.iter().skip(start).take(9) {
+                if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&k.folder)) {
+                    out.push(k.folder.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns `(char_name, kart_folder, straight_front)` combos visible in Waiting Room slots or
+    /// `CharPicker` modal (`false` = slight 3/4 showcase angle for Hero/CharPicker, `true` = straight-forward
+    /// camera for the 7 room slots).
+    pub fn visible_preview_rider_combos_oriented(&self) -> Vec<(String, String, bool)> {
+        let mut out: Vec<(String, String, bool)> = Vec::new();
+        let mut push_unique = |ch: &str, kf: &str, straight: bool| {
+            let c = ch.to_ascii_lowercase();
+            let k = kf.to_ascii_lowercase();
+            if !c.is_empty()
+                && !k.is_empty()
+                && !out
+                    .iter()
+                    .any(|(ec, ek, es)| ec == &c && ek == &k && *es == straight)
+            {
+                out.push((c, k, straight));
+            }
+        };
+        let my_kart = self.current_kart_dir().to_string();
+        let my_char = self.current_char_name().to_string();
+        push_unique(&my_char, &my_kart, false);
+        let you_slot = self.room_snapshot.as_ref().map(|s| s.you_slot);
+        if let Some(ref snap) = self.room_snapshot {
+            for m in &snap.members {
+                if Some(m.slot) != you_slot {
+                    push_unique(&m.char_name, &m.kart_folder, true);
+                }
+            }
+        }
+        let ai_chars = ["bazzi", "dizni", "marid", "mos", "ethi", "uni", "kaphae"];
+        let remote_len = self
+            .room_snapshot
+            .as_ref()
+            .map(|s| s.members.len().saturating_sub(1))
+            .unwrap_or(0);
+        let ai_slots = self.effective_ai_slots(remote_len);
+        for (idx, has_ai) in ai_slots.into_iter().enumerate() {
+            if has_ai && idx >= remote_len {
+                let ch = ai_chars[idx % ai_chars.len()];
+                let kf = self
+                    .karts
+                    .get((idx + 1) % self.karts.len().max(1))
+                    .map(|k| k.folder.as_str())
+                    .unwrap_or("cotton7");
+                push_unique(ch, kf, true);
+            }
+        }
+        if self.modal == RoomModal::CharPicker {
+            for ch in self.characters.iter().take(8) {
+                push_unique(ch, &my_kart, false);
+            }
+        }
+        out
+    }
+
+    /// Returns `(char_name, kart_folder)` combos visible in Waiting Room slots or `CharPicker` modal
+    /// so each slot renders the genuine 3D character riding that kart.
+    pub fn visible_preview_rider_combos(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (c, k, _) in self.visible_preview_rider_combos_oriented() {
+            if !out.iter().any(|(ec, ek)| ec == &c && ek == &k) {
+                out.push((c, k));
+            }
+        }
+        out
+    }
+
+    pub fn step_row(&mut self, delta_row: isize) {
+        let rows = 6isize;
+        self.cursor = (self.cursor as isize + delta_row).rem_euclid(rows) as usize;
+    }
+
+    pub fn step_value(&mut self, delta: isize) {
+        self.status_error = None;
+        if self.modal == RoomModal::TrackPicker {
+            let total_pages = (self.filtered_track_ids().len().max(1) + 8) / 9;
+            self.track_page =
+                (self.track_page as isize + delta).rem_euclid(total_pages as isize) as usize;
+            return;
+        }
+        if self.modal == RoomModal::KartPicker {
+            let total_pages = (self.karts.len().max(1) + 8) / 9;
+            self.kart_page =
+                (self.kart_page as isize + delta).rem_euclid(total_pages as isize) as usize;
+            return;
+        }
+        match self.cursor {
+            0 => {
+                if !self.track_ids.is_empty() {
+                    self.track_idx = (self.track_idx as isize + delta)
+                        .rem_euclid(self.track_ids.len() as isize)
+                        as usize;
+                }
+            }
+            1 => {
+                self.mode_idx =
+                    (self.mode_idx as isize + delta).rem_euclid(MODES.len() as isize) as usize;
+            }
+            2 => {
+                self.speed_type = ((self.speed_type as isize + delta).rem_euclid(6)) as u8;
+            }
+            3 => {
+                if !self.karts.is_empty() {
+                    self.kart_idx = (self.kart_idx as isize + delta)
+                        .rem_euclid(self.karts.len() as isize)
+                        as usize;
+                }
+            }
+            4 => {
+                self.ai_count = (self.ai_count as isize + delta).rem_euclid(8) as usize;
+                let remote_len = self
+                    .room_snapshot
+                    .as_ref()
+                    .map(|s| s.members.len().saturating_sub(1))
+                    .unwrap_or(0);
+                self.ai_slots = self.effective_ai_slots(remote_len);
+            }
+            5 => {
+                if !self.characters.is_empty() {
+                    self.char_idx = (self.char_idx as isize + delta)
+                        .rem_euclid(self.characters.len() as isize)
+                        as usize;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn local_glove(&self) -> kr_store::GloveRank {
+        kr_store::glove_rank_for_rp(self.rp)
+    }
+
+    pub fn local_slot_id(&self) -> u8 {
+        self.room_snapshot.as_ref().map(|s| s.you_slot).unwrap_or(0)
+    }
+
+    /// Returns all original KartRider glove asset stems (`etc/level/{stem}.png`) currently needed
+    /// for the top bar and visible Waiting Room player slots.
+    pub fn visible_glove_assets(&self) -> Vec<&'static str> {
+        let mut out = vec![self.local_glove().glove_asset];
+        if let Some(ref snap) = self.room_snapshot {
+            for m in &snap.members {
+                let asset = kr_store::glove_rank_for_rp(m.rp).glove_asset;
+                if !out.contains(&asset) {
+                    out.push(asset);
+                }
+            }
+        }
+        out
+    }
+
+    /// Spawns (or refreshes) a floating speech bubble + character hand-gesture animation on `slot`.
+    pub fn push_chat_bubble(&mut self, slot: u8, text: String) {
+        let clean: String = text
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        let anim_idx = classify_chat_anim(&clean);
+        self.chat_bubbles.retain(|b| b.slot != slot);
+        self.chat_bubbles.push(RoomChatBubble {
+            slot,
+            text: clean,
+            elapsed_s: 0.0,
+            duration_s: 4.5,
+            anim_idx,
+        });
+    }
+
+    /// Advances active Waiting Room speech bubbles and caret blink timer.
+    pub fn step_chat_bubbles(&mut self, dt_s: f32) {
+        let dt = dt_s.clamp(0.0, 0.1);
+        self.chat_caret_s += dt;
+        for b in &mut self.chat_bubbles {
+            b.elapsed_s += dt;
+        }
+        self.chat_bubbles.retain(|b| b.elapsed_s < b.duration_s);
+    }
+
+    /// Returns `(anim_idx, elapsed_s, duration_s)` when the rider matching `(char_name, straight_front)`
+    /// is actively speaking in the Waiting Room, driving the 24-bone skeletal hand gesture!
+    pub fn active_chat_anim_for_rider(
+        &self,
+        char_name: &str,
+        straight_front: bool,
+    ) -> Option<(u8, f32, f32)> {
+        if self.chat_bubbles.is_empty() {
+            return None;
+        }
+        let local_slot = self.local_slot_id();
+        if !straight_front {
+            if self.current_char_name().eq_ignore_ascii_case(char_name) {
+                return self
+                    .chat_bubbles
+                    .iter()
+                    .find(|b| b.slot == local_slot)
+                    .map(|b| (b.anim_idx, b.elapsed_s, b.duration_s));
+            }
+            return None;
+        }
+        let snap = self.room_snapshot.as_ref()?;
+        for m in &snap.members {
+            if m.slot != local_slot && m.char_name.eq_ignore_ascii_case(char_name) {
+                if let Some(b) = self.chat_bubbles.iter().find(|b| b.slot == m.slot) {
+                    return Some((b.anim_idx, b.elapsed_s, b.duration_s));
+                }
+            }
+        }
+        None
+    }
+
+    /// Submits the current chat input buffer (emits `MenuAction::SendChat` and shows local bubble).
+    pub fn submit_chat_input(&mut self) -> Option<MenuAction> {
+        let clean: String = self
+            .chat_input
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        self.chat_input.clear();
+        if clean.is_empty() {
+            return None;
+        }
+        let slot = self.local_slot_id();
+        self.push_chat_bubble(slot, clean.clone());
+        Some(MenuAction::SendChat(clean))
+    }
+
+    pub fn handle_key_char(&mut self, ch: char) -> bool {
+        if matches!(self.modal, RoomModal::JoinCode | RoomModal::EditName) {
+            let max_len = if self.modal == RoomModal::JoinCode {
+                10
+            } else {
+                14
+            };
+            if self.text_buf.len() < max_len
+                && (ch.is_ascii_alphanumeric()
+                    || ch == '-'
+                    || ch == '_'
+                    || (self.modal == RoomModal::EditName && ch == ' '))
+            {
+                let c = if self.modal == RoomModal::JoinCode {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch
+                };
+                self.text_buf.push(c);
+                return true;
+            }
+            return false;
+        }
+        if self.open
+            && self.screen == MenuScreen::Room
+            && self.modal == RoomModal::None
+            && self.chat_focused
+            && self.chat_input.len() < 48
+            && ch.is_ascii()
+            && !ch.is_control()
+        {
+            self.chat_input.push(ch);
+            self.chat_caret_s = 0.0;
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_key_backspace(&mut self) -> bool {
+        if matches!(self.modal, RoomModal::JoinCode | RoomModal::EditName) {
+            self.text_buf.pop();
+            return true;
+        }
+        if self.open
+            && self.screen == MenuScreen::Room
+            && self.modal == RoomModal::None
+            && self.chat_focused
+        {
+            self.chat_input.pop();
+            self.chat_caret_s = 0.0;
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_key_escape(&mut self) -> Option<MenuAction> {
+        if !self.open {
+            if self.race_pause_open {
+                self.race_pause_open = false;
+                return Some(MenuAction::ResumeRace);
+            }
+            return None;
+        }
+        if self.modal != RoomModal::None {
+            self.modal = RoomModal::None;
+            return None;
+        }
+        if self.chat_focused {
+            self.chat_focused = false;
+            return None;
+        }
+        if self.audio_popup_open {
+            self.audio_popup_open = false;
+            self.dragging_audio_channel = None;
+            return None;
+        }
+        None
+    }
+
+    /// True whenever pointer move/click events should route to menu or in-race modal hitboxes.
+    pub fn is_pointer_active(&self) -> bool {
+        self.open || self.race_pause_open
+    }
+
+    pub fn handle_key_enter(&mut self) -> Option<MenuAction> {
+        match self.modal {
+            RoomModal::JoinCode | RoomModal::EditName => self.dispatch_hit(MenuHitAction::ConfirmTextModal),
+            RoomModal::TrackPicker | RoomModal::KartPicker | RoomModal::CharPicker => {
+                self.modal = RoomModal::None;
+                None
+            }
+            RoomModal::None => match self.screen {
+                MenuScreen::Lobby => Some(MenuAction::CreateRoom),
+                MenuScreen::Room => {
+                    if self.chat_focused {
+                        if self.chat_input.trim().is_empty() {
+                            self.chat_focused = false;
+                            None
+                        } else {
+                            self.submit_chat_input()
+                        }
+                    } else {
+                        self.dispatch_hit(MenuHitAction::StartOrReady)
+                    }
+                }
+            },
+        }
+    }
+
+    pub fn current_audio_action(&self) -> MenuAction {
+        MenuAction::SetAudio {
+            master_pct: (self.master_volume.clamp(0.0, 1.0) * 100.0).round() as u8,
+            bgm_pct: (self.bgm_volume.clamp(0.0, 1.0) * 100.0).round() as u8,
+            sfx_pct: (self.sfx_volume.clamp(0.0, 1.0) * 100.0).round() as u8,
+            audio_enabled: self.audio_enabled,
+            bgm_muted: self.bgm_muted,
+            sfx_muted: self.sfx_muted,
+        }
+    }
+
+    fn apply_audio_slider_px(&mut self, channel: u8, px: f32) -> Option<MenuAction> {
+        let ratio = {
+            let boxes = self.hit_boxes.borrow();
+            let hb = boxes
+                .iter()
+                .rev()
+                .find(|hb| hb.action == MenuHitAction::AudioSliderTrack(channel))?;
+            if hb.rect[2] <= 1.0 {
+                return None;
+            }
+            ((px - hb.rect[0]) / hb.rect[2]).clamp(0.0, 1.0)
+        };
+        match channel {
+            0 => {
+                self.master_volume = ratio;
+                self.audio_enabled = ratio > 0.005;
+            }
+            1 => {
+                self.bgm_volume = ratio;
+                if ratio > 0.005 {
+                    self.bgm_muted = false;
+                }
+            }
+            _ => {
+                self.sfx_volume = ratio;
+                if ratio > 0.005 {
+                    self.sfx_muted = false;
+                }
+            }
+        }
+        Some(self.current_audio_action())
+    }
+
+    pub fn handle_mouse_move(&mut self, px: f32, py: f32) {
+        self.hover_pos = Some((px, py));
+        self.hover_action = self
+            .hit_boxes
+            .borrow()
+            .iter()
+            .rev()
+            .find(|hb| {
+                px >= hb.rect[0]
+                    && px <= hb.rect[0] + hb.rect[2]
+                    && py >= hb.rect[1]
+                    && py <= hb.rect[1] + hb.rect[3]
+            })
+            .map(|hb| hb.action.clone());
+    }
+
+    /// Returns true strictly when the pointer lies inside `rect` and no modal is blocking background hover.
+    #[inline]
+    fn is_rect_hovered(&self, rect: [f32; 4]) -> bool {
+        let Some((px, py)) = self.hover_pos else {
+            return false;
+        };
+        px >= rect[0] && px <= rect[0] + rect[2] && py >= rect[1] && py <= rect[1] + rect[3]
+    }
+
+    /// Updates any actively dragged volume slider bar when the pointer moves with LMB pressed.
+    pub fn handle_mouse_drag(&mut self, px: f32, _py: f32) -> Option<MenuAction> {
+        let ch = self.dragging_audio_channel?;
+        self.apply_audio_slider_px(ch, px)
+    }
+
+    pub fn handle_mouse_release(&mut self) {
+        self.dragging_audio_channel = None;
+    }
+
+    pub fn handle_mouse_click(&mut self, px: f32, py: f32) -> Option<MenuAction> {
+        self.dragging_audio_channel = None;
+        let hit = self
+            .hit_boxes
+            .borrow()
+            .iter()
+            .rev()
+            .find(|hb| {
+                px >= hb.rect[0]
+                    && px <= hb.rect[0] + hb.rect[2]
+                    && py >= hb.rect[1]
+                    && py <= hb.rect[1] + hb.rect[3]
+            })
+            .map(|hb| hb.action.clone());
+        let Some(hit) = hit else {
+            self.chat_focused = false;
+            // Clicking outside the bottom-right audio popup dismisses it cleanly.
+            if self.audio_popup_open && self.modal == RoomModal::None {
+                self.audio_popup_open = false;
+            }
+            return None;
+        };
+        if !matches!(
+            hit,
+            MenuHitAction::FocusChatInput | MenuHitAction::SendChatButton
+        ) {
+            self.chat_focused = false;
+        }
+        if let MenuHitAction::AudioSliderTrack(ch) = hit {
+            self.dragging_audio_channel = Some(ch);
+            return self.apply_audio_slider_px(ch, px);
+        }
+        self.dispatch_hit(hit)
+    }
+
+    fn dispatch_hit(&mut self, hit: MenuHitAction) -> Option<MenuAction> {
+        self.status_error = None;
+        match hit {
+            MenuHitAction::CreateRoom => {
+                self.modal = RoomModal::None;
+                if self.server_connected {
+                    Some(MenuAction::CreateRoom)
+                } else {
+                    self.screen = MenuScreen::Room;
+                    Some(MenuAction::QuickSolo)
+                }
+            }
+            MenuHitAction::OpenJoinCode => {
+                self.text_buf.clear();
+                self.modal = RoomModal::JoinCode;
+                None
+            }
+            MenuHitAction::QuickSolo => {
+                self.modal = RoomModal::None;
+                self.screen = MenuScreen::Room;
+                Some(MenuAction::QuickSolo)
+            }
+            MenuHitAction::RefreshRooms => Some(MenuAction::RefreshRooms),
+            MenuHitAction::ReconnectServer => {
+                self.status_error = None;
+                self.status_notice = Some("RECONNECTING TO SERVER...".into());
+                Some(MenuAction::ReconnectServer)
+            }
+            MenuHitAction::SignOut => {
+                self.modal = RoomModal::None;
+                self.audio_popup_open = false;
+                self.chat_focused = false;
+                Some(MenuAction::SignOut)
+            }
+            MenuHitAction::JoinListedRoom(code) => {
+                self.modal = RoomModal::None;
+                Some(MenuAction::JoinRoom(code))
+            }
+            MenuHitAction::StartOrReady => {
+                if self.is_room_owner() {
+                    let (ready, total) = self.ready_guest_counts();
+                    if ready < total {
+                        self.status_error = Some(format!(
+                            "ALL PLAYERS MUST PRESS READY FIRST ({ready}/{total} READY)"
+                        ));
+                        None
+                    } else {
+                        Some(MenuAction::StartRace)
+                    }
+                } else {
+                    let next_ready = !self.local_is_ready();
+                    Some(MenuAction::UpdateMember {
+                        name: None,
+                        kart_id: None,
+                        kart_folder: None,
+                        char_name: None,
+                        ready: Some(next_ready),
+                        team: None,
+                    })
+                }
+            }
+            MenuHitAction::OpenTrackPicker => {
+                if !self.is_room_owner() {
+                    self.status_error = Some("ONLY ROOM OWNER CAN CHANGE TRACK".into());
+                    return None;
+                }
+                self.screen = MenuScreen::Room;
+                self.track_page = 0;
+                self.audio_popup_open = false;
+                self.modal = RoomModal::TrackPicker;
+                None
+            }
+            MenuHitAction::OpenKartPicker => {
+                self.kart_page = self.kart_idx / 9;
+                self.audio_popup_open = false;
+                self.modal = RoomModal::KartPicker;
+                None
+            }
+            MenuHitAction::OpenCharPicker => {
+                self.audio_popup_open = false;
+                self.modal = RoomModal::CharPicker;
+                None
+            }
+            MenuHitAction::OpenEditName => {
+                self.text_buf = self.rider_name.clone();
+                self.audio_popup_open = false;
+                self.modal = RoomModal::EditName;
+                None
+            }
+            MenuHitAction::CycleMode => {
+                if !self.is_room_owner() {
+                    return None;
+                }
+                self.mode_idx = (self.mode_idx + 1) % MODES.len();
+                // Entering SpeedTeam / ItemTeam in a solo room with 0 bots auto-fills a 2v2 grid!
+                let remote_len = self
+                    .room_snapshot
+                    .as_ref()
+                    .map(|s| s.members.len().saturating_sub(1))
+                    .unwrap_or(0);
+                if self.current_mode().is_team_mode() && remote_len == 0 && self.ai_count == 0 {
+                    self.ai_slots = [true, true, true, false, false, false, false];
+                    self.ai_count = 3;
+                }
+                Some(MenuAction::UpdateSettings(self.room_settings()))
+            }
+            MenuHitAction::ToggleTeam => {
+                let next_team = self.local_team().other();
+                self.player_team = next_team;
+                Some(MenuAction::UpdateMember {
+                    name: None,
+                    kart_id: None,
+                    kart_folder: None,
+                    char_name: None,
+                    ready: None,
+                    team: Some(next_team.as_u8()),
+                })
+            }
+            MenuHitAction::ToggleAiSlot(slot_idx) => {
+                if !self.is_room_owner() {
+                    return None;
+                }
+                let remote_len = self
+                    .room_snapshot
+                    .as_ref()
+                    .map(|s| s.members.len().saturating_sub(1))
+                    .unwrap_or(0);
+                let idx = slot_idx as usize;
+                if idx < remote_len || idx >= 7 {
+                    return None;
+                }
+                let mut slots = self.effective_ai_slots(remote_len);
+                slots[idx] = !slots[idx];
+                self.ai_slots = slots;
+                self.ai_count = slots.iter().skip(remote_len).filter(|&&b| b).count();
+                Some(MenuAction::UpdateSettings(self.room_settings()))
+            }
+            MenuHitAction::LeaveToLobby => {
+                self.modal = RoomModal::None;
+                self.screen = MenuScreen::Lobby;
+                self.room_snapshot = None;
+                Some(MenuAction::LeaveRoom)
+            }
+            MenuHitAction::ResumeRace => {
+                self.modal = RoomModal::None;
+                self.open = false;
+                Some(MenuAction::ResumeRace)
+            }
+            MenuHitAction::FocusChatInput => {
+                self.chat_focused = true;
+                self.chat_caret_s = 0.0;
+                None
+            }
+            MenuHitAction::SendChatButton => {
+                self.chat_focused = true;
+                self.chat_caret_s = 0.0;
+                self.submit_chat_input()
+            }
+            MenuHitAction::ToggleAudioPopup => {
+                self.audio_popup_open = !self.audio_popup_open;
+                None
+            }
+            MenuHitAction::ToggleMasterMute => {
+                self.audio_enabled = !self.audio_enabled;
+                if self.audio_enabled && self.master_volume <= 0.01 {
+                    self.master_volume = 0.85;
+                }
+                Some(self.current_audio_action())
+            }
+            MenuHitAction::ToggleBgmMute => {
+                self.bgm_muted = !self.bgm_muted;
+                Some(self.current_audio_action())
+            }
+            MenuHitAction::ToggleSfxMute => {
+                self.sfx_muted = !self.sfx_muted;
+                Some(self.current_audio_action())
+            }
+            MenuHitAction::AudioSliderTrack(ch) => self.apply_audio_slider_px(ch, 0.0),
+            MenuHitAction::KickSlot(slot) => Some(MenuAction::KickMember(slot)),
+            MenuHitAction::CloseModal => {
+                self.modal = RoomModal::None;
+                None
+            }
+            MenuHitAction::ConsumeModal => None,
+            MenuHitAction::SelectTheme(idx) => {
+                self.track_theme_idx = idx % TRACK_THEMES.len();
+                self.track_page = 0;
+                None
+            }
+            MenuHitAction::PickTrack(tid) => {
+                self.select_track_id(&tid);
+                self.modal = RoomModal::None;
+                Some(MenuAction::UpdateSettings(self.room_settings()))
+            }
+            MenuHitAction::PickKart(idx) => {
+                if let Some(k) = self.karts.get(idx).cloned() {
+                    if !self.owns_kart(k.kart_id) {
+                        return Some(MenuAction::BuyKart {
+                            kart_id: k.kart_id,
+                            kart_folder: k.folder,
+                        });
+                    }
+                    self.kart_idx = idx;
+                }
+                self.modal = RoomModal::None;
+                Some(MenuAction::UpdateMember {
+                    name: None,
+                    kart_id: Some(self.current_kart_id()),
+                    kart_folder: Some(self.current_kart_dir().to_string()),
+                    char_name: None,
+                    ready: None,
+                    team: None,
+                })
+            }
+            MenuHitAction::PickChar(idx) => {
+                if let Some(ch) = self.characters.get(idx).cloned() {
+                    if !self.owns_char(&ch) {
+                        return Some(MenuAction::BuyChar { char_name: ch });
+                    }
+                    self.char_idx = idx;
+                }
+                self.modal = RoomModal::None;
+                Some(MenuAction::UpdateMember {
+                    name: None,
+                    kart_id: None,
+                    kart_folder: None,
+                    char_name: Some(self.current_char_name().to_string()),
+                    ready: None,
+                    team: None,
+                })
+            }
+            MenuHitAction::PrevPage => {
+                match self.modal {
+                    RoomModal::TrackPicker => {
+                        let pages = (self.filtered_track_ids().len().max(1) + 8) / 9;
+                        self.track_page = (self.track_page + pages - 1) % pages;
+                    }
+                    RoomModal::KartPicker => {
+                        let pages = (self.karts.len().max(1) + 8) / 9;
+                        self.kart_page = (self.kart_page + pages - 1) % pages;
+                    }
+                    _ => {}
+                }
+                None
+            }
+            MenuHitAction::NextPage => {
+                match self.modal {
+                    RoomModal::TrackPicker => {
+                        let pages = (self.filtered_track_ids().len().max(1) + 8) / 9;
+                        self.track_page = (self.track_page + 1) % pages;
+                    }
+                    RoomModal::KartPicker => {
+                        let pages = (self.karts.len().max(1) + 8) / 9;
+                        self.kart_page = (self.kart_page + 1) % pages;
+                    }
+                    _ => {}
+                }
+                None
+            }
+            MenuHitAction::ConfirmTextModal => {
+                let txt = self.text_buf.trim().to_string();
+                let modal = self.modal;
+                self.modal = RoomModal::None;
+                match modal {
+                    RoomModal::JoinCode if !txt.is_empty() => Some(MenuAction::JoinRoom(txt)),
+                    RoomModal::EditName if !txt.is_empty() => {
+                        self.rider_name = txt.clone();
+                        Some(MenuAction::UpdateMember {
+                            name: Some(txt),
+                            kart_id: None,
+                            kart_folder: None,
+                            char_name: None,
+                            ready: None,
+                            team: None,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            MenuHitAction::CloseRacePausePopup => {
+                self.race_pause_open = false;
+                Some(MenuAction::ResumeRace)
+            }
+            MenuHitAction::RacePauseRetry => {
+                self.race_pause_open = false;
+                Some(MenuAction::RaceRetry)
+            }
+            MenuHitAction::RacePauseReturnToRoom => {
+                self.race_pause_open = false;
+                Some(MenuAction::RaceReturnToRoom)
+            }
+            MenuHitAction::RacePauseForfeit => {
+                self.race_pause_open = false;
+                Some(MenuAction::RaceForfeitToLobby)
+            }
+        }
+    }
+}
+
+fn classify_chat_anim(text: &str) -> u8 {
+    let low = text.to_ascii_lowercase();
+    if low.contains("^^")
+        || low.contains("^_^")
+        || low.contains("lol")
+        || low.contains("haha")
+        || low.contains(":)")
+        || low.contains(":-)")
+    {
+        return 1; // f01.1s laugh / happy double-hand bounce
+    }
+    if low.contains("o_o") || low.contains("omg") || low.contains("!?") {
+        return 2; // f02.1s surprised hands up
+    }
+    if low.contains("t_t") || low.contains("t.t") || low.contains("cry") || low.contains(":(") {
+        return 3; // f03.1s cry
+    }
+    if low.contains(">.<") || low.contains("angry") {
+        return 4; // f04.1s angry fist shake
+    }
+    if low.contains("luv") || low.contains("<3") || low.contains("love") {
+        return 6; // f06.1s love
+    }
+    if low == "gg"
+        || low == "go"
+        || low == "go!"
+        || low.contains("win")
+        || low.contains("nice")
+        || low.contains("yay")
+        || low.contains("lets go")
+        || low.contains("let's go")
+    {
+        return 49; // f49.1s iconic double fist-pump cheer
+    }
+    21 // f21.1s authentic Waiting Room seated right-hand wave gesture
+}
+
+fn draw_glove_icon(
+    q: &mut Vec<UiQuad>,
+    tex: &UiTextures,
+    vp: &Vp,
+    x: f32,
+    y: f32,
+    sz: f32,
+    glove_asset: &str,
+) {
+    if let Some(&meta) = tex.gloves.get(glove_asset) {
+        q.push(UiQuad::sprite(
+            meta.id,
+            vp.x(x),
+            vp.y(y),
+            vp.l(sz),
+            vp.l(sz),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    } else {
+        // Subtle yellow-glove fallback badge if texture hasn't hydrated yet
+        q.push(UiQuad::rect(
+            vp.x(x + 2.0),
+            vp.y(y + 2.0),
+            vp.l(sz - 4.0),
+            vp.l(sz - 4.0),
+            [0.98, 0.78, 0.14, 1.0],
+        ));
+    }
+}
+
+fn draw_speech_bubble(
+    q: &mut Vec<UiQuad>,
+    tex: &UiTextures,
+    vp: &Vp,
+    anchor_cx: f32,
+    anchor_tip_y: f32,
+    text: &str,
+    alpha: f32,
+) {
+    let font_h = 11.0;
+    let display = trunc_str(text, 44);
+    // Split into up to 2 lines if long so bubbles stay compact over narrow 123px cards.
+    let (line1, line2): (&str, Option<&str>) = if display.chars().count() > 22 {
+        let cut_byte = display
+            .char_indices()
+            .nth(22)
+            .map(|(i, _)| i)
+            .unwrap_or(display.len());
+        let split_at = display[..cut_byte]
+            .rfind(' ')
+            .filter(|&i| i >= 8)
+            .unwrap_or(cut_byte);
+        let a = display[..split_at].trim();
+        let b = display[split_at..].trim();
+        if b.is_empty() { (a, None) } else { (a, Some(b)) }
+    } else {
+        (&display, None)
+    };
+    let w1 = measure_hd_text_for(tex.hd.ui_font_clean, font_h, line1);
+    let w2 = line2
+        .map(|l| measure_hd_text_for(tex.hd.ui_font_clean, font_h, l))
+        .unwrap_or(0.0);
+    let bw = (w1.max(w2) + 20.0).clamp(64.0, 196.0);
+    let bh = if line2.is_some() { 38.0 } else { 24.0 };
+    let tail_h = 7.0;
+    let bx = (anchor_cx - bw * 0.5).clamp(16.0, 784.0 - bw);
+    let by = (anchor_tip_y - tail_h - bh).max(40.0);
+    let tip_x = anchor_cx.clamp(bx + 12.0, bx + bw - 12.0);
+
+    // Soft drop shadow
+    q.push(UiQuad::rect(
+        vp.x(bx + 2.0),
+        vp.y(by + 2.5),
+        vp.l(bw),
+        vp.l(bh),
+        [0.04, 0.08, 0.16, 0.28 * alpha],
+    ));
+    // Crisp dark navy outline
+    q.push(UiQuad::rect(
+        vp.x(bx),
+        vp.y(by),
+        vp.l(bw),
+        vp.l(bh),
+        [0.12, 0.22, 0.38, 0.96 * alpha],
+    ));
+    // Pure white bubble interior
+    q.push(UiQuad::rect(
+        vp.x(bx + 1.5),
+        vp.y(by + 1.5),
+        vp.l(bw - 3.0),
+        vp.l(bh - 3.0),
+        [0.99, 0.995, 1.0, 0.97 * alpha],
+    ));
+    // Stepped speech tail pointing down at the character
+    let steps = [(10.0, 0.0), (7.0, 2.0), (4.0, 4.0), (2.0, 5.5)];
+    for (sw, dy) in steps {
+        q.push(UiQuad::rect(
+            vp.x(tip_x - sw * 0.5 - 1.2),
+            vp.y(by + bh - 1.5 + dy),
+            vp.l(sw + 2.4),
+            vp.l(2.2),
+            [0.12, 0.22, 0.38, 0.96 * alpha],
+        ));
+        q.push(UiQuad::rect(
+            vp.x(tip_x - sw * 0.5),
+            vp.y(by + bh - 2.0 + dy),
+            vp.l(sw),
+            vp.l(2.0),
+            [0.99, 0.995, 1.0, 0.97 * alpha],
+        ));
+    }
+    let txt_col = [0.06, 0.12, 0.24, alpha];
+    if let Some(l2) = line2 {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(bx + bw * 0.5),
+            vp.y(by + 5.5),
+            vp.l(font_h),
+            line1,
+            txt_col,
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(bx + bw * 0.5),
+            vp.y(by + 19.5),
+            vp.l(font_h),
+            l2,
+            txt_col,
+        );
+    } else {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(bx + bw * 0.5),
+            vp.y(by + 6.5),
+            vp.l(font_h),
+            line1,
+            txt_col,
+        );
+    }
+}
+
+fn char_sig_color(char_name: &str) -> [f32; 4] {
+    for &(id, _, col) in &CORE_CHARACTERS {
+        if id.eq_ignore_ascii_case(char_name) {
+            return col;
+        }
+    }
+    match char_name.to_ascii_lowercase().as_str() {
+        "neo" => [0.02, 0.54, 0.99, 1.0],
+        "brodi" => [0.22, 0.56, 0.34, 1.0],
+        "lodumani" => [0.84, 0.24, 0.14, 1.0],
+        "taki" => [0.36, 0.72, 0.96, 1.0],
+        _ => [0.10, 0.50, 0.95, 1.0],
+    }
+}
+
+fn speed_label(speed_type: u8) -> &'static str {
+    match speed_type {
+        0 | 1 => "S1 ROOKIE",
+        2 => "S3 PRO",
+        3 | 4 => "S2 FAST",
+        _ => "S3 PRO",
+    }
+}
+
+fn mode_label(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "item" | "itemindi" => "ITEM SOLO",
+        "time" | "timeattack" => "TIME ATTACK",
+        "speedteam" => "SPEED TEAM",
+        "itemteam" => "ITEM TEAM",
+        _ => "SPEED SOLO",
+    }
+}
+
+fn trunc_str(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_record_ms(ms: u32) -> String {
+    let mins = ms / 60_000;
+    let secs = (ms / 1_000) % 60;
+    let centis = (ms % 1_000) / 10;
+    format!("{mins:02}:{secs:02}:{centis:02}")
+}
+
+/// Virtual 800x600 -> viewport pixel mapper.
+struct Vp {
+    ox: f32,
+    oy: f32,
+    s: f32,
+}
+
+impl Vp {
+    fn new(vw: f32, vh: f32) -> Self {
+        let s = (vw / 800.0).min(vh / 600.0);
+        let ox = (vw - 800.0 * s) * 0.5;
+        let oy = (vh - 600.0 * s) * 0.5;
+        Self { ox, oy, s }
+    }
+
+    #[inline]
+    fn x(&self, vx: f32) -> f32 {
+        self.ox + vx * self.s
+    }
+
+    #[inline]
+    fn y(&self, vy: f32) -> f32 {
+        self.oy + vy * self.s
+    }
+
+    #[inline]
+    fn l(&self, vl: f32) -> f32 {
+        vl * self.s
+    }
+
+    #[inline]
+    fn rect(&self, vx: f32, vy: f32, vw: f32, vh: f32) -> [f32; 4] {
+        [self.x(vx), self.y(vy), self.l(vw), self.l(vh)]
+    }
+}
+
+/// Renders the complete original-KartRider Retina Lobby / Waiting Room UI into `UiQuad`s and
+/// refreshes `menu.hit_boxes` for zero-latency mouse hover & click dispatch.
+pub fn build_menu_quads(
+    menu: &MenuState,
+    catalog: &TrackCatalog,
+    tex: &UiTextures,
+    vw: f32,
+    vh: f32,
+) -> Vec<UiQuad> {
+    let mut hits = Vec::with_capacity(64);
+    let mut q = Vec::with_capacity(512);
+    let vp = Vp::new(vw, vh);
+
+    // Full-screen subtle dark letterbox fill outside 4:3 (only visible on non-4:3 windows)
+    q.push(UiQuad::rect(0.0, 0.0, vw, vh, [0.04, 0.10, 0.22, 1.0]));
+
+    // 1) Sunlit Boom Hill Retina procedural sky, clouds & emerald hills backdrop
+    q.push(UiQuad::sprite(
+        tex.hd.backdrop_sky.id,
+        vp.x(0.0),
+        vp.y(0.0),
+        vp.l(800.0),
+        vp.l(600.0),
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+    ));
+
+    // 2) Crisp metallic pearl-silver KartRider main window shell (`x=8..792, y=8..552`)
+    q.push(UiQuad::rect(
+        vp.x(12.0),
+        vp.y(12.0),
+        vp.l(780.0),
+        vp.l(544.0),
+        [0.02, 0.06, 0.14, 0.24],
+    ));
+    draw_nine_slice(
+        &mut q,
+        tex.hd.panel_chrome,
+        vp.x(8.0),
+        vp.y(8.0),
+        vp.l(784.0),
+        vp.l(544.0),
+        vp.l(20.0),
+        vp.l(20.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    // 3) Glossy deep-sapphire KartRider top header bar (`x=16..784, y=14..40`)
+    draw_nine_slice(
+        &mut q,
+        tex.hd.title_bar,
+        vp.x(16.0),
+        vp.y(14.0),
+        vp.l(768.0),
+        vp.l(26.0),
+        vp.l(14.0),
+        vp.l(10.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    // 4) Recessed beveled white chat / info trough (`x=88..778, y=516..539`)
+    q.push(UiQuad::rect(
+        vp.x(87.5),
+        vp.y(516.5),
+        vp.l(691.0),
+        vp.l(22.0),
+        [0.34, 0.44, 0.58, 0.92],
+    ));
+    q.push(UiQuad::rect(
+        vp.x(88.5),
+        vp.y(517.5),
+        vp.l(689.0),
+        vp.l(20.0),
+        [0.985, 0.992, 1.0, 1.0],
+    ));
+    q.push(UiQuad::rect(
+        vp.x(88.5),
+        vp.y(517.5),
+        vp.l(689.0),
+        vp.l(1.4),
+        [0.82, 0.87, 0.94, 0.85],
+    ));
+
+    match menu.screen {
+        MenuScreen::Lobby => build_lobby_screen(&mut q, &mut hits, menu, tex, &vp),
+        MenuScreen::Room => build_room_screen(&mut q, &mut hits, menu, catalog, tex, &vp),
+    }
+
+    // Classic slim metallic silver-grey KartRider bottom toolbar (`y=564..596`) with compact Leave + Speaker icons
+    build_bottom_taskbar(&mut q, &mut hits, menu, tex, &vp);
+
+    // Floating bottom-right Audio Adjusting Bar popup (appears when clicking the Audio button)
+    if menu.modal == RoomModal::None && menu.audio_popup_open {
+        build_audio_popup(&mut q, &mut hits, menu, tex, &vp);
+    }
+
+    // Active modal overlay (Track Picker, Kart Picker, Character Picker, Join Code, Edit Name)
+    if menu.modal != RoomModal::None {
+        // Clear underlying hitboxes so clicks outside the modal dismiss it (`CloseModal`)
+        // instead of hitting Waiting Room buttons beneath the backdrop!
+        hits.clear();
+        hits.push(UiHitBox {
+            rect: vp.rect(0.0, 0.0, 800.0, 600.0),
+            action: MenuHitAction::CloseModal,
+        });
+        q.push(UiQuad::rect(
+            vp.x(0.0),
+            vp.y(0.0),
+            vp.l(800.0),
+            vp.l(600.0),
+            [0.02, 0.05, 0.12, 0.62],
+        ));
+        match menu.modal {
+            RoomModal::TrackPicker => {
+                build_track_picker_modal(&mut q, &mut hits, menu, catalog, tex, &vp)
+            }
+            RoomModal::KartPicker => build_kart_picker_modal(&mut q, &mut hits, menu, tex, &vp),
+            RoomModal::CharPicker => build_char_picker_modal(&mut q, &mut hits, menu, tex, &vp),
+            RoomModal::JoinCode | RoomModal::EditName => {
+                build_text_input_modal(&mut q, &mut hits, menu, tex, &vp)
+            }
+            RoomModal::None => {}
+        }
+    }
+
+    *menu.hit_boxes.borrow_mut() = hits;
+    q
+}
+
+/// Appends the centered PopKart solo `MENU` Esc confirmation popup (`RETRY` / `TO ROOM`) directly
+/// over the live 3D race & HUD, refreshing `menu.hit_boxes` for mouse hover & click handling.
+pub fn append_race_pause_popup_quads(
+    menu: &MenuState,
+    tex: &UiTextures,
+    vw: f32,
+    vh: f32,
+    q: &mut Vec<UiQuad>,
+) {
+    let vp = Vp::new(vw, vh);
+    let mut hits = Vec::with_capacity(8);
+
+    // Subtle full-screen dismiss layer so clicking outside resumes driving immediately.
+    q.push(UiQuad::rect(0.0, 0.0, vw, vh, [0.0, 0.0, 0.0, 0.08]));
+    hits.push(UiHitBox {
+        rect: [0.0, 0.0, vw, vh],
+        action: MenuHitAction::CloseRacePausePopup,
+    });
+
+    let pw = 228.0;
+    let ph = 158.0;
+    let px = (800.0 - pw) * 0.5;
+    let py = (600.0 - ph) * 0.5 - 6.0;
+    hits.push(UiHitBox {
+        rect: vp.rect(px, py, pw, ph),
+        action: MenuHitAction::ConsumeModal,
+    });
+
+    // Drop shadow + classic silver-chrome rounded KartRider dialog panel
+    q.push(UiQuad::rect(
+        vp.x(px + 2.0),
+        vp.y(py + 3.0),
+        vp.l(pw),
+        vp.l(ph),
+        [0.02, 0.04, 0.10, 0.35],
+    ));
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(px),
+        vp.y(py),
+        vp.l(pw),
+        vp.l(ph),
+        vp.l(16.0),
+        vp.l(16.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    // Glossy dark charcoal header pill (`MENU` / `RACE MENU`) + close `[X]`
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(px + 11.0),
+        vp.y(py + 10.0),
+        vp.l(pw - 22.0),
+        vp.l(22.0),
+        vp.l(12.0),
+        vp.l(8.0),
+        [0.78, 0.78, 0.80, 1.0],
+    );
+    let dlg_title = if menu.race_pause_is_mp {
+        "RACE MENU"
+    } else {
+        "MENU"
+    };
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(px + pw * 0.5),
+        vp.y(py + 15.0),
+        vp.l(11.5),
+        dlg_title,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_pill_button(
+        q,
+        &mut hits,
+        menu,
+        tex,
+        &vp,
+        px + pw - 33.0,
+        py + 11.5,
+        20.0,
+        19.0,
+        tex.hd.pill_silver,
+        "X",
+        9.5,
+        None,
+        MenuHitAction::CloseRacePausePopup,
+    );
+
+    if menu.race_pause_is_mp {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(px + pw * 0.5),
+            vp.y(py + 44.0),
+            vp.l(10.5),
+            "RACE CONTINUES LIVE",
+            [0.24, 0.30, 0.42, 1.0],
+        );
+        draw_pill_button(
+            q,
+            &mut hits,
+            menu,
+            tex,
+            &vp,
+            px + 22.0,
+            py + 66.0,
+            pw - 44.0,
+            32.0,
+            tex.hd.pill_blue,
+            "RESUME RACE",
+            12.0,
+            None,
+            MenuHitAction::CloseRacePausePopup,
+        );
+        draw_pill_button(
+            q,
+            &mut hits,
+            menu,
+            tex,
+            &vp,
+            px + 22.0,
+            py + 108.0,
+            pw - 44.0,
+            32.0,
+            tex.hd.pill_red,
+            "LEAVE RACE",
+            12.0,
+            None,
+            MenuHitAction::RacePauseForfeit,
+        );
+        *menu.hit_boxes.borrow_mut() = hits;
+        return;
+    }
+
+    // Two iconic PopKart dialog options: RETRY (`重新挑战`) & TO ROOM (`回到主画面`)
+    let items = [
+        (
+            px + 20.0,
+            tex.hd.icon_retry,
+            "RETRY",
+            MenuHitAction::RacePauseRetry,
+        ),
+        (
+            px + 120.0,
+            tex.hd.icon_return_room,
+            "TO ROOM",
+            MenuHitAction::RacePauseReturnToRoom,
+        ),
+    ];
+    for (bx, icon, label, action) in items {
+        let by = py + 44.0;
+        let bw = 88.0;
+        let bh = 96.0;
+        let hovered = menu.hover_action.as_ref() == Some(&action);
+        if hovered {
+            q.push(UiQuad::rect(
+                vp.x(bx),
+                vp.y(by),
+                vp.l(bw),
+                vp.l(bh),
+                [0.24, 0.56, 0.96, 0.16],
+            ));
+            q.push(UiQuad::rect(
+                vp.x(bx),
+                vp.y(by),
+                vp.l(bw),
+                vp.l(1.5),
+                [0.24, 0.58, 0.96, 0.85],
+            ));
+            q.push(UiQuad::rect(
+                vp.x(bx),
+                vp.y(by + bh - 1.5),
+                vp.l(bw),
+                vp.l(1.5),
+                [0.24, 0.58, 0.96, 0.85],
+            ));
+        }
+        let icon_sz = 58.0;
+        let tint = if hovered {
+            [1.10, 1.10, 1.10, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        q.push(UiQuad::sprite(
+            icon.id,
+            vp.x(bx + (bw - icon_sz) * 0.5),
+            vp.y(by + 8.0),
+            vp.l(icon_sz),
+            vp.l(icon_sz),
+            [0.0, 0.0, 1.0, 1.0],
+            tint,
+        ));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(bx + bw * 0.5),
+            vp.y(by + 74.0),
+            vp.l(11.0),
+            label,
+            if hovered {
+                [0.04, 0.24, 0.62, 1.0]
+            } else {
+                [0.10, 0.16, 0.26, 1.0]
+            },
+        );
+        hits.push(UiHitBox {
+            rect: vp.rect(bx, by, bw, bh),
+            action,
+        });
+    }
+
+    *menu.hit_boxes.borrow_mut() = hits;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pill_button(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+    vx: f32,
+    vy: f32,
+    vw: f32,
+    vh: f32,
+    pill: kr_render::overlay::UiTexMeta,
+    label: &str,
+    font_h: f32,
+    icon: Option<kr_render::overlay::UiTexMeta>,
+    action: MenuHitAction,
+) {
+    let rect = vp.rect(vx, vy, vw, vh);
+    let hovered = menu.hover_action.as_ref() == Some(&action);
+    let tint = if hovered {
+        [1.14, 1.14, 1.14, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    };
+    let bx = (vw * 0.36).min(14.0);
+    let by = (vh * 0.40).min(12.0);
+    draw_nine_slice(
+        q,
+        pill,
+        rect[0],
+        rect[1],
+        rect[2],
+        rect[3],
+        vp.l(bx),
+        vp.l(by),
+        tint,
+    );
+    let text_color = if pill.id == tex.hd.pill_silver.id {
+        [0.08, 0.12, 0.22, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    };
+    let font = if pill.id == tex.hd.pill_silver.id {
+        tex.hd.ui_font_clean
+    } else {
+        tex.hd.ui_font
+    };
+    if let Some(ic) = icon {
+        let isz = (vh * 0.64).min(24.0);
+        q.push(UiQuad::sprite(
+            ic.id,
+            vp.x(vx + 7.0),
+            vp.y(vy + (vh - isz) * 0.5),
+            vp.l(isz),
+            vp.l(isz),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+        let tx = vx + 10.0 + isz + (vw - 14.0 - isz) * 0.5;
+        draw_hd_text_center(
+            q,
+            font,
+            vp.x(tx),
+            vp.y(vy + (vh - font_h) * 0.5 - 1.0),
+            vp.l(font_h),
+            label,
+            text_color,
+        );
+    } else {
+        draw_hd_text_center(
+            q,
+            font,
+            vp.x(vx + vw * 0.5),
+            vp.y(vy + (vh - font_h) * 0.5 - 1.0),
+            vp.l(font_h),
+            label,
+            text_color,
+        );
+    }
+    hits.push(UiHitBox { rect, action });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_icon_pill_button(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    vp: &Vp,
+    vx: f32,
+    vy: f32,
+    vw: f32,
+    vh: f32,
+    pill: kr_render::overlay::UiTexMeta,
+    icon: Option<kr_render::overlay::UiTexMeta>,
+    action: MenuHitAction,
+) {
+    let rect = vp.rect(vx, vy, vw, vh);
+    let hovered = menu.hover_action.as_ref() == Some(&action);
+    let tint = if hovered {
+        [1.14, 1.14, 1.14, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    };
+    draw_nine_slice(
+        q,
+        pill,
+        rect[0],
+        rect[1],
+        rect[2],
+        rect[3],
+        vp.l(12.0),
+        vp.l(11.0),
+        tint,
+    );
+    if let Some(ic) = icon {
+        let isz = (vw.min(vh) * 0.68).clamp(18.0, 26.0);
+        q.push(UiQuad::sprite(
+            ic.id,
+            vp.x(vx + (vw - isz) * 0.5),
+            vp.y(vy + (vh - isz) * 0.5),
+            vp.l(isz),
+            vp.l(isz),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    }
+    hits.push(UiHitBox { rect, action });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RailPillStyle {
+    Gold,
+    Blue,
+    LockedSilver,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rail_button(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+    vy: f32,
+    label: &str,
+    icon: Option<kr_render::overlay::UiTexMeta>,
+    style: RailPillStyle,
+    action: MenuHitAction,
+) {
+    let vx = 16.0;
+    let vw = 64.0;
+    let vh = 66.0;
+    let rect = vp.rect(vx, vy, vw, vh);
+    let hovered = menu.hover_action.as_ref() == Some(&action);
+    let pill = match style {
+        RailPillStyle::Gold => tex.hd.pill_gold,
+        RailPillStyle::Blue => tex.hd.pill_blue,
+        RailPillStyle::LockedSilver => tex.hd.pill_silver,
+    };
+    let tint = match style {
+        RailPillStyle::LockedSilver => {
+            if hovered {
+                [0.92, 0.94, 0.98, 0.96]
+            } else {
+                [0.82, 0.85, 0.90, 0.92]
+            }
+        }
+        _ => {
+            if hovered {
+                [1.15, 1.15, 1.15, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            }
+        }
+    };
+    draw_nine_slice(
+        q,
+        pill,
+        rect[0],
+        rect[1],
+        rect[2],
+        rect[3],
+        vp.l(12.0),
+        vp.l(12.0),
+        tint,
+    );
+    if let Some(ic) = icon {
+        let isz = 42.0;
+        let ic_tint = if style == RailPillStyle::LockedSilver {
+            [0.72, 0.76, 0.84, 0.78]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        q.push(UiQuad::sprite(
+            ic.id,
+            vp.x(vx + (vw - isz) * 0.5),
+            vp.y(vy + (vh - isz) * 0.5),
+            vp.l(isz),
+            vp.l(isz),
+            [0.0, 0.0, 1.0, 1.0],
+            ic_tint,
+        ));
+    } else {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(vx + vw * 0.5),
+            vp.y(vy + 26.0),
+            vp.l(12.5),
+            label,
+            [1.0, 1.0, 1.0, 1.0],
+        );
+    }
+    hits.push(UiHitBox { rect, action });
+}
+
+fn draw_hover_highlight_frame(
+    q: &mut Vec<UiQuad>,
+    vp: &Vp,
+    vx: f32,
+    vy: f32,
+    vw: f32,
+    vh: f32,
+    col: [f32; 4],
+) {
+    let t = 2.6;
+    q.push(UiQuad::rect(vp.x(vx), vp.y(vy), vp.l(vw), vp.l(t), col));
+    q.push(UiQuad::rect(vp.x(vx), vp.y(vy + vh - t), vp.l(vw), vp.l(t), col));
+    q.push(UiQuad::rect(vp.x(vx), vp.y(vy), vp.l(t), vp.l(vh), col));
+    q.push(UiQuad::rect(vp.x(vx + vw - t), vp.y(vy), vp.l(t), vp.l(vh), col));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rider_kart_portrait(
+    q: &mut Vec<UiQuad>,
+    tex: &UiTextures,
+    vp: &Vp,
+    cx: f32,
+    cy: f32,
+    box_w: f32,
+    box_h: f32,
+    char_name: &str,
+    kart_folder: &str,
+    straight_front: bool,
+) {
+    let prefix = if straight_front { "rider_front" } else { "rider" };
+    let key = format!(
+        "{prefix}:{}:{}",
+        char_name.to_ascii_lowercase(),
+        kart_folder.to_ascii_lowercase()
+    );
+    let fallback_key = format!(
+        "rider:{}:{}",
+        char_name.to_ascii_lowercase(),
+        kart_folder.to_ascii_lowercase()
+    );
+    if let Some(&preview) = tex.previews.get(&key).or_else(|| tex.previews.get(&fallback_key)) {
+        // Preserve native 3D render aspect ratio (`448x512` = 0.875) so characters never stretch horizontally!
+        let tex_ar = (preview.width.max(1) as f32) / (preview.height.max(1) as f32);
+        let box_ar = box_w / box_h.max(1.0);
+        let (draw_w, draw_h) = if box_ar > tex_ar {
+            (box_h * tex_ar, box_h)
+        } else {
+            (box_w, box_w / tex_ar)
+        };
+        q.push(UiQuad::sprite(
+            preview.id,
+            vp.x(cx - draw_w * 0.5),
+            vp.y(cy - draw_h * 0.5),
+            vp.l(draw_w),
+            vp.l(draw_h),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+        return;
+    }
+
+    // Fallback badge while a character `.rho` pack is downloading on WASM.
+    let side = box_w.min(box_h) * 0.62;
+    let sig = char_sig_color(char_name);
+    q.push(UiQuad::rect(
+        vp.x(cx - side * 0.5),
+        vp.y(cy - side * 0.5),
+        vp.l(side),
+        vp.l(side),
+        sig,
+    ));
+    if let Some(&face) = tex.char_faces.get(&char_name.to_ascii_lowercase()) {
+        let face_ar = (face.width.max(1) as f32) / (face.height.max(1) as f32);
+        let max_w = side * 0.80;
+        let max_h = side * 0.72;
+        let (fw, fh) = if (max_w / max_h) > face_ar {
+            (max_h * face_ar, max_h)
+        } else {
+            (max_w, max_w / face_ar)
+        };
+        q.push(UiQuad::sprite(
+            face.id,
+            vp.x(cx - fw * 0.5),
+            vp.y(cy - fh * 0.44),
+            vp.l(fw),
+            vp.l(fh),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    } else {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(cx),
+            vp.y(cy - 8.0),
+            vp.l(14.0),
+            &char_name.to_ascii_uppercase(),
+            [1.0, 1.0, 1.0, 1.0],
+        );
+    }
+}
+
+fn build_lobby_screen(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    // 1) Top dark navy bar (`background.png` header `y=17..38`)
+    //    Keep top-left clean (glove + rider name lives in the `MY RIDER & GARAGE` profile card!).
+    let my_glove = menu.local_glove();
+
+    let title = if menu.server_connected {
+        "MULTIPLAYER LOBBY"
+    } else {
+        "MULTIPLAYER LOBBY - OFFLINE"
+    };
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(400.0),
+        vp.y(19.5),
+        vp.l(14.5),
+        title,
+        if menu.server_connected {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            [1.0, 0.84, 0.42, 1.0]
+        },
+    );
+
+    let right_stat = format!("LUCCI {}  |  RP {}", menu.lucci, menu.rp);
+    draw_hd_text_right(
+        q,
+        tex.hd.ui_font,
+        vp.x(770.0),
+        vp.y(20.5),
+        vp.l(12.5),
+        &right_stat,
+        [0.90, 0.96, 1.0, 1.0],
+    );
+
+    // 2) LEFT ZONE: Distinct Horizontal Lobby Action Toolbar (`x=18..548, y=52..82`)
+    //    Purpose-built labeled pills — visually distinct from the Waiting Room's left icon rail!
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        18.0,
+        52.0,
+        146.0,
+        30.0,
+        tex.hd.pill_gold,
+        "+ CREATE ROOM",
+        11.5,
+        None,
+        MenuHitAction::CreateRoom,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        172.0,
+        52.0,
+        116.0,
+        30.0,
+        tex.hd.pill_blue,
+        "JOIN CODE",
+        11.5,
+        None,
+        MenuHitAction::OpenJoinCode,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        296.0,
+        52.0,
+        116.0,
+        30.0,
+        tex.hd.pill_blue,
+        "SOLO RACE",
+        11.5,
+        None,
+        MenuHitAction::QuickSolo,
+    );
+    if menu.server_connected {
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            420.0,
+            52.0,
+            128.0,
+            30.0,
+            tex.hd.pill_silver,
+            "REFRESH",
+            11.5,
+            None,
+            MenuHitAction::RefreshRooms,
+        );
+    } else {
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            420.0,
+            52.0,
+            128.0,
+            30.0,
+            tex.hd.pill_gold,
+            "RECONNECT",
+            11.5,
+            None,
+            MenuHitAction::ReconnectServer,
+        );
+    }
+
+    // 3) LEFT ZONE: Room Directory Panel (`x=18..548, y=90..504`)
+    q.push(UiQuad::rect(
+        vp.x(18.0),
+        vp.y(90.0),
+        vp.l(530.0),
+        vp.l(414.0),
+        [0.07, 0.15, 0.30, 0.90],
+    ));
+    draw_hover_highlight_frame(q, vp, 18.0, 90.0, 530.0, 414.0, [0.28, 0.54, 0.86, 0.72]);
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(24.0),
+        vp.y(96.0),
+        vp.l(518.0),
+        vp.l(28.0),
+        vp.l(12.0),
+        vp.l(9.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let room_hdr = format!("ACTIVE ROOMS ({})", menu.lobby_rooms.len());
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(36.0),
+        vp.y(103.5),
+        vp.l(12.5),
+        &room_hdr,
+        [1.0, 0.94, 0.56, 1.0],
+    );
+    let dir_hint = if menu.server_connected {
+        "CLICK A ROOM TO JOIN"
+    } else {
+        "SERVER DISCONNECTED"
+    };
+    draw_hd_text_right(
+        q,
+        tex.hd.ui_font,
+        vp.x(530.0),
+        vp.y(104.5),
+        vp.l(10.5),
+        dir_hint,
+        if menu.server_connected {
+            [0.82, 0.92, 1.0, 0.95]
+        } else {
+            [1.0, 0.72, 0.44, 0.98]
+        },
+    );
+
+    // 2x4 grid of glossy room cards (`x=24..542, y=132..496`)
+    let slot_w = 254.0;
+    let slot_h = 78.0;
+    let gap_x = 10.0;
+    let gap_y = 10.0;
+    if !menu.server_connected && menu.lobby_rooms.is_empty() {
+        // Prominent Reconnect card so a disconnected or previously blocked player is never stranded.
+        q.push(UiQuad::rect(
+            vp.x(58.0),
+            vp.y(196.0),
+            vp.l(450.0),
+            vp.l(196.0),
+            [0.08, 0.14, 0.28, 0.92],
+        ));
+        draw_hover_highlight_frame(q, vp, 58.0, 196.0, 450.0, 196.0, [0.96, 0.62, 0.22, 0.85]);
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(283.0),
+            vp.y(224.0),
+            vp.l(14.5),
+            "MULTIPLAYER CONNECTION OFFLINE",
+            [1.0, 0.86, 0.46, 1.0],
+        );
+        let sub = menu
+            .status_error
+            .as_deref()
+            .unwrap_or("CLICK RECONNECT TO REJOIN MULTIPLAYER, OR PLAY SOLO RACE.");
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(283.0),
+            vp.y(254.0),
+            vp.l(10.5),
+            &trunc_str(&sub.to_ascii_uppercase(), 48),
+            [0.86, 0.92, 1.0, 0.95],
+        );
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            136.0,
+            296.0,
+            140.0,
+            34.0,
+            tex.hd.pill_gold,
+            "RECONNECT",
+            12.0,
+            None,
+            MenuHitAction::ReconnectServer,
+        );
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            290.0,
+            296.0,
+            140.0,
+            34.0,
+            tex.hd.pill_blue,
+            "SOLO RACE",
+            12.0,
+            None,
+            MenuHitAction::QuickSolo,
+        );
+    } else if menu.lobby_rooms.is_empty() {
+        for i in 0..8usize {
+            let col = i % 2;
+            let row = i / 2;
+            let sx = 24.0 + col as f32 * (slot_w + gap_x);
+            let sy = 132.0 + row as f32 * (slot_h + gap_y);
+            q.push(UiQuad::rect(
+                vp.x(sx),
+                vp.y(sy),
+                vp.l(slot_w),
+                vp.l(slot_h),
+                [0.12, 0.22, 0.40, 0.50],
+            ));
+        }
+        q.push(UiQuad::rect(
+            vp.x(76.0),
+            vp.y(214.0),
+            vp.l(414.0),
+            vp.l(158.0),
+            [0.06, 0.13, 0.26, 0.92],
+        ));
+        draw_hover_highlight_frame(q, vp, 76.0, 214.0, 414.0, 158.0, [0.30, 0.68, 1.0, 0.78]);
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(283.0),
+            vp.y(236.0),
+            vp.l(15.0),
+            "NO OPEN ROOMS RIGHT NOW",
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(283.0),
+            vp.y(264.0),
+            vp.l(10.5),
+            "HOST A ROOM TO INVITE FRIENDS OR PRACTICE IN SOLO RACE",
+            [0.78, 0.90, 1.0, 0.94],
+        );
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            195.0,
+            298.0,
+            176.0,
+            36.0,
+            tex.hd.pill_gold,
+            "+ CREATE NEW ROOM",
+            12.0,
+            None,
+            MenuHitAction::CreateRoom,
+        );
+    } else {
+        for i in 0..8usize {
+            let col = i % 2;
+            let row = i / 2;
+            let sx = 24.0 + col as f32 * (slot_w + gap_x);
+            let sy = 132.0 + row as f32 * (slot_h + gap_y);
+
+            if let Some(room) = menu.lobby_rooms.get(i).cloned() {
+                let is_item = room.mode.to_ascii_lowercase().contains("item");
+                let action = MenuHitAction::JoinListedRoom(room.room_code.clone());
+                let hovered = menu.hover_action.as_ref() == Some(&action);
+                let tint = if hovered {
+                    [1.14, 1.14, 1.14, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                };
+                let slot_tex = if is_item {
+                    tex.hd.lobby_slot_item
+                } else {
+                    tex.hd.lobby_slot_speed
+                };
+                q.push(UiQuad::sprite(
+                    slot_tex.id,
+                    vp.x(sx),
+                    vp.y(sy),
+                    vp.l(slot_w),
+                    vp.l(slot_h),
+                    [0.0, 0.0, 1.0, 1.0],
+                    tint,
+                ));
+                let top_line = format!(
+                    "[{}] {}",
+                    room.room_code,
+                    trunc_str(&room.track_id.to_ascii_uppercase(), 12)
+                );
+                draw_hd_text(
+                    q,
+                    tex.hd.ui_font,
+                    vp.x(sx + 14.0),
+                    vp.y(sy + 15.5),
+                    vp.l(13.0),
+                    &top_line,
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+                let phase_txt = match room.phase {
+                    NetRoomPhase::Lobby => "WAIT",
+                    NetRoomPhase::Loading => "LOAD",
+                    NetRoomPhase::Racing => "RACE",
+                };
+                let phase_col = match room.phase {
+                    NetRoomPhase::Lobby => [0.58, 1.0, 0.68, 1.0],
+                    _ => [1.0, 0.92, 0.42, 1.0],
+                };
+                draw_hd_text_right(
+                    q,
+                    tex.hd.ui_font,
+                    vp.x(sx + slot_w - 14.0),
+                    vp.y(sy + 16.5),
+                    vp.l(11.5),
+                    phase_txt,
+                    phase_col,
+                );
+
+                let bot_line = format!(
+                    "{} | {} | {}/{}",
+                    trunc_str(&room.owner_name.to_ascii_uppercase(), 10),
+                    speed_label(room.speed_type),
+                    room.player_count,
+                    room.max_players
+                );
+                draw_hd_text(
+                    q,
+                    tex.hd.ui_font,
+                    vp.x(sx + 14.0),
+                    vp.y(sy + 50.0),
+                    vp.l(11.0),
+                    &bot_line,
+                    [0.94, 0.97, 1.0, 1.0],
+                );
+                hits.push(UiHitBox {
+                    rect: vp.rect(sx, sy, slot_w, slot_h),
+                    action,
+                });
+            } else {
+                q.push(UiQuad::rect(
+                    vp.x(sx),
+                    vp.y(sy),
+                    vp.l(slot_w),
+                    vp.l(slot_h),
+                    [0.12, 0.22, 0.40, 0.55],
+                ));
+                q.push(UiQuad::rect(
+                    vp.x(sx),
+                    vp.y(sy),
+                    vp.l(slot_w),
+                    vp.l(1.2),
+                    [0.34, 0.56, 0.84, 0.36],
+                ));
+            }
+        }
+    }
+
+    // 4) RIGHT ZONE: Rider Profile & Garage Showcase Card (`x=558..782, y=52..504`)
+    let rx = 558.0;
+    let ry = 52.0;
+    let rw = 224.0;
+    let rh = 452.0;
+    q.push(UiQuad::rect(
+        vp.x(rx),
+        vp.y(ry),
+        vp.l(rw),
+        vp.l(rh),
+        [0.07, 0.15, 0.30, 0.92],
+    ));
+    draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.28, 0.54, 0.86, 0.72]);
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(rx + 6.0),
+        vp.y(ry + 6.0),
+        vp.l(rw - 12.0),
+        vp.l(26.0),
+        vp.l(12.0),
+        vp.l(8.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(rx + rw * 0.5),
+        vp.y(ry + 12.5),
+        vp.l(12.0),
+        "MY RIDER & GARAGE",
+        [1.0, 0.96, 0.62, 1.0],
+    );
+
+    // Live 3D seated rider sunburst showcase inside the Lobby profile card
+    let pv_x = rx + 8.0;
+    let pv_y = ry + 38.0;
+    let pv_w = rw - 16.0; // 208
+    let pv_h = 196.0;
+    let pv_rect = vp.rect(pv_x, pv_y, pv_w, pv_h);
+    let pv_hovered = menu.modal == RoomModal::None && menu.is_rect_hovered(pv_rect);
+    q.push(UiQuad::sprite(
+        tex.hd.hero_showcase.id,
+        vp.x(pv_x),
+        vp.y(pv_y),
+        vp.l(pv_w),
+        vp.l(pv_h),
+        [0.0, 0.0, 1.0, 1.0],
+        if pv_hovered {
+            [1.05, 1.07, 1.10, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        },
+    ));
+    if pv_hovered {
+        draw_hover_highlight_frame(q, vp, pv_x, pv_y, pv_w, pv_h, [0.24, 0.78, 1.0, 0.92]);
+    }
+    let my_char = menu.current_char_name().to_string();
+    let my_kart = menu.current_kart_dir().to_string();
+    draw_rider_kart_portrait(
+        q,
+        tex,
+        vp,
+        pv_x + pv_w * 0.5,
+        pv_y + pv_h * 0.52,
+        170.0,
+        184.0,
+        &my_char,
+        &my_kart,
+        false,
+    );
+    hits.push(UiHitBox {
+        rect: pv_rect,
+        action: MenuHitAction::OpenCharPicker,
+    });
+
+    // Glove Rank + RP Progression Bar + Lucci card (`y=292..378`)
+    let st_x = rx + 8.0;
+    let st_y = ry + 240.0;
+    let st_w = rw - 16.0;
+    let st_h = 86.0;
+    q.push(UiQuad::rect(
+        vp.x(st_x),
+        vp.y(st_y),
+        vp.l(st_w),
+        vp.l(st_h),
+        [0.08, 0.15, 0.28, 0.94],
+    ));
+    draw_glove_icon(q, tex, vp, st_x + 8.0, st_y + 8.0, 24.0, my_glove.glove_asset);
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(st_x + 38.0),
+        vp.y(st_y + 7.5),
+        vp.l(11.5),
+        &trunc_str(&menu.rider_name.to_ascii_uppercase(), 12),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let rank_line = format!("LV.{} {}", my_glove.level, my_glove.label);
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(st_x + 38.0),
+        vp.y(st_y + 22.0),
+        vp.l(9.5),
+        &rank_line,
+        [1.0, 0.88, 0.44, 1.0],
+    );
+
+    // RP progress bar toward next glove tier
+    let bar_x = st_x + 8.0;
+    let bar_y = st_y + 39.0;
+    let bar_w = st_w - 16.0;
+    let bar_h = 8.0;
+    let rp_ratio = match my_glove.next_rp {
+        Some(next) if next > my_glove.prev_rp => {
+            ((menu.rp.saturating_sub(my_glove.prev_rp)) as f32
+                / (next - my_glove.prev_rp) as f32)
+                .clamp(0.0, 1.0)
+        }
+        _ => 1.0,
+    };
+    q.push(UiQuad::rect(
+        vp.x(bar_x),
+        vp.y(bar_y),
+        vp.l(bar_w),
+        vp.l(bar_h),
+        [0.03, 0.06, 0.14, 0.95],
+    ));
+    if rp_ratio > 0.005 {
+        q.push(UiQuad::rect(
+            vp.x(bar_x + 1.0),
+            vp.y(bar_y + 1.0),
+            vp.l((bar_w - 2.0) * rp_ratio),
+            vp.l(bar_h - 2.0),
+            [0.24, 0.82, 1.0, 1.0],
+        ));
+    }
+    let rp_lbl = match my_glove.next_rp {
+        Some(next) => format!("RP {}/{}", menu.rp, next),
+        None => format!("RP {} MAX", menu.rp),
+    };
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(st_x + 8.0),
+        vp.y(st_y + 52.0),
+        vp.l(9.5),
+        &rp_lbl,
+        [0.74, 0.92, 1.0, 0.96],
+    );
+    draw_hd_text_right(
+        q,
+        tex.hd.ui_font,
+        vp.x(st_x + st_w - 8.0),
+        vp.y(st_y + 52.0),
+        vp.l(9.5),
+        &format!("LUCCI {}", menu.lucci),
+        [1.0, 0.90, 0.36, 1.0],
+    );
+    let loadout_line = format!(
+        "{}  |  {}",
+        trunc_str(&my_char.to_ascii_uppercase(), 9),
+        trunc_str(&my_kart.to_ascii_uppercase(), 10)
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(st_x + st_w * 0.5),
+        vp.y(st_y + 68.5),
+        vp.l(9.5),
+        &loadout_line,
+        [0.82, 0.90, 1.0, 0.92],
+    );
+
+    // Clear, labeled Garage customization buttons
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        rx + 8.0,
+        ry + 334.0,
+        rw - 16.0,
+        32.0,
+        tex.hd.pill_blue,
+        "CHANGE KART",
+        11.0,
+        tex.icon_kart,
+        MenuHitAction::OpenKartPicker,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        rx + 8.0,
+        ry + 372.0,
+        rw - 16.0,
+        32.0,
+        tex.hd.pill_blue,
+        "CHANGE RIDER",
+        11.0,
+        tex.icon_char,
+        MenuHitAction::OpenCharPicker,
+    );
+    if menu.race_loaded {
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            rx + 8.0,
+            ry + 410.0,
+            rw - 16.0,
+            32.0,
+            tex.hd.pill_gold,
+            "RESUME RACE",
+            11.0,
+            None,
+            MenuHitAction::ResumeRace,
+        );
+    } else if menu.profile.is_none() {
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            rx + 8.0,
+            ry + 410.0,
+            rw - 16.0,
+            32.0,
+            tex.hd.pill_silver,
+            "EDIT CALLSIGN",
+            10.5,
+            None,
+            MenuHitAction::OpenEditName,
+        );
+    } else {
+        let status_bg = if menu.server_connected {
+            [0.06, 0.24, 0.18, 0.88]
+        } else {
+            [0.26, 0.14, 0.08, 0.88]
+        };
+        q.push(UiQuad::rect(
+            vp.x(rx + 8.0),
+            vp.y(ry + 412.0),
+            vp.l(rw - 16.0),
+            vp.l(28.0),
+            status_bg,
+        ));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(rx + rw * 0.5),
+            vp.y(ry + 420.0),
+            vp.l(10.0),
+            if menu.server_connected {
+                "ONLINE - READY TO RACE"
+            } else {
+                "OFFLINE - CLICK RECONNECT"
+            },
+            if menu.server_connected {
+                [0.54, 1.0, 0.72, 1.0]
+            } else {
+                [1.0, 0.82, 0.44, 1.0]
+            },
+        );
+    }
+
+    // 5) Bottom white status bar inside `background.png` (`x=89..777, y=518..537`)
+    let info_line = if let Some(ref err) = menu.status_error {
+        err.clone()
+    } else if let Some(ref note) = menu.status_notice {
+        note.clone()
+    } else {
+        "HOST A ROOM FOR FRIENDS, JOIN BY CODE, OR RACE SOLO TO EARN LUCCI & RP"
+            .to_string()
+    };
+    let info_col = if menu.status_error.is_some() {
+        [0.78, 0.10, 0.12, 1.0]
+    } else {
+        [0.10, 0.18, 0.34, 1.0]
+    };
+    draw_hd_text(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(96.0),
+        vp.y(522.0),
+        vp.l(10.5),
+        &trunc_str(&info_line, 76),
+        info_col,
+    );
+}
+
+fn build_room_screen(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    catalog: &TrackCatalog,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let is_owner = menu.is_room_owner();
+    let is_ready = menu.local_is_ready();
+
+    // 1) Top dark navy title bar (`background.png` header `y=17..38`)
+    //    Keep top-left clean — player glove + name is displayed once on the Hero Card below!
+    let my_glove = menu.local_glove();
+
+    let room_title = if let Some(ref snap) = menu.room_snapshot {
+        format!(
+            "ROOM [{}] - {} - {}",
+            snap.room_code,
+            mode_label(&snap.settings.mode),
+            speed_label(snap.settings.speed_type)
+        )
+    } else {
+        format!(
+            "SOLO ROOM - {} - {}",
+            mode_label(menu.current_mode_str()),
+            speed_label(menu.speed_type)
+        )
+    };
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(400.0),
+        vp.y(19.5),
+        vp.l(14.0),
+        &room_title,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    let right_stat = format!("LUCCI {}  |  RP {}", menu.lucci, menu.rp);
+    draw_hd_text_right(
+        q,
+        tex.hd.ui_font,
+        vp.x(770.0),
+        vp.y(20.5),
+        vp.l(12.5),
+        &right_stat,
+        [0.90, 0.96, 1.0, 1.0],
+    );
+
+    // 2) Left vertical KartRider tool rail (`x=16..80`, matching `stage_gameReady`!)
+    let start_label = if is_owner {
+        "START"
+    } else if is_ready {
+        "CANCEL"
+    } else {
+        "READY"
+    };
+    let start_icon = if is_owner {
+        tex.icon_start
+    } else {
+        tex.icon_ready
+    };
+    let all_guests_ready = menu.all_guests_ready();
+    let start_style = if is_owner {
+        if all_guests_ready {
+            RailPillStyle::Gold
+        } else {
+            RailPillStyle::LockedSilver
+        }
+    } else if is_ready {
+        RailPillStyle::Gold
+    } else {
+        RailPillStyle::Blue
+    };
+    draw_rail_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        52.0,
+        start_label,
+        start_icon,
+        start_style,
+        MenuHitAction::StartOrReady,
+    );
+    draw_rail_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        126.0,
+        "TRACK",
+        tex.icon_track,
+        RailPillStyle::Blue,
+        MenuHitAction::OpenTrackPicker,
+    );
+    draw_rail_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        200.0,
+        "KART",
+        tex.icon_kart,
+        RailPillStyle::Blue,
+        MenuHitAction::OpenKartPicker,
+    );
+    draw_rail_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        274.0,
+        "CHAR",
+        tex.icon_char,
+        RailPillStyle::Blue,
+        MenuHitAction::OpenCharPicker,
+    );
+    draw_rail_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        348.0,
+        "MODE",
+        tex.icon_mode,
+        RailPillStyle::Blue,
+        MenuHitAction::CycleMode,
+    );
+    let is_team_mode = menu.is_team_mode();
+    let local_team = menu.local_team();
+    if is_team_mode {
+        // Dedicated Red / Blue Team Switcher on the left rail (`y=422..488`)!
+        let vx = 16.0;
+        let vy = 422.0;
+        let vw = 64.0;
+        let vh = 66.0;
+        let trect = vp.rect(vx, vy, vw, vh);
+        let hovered = menu.hover_action.as_ref() == Some(&MenuHitAction::ToggleTeam);
+        let pill = if local_team == TeamId::Red {
+            tex.hd.pill_red
+        } else {
+            tex.hd.pill_blue
+        };
+        let tint = if hovered {
+            [1.16, 1.16, 1.16, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        draw_nine_slice(
+            q,
+            pill,
+            trect[0],
+            trect[1],
+            trect[2],
+            trect[3],
+            vp.l(12.0),
+            vp.l(12.0),
+            tint,
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(vx + vw * 0.5),
+            vp.y(vy + 16.0),
+            vp.l(13.0),
+            local_team.short_label(),
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(vx + vw * 0.5),
+            vp.y(vy + 35.0),
+            vp.l(9.5),
+            "TEAM",
+            [1.0, 0.96, 0.78, 0.96],
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(vx + vw * 0.5),
+            vp.y(vy + 48.0),
+            vp.l(8.0),
+            "SWITCH",
+            [0.92, 0.96, 1.0, 0.88],
+        );
+        hits.push(UiHitBox {
+            rect: trect,
+            action: MenuHitAction::ToggleTeam,
+        });
+    }
+
+    // 3) HERO LOCAL RIDER SHOWCASE (`내라이더`, larger clean sunburst box `x=94..266, y=50..275` with full vertical space!)
+    let hero_x = 94.0;
+    let hero_y = 50.0;
+    let hero_w = 172.0;
+    let hero_h = 225.0;
+    let no_modal = menu.modal == RoomModal::None;
+    let hero_rect = vp.rect(hero_x, hero_y, hero_w, hero_h);
+    let hero_hovered = no_modal && menu.is_rect_hovered(hero_rect);
+    q.push(UiQuad::sprite(
+        tex.hd.hero_showcase.id,
+        vp.x(hero_x),
+        vp.y(hero_y),
+        vp.l(hero_w),
+        vp.l(hero_h),
+        [0.0, 0.0, 1.0, 1.0],
+        if hero_hovered {
+            [1.04, 1.06, 1.08, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        },
+    ));
+    if hero_hovered {
+        draw_hover_highlight_frame(q, vp, hero_x, hero_y, hero_w, hero_h, [0.24, 0.78, 1.0, 0.95]);
+    }
+
+    // Large 3D seated character riding kart inside the Hero Card, positioned cleanly beneath the top name+glove bar
+    let my_char = menu.current_char_name().to_string();
+    let my_kart = menu.current_kart_dir().to_string();
+    draw_rider_kart_portrait(
+        q,
+        tex,
+        vp,
+        hero_x + hero_w * 0.5,
+        hero_y + hero_h * 0.545,
+        158.0,
+        192.0,
+        &my_char,
+        &my_kart,
+        false,
+    );
+    hits.push(UiHitBox {
+        rect: hero_rect,
+        action: MenuHitAction::OpenCharPicker,
+    });
+
+    // Sleek Hero Card top bar (`[glove] RIDERNAME`) matching Slots 2..8
+    q.push(UiQuad::rect(
+        vp.x(hero_x + 3.0),
+        vp.y(hero_y + 3.0),
+        vp.l(hero_w - 6.0),
+        vp.l(23.0),
+        [0.05, 0.13, 0.28, 0.80],
+    ));
+    q.push(UiQuad::rect(
+        vp.x(hero_x + 3.0),
+        vp.y(hero_y + 25.0),
+        vp.l(hero_w - 6.0),
+        vp.l(1.2),
+        [0.44, 0.80, 1.0, 0.72],
+    ));
+    {
+        let hero_name_up = trunc_str(&menu.rider_name.to_ascii_uppercase(), 12);
+        let hero_name_sz = if hero_name_up.len() > 10 {
+            9.5
+        } else if hero_name_up.len() > 8 {
+            10.5
+        } else {
+            11.5
+        };
+        let hero_nw = measure_hd_text_for(tex.hd.ui_font, hero_name_sz, &hero_name_up);
+        let g_sz = if hero_name_up.len() > 10 { 15.0 } else { 16.0 };
+        let tot_w = g_sz + 4.0 + hero_nw;
+        let zone_x0 = if is_owner { hero_x + 36.0 } else { hero_x + 6.0 };
+        let zone_w = (hero_x + hero_w - 6.0) - zone_x0;
+        let gx = zone_x0 + ((zone_w - tot_w) * 0.5).max(0.0);
+        draw_glove_icon(q, tex, vp, gx, hero_y + 6.5, g_sz, my_glove.glove_asset);
+        draw_hd_text(
+            q,
+            tex.hd.ui_font,
+            vp.x(gx + g_sz + 4.0),
+            vp.y(hero_y + 14.5 - hero_name_sz * 0.52),
+            vp.l(hero_name_sz),
+            &hero_name_up,
+            [1.0, 0.98, 0.78, 1.0],
+        );
+    }
+
+    // Clean signature red Host checkmark (`bossTag` Retina redraw) OR glossy gold READY ribbon
+    if is_owner {
+        q.push(UiQuad::sprite(
+            tex.hd.host_badge.id,
+            vp.x(hero_x + 4.0),
+            vp.y(hero_y - 2.0),
+            vp.l(34.0),
+            vp.l(26.0),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    } else if is_ready {
+        draw_nine_slice(
+            q,
+            tex.hd.ready_badge,
+            vp.x(hero_x + 33.0),
+            vp.y(hero_y + 194.0),
+            vp.l(106.0),
+            vp.l(24.0),
+            vp.l(11.0),
+            vp.l(10.0),
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(hero_x + hero_w * 0.5),
+            vp.y(hero_y + 199.5),
+            vp.l(12.5),
+            "READY",
+            [1.0, 1.0, 1.0, 1.0],
+        );
+    }
+
+    if is_team_mode {
+        draw_team_card_accent(q, tex, vp, hero_x, hero_y, hero_w, hero_h, local_team, true);
+    }
+
+    // 4) 7 OTHER RIDER CARDS (`라이더1..4` top row, `라이더5..7` bottom-right on exact 4px aligned grid!)
+    let other_slots: [(f32, f32); 7] = [
+        (270.0, 50.0),
+        (397.0, 50.0),
+        (524.0, 50.0),
+        (651.0, 50.0),
+        (397.0, 279.0),
+        (524.0, 279.0),
+        (651.0, 279.0),
+    ];
+    let remote_members: Vec<_> = menu
+        .room_snapshot
+        .as_ref()
+        .map(|s| {
+            s.members
+                .iter()
+                .filter(|m| m.slot != s.you_slot)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let mut team_counts = [0usize; 2];
+    team_counts[local_team.index()] += 1;
+    for rm in &remote_members {
+        team_counts[TeamId::from_u8(rm.team).index()] += 1;
+    }
+
+    let ai_chars = ["bazzi", "dizni", "marid", "mos", "ethi", "uni", "kaphae"];
+    let ai_slots = menu.effective_ai_slots(remote_members.len());
+    for (idx, &(rx, ry)) in other_slots.iter().enumerate() {
+        let rw = 123.0;
+        let rh = 225.0;
+        let slot_rect = vp.rect(rx, ry, rw, rh);
+        let slot_hovered = no_modal && menu.is_rect_hovered(slot_rect);
+        if let Some(peer) = remote_members.get(idx) {
+            q.push(UiQuad::sprite(
+                tex.hd.rider_card.id,
+                vp.x(rx),
+                vp.y(ry),
+                vp.l(rw),
+                vp.l(rh),
+                [0.0, 0.0, 1.0, 1.0],
+                if slot_hovered {
+                    [1.04, 1.06, 1.10, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                },
+            ));
+            if slot_hovered {
+                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.24, 0.78, 1.0, 0.95]);
+            }
+            let peer_name_up = trunc_str(&peer.name.to_ascii_uppercase(), 11);
+            let peer_name_sz = if peer_name_up.len() > 9 {
+                10.0
+            } else if peer_name_up.len() > 8 {
+                10.8
+            } else {
+                12.0
+            };
+            let peer_glove = kr_store::glove_rank_for_rp(peer.rp);
+            let name_w = measure_hd_text_for(tex.hd.ui_font_clean, peer_name_sz, &peer_name_up);
+            let g_sz = 15.0;
+            let total_w = g_sz + 3.0 + name_w;
+            let gx = rx + (rw - total_w) * 0.5;
+            draw_glove_icon(q, tex, vp, gx, ry + 32.5, g_sz, peer_glove.glove_asset);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(gx + g_sz + 3.0),
+                vp.y(ry + 34.0),
+                vp.l(peer_name_sz),
+                &peer_name_up,
+                [0.05, 0.12, 0.28, 1.0],
+            );
+            draw_rider_kart_portrait(
+                q,
+                tex,
+                vp,
+                rx + rw * 0.5,
+                ry + 118.0,
+                116.0,
+                132.0,
+                &peer.char_name,
+                &peer.kart_folder,
+                true,
+            );
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(rx + rw * 0.5),
+                vp.y(ry + 183.0),
+                vp.l(11.0),
+                &trunc_str(&peer.kart_folder.to_ascii_uppercase(), 10),
+                [0.08, 0.28, 0.66, 1.0],
+            );
+            if peer.is_owner {
+                q.push(UiQuad::sprite(
+                    tex.hd.host_badge.id,
+                    vp.x(rx + 6.0),
+                    vp.y(ry + 3.0),
+                    vp.l(28.0),
+                    vp.l(21.0),
+                    [0.0, 0.0, 1.0, 1.0],
+                    [1.0, 1.0, 1.0, 1.0],
+                ));
+            } else if peer.ready {
+                draw_nine_slice(
+                    q,
+                    tex.hd.ready_badge,
+                    vp.x(rx + 25.0),
+                    vp.y(ry + 197.0),
+                    vp.l(73.0),
+                    vp.l(20.0),
+                    vp.l(9.0),
+                    vp.l(8.0),
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font,
+                    vp.x(rx + rw * 0.5),
+                    vp.y(ry + 201.5),
+                    vp.l(10.5),
+                    "READY",
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+            } else {
+                draw_nine_slice(
+                    q,
+                    tex.hd.pill_silver,
+                    vp.x(rx + 23.0),
+                    vp.y(ry + 197.0),
+                    vp.l(77.0),
+                    vp.l(20.0),
+                    vp.l(9.0),
+                    vp.l(8.0),
+                    [0.86, 0.89, 0.95, 0.92],
+                );
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font_clean,
+                    vp.x(rx + rw * 0.5),
+                    vp.y(ry + 201.5),
+                    vp.l(9.5),
+                    "WAITING",
+                    [0.24, 0.30, 0.42, 0.96],
+                );
+            }
+            if is_team_mode {
+                draw_team_card_accent(q, tex, vp, rx, ry, rw, rh, TeamId::from_u8(peer.team), false);
+            }
+            if is_owner {
+                draw_pill_button(
+                    q,
+                    hits,
+                    menu,
+                    tex,
+                    vp,
+                    rx + rw - 24.0,
+                    ry + 4.0,
+                    20.0,
+                    18.0,
+                    tex.hd.pill_red,
+                    "X",
+                    10.5,
+                    None,
+                    MenuHitAction::KickSlot(peer.slot),
+                );
+            }
+        } else if idx < 7 && ai_slots[idx] {
+            let ai_team = if team_counts[0] < team_counts[1] {
+                TeamId::Red
+            } else if team_counts[1] < team_counts[0] {
+                TeamId::Blue
+            } else {
+                local_team.other()
+            };
+            team_counts[ai_team.index()] += 1;
+            let ai_seq = ai_slots[remote_members.len()..idx]
+                .iter()
+                .filter(|&&b| b)
+                .count();
+            let ai_ch = ai_chars[idx % ai_chars.len()];
+            let ai_kart = menu
+                .karts
+                .get((idx + 1) % menu.karts.len().max(1))
+                .map(|k| k.folder.as_str())
+                .unwrap_or("cotton7");
+            q.push(UiQuad::sprite(
+                tex.hd.rider_card.id,
+                vp.x(rx),
+                vp.y(ry),
+                vp.l(rw),
+                vp.l(rh),
+                [0.0, 0.0, 1.0, 1.0],
+                if slot_hovered && is_owner {
+                    [1.04, 1.06, 1.10, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                },
+            ));
+            if is_owner && slot_hovered {
+                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.24, 0.78, 1.0, 0.95]);
+            }
+            let bot_name = format!("AI BOT {}", ai_seq + 1);
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(rx + rw * 0.5),
+                vp.y(ry + 33.5),
+                vp.l(12.5),
+                &bot_name,
+                [0.08, 0.14, 0.26, 1.0],
+            );
+            draw_rider_kart_portrait(
+                q,
+                tex,
+                vp,
+                rx + rw * 0.5,
+                ry + 124.0,
+                116.0,
+                144.0,
+                ai_ch,
+                ai_kart,
+                true,
+            );
+            if is_team_mode {
+                draw_team_card_accent(q, tex, vp, rx, ry, rw, rh, ai_team, false);
+            }
+            if is_owner {
+                hits.push(UiHitBox {
+                    rect: slot_rect,
+                    action: MenuHitAction::ToggleAiSlot(idx as u8),
+                });
+            }
+        } else {
+            // Open slot: crisp Retina pearl-silver card with frosted vector racer silhouette
+            let hovered = is_owner && slot_hovered;
+            q.push(UiQuad::sprite(
+                tex.hd.rider_card.id,
+                vp.x(rx),
+                vp.y(ry),
+                vp.l(rw),
+                vp.l(rh),
+                [0.0, 0.0, 1.0, 1.0],
+                if hovered {
+                    [1.04, 1.06, 1.10, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                },
+            ));
+            if hovered {
+                draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [1.0, 0.80, 0.20, 0.96]);
+            }
+            q.push(UiQuad::sprite(
+                tex.hd.open_silhouette.id,
+                vp.x(rx + 33.0),
+                vp.y(ry + 86.0),
+                vp.l(57.0),
+                vp.l(72.0),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, if hovered { 0.92 } else { 0.55 }],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(rx + rw * 0.5),
+                vp.y(ry + 33.5),
+                vp.l(12.0),
+                "OPEN",
+                [0.30, 0.38, 0.50, 1.0],
+            );
+            if is_owner {
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font_clean,
+                    vp.x(rx + rw * 0.5),
+                    vp.y(ry + 183.0),
+                    vp.l(11.5),
+                    "+ ADD AI",
+                    [0.14, 0.38, 0.72, 1.0],
+                );
+                hits.push(UiHitBox {
+                    rect: slot_rect,
+                    action: MenuHitAction::ToggleAiSlot(idx as u8),
+                });
+            }
+        }
+    }
+
+    // 5) BOTTOM-LEFT TRACK CARD (`트랙카드`, `x=94..393, y=279..504`, `299x225` aligned flush with Slot 1!)
+    let tx = 94.0;
+    let ty = 279.0;
+    let tw = 299.0;
+    let th = 225.0;
+    let track_hovered = no_modal && menu.is_rect_hovered(vp.rect(tx, ty, tw, th));
+    q.push(UiQuad::sprite(
+        tex.hd.track_card.id,
+        vp.x(tx),
+        vp.y(ty),
+        vp.l(tw),
+        vp.l(th),
+        [0.0, 0.0, 1.0, 1.0],
+        if track_hovered {
+            [1.04, 1.06, 1.10, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        },
+    ));
+    let meta: Option<&TrackMeta> = catalog.get(menu.current_track_id());
+    let track_folder = meta
+        .map(|m| m.folder.as_str())
+        .unwrap_or(menu.current_track_id());
+    let laps = meta.map(|m| m.laps).unwrap_or(2);
+    let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
+    let stars = "*".repeat(diff as usize);
+    let track_hdr = format!(
+        "{} ({}L {})",
+        trunc_str(&track_folder.to_ascii_uppercase(), 14),
+        laps,
+        stars
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(tx + tw * 0.5),
+        vp.y(ty + 17.5),
+        vp.l(13.5),
+        &track_hdr,
+        [0.06, 0.12, 0.26, 1.0],
+    );
+    let map_px = tx + 6.0;
+    let map_py = ty + 41.0;
+    let map_pw = tw - 12.0; // 287.0
+    let map_ph = th - 48.0; // 177.0
+    if let Some(&thumb) = tex.thumbs.get(&track_folder.to_ascii_lowercase()) {
+        q.push(UiQuad::rect(
+            vp.x(map_px),
+            vp.y(map_py),
+            vp.l(map_pw),
+            vp.l(map_ph),
+            [0.04, 0.08, 0.16, 0.96],
+        ));
+        let tar = (thumb.width.max(1) as f32) / (thumb.height.max(1) as f32);
+        let (dw, dh) = if (map_pw / map_ph) > tar {
+            (map_ph * tar, map_ph)
+        } else {
+            (map_pw, map_pw / tar)
+        };
+        q.push(UiQuad::sprite(
+            thumb.id,
+            vp.x(map_px + (map_pw - dw) * 0.5),
+            vp.y(map_py + (map_ph - dh) * 0.5),
+            vp.l(dw),
+            vp.l(dh),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    } else {
+        q.push(UiQuad::rect(
+            vp.x(map_px),
+            vp.y(map_py),
+            vp.l(map_pw),
+            vp.l(map_ph),
+            [0.08, 0.14, 0.26, 0.90],
+        ));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(tx + tw * 0.5),
+            vp.y(map_py + map_ph * 0.45),
+            vp.l(14.0),
+            "CLICK TO SELECT TRACK",
+            [0.85, 0.94, 1.0, 1.0],
+        );
+    }
+    // Persistent Track PB & #1 Server Record overlay strip at top of Track Card preview
+    {
+        let pb_opt = menu.current_track_pb_ms();
+        let top_opt = menu
+            .active_leaderboard
+            .as_ref()
+            .filter(|lb| {
+                lb.track_id.eq_ignore_ascii_case(menu.current_track_id())
+                    && lb.speed_type == menu.speed_type
+            })
+            .and_then(|lb| lb.top_records.first());
+        let rec_line = match (pb_opt, top_opt) {
+            (Some(pb), Some(top)) => format!(
+                "PB {} | #1 {} {}",
+                format_record_ms(pb),
+                format_record_ms(top.best_time_ms),
+                trunc_str(&top.username.to_ascii_uppercase(), 7)
+            ),
+            (Some(pb), None) => format!("MY BEST: {}", format_record_ms(pb)),
+            (None, Some(top)) => format!(
+                "#1 RECORD: {} ({})",
+                format_record_ms(top.best_time_ms),
+                trunc_str(&top.username.to_ascii_uppercase(), 8)
+            ),
+            (None, None) => String::new(),
+        };
+        if !rec_line.is_empty() {
+            q.push(UiQuad::rect(
+                vp.x(map_px),
+                vp.y(map_py),
+                vp.l(map_pw),
+                vp.l(20.0),
+                [0.03, 0.10, 0.24, 0.80],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(tx + tw * 0.5),
+                vp.y(map_py + 4.0),
+                vp.l(10.0),
+                &rec_line,
+                [0.62, 0.96, 1.0, 1.0],
+            );
+        }
+    }
+    if is_owner {
+        // Subtle "CHANGE TRACK" corner badge on Track Card
+        q.push(UiQuad::rect(
+            vp.x(tx + tw - 118.0),
+            vp.y(ty + th - 30.0),
+            vp.l(108.0),
+            vp.l(20.0),
+            [0.04, 0.14, 0.34, 0.84],
+        ));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(tx + tw - 64.0),
+            vp.y(ty + th - 26.0),
+            vp.l(10.5),
+            "CHANGE TRACK",
+            [1.0, 0.94, 0.52, 1.0],
+        );
+        hits.push(UiHitBox {
+            rect: vp.rect(tx, ty, tw, th),
+            action: MenuHitAction::OpenTrackPicker,
+        });
+    }
+
+    // 6) BOTTOM CHAT INPUT BOX + INTEGRATED SEND BUTTON
+    //    `background.png` already renders the crisp beveled white bar interior at `x=89..777, y=518..537`.
+    //    Keep both the text field and flat beveled SEND button strictly inside that exact white trough
+    //    with zero overlapping outer borders and zero vertical/horizontal overflow!
+    let trough_y = 518.0;
+    let trough_h = 19.0; // y=518..537 inclusive of pure white interior
+    let input_x = 89.0;
+    let input_w = 623.0; // x=89..712
+    let input_bg = if menu.chat_focused {
+        [0.955, 0.980, 1.0, 1.0]
+    } else {
+        [0.992, 0.995, 1.0, 1.0]
+    };
+    q.push(UiQuad::rect(
+        vp.x(input_x),
+        vp.y(trough_y),
+        vp.l(input_w),
+        vp.l(trough_h),
+        input_bg,
+    ));
+    if menu.chat_focused {
+        // Sleek 1.5px cobalt bottom accent underline inside the white field (no double outer border!)
+        q.push(UiQuad::rect(
+            vp.x(input_x + 1.0),
+            vp.y(trough_y + trough_h - 1.5),
+            vp.l(input_w - 2.0),
+            vp.l(1.5),
+            [0.12, 0.50, 0.94, 0.92],
+        ));
+    }
+    hits.push(UiHitBox {
+        rect: vp.rect(input_x, trough_y, input_w, trough_h),
+        action: MenuHitAction::FocusChatInput,
+    });
+
+    let text_x = input_x + 7.0;
+    let text_h = 10.5;
+    let text_y = trough_y + (trough_h - text_h) * 0.5;
+    if !menu.chat_input.is_empty() || menu.chat_focused {
+        let display_txt = trunc_str(&menu.chat_input, 50);
+        if !display_txt.is_empty() {
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(text_x),
+                vp.y(text_y),
+                vp.l(text_h),
+                &display_txt,
+                [0.06, 0.12, 0.24, 1.0],
+            );
+        }
+        if menu.chat_focused && ((menu.chat_caret_s * 2.0) as u32) % 2 == 0 {
+            let caret_off = if display_txt.is_empty() {
+                0.0
+            } else {
+                measure_hd_text_for(tex.hd.ui_font_clean, text_h, &display_txt) + 1.5
+            };
+            q.push(UiQuad::rect(
+                vp.x(text_x + caret_off),
+                vp.y(trough_y + 3.0),
+                vp.l(1.4),
+                vp.l(trough_h - 6.0),
+                [0.10, 0.42, 0.88, 0.96],
+            ));
+        }
+    } else {
+        let placeholder = if let Some(ref err) = menu.status_error {
+            err.as_str()
+        } else {
+            "TYPE A MESSAGE AND PRESS ENTER..."
+        };
+        let ph_col = if menu.status_error.is_some() {
+            [0.78, 0.10, 0.12, 1.0]
+        } else {
+            [0.44, 0.50, 0.62, 0.90]
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(text_x),
+            vp.y(text_y),
+            vp.l(10.5),
+            &trunc_str(placeholder, 60),
+            ph_col,
+        );
+    }
+
+    // Crisp hairline separator + sleek rectangular beveled cobalt SEND button strictly inset inside `x=716..776, y=519..536`
+    q.push(UiQuad::rect(
+        vp.x(713.5),
+        vp.y(trough_y + 2.5),
+        vp.l(1.0),
+        vp.l(trough_h - 5.0),
+        [0.74, 0.78, 0.86, 0.90],
+    ));
+    let send_x = 716.0;
+    let send_y = 519.0;
+    let send_w = 60.0; // x=716..776 (1px white inset from background.png right bezel at 778!)
+    let send_h = 17.0; // y=519..536 (1px white inset from top 518 & bottom 537!)
+    let send_rect = vp.rect(send_x, send_y, send_w, send_h);
+    let send_hovered = no_modal && menu.is_rect_hovered(send_rect);
+    let (rim_col, top_col, bot_col) = if send_hovered {
+        (
+            [0.04, 0.24, 0.56, 1.0],
+            [0.24, 0.64, 1.0, 1.0],
+            [0.10, 0.46, 0.90, 1.0],
+        )
+    } else {
+        (
+            [0.06, 0.26, 0.58, 0.96],
+            [0.16, 0.54, 0.94, 1.0],
+            [0.07, 0.38, 0.80, 1.0],
+        )
+    };
+    q.push(UiQuad::rect(
+        vp.x(send_x),
+        vp.y(send_y),
+        vp.l(send_w),
+        vp.l(send_h),
+        rim_col,
+    ));
+    q.push(UiQuad::rect(
+        vp.x(send_x + 1.0),
+        vp.y(send_y + 1.0),
+        vp.l(send_w - 2.0),
+        vp.l((send_h - 2.0) * 0.48),
+        top_col,
+    ));
+    q.push(UiQuad::rect(
+        vp.x(send_x + 1.0),
+        vp.y(send_y + 1.0 + (send_h - 2.0) * 0.48),
+        vp.l(send_w - 2.0),
+        vp.l((send_h - 2.0) * 0.52),
+        bot_col,
+    ));
+    // Crisp top specular hairline inside button
+    q.push(UiQuad::rect(
+        vp.x(send_x + 1.0),
+        vp.y(send_y + 1.0),
+        vp.l(send_w - 2.0),
+        vp.l(1.0),
+        [0.62, 0.86, 1.0, 0.65],
+    ));
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(send_x + send_w * 0.5),
+        vp.y(send_y + 3.5),
+        vp.l(10.0),
+        "SEND",
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    hits.push(UiHitBox {
+        rect: send_rect,
+        action: MenuHitAction::SendChatButton,
+    });
+
+    // 7) FLOATING CHARACTER SPEECH BUBBLES (drawn above cards so tails point cleanly at riders!)
+    let local_slot = menu.local_slot_id();
+    for bubble in &menu.chat_bubbles {
+        let alpha = if bubble.elapsed_s > bubble.duration_s - 0.45 {
+            ((bubble.duration_s - bubble.elapsed_s) / 0.45).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if bubble.slot == local_slot {
+            // Anchor cleanly below Hero's top `[glove] NAME` bar (`y=53..76`) pointing at rider's head!
+            draw_speech_bubble(q, tex, vp, hero_x + hero_w * 0.5, hero_y + 74.0, &bubble.text, alpha);
+        } else if let Some(pos) = remote_members.iter().position(|m| m.slot == bubble.slot) {
+            if let Some(&(rx, ry)) = other_slots.get(pos) {
+                draw_speech_bubble(q, tex, vp, rx + 61.5, ry + 34.0, &bubble.text, alpha);
+            }
+        }
+    }
+}
+
+/// Draws crisp Red / Blue Team frame borders & bottom team badge on Waiting Room cards in Team mode.
+fn draw_team_card_accent(
+    q: &mut Vec<UiQuad>,
+    tex: &UiTextures,
+    vp: &Vp,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    team: TeamId,
+    is_hero: bool,
+) {
+    let (rim, badge_bg) = match team {
+        TeamId::Red => ([0.94, 0.18, 0.22, 0.96], [0.80, 0.12, 0.16, 0.94]),
+        TeamId::Blue => ([0.14, 0.56, 1.0, 0.96], [0.08, 0.36, 0.86, 0.94]),
+    };
+    let bw = 2.5;
+    q.push(UiQuad::rect(vp.x(x), vp.y(y), vp.l(w), vp.l(bw), rim));
+    q.push(UiQuad::rect(vp.x(x), vp.y(y + h - bw), vp.l(w), vp.l(bw), rim));
+    q.push(UiQuad::rect(vp.x(x), vp.y(y), vp.l(bw), vp.l(h), rim));
+    q.push(UiQuad::rect(vp.x(x + w - bw), vp.y(y), vp.l(bw), vp.l(h), rim));
+
+    let bh = if is_hero { 19.0 } else { 17.0 };
+    let by = y + h - bh - bw;
+    q.push(UiQuad::rect(
+        vp.x(x + bw),
+        vp.y(by),
+        vp.l(w - bw * 2.0),
+        vp.l(bh),
+        badge_bg,
+    ));
+    q.push(UiQuad::rect(
+        vp.x(x + bw),
+        vp.y(by),
+        vp.l(w - bw * 2.0),
+        vp.l(1.2),
+        [1.0, 1.0, 1.0, 0.45],
+    ));
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(x + w * 0.5),
+        vp.y(by + if is_hero { 4.0 } else { 3.5 }),
+        vp.l(if is_hero { 11.0 } else { 9.5 }),
+        if is_hero {
+            team.label()
+        } else {
+            team.short_label()
+        },
+        [1.0, 1.0, 1.0, 1.0],
+    );
+}
+
+fn build_bottom_taskbar(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    // Silky brushed pearl-silver KartRider bottom toolbar (`y=564..596`, Retina metallic gradient)
+    q.push(UiQuad::sprite(
+        tex.hd.taskbar_chrome.id,
+        vp.x(0.0),
+        vp.y(564.0),
+        vp.l(800.0),
+        vp.l(32.0),
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+    ));
+
+    if menu.screen == MenuScreen::Room {
+        draw_icon_pill_button(
+            q,
+            hits,
+            menu,
+            vp,
+            16.0,
+            568.0,
+            26.0,
+            24.0,
+            tex.hd.pill_blue,
+            tex.icon_back,
+            MenuHitAction::LeaveToLobby,
+        );
+        if let Some(ref note) = menu.status_notice {
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(52.0),
+                vp.y(574.0),
+                vp.l(10.5),
+                &trunc_str(&note.to_ascii_uppercase(), 76),
+                [0.10, 0.20, 0.40, 0.96],
+            );
+        }
+    } else {
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            16.0,
+            568.0,
+            88.0,
+            24.0,
+            tex.hd.pill_red,
+            "SIGN OUT",
+            10.5,
+            None,
+            MenuHitAction::SignOut,
+        );
+        let footer = if menu.server_connected {
+            format!("SIGNED IN AS {}", menu.rider_name.to_ascii_uppercase())
+        } else {
+            "OFFLINE MODE".to_string()
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(116.0),
+            vp.y(574.0),
+            vp.l(10.5),
+            &trunc_str(&footer, 48),
+            [0.16, 0.22, 0.34, 0.92],
+        );
+    }
+
+    let spk_icon = if menu.audio_enabled && menu.master_volume > 0.01 {
+        Some(tex.hd.icon_speaker)
+    } else {
+        Some(tex.hd.icon_speaker_muted)
+    };
+    draw_icon_pill_button(
+        q,
+        hits,
+        menu,
+        vp,
+        758.0,
+        568.0,
+        26.0,
+        24.0,
+        if menu.audio_popup_open {
+            tex.hd.pill_gold
+        } else if menu.audio_enabled {
+            tex.hd.pill_blue
+        } else {
+            tex.hd.pill_silver
+        },
+        spk_icon,
+        MenuHitAction::ToggleAudioPopup,
+    );
+}
+
+fn build_audio_popup(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    // Classic KartRider silver/cobalt Audio Adjusting Bar popup anchored above bottom-right Audio button.
+    let px = 542.0;
+    let py = 424.0;
+    let pw = 244.0;
+    let ph = 138.0;
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(px),
+        vp.y(py),
+        vp.l(pw),
+        vp.l(ph),
+        vp.l(16.0),
+        vp.l(16.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(px + 8.0),
+        vp.y(py + 7.0),
+        vp.l(pw - 16.0),
+        vp.l(24.0),
+        vp.l(12.0),
+        vp.l(8.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(px + 18.0),
+        vp.y(py + 13.0),
+        vp.l(11.5),
+        "SOUND ADJUSTMENT",
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        px + pw - 36.0,
+        py + 9.0,
+        24.0,
+        20.0,
+        tex.hd.pill_silver,
+        "X",
+        10.5,
+        None,
+        MenuHitAction::ToggleAudioPopup,
+    );
+
+    let channels = [
+        (
+            0u8,
+            "MASTER",
+            menu.master_volume,
+            !menu.audio_enabled,
+            MenuHitAction::ToggleMasterMute,
+        ),
+        (
+            1u8,
+            "BGM",
+            menu.bgm_volume,
+            menu.bgm_muted || !menu.audio_enabled,
+            MenuHitAction::ToggleBgmMute,
+        ),
+        (
+            2u8,
+            "SFX",
+            menu.sfx_volume,
+            menu.sfx_muted || !menu.audio_enabled,
+            MenuHitAction::ToggleSfxMute,
+        ),
+    ];
+
+    let track_x = px + 68.0;
+    let track_w = 112.0;
+    let track_h = 12.0;
+    for (i, (ch_id, label, vol, muted, mute_action)) in channels.into_iter().enumerate() {
+        let row_y = py + 42.0 + i as f32 * 31.0;
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(px + 14.0),
+            vp.y(row_y + 3.0),
+            vp.l(10.5),
+            label,
+            [0.06, 0.12, 0.26, 1.0],
+        );
+
+        let ratio = if muted { 0.0 } else { vol.clamp(0.0, 1.0) };
+        // Metallic sunken slider groove (`dialog/optionDialog` jaebar scrollbar style)
+        q.push(UiQuad::rect(
+            vp.x(track_x),
+            vp.y(row_y + 4.0),
+            vp.l(track_w),
+            vp.l(track_h),
+            [0.08, 0.14, 0.28, 0.96],
+        ));
+        q.push(UiQuad::rect(
+            vp.x(track_x + 1.5),
+            vp.y(row_y + 5.5),
+            vp.l(track_w - 3.0),
+            vp.l(track_h - 3.0),
+            [0.16, 0.26, 0.44, 0.96],
+        ));
+        let fill_w = (track_w - 3.0) * ratio;
+        if fill_w > 0.5 {
+            q.push(UiQuad::rect(
+                vp.x(track_x + 1.5),
+                vp.y(row_y + 5.5),
+                vp.l(fill_w),
+                vp.l(track_h - 3.0),
+                if muted {
+                    [0.45, 0.50, 0.58, 0.9]
+                } else {
+                    [0.16, 0.72, 1.0, 1.0]
+                },
+            ));
+        }
+        // Metallic KartRider slider thumb knob (`DefaultHorizonScrollButton`)
+        let knob_w = 12.0;
+        let knob_x = track_x + ratio * (track_w - knob_w);
+        q.push(UiQuad::rect(
+            vp.x(knob_x),
+            vp.y(row_y + 1.0),
+            vp.l(knob_w),
+            vp.l(track_h + 6.0),
+            [0.12, 0.22, 0.42, 1.0],
+        ));
+        q.push(UiQuad::rect(
+            vp.x(knob_x + 1.5),
+            vp.y(row_y + 2.5),
+            vp.l(knob_w - 3.0),
+            vp.l(track_h + 3.0),
+            [0.92, 0.96, 1.0, 1.0],
+        ));
+        hits.push(UiHitBox {
+            rect: vp.rect(track_x - 3.0, row_y - 2.0, track_w + 6.0, track_h + 12.0),
+            action: MenuHitAction::AudioSliderTrack(ch_id),
+        });
+
+        let state_lbl = if muted { "OFF" } else { "ON" };
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            px + 188.0,
+            row_y,
+            44.0,
+            20.0,
+            if muted {
+                tex.hd.pill_silver
+            } else {
+                tex.hd.pill_blue
+            },
+            state_lbl,
+            9.5,
+            None,
+            mute_action,
+        );
+    }
+}
+
+fn build_track_picker_modal(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    catalog: &TrackCatalog,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    // True-aspect 3x3 Track Picker sized to match `xt_trackCard.png` native `281x164` (`1.713:1`) ratio!
+    // Sits cleanly between the top header bar (`y=38`) and bottom taskbar (`y=564`).
+    let mx = 96.0;
+    let my = 38.0;
+    let mw = 608.0;
+    let mh = 520.0;
+    hits.push(UiHitBox {
+        rect: vp.rect(mx, my, mw, mh),
+        action: MenuHitAction::ConsumeModal,
+    });
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(mx),
+        vp.y(my),
+        vp.l(mw),
+        vp.l(mh),
+        vp.l(20.0),
+        vp.l(20.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(mx + 14.0),
+        vp.y(my + 10.0),
+        vp.l(mw - 28.0),
+        vp.l(28.0),
+        vp.l(14.0),
+        vp.l(10.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(mx + mw * 0.5),
+        vp.y(my + 17.0),
+        vp.l(14.0),
+        "SELECT TRACK",
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    // Theme filter tabs (2 clean rows of 6 tabs)
+    for (ti, &theme) in TRACK_THEMES.iter().enumerate() {
+        let row = ti / 6;
+        let col = ti % 6;
+        let bx = mx + 16.0 + col as f32 * 96.5;
+        let by = my + 44.0 + row as f32 * 25.0;
+        let selected = ti == menu.track_theme_idx;
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            bx,
+            by,
+            92.0,
+            22.0,
+            if selected {
+                tex.hd.pill_gold
+            } else {
+                tex.hd.pill_silver
+            },
+            theme,
+            10.0,
+            None,
+            MenuHitAction::SelectTheme(ti),
+        );
+    }
+
+    // 3x3 Track Grid (`selectTrackEx.bml` style) with exact aspect-preserving `xt_trackCard.png` frames!
+    let list: Vec<String> = menu
+        .filtered_track_ids()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let total_pages = (list.len().max(1) + 8) / 9;
+    let cur_page = menu.track_page.min(total_pages - 1);
+    let page_start = cur_page * 9;
+    let cw = 180.0;
+    let ch = 120.0;
+    let thumb_box_w = cw - 8.0; // 172.0
+    let thumb_box_h = 94.0;     // exact aspect-preserving contain-fit (`161.1 x 94.0` -> 0% stretch!)
+    for slot in 0..9usize {
+        let Some(tid) = list.get(page_start + slot) else {
+            break;
+        };
+        let col = slot % 3;
+        let row = slot / 3;
+        let cx = mx + 22.0 + col as f32 * (cw + 12.0);
+        let cy = my + 96.0 + row as f32 * (ch + 7.0);
+        let is_cur = tid.eq_ignore_ascii_case(menu.current_track_id());
+        let action = MenuHitAction::PickTrack(tid.clone());
+        let hovered = menu.hover_action.as_ref() == Some(&action);
+        let border = if is_cur {
+            [1.0, 0.78, 0.14, 1.0]
+        } else if hovered {
+            [0.34, 0.78, 1.0, 1.0]
+        } else {
+            [0.18, 0.24, 0.36, 1.0]
+        };
+        q.push(UiQuad::rect(
+            vp.x(cx - 2.0),
+            vp.y(cy - 2.0),
+            vp.l(cw + 4.0),
+            vp.l(ch + 4.0),
+            border,
+        ));
+        q.push(UiQuad::rect(
+            vp.x(cx),
+            vp.y(cy),
+            vp.l(cw),
+            vp.l(ch),
+            [0.09, 0.14, 0.25, 0.98],
+        ));
+        let meta = catalog.get(tid);
+        let folder = meta.map(|m| m.folder.as_str()).unwrap_or(tid.as_str());
+        if let Some(&thumb) = tex.thumbs.get(&folder.to_ascii_lowercase()) {
+            let tar = (thumb.width.max(1) as f32) / (thumb.height.max(1) as f32);
+            let (dw, dh) = if (thumb_box_w / thumb_box_h) > tar {
+                (thumb_box_h * tar, thumb_box_h)
+            } else {
+                (thumb_box_w, thumb_box_w / tar)
+            };
+            q.push(UiQuad::sprite(
+                thumb.id,
+                vp.x(cx + 4.0 + (thumb_box_w - dw) * 0.5),
+                vp.y(cy + 4.0 + (thumb_box_h - dh) * 0.5),
+                vp.l(dw),
+                vp.l(dh),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        }
+        let laps = meta.map(|m| m.laps).unwrap_or(2);
+        let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
+        let lbl = format!("{} {}L {}", trunc_str(&tid.to_ascii_uppercase(), 12), laps, "*".repeat(diff as usize));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(cx + cw * 0.5),
+            vp.y(cy + 102.5),
+            vp.l(10.5),
+            &lbl,
+            if is_cur {
+                [1.0, 0.94, 0.44, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            },
+        );
+        hits.push(UiHitBox {
+            rect: vp.rect(cx, cy, cw, ch),
+            action,
+        });
+    }
+
+    // Pagination + Close footer
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + 148.0,
+        my + mh - 38.0,
+        88.0,
+        28.0,
+        tex.hd.pill_blue,
+        "< PREV",
+        11.5,
+        None,
+        MenuHitAction::PrevPage,
+    );
+    let page_lbl = format!("{} / {}", cur_page + 1, total_pages);
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(mx + 296.0),
+        vp.y(my + mh - 31.0),
+        vp.l(13.5),
+        &page_lbl,
+        [0.06, 0.12, 0.24, 1.0],
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + 356.0,
+        my + mh - 38.0,
+        88.0,
+        28.0,
+        tex.hd.pill_blue,
+        "NEXT >",
+        11.5,
+        None,
+        MenuHitAction::NextPage,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + mw - 108.0,
+        my + mh - 38.0,
+        92.0,
+        28.0,
+        tex.hd.pill_red,
+        "CLOSE",
+        11.5,
+        None,
+        MenuHitAction::CloseModal,
+    );
+}
+
+fn build_kart_picker_modal(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let mx = 62.0;
+    let my = 46.0;
+    let mw = 676.0;
+    let mh = 500.0;
+    hits.push(UiHitBox {
+        rect: vp.rect(mx, my, mw, mh),
+        action: MenuHitAction::ConsumeModal,
+    });
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(mx),
+        vp.y(my),
+        vp.l(mw),
+        vp.l(mh),
+        vp.l(20.0),
+        vp.l(20.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(mx + 14.0),
+        vp.y(my + 12.0),
+        vp.l(mw - 28.0),
+        vp.l(30.0),
+        vp.l(14.0),
+        vp.l(10.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let title = format!("MY GARAGE ({}) - LUCCI: {}", menu.karts.len(), menu.lucci);
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(mx + mw * 0.5),
+        vp.y(my + 19.5),
+        vp.l(14.0),
+        &title,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    let total_pages = (menu.karts.len().max(1) + 8) / 9;
+    let cur_page = menu.kart_page.min(total_pages - 1);
+    let start = cur_page * 9;
+    let cw = 204.0;
+    let ch = 120.0;
+    for slot in 0..9usize {
+        let idx = start + slot;
+        let Some(k) = menu.karts.get(idx).cloned() else {
+            break;
+        };
+        let col = slot % 3;
+        let row = slot / 3;
+        let cx = mx + 20.0 + col as f32 * (cw + 12.0);
+        let cy = my + 56.0 + row as f32 * (ch + 10.0);
+        let is_cur = idx == menu.kart_idx;
+        let action = MenuHitAction::PickKart(idx);
+        let hovered = menu.hover_action.as_ref() == Some(&action);
+        let tint = if hovered && !is_cur {
+            [1.04, 1.06, 1.10, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        let gc = if is_cur || hovered {
+            tex.hd.garage_card_active
+        } else {
+            tex.hd.garage_card
+        };
+        q.push(UiQuad::sprite(
+            gc.id,
+            vp.x(cx),
+            vp.y(cy),
+            vp.l(cw),
+            vp.l(ch),
+            [0.0, 0.0, 1.0, 1.0],
+            tint,
+        ));
+        // Kart folder title inside the card's crisp white header strip (`y=10..29`)
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(cx + cw * 0.5),
+            vp.y(cy + 13.5),
+            vp.l(12.5),
+            &trunc_str(&k.folder.to_ascii_uppercase(), 14),
+            [0.05, 0.12, 0.26, 1.0],
+        );
+        // Genuine 3D kart preview inside each Garage card (`stage_flow.rs` renders `kart:<folder>` on demand)
+        let kart_key = format!("kart:{}", k.folder.to_ascii_lowercase());
+        if let Some(&prev) = tex.previews.get(&kart_key) {
+            let box_w = 126.0;
+            let box_h = 60.0;
+            let kar = (prev.width.max(1) as f32) / (prev.height.max(1) as f32);
+            let (pw, ph) = if (box_w / box_h) > kar {
+                (box_h * kar, box_h)
+            } else {
+                (box_w, box_w / kar)
+            };
+            q.push(UiQuad::sprite(
+                prev.id,
+                vp.x(cx + (cw - pw) * 0.5),
+                vp.y(cy + 25.0 + (box_h - ph) * 0.5),
+                vp.l(pw),
+                vp.l(ph),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        } else if let Some(ic) = tex.icon_kart {
+            q.push(UiQuad::sprite(
+                ic.id,
+                vp.x(cx + cw * 0.5 - 22.0),
+                vp.y(cy + 36.0),
+                vp.l(44.0),
+                vp.l(38.0),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        }
+        let id_str = format!("SPEC ID #{}", k.kart_id);
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(cx + cw * 0.5),
+            vp.y(cy + 84.0),
+            vp.l(10.0),
+            &id_str,
+            [0.12, 0.34, 0.68, 1.0],
+        );
+        let owned = menu.owns_kart(k.kart_id);
+        if is_cur {
+            q.push(UiQuad::rect(
+                vp.x(cx + cw * 0.5 - 36.0),
+                vp.y(cy + 95.0),
+                vp.l(72.0),
+                vp.l(15.0),
+                [0.95, 0.52, 0.04, 0.96],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(cx + cw * 0.5),
+                vp.y(cy + 97.5),
+                vp.l(10.0),
+                "EQUIPPED",
+                [1.0, 1.0, 1.0, 1.0],
+            );
+        } else if !owned {
+            let price = kr_store::kart_shop_price(k.kart_id, &k.folder);
+            let tag = format!("BUY {price} L");
+            q.push(UiQuad::rect(
+                vp.x(cx + cw * 0.5 - 42.0),
+                vp.y(cy + 95.0),
+                vp.l(84.0),
+                vp.l(15.0),
+                [0.10, 0.42, 0.78, 0.94],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(cx + cw * 0.5),
+                vp.y(cy + 97.5),
+                vp.l(9.5),
+                &tag,
+                [1.0, 0.92, 0.42, 1.0],
+            );
+        } else if menu.profile.is_some() {
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(cx + cw * 0.5),
+                vp.y(cy + 97.5),
+                vp.l(9.5),
+                "OWNED",
+                [0.12, 0.52, 0.24, 1.0],
+            );
+        }
+        hits.push(UiHitBox {
+            rect: vp.rect(cx, cy, cw, ch),
+            action,
+        });
+    }
+
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + 168.0,
+        my + mh - 44.0,
+        92.0,
+        30.0,
+        tex.hd.pill_blue,
+        "< PREV",
+        12.0,
+        None,
+        MenuHitAction::PrevPage,
+    );
+    let page_lbl = format!("{} / {}", cur_page + 1, total_pages);
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(mx + 328.0),
+        vp.y(my + mh - 36.0),
+        vp.l(14.0),
+        &page_lbl,
+        [0.06, 0.12, 0.24, 1.0],
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + 396.0,
+        my + mh - 44.0,
+        92.0,
+        30.0,
+        tex.hd.pill_blue,
+        "NEXT >",
+        12.0,
+        None,
+        MenuHitAction::NextPage,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + mw - 118.0,
+        my + mh - 44.0,
+        98.0,
+        30.0,
+        tex.hd.pill_red,
+        "CLOSE",
+        12.0,
+        None,
+        MenuHitAction::CloseModal,
+    );
+}
+
+fn build_char_picker_modal(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    // Portrait-proportioned 4x2 Character Picker matching `448x512` (`0.875:1`) 3D rider renders!
+    let mx = 96.0;
+    let my = 52.0;
+    let mw = 608.0;
+    let mh = 486.0;
+    hits.push(UiHitBox {
+        rect: vp.rect(mx, my, mw, mh),
+        action: MenuHitAction::ConsumeModal,
+    });
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(mx),
+        vp.y(my),
+        vp.l(mw),
+        vp.l(mh),
+        vp.l(20.0),
+        vp.l(20.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(mx + 14.0),
+        vp.y(my + 12.0),
+        vp.l(mw - 28.0),
+        vp.l(28.0),
+        vp.l(14.0),
+        vp.l(10.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let ch_title = format!("SELECT CHARACTER - LUCCI: {}", menu.lucci);
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(mx + mw * 0.5),
+        vp.y(my + 19.0),
+        vp.l(14.0),
+        &ch_title,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    let cw = 132.0;
+    let ch = 172.0;
+    let cur_kart = menu.current_kart_dir().to_string();
+    let chars = menu.characters.clone();
+    for (idx, ch_name) in chars.iter().take(8).enumerate() {
+        let col = idx % 4;
+        let row = idx / 4;
+        let cx = mx + 22.0 + col as f32 * (cw + 12.0);
+        let cy = my + 54.0 + row as f32 * (ch + 14.0);
+        let is_cur = idx == menu.char_idx;
+        let card_rect = vp.rect(cx, cy, cw, ch);
+        let action = MenuHitAction::PickChar(idx);
+        let hovered = menu.is_rect_hovered(card_rect);
+        let border = if is_cur {
+            [1.0, 0.74, 0.10, 1.0]
+        } else if hovered {
+            [0.24, 0.70, 1.0, 1.0]
+        } else {
+            [0.20, 0.24, 0.34, 1.0]
+        };
+        q.push(UiQuad::rect(
+            vp.x(cx - 2.5),
+            vp.y(cy - 2.5),
+            vp.l(cw + 5.0),
+            vp.l(ch + 5.0),
+            border,
+        ));
+        q.push(UiQuad::rect(
+            vp.x(cx),
+            vp.y(cy),
+            vp.l(cw),
+            vp.l(ch),
+            [0.94, 0.96, 0.99, 1.0],
+        ));
+        draw_rider_kart_portrait(
+            q,
+            tex,
+            vp,
+            cx + cw * 0.5,
+            cy + 67.0,
+            116.0,
+            124.0,
+            ch_name,
+            &cur_kart,
+            false,
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(cx + cw * 0.5),
+            vp.y(cy + 132.0),
+            vp.l(13.0),
+            &ch_name.to_ascii_uppercase(),
+            [0.05, 0.12, 0.26, 1.0],
+        );
+        let ch_owned = menu.owns_char(ch_name);
+        if is_cur {
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(cx + cw * 0.5),
+                vp.y(cy + 150.0),
+                vp.l(10.0),
+                "SELECTED",
+                [1.0, 0.80, 0.14, 1.0],
+            );
+        } else if !ch_owned {
+            let price = kr_store::char_shop_price(ch_name);
+            let tag = format!("BUY {price} L");
+            q.push(UiQuad::rect(
+                vp.x(cx + cw * 0.5 - 40.0),
+                vp.y(cy + 148.0),
+                vp.l(80.0),
+                vp.l(15.0),
+                [0.10, 0.42, 0.78, 0.94],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(cx + cw * 0.5),
+                vp.y(cy + 150.5),
+                vp.l(9.5),
+                &tag,
+                [1.0, 0.92, 0.42, 1.0],
+            );
+        } else if menu.profile.is_some() {
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(cx + cw * 0.5),
+                vp.y(cy + 150.5),
+                vp.l(9.5),
+                "OWNED",
+                [0.12, 0.52, 0.24, 1.0],
+            );
+        }
+        hits.push(UiHitBox {
+            rect: vp.rect(cx, cy, cw, ch),
+            action,
+        });
+    }
+
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + mw * 0.5 - 56.0,
+        my + mh - 40.0,
+        112.0,
+        28.0,
+        tex.hd.pill_red,
+        "CLOSE",
+        12.0,
+        None,
+        MenuHitAction::CloseModal,
+    );
+}
+
+fn build_text_input_modal(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let mx = 180.0;
+    let my = 190.0;
+    let mw = 440.0;
+    let mh = 198.0;
+    hits.push(UiHitBox {
+        rect: vp.rect(mx, my, mw, mh),
+        action: MenuHitAction::ConsumeModal,
+    });
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(mx),
+        vp.y(my),
+        vp.l(mw),
+        vp.l(mh),
+        vp.l(18.0),
+        vp.l(18.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(mx + 14.0),
+        vp.y(my + 12.0),
+        vp.l(mw - 28.0),
+        vp.l(28.0),
+        vp.l(14.0),
+        vp.l(10.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let (title, prompt, ok_lbl) = if menu.modal == RoomModal::JoinCode {
+        ("JOIN ROOM BY CODE", "TYPE ROOM CODE AND PRESS ENTER", "JOIN")
+    } else {
+        ("RIDER NICKNAME", "TYPE YOUR RIDER NAME AND PRESS ENTER", "SAVE")
+    };
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(mx + mw * 0.5),
+        vp.y(my + 19.0),
+        vp.l(13.5),
+        title,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(mx + mw * 0.5),
+        vp.y(my + 58.0),
+        vp.l(12.0),
+        prompt,
+        [0.08, 0.14, 0.26, 1.0],
+    );
+
+    // Classic KartRider crisp white edit box
+    q.push(UiQuad::rect(
+        vp.x(mx + 44.0),
+        vp.y(my + 84.0),
+        vp.l(mw - 88.0),
+        vp.l(38.0),
+        [0.10, 0.16, 0.28, 1.0],
+    ));
+    q.push(UiQuad::rect(
+        vp.x(mx + 46.0),
+        vp.y(my + 86.0),
+        vp.l(mw - 92.0),
+        vp.l(34.0),
+        [1.0, 1.0, 1.0, 1.0],
+    ));
+    let display = format!("{}_", menu.text_buf.to_ascii_uppercase());
+    draw_hd_text(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(mx + 56.0),
+        vp.y(my + 95.0),
+        vp.l(16.0),
+        &display,
+        [0.04, 0.10, 0.24, 1.0],
+    );
+
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + 104.0,
+        my + 144.0,
+        106.0,
+        32.0,
+        tex.hd.pill_gold,
+        ok_lbl,
+        13.0,
+        None,
+        MenuHitAction::ConfirmTextModal,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + 230.0,
+        my + 144.0,
+        106.0,
+        32.0,
+        tex.hd.pill_silver,
+        "CANCEL",
+        13.0,
+        None,
+        MenuHitAction::CloseModal,
+    );
+}
+
+#[allow(dead_code)]
+fn _keep_measure_used() -> f32 {
+    measure_hd_text(12.0, "KR")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_menu() -> MenuState {
+        let mut m = MenuState::from_catalog(&TrackCatalog::default(), &KartCatalog::default(), None);
+        m.screen = MenuScreen::Room;
+        m.open = true;
+        m
+    }
+
+    #[test]
+    fn bottom_right_audio_popup_and_slider_drag() {
+        let mut menu = test_menu();
+        let vp = Vp::new(800.0, 600.0);
+
+        // Toggle popup open using bottom-right compact speaker icon bounds (`758..784, 568..592`)
+        menu.hit_boxes.borrow_mut().push(UiHitBox {
+            rect: vp.rect(758.0, 568.0, 26.0, 24.0),
+            action: MenuHitAction::ToggleAudioPopup,
+        });
+        assert_eq!(menu.handle_mouse_click(771.0, 580.0), None);
+        assert!(menu.audio_popup_open);
+
+        // Register slider track hitboxes matching `build_audio_popup` (x=610..722, py=424)
+        menu.hit_boxes.borrow_mut().push(UiHitBox {
+            rect: vp.rect(607.0, 456.0, 118.0, 24.0),
+            action: MenuHitAction::AudioSliderTrack(0),
+        });
+        menu.hit_boxes.borrow_mut().push(UiHitBox {
+            rect: vp.rect(607.0, 487.0, 118.0, 24.0),
+            action: MenuHitAction::AudioSliderTrack(1),
+        });
+
+        // Click midpoint of BGM slider -> ~50%
+        let act = menu.handle_mouse_click(666.0, 499.0);
+        assert!(matches!(
+            act,
+            Some(MenuAction::SetAudio {
+                bgm_pct: 49..=51,
+                audio_enabled: true,
+                bgm_muted: false,
+                ..
+            })
+        ));
+        // Drag to far right of BGM slider -> 100%
+        let drag_act = menu.handle_mouse_drag(725.0, 499.0);
+        assert!(matches!(
+            drag_act,
+            Some(MenuAction::SetAudio { bgm_pct: 100, .. })
+        ));
+        menu.handle_mouse_release();
+        assert_eq!(menu.dragging_audio_channel, None);
+    }
+
+    fn test_ui_textures(tex_white: kr_render::overlay::UiTexMeta) -> UiTextures {
+        UiTextures {
+            white: tex_white,
+            aw_01: None,
+            aw_02: None,
+            aw_05: None,
+            nitro_frame: None,
+            nitro_fill: None,
+            nitro_icon: None,
+            hd: crate::hd_hud::HdHudAssets::dummy(tex_white),
+            item_icons: Default::default(),
+            minimap: None,
+            minimap_folder: String::new(),
+            thumbs: Default::default(),
+            room_bg: None,
+            rider_card: None,
+            track_card: None,
+            room_ui02: None,
+            lobby_speed_slot: None,
+            lobby_item_slot: None,
+            garage_card: None,
+            icon_start: None,
+            icon_ready: None,
+            icon_track: None,
+            icon_kart: None,
+            icon_char: None,
+            icon_mode: None,
+            icon_back: None,
+            char_faces: Default::default(),
+            gloves: Default::default(),
+            previews: Default::default(),
+        }
+    }
+
+    #[test]
+    fn bottom_bar_has_only_audio_hitbox() {
+        let mut menu = test_menu();
+        let vp = Vp::new(800.0, 600.0);
+        let tex_white = kr_render::overlay::UiTexMeta {
+            id: kr_render::overlay::UiTexId(1),
+            width: 4,
+            height: 4,
+        };
+        let mut q = Vec::new();
+        let mut hits = Vec::new();
+        let tex = test_ui_textures(tex_white);
+
+        menu.screen = MenuScreen::Lobby;
+        hits.clear();
+        build_bottom_taskbar(&mut q, &mut hits, &menu, &tex, &vp);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].action, MenuHitAction::SignOut);
+        assert_eq!(hits[1].action, MenuHitAction::ToggleAudioPopup);
+
+        menu.screen = MenuScreen::Room;
+        hits.clear();
+        build_bottom_taskbar(&mut q, &mut hits, &menu, &tex, &vp);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].action, MenuHitAction::LeaveToLobby);
+        assert!((hits[0].rect[0] - 16.0).abs() < 0.5);
+        assert_eq!(hits[1].action, MenuHitAction::ToggleAudioPopup);
+        assert!((hits[1].rect[0] - 758.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn clicking_outside_modal_closes_it_and_per_slot_hover_isolates_slot() {
+        let mut menu = test_menu();
+        let vp = Vp::new(800.0, 600.0);
+
+        // 1) Open CharPicker modal -> register backdrop CloseModal + inner ConsumeModal box
+        menu.modal = RoomModal::CharPicker;
+        {
+            let mut hb = menu.hit_boxes.borrow_mut();
+            hb.clear();
+            hb.push(UiHitBox {
+                rect: vp.rect(0.0, 0.0, 800.0, 600.0),
+                action: MenuHitAction::CloseModal,
+            });
+            hb.push(UiHitBox {
+                rect: vp.rect(84.0, 72.0, 632.0, 446.0),
+                action: MenuHitAction::ConsumeModal,
+            });
+        }
+        // Clicking empty space inside modal does NOT close it
+        menu.handle_mouse_click(120.0, 100.0);
+        assert_eq!(menu.modal, RoomModal::CharPicker);
+        // Clicking outside modal (on the dark scrim) closes it and restores Room view
+        menu.handle_mouse_click(20.0, 20.0);
+        assert_eq!(menu.modal, RoomModal::None);
+
+        // 2) Per-slot hover check highlights ONLY the hovered slot rect, not adjacent slots
+        menu.handle_mouse_move(320.0, 120.0);
+        let slot0 = vp.rect(270.0, 50.0, 123.0, 225.0);
+        let slot1 = vp.rect(397.0, 50.0, 123.0, 225.0);
+        assert!(menu.is_rect_hovered(slot0));
+        assert!(!menu.is_rect_hovered(slot1));
+
+        // 3) Clicking a specific empty slot toggles AI on THAT exact slot rather than slot 0
+        menu.hit_boxes.borrow_mut().clear();
+        menu.hit_boxes.borrow_mut().push(UiHitBox {
+            rect: vp.rect(524.0, 279.0, 123.0, 225.0),
+            action: MenuHitAction::ToggleAiSlot(5),
+        });
+        assert!(matches!(
+            menu.handle_mouse_click(580.0, 360.0),
+            Some(MenuAction::UpdateSettings(_))
+        ));
+        assert_eq!(menu.ai_count, 1);
+        assert_eq!(menu.ai_slots, [false, false, false, false, false, true, false]);
+    }
+
+    #[test]
+    fn race_pause_popup_actions_escape_retry_return_and_outside_click() {
+        let mut menu = test_menu();
+        menu.open = false;
+        menu.race_loaded = true;
+        menu.race_pause_open = true;
+
+        // While waiting room is open with race_loaded, Esc should NOT bypass back into race.
+        menu.open = true;
+        assert_eq!(menu.handle_key_escape(), None);
+        assert!(menu.open);
+        menu.open = false;
+
+        let tex_white = kr_render::overlay::UiTexMeta {
+            id: kr_render::overlay::UiTexId(0),
+            width: 64,
+            height: 64,
+        };
+        let tex = test_ui_textures(tex_white);
+
+        let mut quads = Vec::new();
+        append_race_pause_popup_quads(&menu, &tex, 800.0, 600.0, &mut quads);
+        assert!(!quads.is_empty());
+
+        // Clicking empty chrome inside dialog consumes click without closing popup
+        assert_eq!(menu.handle_mouse_click(400.0, 226.0), None);
+        assert!(menu.race_pause_open);
+
+        // Clicking left icon button emits RaceRetry and closes popup
+        assert_eq!(menu.handle_mouse_click(350.0, 300.0), Some(MenuAction::RaceRetry));
+        assert!(!menu.race_pause_open);
+
+        // Re-open, clicking right icon button emits RaceReturnToRoom and closes popup
+        menu.race_pause_open = true;
+        append_race_pause_popup_quads(&menu, &tex, 800.0, 600.0, &mut quads);
+        assert_eq!(
+            menu.handle_mouse_click(450.0, 300.0),
+            Some(MenuAction::RaceReturnToRoom)
+        );
+        assert!(!menu.race_pause_open);
+
+        // Re-open, clicking outside dialog dismisses back into race
+        menu.race_pause_open = true;
+        append_race_pause_popup_quads(&menu, &tex, 800.0, 600.0, &mut quads);
+        assert_eq!(menu.handle_mouse_click(20.0, 20.0), Some(MenuAction::ResumeRace));
+        assert!(!menu.race_pause_open);
+
+        // Pressing Esc when race_pause_open also resumes cleanly
+        menu.race_pause_open = true;
+        assert_eq!(menu.handle_key_escape(), Some(MenuAction::ResumeRace));
+        assert!(!menu.race_pause_open);
+    }
+
+    #[test]
+    fn room_ready_icon_differs_between_owner_and_guest() {
+        let mut menu = test_menu();
+        let catalog = TrackCatalog::default();
+        let vp = Vp::new(800.0, 600.0);
+        let tex_white = kr_render::overlay::UiTexMeta {
+            id: kr_render::overlay::UiTexId(0),
+            width: 64,
+            height: 64,
+        };
+        let start_id = kr_render::overlay::UiTexId(91);
+        let ready_id = kr_render::overlay::UiTexId(92);
+        let blue_pill_id = kr_render::overlay::UiTexId(93);
+        let gold_pill_id = kr_render::overlay::UiTexId(94);
+        let silver_pill_id = kr_render::overlay::UiTexId(95);
+        let mut tex = test_ui_textures(tex_white);
+        tex.hd.pill_blue.id = blue_pill_id;
+        tex.hd.pill_gold.id = gold_pill_id;
+        tex.hd.pill_silver.id = silver_pill_id;
+        tex.icon_start = Some(kr_render::overlay::UiTexMeta {
+            id: start_id,
+            width: 64,
+            height: 64,
+        });
+        tex.icon_ready = Some(kr_render::overlay::UiTexMeta {
+            id: ready_id,
+            width: 64,
+            height: 64,
+        });
+
+        let make_snap = |you_slot: u8, guest_ready: bool| RoomSnapshot {
+            room_code: "TEST".to_string(),
+            you_slot,
+            owner_slot: 0,
+            phase: NetRoomPhase::Lobby,
+            race_id: 0,
+            server_now_ms: 0,
+            server_race_start_ms: 0,
+            server_now_us: 0,
+            server_race_start_us: 0,
+            finish_countdown_end_us: 0,
+            winner_slot: None,
+            settings: RoomSettings::default(),
+            members: vec![
+                kr_net::room::RoomMember {
+                    slot: 0,
+                    name: "HOST".to_string(),
+                    rp: 0,
+                    team: 0,
+                    kart_id: 1,
+                    kart_folder: "cottonSR".to_string(),
+                    char_name: "dao".to_string(),
+                    ready: true,
+                    loaded: false,
+                    is_owner: true,
+                    finished: false,
+                    finish_time_ms: None,
+                },
+                kr_net::room::RoomMember {
+                    slot: 1,
+                    name: "GUEST".to_string(),
+                    rp: 0,
+                    team: 1,
+                    kart_id: 1,
+                    kart_folder: "cottonSR".to_string(),
+                    char_name: "bazzi".to_string(),
+                    ready: guest_ready,
+                    loaded: false,
+                    is_owner: false,
+                    finished: false,
+                    finish_time_ms: None,
+                },
+            ],
+            notice: None,
+        };
+
+        // 1a) Room owner with unready guest sees `icon_start` on locked `pill_silver`, NOT `pill_gold`,
+        //     and clicking START blocks race launch with a clear waiting-for-ready error!
+        menu.room_snapshot = Some(make_snap(0, false));
+        let (mut q, mut hits) = (Vec::new(), Vec::new());
+        build_room_screen(&mut q, &mut hits, &menu, &catalog, &tex, &vp);
+        assert!(q.iter().any(|quad| quad.tex == start_id));
+        assert!(!q.iter().any(|quad| quad.tex == ready_id));
+        assert!(!q.iter().any(|quad| quad.tex == gold_pill_id));
+        assert!(q.iter().any(|quad| quad.tex == silver_pill_id && quad.y < vp.y(120.0)));
+        assert_eq!(menu.dispatch_hit(MenuHitAction::StartOrReady), None);
+        assert!(menu
+            .status_error
+            .as_deref()
+            .is_some_and(|s| s.contains("READY")));
+
+        // 1b) Once EVERY guest presses READY, room owner sees bright `pill_gold` and START launches!
+        menu.room_snapshot = Some(make_snap(0, true));
+        q.clear();
+        hits.clear();
+        build_room_screen(&mut q, &mut hits, &menu, &catalog, &tex, &vp);
+        assert!(q.iter().any(|quad| quad.tex == start_id));
+        assert!(q.iter().any(|quad| quad.tex == gold_pill_id));
+        assert_eq!(
+            menu.dispatch_hit(MenuHitAction::StartOrReady),
+            Some(MenuAction::StartRace)
+        );
+
+        // 2) Non-room owner sees `icon_ready` (never `icon_start`), with `pill_blue` while unready
+        //    and `pill_gold` (orange highlight) only when ready is active
+        for guest_ready in [false, true] {
+            menu.room_snapshot = Some(make_snap(1, guest_ready));
+            q.clear();
+            hits.clear();
+            build_room_screen(&mut q, &mut hits, &menu, &catalog, &tex, &vp);
+            assert!(q.iter().any(|quad| quad.tex == ready_id));
+            assert!(!q.iter().any(|quad| quad.tex == start_id));
+            assert_eq!(q.iter().any(|quad| quad.tex == gold_pill_id), guest_ready);
+            if !guest_ready {
+                assert!(q.iter().any(|quad| quad.tex == blue_pill_id && quad.y < vp.y(120.0)));
+            }
+        }
+    }
+}

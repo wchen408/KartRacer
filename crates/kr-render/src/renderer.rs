@@ -1,0 +1,3317 @@
+//! Native Metal/WebGPU 1080p renderer (supports both headless PNG capture and live winit surfaces).
+
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::sync::Mutex;
+
+use glam::{Mat4, Vec3, Vec4};
+#[cfg(not(target_arch = "wasm32"))]
+use image::{ImageBuffer, Rgba};
+use kr_rho::Vfs;
+use wgpu::util::DeviceExt;
+
+use crate::camera::{Camera, fit_classic_4_3_viewport};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::camera::{RENDER_HEIGHT, RENDER_WIDTH};
+use crate::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
+use crate::scene::{CompiledScene, DrawBatch, MaterialState, MeshVertex, ToonOutlineBatch};
+use crate::tex::{DecodedTexture, TextureResolver, build_mip_chain, decode_image_bytes};
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FrameUniforms {
+    view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    fog_color: [f32; 4],
+    fog_params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DrawUniforms {
+    model: [[f32; 4]; 4],
+    tint: [f32; 4],
+    flags: [f32; 4],
+    uv_xform: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PostUniforms {
+    params: [f32; 4], // x = strength, y = center_x, z = center_y, w = unused
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    pub left_handed_world: bool,
+    pub front_face_cw: bool,
+    pub clear_color: [f64; 4],
+    pub sun_dir: [f32; 3],
+    pub ambient: f32,
+    /// Radial boost motion blur intensity `[0.0, 1.0]` (`0x7e2080`, active on N2O & `小喷`).
+    pub boost_blur_strength: f32,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            left_handed_world: false,
+            front_face_cw: false,
+            clear_color: [0.44, 0.72, 0.96, 1.0],
+            sun_dir: [0.42, 0.55, 0.72],
+            ambient: 0.78,
+            boost_blur_strength: 0.0,
+        }
+    }
+}
+
+struct Frustum {
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    fn from_view_proj(vp: Mat4) -> Self {
+        let r0 = vp.row(0);
+        let r1 = vp.row(1);
+        let r2 = vp.row(2);
+        let r3 = vp.row(3);
+        let norm = |p: Vec4| -> Vec4 {
+            let len = p.truncate().length();
+            if len > 1e-6 { p / len } else { p }
+        };
+        Self {
+            planes: [
+                norm(r3 + r0), // Left
+                norm(r3 - r0), // Right
+                norm(r3 + r1), // Bottom
+                norm(r3 - r1), // Top
+                norm(r2),      // Near (WebGPU [0..1])
+                norm(r3 - r2), // Far
+            ],
+        }
+    }
+
+    #[inline]
+    fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
+        if !radius.is_finite() {
+            return true;
+        }
+        for p in &self.planes {
+            if p.truncate().dot(center) + p.w < -radius {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct GpuMesh {
+    name: String,
+    /// `Some` only for dynamic streaming meshes (`character_body`, `fx_skid_marks`, `fx_drift_smoke`);
+    /// `None` when vertex/index geometry is packed into `GpuScene::mega_vbuf` / `mega_ibuf`.
+    own_vbuf: Option<wgpu::Buffer>,
+    own_ibuf: Option<wgpu::Buffer>,
+    own_hull_ibuf: Option<wgpu::Buffer>,
+    index_first: u32,
+    index_count: u32,
+    hull_index_first: u32,
+    hull_index_count: u32,
+    slot_offset: u32,
+    max_vertices: usize,
+    max_indices: usize,
+    bind_group: wgpu::BindGroup,
+    transparent: bool,
+    draw_hull_outline: bool,
+    pipe_id: u8,
+    tex_sort_id: u32,
+    z_write: bool,
+    depth_prepass: bool,
+    visible: bool,
+    local_center: Vec3,
+    center: Vec3,
+    local_radius: f32,
+    radius: f32,
+}
+
+struct GpuOutline {
+    index_first: u32,
+    index_count: u32,
+    slot_offset: u32,
+    bind_group: wgpu::BindGroup,
+    visible: bool,
+    local_center: Vec3,
+    center: Vec3,
+    local_radius: f32,
+    radius: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SceneGroup {
+    pub name: String,
+    pub opaque: std::ops::Range<usize>,
+    pub transparent: std::ops::Range<usize>,
+    pub outlines: std::ops::Range<usize>,
+    pub visible: bool,
+    pub model: Mat4,
+    pub tint: [f32; 4],
+}
+
+const DRAW_U_BLOCK_BYTES: usize = 4096;
+
+/// CPU-side shadow mirror of every mesh's `DrawUniforms` slot inside one single GPU uniform
+/// buffer (`GpuScene::draw_u_buf`). Mutating group transforms/tints updates only changed CPU bytes
+/// and flags their 4 KB blocks so `flush_draw_uniforms` uploads ONLY mutated blocks cleanly.
+struct DrawUniformPool {
+    cpu: Vec<u8>,
+    dirty_blocks: Vec<u8>,
+    any_dirty: bool,
+}
+
+impl DrawUniformPool {
+    fn new(cpu: Vec<u8>) -> Self {
+        let blocks = cpu.len().div_ceil(DRAW_U_BLOCK_BYTES).max(1);
+        Self {
+            cpu,
+            dirty_blocks: vec![0; blocks],
+            any_dirty: false,
+        }
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, offset: usize, bytes: &[u8]) {
+        let end = offset + bytes.len();
+        if self.cpu[offset..end] == *bytes {
+            return;
+        }
+        self.cpu[offset..end].copy_from_slice(bytes);
+        if end > offset {
+            let b0 = offset / DRAW_U_BLOCK_BYTES;
+            let b1 = (end - 1) / DRAW_U_BLOCK_BYTES;
+            for b in b0..=b1.min(self.dirty_blocks.len().saturating_sub(1)) {
+                self.dirty_blocks[b] = 1;
+            }
+            self.any_dirty = true;
+        }
+    }
+}
+
+pub struct GpuScene {
+    opaque: Vec<GpuMesh>,
+    transparent: Vec<GpuMesh>,
+    outlines: Vec<GpuOutline>,
+    /// Shared static vertex buffer for all non-streaming meshes & toon outlines.
+    mega_vbuf: wgpu::Buffer,
+    /// Shared static index buffer (base-vertex baked into `u32` indices for full WebGL2/WebGPU parity).
+    mega_ibuf: wgpu::Buffer,
+    /// Pre-recorded WebGPU/Metal render bundle for immutable static world opaque batches & outlines.
+    static_opaque_bundle: Option<wgpu::RenderBundle>,
+    /// First index in `outlines` that is NOT already recorded in `static_opaque_bundle`.
+    outline_draw_start: usize,
+    /// Pre-sorted dynamic opaque mesh draw order (excludes batches already in `static_opaque_bundle`).
+    opaque_draw_order: Vec<usize>,
+    /// Pre-filtered list of opaque toon meshes that draw an inverted-hull outline.
+    hull_draw_order: Vec<usize>,
+    /// Reusable scratch buffer for back-to-front transparent mesh sorting (zero per-frame allocs).
+    alpha_order_scratch: Mutex<Vec<usize>>,
+    pub groups: Vec<SceneGroup>,
+    draw_u_buf: wgpu::Buffer,
+    draw_u_pool: Mutex<DrawUniformPool>,
+    _fallback_tex: wgpu::Texture,
+    _textures: Vec<wgpu::Texture>,
+}
+
+impl GpuScene {
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub fn set_group_visible(&mut self, group_idx: usize, visible: bool) {
+        let Some(g) = self.groups.get_mut(group_idx) else {
+            return;
+        };
+        if g.visible == visible {
+            return;
+        }
+        g.visible = visible;
+        for m in &mut self.opaque[g.opaque.clone()] {
+            m.visible = visible;
+        }
+        for m in &mut self.transparent[g.transparent.clone()] {
+            m.visible = visible;
+        }
+        for o in &mut self.outlines[g.outlines.clone()] {
+            o.visible = visible;
+        }
+    }
+
+    pub fn set_group_transform(&mut self, _queue: &wgpu::Queue, group_idx: usize, model: Mat4) {
+        let Some(g) = self.groups.get_mut(group_idx) else {
+            return;
+        };
+        if g.model == model {
+            return;
+        }
+        g.model = model;
+        let scale_max = model
+            .x_axis
+            .truncate()
+            .length()
+            .max(model.y_axis.truncate().length())
+            .max(model.z_axis.truncate().length())
+            .max(1.0);
+        let cols = model.to_cols_array_2d();
+        let raw_bytes = bytemuck::bytes_of(&cols);
+        let pool = self.draw_u_pool.get_mut().expect("draw_u_pool mutex");
+        for m in &mut self.opaque[g.opaque.clone()] {
+            m.center = model.transform_point3(m.local_center);
+            m.radius = m.local_radius * scale_max;
+            pool.write_bytes(m.slot_offset as usize, raw_bytes);
+        }
+        for m in &mut self.transparent[g.transparent.clone()] {
+            m.center = model.transform_point3(m.local_center);
+            m.radius = m.local_radius * scale_max;
+            pool.write_bytes(m.slot_offset as usize, raw_bytes);
+        }
+        for o in &mut self.outlines[g.outlines.clone()] {
+            o.center = model.transform_point3(o.local_center);
+            o.radius = o.local_radius * scale_max;
+            pool.write_bytes(o.slot_offset as usize, raw_bytes);
+        }
+    }
+
+    pub fn set_group_tint(&mut self, _queue: &wgpu::Queue, group_idx: usize, tint: [f32; 4]) {
+        let Some(g) = self.groups.get_mut(group_idx) else {
+            return;
+        };
+        if g.tint == tint {
+            return;
+        }
+        g.tint = tint;
+        let raw_bytes = bytemuck::bytes_of(&tint);
+        let pool = self.draw_u_pool.get_mut().expect("draw_u_pool mutex");
+        for m in &mut self.opaque[g.opaque.clone()] {
+            pool.write_bytes(m.slot_offset as usize + 64, raw_bytes);
+        }
+        for m in &mut self.transparent[g.transparent.clone()] {
+            pool.write_bytes(m.slot_offset as usize + 64, raw_bytes);
+        }
+    }
+
+    /// Updates `uv_xform = [u_off, v_off, u_scale, v_scale]` for every batch in `group_idx`
+    /// (zero allocations, flushed via the single per-frame uniform upload — powers 30Hz booster flames!).
+    pub fn set_group_uv_xform(
+        &mut self,
+        group_idx: usize,
+        uv_offset: [f32; 2],
+        uv_scale: [f32; 2],
+    ) {
+        let Some(g) = self.groups.get(group_idx) else {
+            return;
+        };
+        let uv_xform = [uv_offset[0], uv_offset[1], uv_scale[0], uv_scale[1]];
+        let raw_bytes = bytemuck::bytes_of(&uv_xform);
+        let pool = self.draw_u_pool.get_mut().expect("draw_u_pool mutex");
+        for m in &self.opaque[g.opaque.clone()] {
+            pool.write_bytes(m.slot_offset as usize + 96, raw_bytes);
+        }
+        for m in &self.transparent[g.transparent.clone()] {
+            pool.write_bytes(m.slot_offset as usize + 96, raw_bytes);
+        }
+    }
+
+    fn flush_draw_uniforms(&self, queue: &wgpu::Queue) {
+        let mut pool = self.draw_u_pool.lock().expect("draw_u_pool mutex");
+        if !pool.any_dirty {
+            return;
+        }
+        let cpu_len = pool.cpu.len();
+        let nb = pool.dirty_blocks.len();
+        let mut i = 0usize;
+        while i < nb {
+            if pool.dirty_blocks[i] == 0 {
+                i += 1;
+                continue;
+            }
+            let start_b = i;
+            while i < nb && pool.dirty_blocks[i] != 0 {
+                pool.dirty_blocks[i] = 0;
+                i += 1;
+            }
+            let start = start_b * DRAW_U_BLOCK_BYTES;
+            let end = (i * DRAW_U_BLOCK_BYTES).min(cpu_len);
+            if start < end {
+                queue.write_buffer(&self.draw_u_buf, start as u64, &pool.cpu[start..end]);
+            }
+        }
+        pool.any_dirty = false;
+    }
+
+    /// Streams updated vertices into an opaque batch of `group_idx` (used for live CPU-skinned Dao).
+    pub fn update_group_opaque_vertices(
+        &mut self,
+        queue: &wgpu::Queue,
+        group_idx: usize,
+        batch_offset: usize,
+        verts: &[MeshVertex],
+    ) {
+        let Some(g) = self.groups.get(group_idx) else {
+            return;
+        };
+        let target = g.opaque.start + batch_offset;
+        if target >= g.opaque.end {
+            return;
+        }
+        let mesh = &self.opaque[target];
+        let count = verts.len().min(mesh.max_vertices);
+        if count > 0 {
+            if let Some(vbuf) = &mesh.own_vbuf {
+                queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&verts[..count]));
+            }
+        }
+    }
+
+    /// Streams dynamic geometry into the first transparent batch of `group_idx` (skid marks & smoke).
+    pub fn update_group_transparent_mesh(
+        &mut self,
+        queue: &wgpu::Queue,
+        group_idx: usize,
+        verts: &[MeshVertex],
+        indices: &[u32],
+    ) {
+        let Some(g) = self.groups.get(group_idx) else {
+            return;
+        };
+        if g.transparent.is_empty() {
+            return;
+        }
+        let mesh = &mut self.transparent[g.transparent.start];
+        let v_count = verts.len().min(mesh.max_vertices);
+        let i_count = indices.len().min(mesh.max_indices);
+        if v_count > 0 {
+            if let Some(vbuf) = &mesh.own_vbuf {
+                queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&verts[..v_count]));
+            }
+        }
+        if i_count > 0 {
+            if let Some(ibuf) = &mesh.own_ibuf {
+                queue.write_buffer(ibuf, 0, bytemuck::cast_slice(&indices[..i_count]));
+            }
+        }
+        mesh.index_count = i_count as u32;
+        mesh.visible = g.visible && i_count >= 3;
+    }
+
+    /// Streams dynamic quad vertices into the first transparent batch of `group_idx` WITHOUT
+    /// re-uploading its pre-filled static quad index buffer (`0,1,2,0,2,3,...`).
+    pub fn update_group_transparent_quad_verts(
+        &mut self,
+        queue: &wgpu::Queue,
+        group_idx: usize,
+        verts: &[MeshVertex],
+        index_count: usize,
+    ) {
+        let Some(g) = self.groups.get(group_idx) else {
+            return;
+        };
+        if g.transparent.is_empty() {
+            return;
+        }
+        let mesh = &mut self.transparent[g.transparent.start];
+        let v_count = verts.len().min(mesh.max_vertices);
+        let i_count = index_count.min(mesh.max_indices);
+        if v_count > 0 {
+            if let Some(vbuf) = &mesh.own_vbuf {
+                queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&verts[..v_count]));
+            }
+        }
+        mesh.index_count = i_count as u32;
+        mesh.visible = g.visible && i_count >= 3;
+    }
+}
+
+const MAX_BATCHED_PREVIEWS: usize = 16;
+
+struct BlurPostState {
+    mask_tex: wgpu::Texture,
+    mask_view: wgpu::TextureView,
+    offscreen: Option<(u32, u32, wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+}
+
+pub struct KrGpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub target_format: wgpu::TextureFormat,
+    pub msaa_samples: u32,
+    supports_anisotropy: bool,
+    uniform_align: u32,
+    frame_buf: wgpu::Buffer,
+    preview_frame_staging: wgpu::Buffer,
+    frame_bg: wgpu::BindGroup,
+    draw_bgl: wgpu::BindGroupLayout,
+    pipe_opaque_cw: wgpu::RenderPipeline,
+    pipe_opaque_ccw: wgpu::RenderPipeline,
+    pipe_opaque_nocull: wgpu::RenderPipeline,
+    pipe_cutout_cw: wgpu::RenderPipeline,
+    pipe_cutout_ccw: wgpu::RenderPipeline,
+    pipe_cutout_nocull: wgpu::RenderPipeline,
+    pipe_alpha: wgpu::RenderPipeline,
+    pipe_alpha_ccw: wgpu::RenderPipeline,
+    pipe_alpha_nocull: wgpu::RenderPipeline,
+    pipe_depth_prepass_cw: wgpu::RenderPipeline,
+    pipe_depth_prepass_ccw: wgpu::RenderPipeline,
+    pipe_depth_prepass_nocull: wgpu::RenderPipeline,
+    pipe_additive_nocull: wgpu::RenderPipeline,
+    pipe_multiply_nocull: wgpu::RenderPipeline,
+    pipe_outline: wgpu::RenderPipeline,
+    pipe_toon_hull: wgpu::RenderPipeline,
+    pipe_post_blur: wgpu::RenderPipeline,
+    post_bgl: wgpu::BindGroupLayout,
+    post_ubuf: wgpu::Buffer,
+    post_sampler: wgpu::Sampler,
+    blur_post: Mutex<BlurPostState>,
+    msaa_targets: Mutex<HashMap<(u32, u32), (wgpu::Texture, wgpu::TextureView)>>,
+}
+
+impl KrGpu {
+    /// Picks the best surface configuration and sRGB render target format/view across Metal, WebGPU, and WebGL2.
+    pub fn configure_surface_srgb(
+        adapter: &wgpu::Adapter,
+        surface: &wgpu::Surface<'_>,
+        width: u32,
+        height: u32,
+        present_mode: wgpu::PresentMode,
+    ) -> (
+        wgpu::SurfaceConfiguration,
+        wgpu::TextureFormat,
+        Option<wgpu::TextureFormat>,
+    ) {
+        let caps = surface.get_capabilities(adapter);
+        let can_view_srgb = adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        let (surface_format, target_format, view_formats, view_format) = if let Some(fmt) =
+            caps.formats.iter().copied().find(|f| f.is_srgb())
+        {
+            (fmt, fmt, vec![], None)
+        } else {
+            let base = caps.formats[0];
+            let srgb = base.add_srgb_suffix();
+            if can_view_srgb && srgb != base {
+                (base, srgb, vec![srgb], Some(srgb))
+            } else {
+                (base, base, vec![], None)
+            }
+        };
+        let cfg = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: width.max(1),
+            height: height.max(1),
+            present_mode,
+            alpha_mode: caps
+                .alpha_modes
+                .iter()
+                .copied()
+                .find(|m| *m == wgpu::CompositeAlphaMode::Opaque)
+                .unwrap_or(caps.alpha_modes[0]),
+            view_formats,
+            desired_maximum_frame_latency: 2,
+        };
+        (cfg, target_format, view_format)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_headless() -> Self {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("no GPU adapter available");
+        Self::from_adapter(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_adapter(
+        adapter: &wgpu::Adapter,
+        target_format: wgpu::TextureFormat,
+        front_face_cw: bool,
+    ) -> Self {
+        pollster::block_on(Self::from_adapter_async(adapter, target_format, front_face_cw))
+            .expect("failed to open GPU device")
+    }
+
+    pub async fn from_adapter_async(
+        adapter: &wgpu::Adapter,
+        target_format: wgpu::TextureFormat,
+        front_face_cw: bool,
+    ) -> Result<Self, String> {
+        Self::from_adapter_async_with_msaa(adapter, target_format, front_face_cw, 4).await
+    }
+
+    pub async fn from_adapter_async_with_msaa(
+        adapter: &wgpu::Adapter,
+        target_format: wgpu::TextureFormat,
+        front_face_cw: bool,
+        max_msaa: u32,
+    ) -> Result<Self, String> {
+        let required_limits = if cfg!(target_arch = "wasm32") {
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+        } else {
+            wgpu::Limits::default()
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("kr-render-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits,
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .map_err(|e| format!("failed to open GPU device: {e}"))?;
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("kr-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders_enc::wgsl_main().into()),
+        });
+
+        let frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let uniform_align = device
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(256);
+
+        let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("draw-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<DrawUniforms>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("kr-pipeline-layout"),
+            bind_group_layouts: &[Some(&frame_bgl), Some(&draw_bgl)],
+            immediate_size: 0,
+        });
+
+        let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame-uniforms"),
+            size: std::mem::size_of::<FrameUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let preview_frame_staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview-frame-staging"),
+            size: (MAX_BATCHED_PREVIEWS * std::mem::size_of::<FrameUniforms>()) as u64,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame-bg"),
+            layout: &frame_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buf.as_entire_binding(),
+            }],
+        });
+
+        let front_face = if front_face_cw {
+            wgpu::FrontFace::Cw
+        } else {
+            wgpu::FrontFace::Ccw
+        };
+        let other_front = if front_face_cw {
+            wgpu::FrontFace::Ccw
+        } else {
+            wgpu::FrontFace::Cw
+        };
+
+        let color_feats = adapter.get_texture_format_features(target_format).flags;
+        let depth_feats = adapter
+            .get_texture_format_features(wgpu::TextureFormat::Depth32Float)
+            .flags;
+        let can_msaa4 = color_feats.contains(
+            wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+                | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE,
+        ) && depth_feats.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4);
+        let msaa_samples: u32 = if max_msaa >= 4 && can_msaa4 { 4 } else { 1 };
+        let supports_anisotropy = adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
+
+        let pipe_opaque_cw = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            Some(wgpu::Face::Back),
+            true,
+            false,
+            msaa_samples,
+            false,
+        );
+        let pipe_opaque_ccw = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            other_front,
+            Some(wgpu::Face::Back),
+            true,
+            false,
+            msaa_samples,
+            false,
+        );
+        let pipe_opaque_nocull = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            None,
+            true,
+            false,
+            msaa_samples,
+            false,
+        );
+        let pipe_cutout_cw = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            Some(wgpu::Face::Back),
+            true,
+            false,
+            msaa_samples,
+            msaa_samples > 1,
+        );
+        let pipe_cutout_ccw = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            other_front,
+            Some(wgpu::Face::Back),
+            true,
+            false,
+            msaa_samples,
+            msaa_samples > 1,
+        );
+        let pipe_cutout_nocull = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            None,
+            true,
+            false,
+            msaa_samples,
+            msaa_samples > 1,
+        );
+        let pipe_alpha = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            Some(wgpu::Face::Back),
+            false,
+            true,
+            msaa_samples,
+            false,
+        );
+        let pipe_alpha_ccw = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            other_front,
+            Some(wgpu::Face::Back),
+            false,
+            true,
+            msaa_samples,
+            false,
+        );
+        let pipe_alpha_nocull = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            None,
+            false,
+            true,
+            msaa_samples,
+            false,
+        );
+        let pipe_depth_prepass_cw = create_depth_prepass_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            Some(wgpu::Face::Back),
+            msaa_samples,
+        );
+        let pipe_depth_prepass_ccw = create_depth_prepass_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            other_front,
+            Some(wgpu::Face::Back),
+            msaa_samples,
+        );
+        let pipe_depth_prepass_nocull = create_depth_prepass_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            None,
+            msaa_samples,
+        );
+        let pipe_additive_nocull = create_additive_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            msaa_samples,
+        );
+        let pipe_multiply_nocull = create_multiply_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            msaa_samples,
+        );
+        let pipe_outline = create_outline_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            msaa_samples,
+        );
+        let pipe_toon_hull = create_toon_hull_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            msaa_samples,
+        );
+
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("kr-post-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders_enc::wgsl_post().into()),
+        });
+        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("kr-post-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("kr-post-pl"),
+            bind_group_layouts: &[Some(&post_bgl)],
+            immediate_size: 0,
+        });
+        let pipe_post_blur =
+            create_post_blur_pipeline(&device, &post_pl, &post_shader, target_format);
+        let post_ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("kr-post-u"),
+            contents: bytemuck::bytes_of(&PostUniforms {
+                params: [0.0, 0.5, 0.48, 0.0],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("kr-post-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        // Default white fallback mask until `load_boost_blur_mask(vfs)` uploads `effect/boosterBlur/blurMask.png`.
+        let mask_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kr-blur-mask-default"),
+            size: wgpu::Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &mask_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8; 16],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(2),
+            },
+            wgpu::Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+        );
+        let mask_view = mask_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Ok(Self {
+            device,
+            queue,
+            target_format,
+            msaa_samples,
+            supports_anisotropy,
+            uniform_align,
+            frame_buf,
+            preview_frame_staging,
+            frame_bg,
+            draw_bgl,
+            pipe_opaque_cw,
+            pipe_opaque_ccw,
+            pipe_opaque_nocull,
+            pipe_cutout_cw,
+            pipe_cutout_ccw,
+            pipe_cutout_nocull,
+            pipe_alpha,
+            pipe_alpha_ccw,
+            pipe_alpha_nocull,
+            pipe_depth_prepass_cw,
+            pipe_depth_prepass_ccw,
+            pipe_depth_prepass_nocull,
+            pipe_additive_nocull,
+            pipe_multiply_nocull,
+            pipe_outline,
+            pipe_toon_hull,
+            pipe_post_blur,
+            post_bgl,
+            post_ubuf,
+            post_sampler,
+            blur_post: Mutex::new(BlurPostState {
+                mask_tex,
+                mask_view,
+                offscreen: None,
+            }),
+            msaa_targets: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Loads KartRider's shipped `effect/boosterBlur/blurMask.png` for the radial boost blur pass.
+    pub fn load_boost_blur_mask(&self, vfs: &Vfs) {
+        let Ok(bytes) = vfs.read("KartRider/effect/boosterBlur/blurMask.png") else {
+            return;
+        };
+        let Some(dec) = decode_image_bytes(&bytes, "blurMask.png") else {
+            return;
+        };
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kr-blur-mask"),
+            size: wgpu::Extent3d {
+                width: dec.width.max(1),
+                height: dec.height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &dec.rgba8,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * dec.width.max(1)),
+                rows_per_image: Some(dec.height.max(1)),
+            },
+            wgpu::Extent3d {
+                width: dec.width.max(1),
+                height: dec.height.max(1),
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        if let Ok(mut st) = self.blur_post.lock() {
+            st.mask_tex = tex;
+            st.mask_view = view;
+            // Invalidate cached offscreen bind group so it rebinds with the new mask texture.
+            st.offscreen = None;
+        }
+    }
+
+    pub fn upload_scenes(
+        &self,
+        vfs: &Vfs,
+        scenes: &[(&CompiledScene, Option<&str>, Option<&str>, Vec<&str>)],
+    ) -> GpuScene {
+        self.upload_scenes_with_static_world(vfs, scenes, 0)
+    }
+
+    /// Uploads compiled scenes into shared static mega-buffers (`mega_vbuf`/`mega_ibuf`) and
+    /// pre-records opaque batches from immutable world groups `0..static_world_groups` (e.g. sky +
+    /// track) into a single `wgpu::RenderBundle` so WebGPU submits them in ONE IPC call per frame.
+    pub fn upload_scenes_with_static_world(
+        &self,
+        vfs: &Vfs,
+        scenes: &[(&CompiledScene, Option<&str>, Option<&str>, Vec<&str>)],
+        static_world_groups: usize,
+    ) -> GpuScene {
+        let mut resolver = TextureResolver::new(vfs);
+        let fallback_dec = DecodedTexture {
+            width: 2,
+            height: 2,
+            rgba8: vec![255; 16],
+            has_alpha: false,
+            source_path: "<fallback-white>".to_string(),
+        };
+        let (fallback_tex, fallback_view) = self.upload_texture(&fallback_dec);
+
+        let mut tex_views: HashMap<String, (u32, wgpu::Texture, wgpu::TextureView, bool)> =
+            HashMap::new();
+        let mut next_tex_sort_id: u32 = 1;
+        let mut samplers: HashMap<(u32, u32), wgpu::Sampler> = HashMap::new();
+
+        let stride = self.uniform_align as usize;
+        let total_slots: usize = scenes
+            .iter()
+            .map(|(s, ..)| s.batches.len() + s.toon_outlines.len())
+            .sum::<usize>()
+            .max(1);
+        let mut draw_u_cpu = vec![0u8; total_slots * stride];
+        let draw_u_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("kr-scene-draw-u-pool"),
+            size: draw_u_cpu.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut next_slot: usize = 0;
+
+        let mut mega_verts: Vec<MeshVertex> = Vec::new();
+        let mut mega_indices: Vec<u32> = Vec::new();
+
+        let mut opaque = Vec::new();
+        let mut transparent = Vec::new();
+        let mut outlines = Vec::new();
+        let mut groups = Vec::with_capacity(scenes.len());
+
+        for (scene, track_id, theme, extra_dirs) in scenes {
+            let op_start = opaque.len();
+            let tr_start = transparent.len();
+            let ol_start = outlines.len();
+
+            for batch in &scene.batches {
+                let mut mat = batch.material.clone();
+                // Kart parts in `kart/<id>/model.1s` often carry UVs with empty TexProperty (`1.png` by convention).
+                if mat.texture_name.is_none() && batch.is_toon && !extra_dirs.is_empty() {
+                    mat.texture_name = Some("1.png".to_string());
+                }
+
+                let mut tex_has_alpha = false;
+                let mut tex_sort_id: u32 = 0;
+                let view_ref: &wgpu::TextureView = if let Some(tname) = &mat.texture_name {
+                    let paint_tag = if mat.paint_blend {
+                        format!(
+                            "|p:{:02x}{:02x}{:02x}",
+                            (mat.diffuse_color[0] * 255.0) as u8,
+                            (mat.diffuse_color[1] * 255.0) as u8,
+                            (mat.diffuse_color[2] * 255.0) as u8,
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let key = format!(
+                        "{}|{}|{}|{}{}",
+                        track_id.unwrap_or(""),
+                        theme.unwrap_or(""),
+                        extra_dirs.join(","),
+                        tname.to_ascii_lowercase(),
+                        paint_tag,
+                    );
+                    if !tex_views.contains_key(&key) {
+                        let loaded = if mat.paint_blend {
+                            resolver.load_paint_masked(
+                                tname,
+                                *track_id,
+                                *theme,
+                                extra_dirs,
+                                mat.diffuse_color,
+                            )
+                        } else {
+                            resolver.load(tname, *track_id, *theme, extra_dirs)
+                        };
+                        if let Some(dec) = loaded {
+                            let ha = dec.has_alpha;
+                            let (t, v) = self.upload_texture(&dec);
+                            let tid = next_tex_sort_id;
+                            next_tex_sort_id += 1;
+                            tex_views.insert(key.clone(), (tid, t, v, ha));
+                        }
+                    }
+                    if let Some(&(tid, _, ref v, ha)) = tex_views.get(&key) {
+                        tex_has_alpha = ha;
+                        tex_sort_id = tid;
+                        v
+                    } else {
+                        &fallback_view
+                    }
+                } else {
+                    &fallback_view
+                };
+
+                let skey = (mat.wrap_u, mat.wrap_v);
+                let sampler = samplers
+                    .entry(skey)
+                    .or_insert_with(|| self.create_sampler(mat.wrap_u, mat.wrap_v));
+
+                let is_dynamic_mesh = scene.name == "character_body"
+                    || batch.name == "fx_skid_marks"
+                    || batch.name == "fx_drift_smoke"
+                    || batch.name == "fx_heart_spray"
+                    || batch.name == "fx_heart_glow"
+                    || batch.name == "fx_heart_team"
+                    || batch.name == "fx_award_confetti"
+                    || batch.name == "fx_award_confetti_star"
+                    || batch.name == "fx_award_confetti_tri";
+
+                let slot_offset = (next_slot * stride) as u32;
+                next_slot += 1;
+                let mut gpu_mesh = self.create_gpu_mesh(
+                    batch,
+                    &mat,
+                    view_ref,
+                    sampler,
+                    tex_has_alpha,
+                    scene.name.contains("sky")
+                        || batch.name.contains("sky")
+                        || batch.name.starts_with("fx_"),
+                    is_dynamic_mesh,
+                    &draw_u_buf,
+                    slot_offset,
+                    &mut draw_u_cpu,
+                    &mut mega_verts,
+                    &mut mega_indices,
+                );
+                gpu_mesh.tex_sort_id = tex_sort_id;
+                if gpu_mesh.transparent {
+                    transparent.push(gpu_mesh);
+                } else {
+                    opaque.push(gpu_mesh);
+                }
+            }
+
+            for ol in &scene.toon_outlines {
+                let sampler = samplers
+                    .entry((1, 1))
+                    .or_insert_with(|| self.create_sampler(1, 1));
+                let slot_offset = (next_slot * stride) as u32;
+                next_slot += 1;
+                outlines.push(self.create_gpu_outline(
+                    ol,
+                    &fallback_view,
+                    sampler,
+                    &draw_u_buf,
+                    slot_offset,
+                    &mut draw_u_cpu,
+                    &mut mega_verts,
+                    &mut mega_indices,
+                ));
+            }
+
+            groups.push(SceneGroup {
+                name: scene.name.clone(),
+                opaque: op_start..opaque.len(),
+                transparent: tr_start..transparent.len(),
+                outlines: ol_start..outlines.len(),
+                visible: true,
+                model: Mat4::IDENTITY,
+                tint: [1.0, 1.0, 1.0, 1.0],
+            });
+        }
+
+        if mega_verts.is_empty() {
+            mega_verts.push(MeshVertex {
+                pos: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0; 2],
+                color: [1.0; 4],
+            });
+        }
+        if mega_indices.is_empty() {
+            mega_indices.push(0);
+        }
+        let mega_vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("kr-scene-mega-vb"),
+            contents: bytemuck::cast_slice(&mega_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let mega_ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("kr-scene-mega-ib"),
+            contents: bytemuck::cast_slice(&mega_indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        self.queue.write_buffer(&draw_u_buf, 0, &draw_u_cpu);
+
+        let sw_limit = static_world_groups.min(groups.len());
+        let static_opaque_end = if sw_limit > 0 {
+            groups[sw_limit - 1].opaque.end
+        } else {
+            0
+        };
+        let static_outline_end = if sw_limit > 0 {
+            groups[sw_limit - 1].outlines.end
+        } else {
+            0
+        };
+        let mut static_bundle_indices: Vec<usize> = (0..static_opaque_end)
+            .filter(|&i| opaque[i].own_vbuf.is_none() && opaque[i].index_count > 0)
+            .collect();
+        static_bundle_indices.sort_by_key(|&i| (opaque[i].pipe_id, opaque[i].tex_sort_id));
+        let has_static_outlines = (0..static_outline_end).any(|i| outlines[i].index_count > 0);
+
+        let static_opaque_bundle = if !static_bundle_indices.is_empty() || has_static_outlines {
+            let mut b_enc = self
+                .device
+                .create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+                    label: Some("kr-static-opaque-bundle"),
+                    color_formats: &[Some(self.target_format)],
+                    depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_read_only: false,
+                        // WebGPU/Dawn treats `stencil_ops: None` on depth-only `Depth32Float`
+                        // render passes as `stencilReadOnly = true`; must match strictly!
+                        stencil_read_only: true,
+                    }),
+                    sample_count: self.msaa_samples,
+                    multiview: None,
+                });
+            b_enc.set_bind_group(0, &self.frame_bg, &[]);
+            b_enc.set_vertex_buffer(0, mega_vbuf.slice(..));
+            b_enc.set_index_buffer(mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            let mut last_pipe = u8::MAX;
+            for &idx in &static_bundle_indices {
+                let mesh = &opaque[idx];
+                if mesh.pipe_id != last_pipe {
+                    b_enc.set_pipeline(self.opaque_pipeline(mesh.pipe_id));
+                    last_pipe = mesh.pipe_id;
+                }
+                b_enc.set_bind_group(1, &mesh.bind_group, &[]);
+                b_enc.draw_indexed(
+                    mesh.index_first..mesh.index_first + mesh.index_count,
+                    0,
+                    0..1,
+                );
+            }
+            if has_static_outlines {
+                b_enc.set_pipeline(&self.pipe_outline);
+                for ol in &outlines[..static_outline_end] {
+                    if ol.index_count == 0 {
+                        continue;
+                    }
+                    b_enc.set_bind_group(1, &ol.bind_group, &[]);
+                    b_enc.draw_indexed(ol.index_first..ol.index_first + ol.index_count, 0, 0..1);
+                }
+            }
+            Some(b_enc.finish(&wgpu::RenderBundleDescriptor {
+                label: Some("kr-static-opaque-bundle"),
+            }))
+        } else {
+            None
+        };
+        let outline_draw_start = if static_opaque_bundle.is_some() {
+            static_outline_end
+        } else {
+            0
+        };
+
+        let mut opaque_draw_order: Vec<usize> = if static_opaque_bundle.is_some() {
+            (0..opaque.len())
+                .filter(|&i| i >= static_opaque_end || opaque[i].own_vbuf.is_some())
+                .collect()
+        } else {
+            (0..opaque.len()).collect()
+        };
+        opaque_draw_order.sort_by_key(|&i| {
+            (
+                opaque[i].pipe_id,
+                opaque[i].own_vbuf.is_some() as u8,
+                opaque[i].tex_sort_id,
+            )
+        });
+        let mut hull_draw_order: Vec<usize> = (0..opaque.len())
+            .filter(|&i| opaque[i].draw_hull_outline)
+            .collect();
+        hull_draw_order.sort_by_key(|&i| opaque[i].own_vbuf.is_some() as u8);
+        let alpha_cap = transparent.len().max(16);
+        let textures: Vec<wgpu::Texture> = tex_views.into_values().map(|(_, t, _, _)| t).collect();
+        GpuScene {
+            opaque,
+            transparent,
+            outlines,
+            mega_vbuf,
+            mega_ibuf,
+            static_opaque_bundle,
+            outline_draw_start,
+            opaque_draw_order,
+            hull_draw_order,
+            alpha_order_scratch: Mutex::new(Vec::with_capacity(alpha_cap)),
+            groups,
+            draw_u_buf,
+            draw_u_pool: Mutex::new(DrawUniformPool::new(draw_u_cpu)),
+            _fallback_tex: fallback_tex,
+            _textures: textures,
+        }
+    }
+
+    fn upload_texture(&self, dec: &DecodedTexture) -> (wgpu::Texture, wgpu::TextureView) {
+        let mips = build_mip_chain(dec.width, dec.height, &dec.rgba8);
+        let mip_count = mips.len() as u32;
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(&dec.source_path),
+            size: wgpu::Extent3d {
+                width: dec.width,
+                height: dec.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, (mw, mh, data)) in mips.iter().enumerate() {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * *mw),
+                    rows_per_image: Some(*mh),
+                },
+                wgpu::Extent3d {
+                    width: *mw,
+                    height: *mh,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        (tex, view)
+    }
+
+    #[inline]
+    fn opaque_pipeline(&self, pipe_id: u8) -> &wgpu::RenderPipeline {
+        match pipe_id {
+            5 => &self.pipe_cutout_nocull,
+            4 => &self.pipe_cutout_ccw,
+            3 => &self.pipe_cutout_cw,
+            2 => &self.pipe_opaque_nocull,
+            1 => &self.pipe_opaque_ccw,
+            _ => &self.pipe_opaque_cw,
+        }
+    }
+
+    fn create_sampler(&self, wrap_u: u32, wrap_v: u32) -> wgpu::Sampler {
+        let to_addr = |mode: u32| match mode {
+            2 => wgpu::AddressMode::MirrorRepeat,
+            3 | 4 | 5 => wgpu::AddressMode::ClampToEdge,
+            _ => wgpu::AddressMode::Repeat,
+        };
+        self.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("kr-sampler"),
+            address_mode_u: to_addr(wrap_u),
+            address_mode_v: to_addr(wrap_v),
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 16.0,
+            anisotropy_clamp: if self.supports_anisotropy { 16 } else { 1 },
+            ..Default::default()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_gpu_mesh(
+        &self,
+        batch: &DrawBatch,
+        mat: &MaterialState,
+        tex_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        tex_has_alpha: bool,
+        is_sky: bool,
+        is_dynamic: bool,
+        draw_u_buf: &wgpu::Buffer,
+        slot_offset: u32,
+        draw_u_cpu: &mut [u8],
+        mega_verts: &mut Vec<MeshVertex>,
+        mega_indices: &mut Vec<u32>,
+    ) -> GpuMesh {
+        let alpha_test = !mat.ignore_tex_alpha && (mat.alpha_test || (!mat.alpha_blend && tex_has_alpha));
+        let alpha_ref = if !alpha_test {
+            0.0
+        } else if mat.alpha_test {
+            // D3DRS_ALPHAFUNC defaults to GREATER; ensure alpha_ref=0 still discards alpha=0.
+            (mat.alpha_ref as f32).max(1.0) / 255.0
+        } else {
+            0.45
+        };
+        let transparent = mat.alpha_blend;
+        let flags_z = (if is_sky { 1.0 } else { 0.0 })
+            + (if transparent { 2.0 } else { 0.0 })
+            + (if mat.ignore_tex_alpha { 4.0 } else { 0.0 });
+        let draw_u = DrawUniforms {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            tint: [1.0, 1.0, 1.0, 1.0],
+            flags: [
+                alpha_ref,
+                if batch.is_toon { 1.0 } else { 0.0 },
+                flags_z,
+                if alpha_test { 1.0 } else { 0.0 },
+            ],
+            uv_xform: [0.0, 0.0, 1.0, 1.0],
+        };
+        let u_bytes = bytemuck::bytes_of(&draw_u);
+        let off = slot_offset as usize;
+        draw_u_cpu[off..off + u_bytes.len()].copy_from_slice(u_bytes);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&batch.name),
+            layout: &self.draw_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: draw_u_buf,
+                        offset: slot_offset as u64,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<DrawUniforms>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(tex_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+
+        // Blend-enabled materials (including soft shadows & light shafts with alpha_test=true, ref=0)
+        // must remain in the transparent pass so they blend instead of writing solid black/white quads.
+        // (`transparent` was computed above alongside `flags_z`.)
+        // D3DBLEND_ONE == 2 -> additive glow (booster flames, flares, sparks).
+        let additive = transparent && mat.dst_blend == 2;
+        // D3DBLEND_ZERO (1) + D3DBLEND_SRCCOLOR (3) -> multiplicative shadow (`shadow.png`).
+        let multiply = transparent && mat.src_blend == 1 && mat.dst_blend == 3;
+        // Draw smooth inverted-hull silhouette ink outlines ONLY on single-sided opaque toon faces!
+        // `batch.hull_indices` excludes `two_sided` faces so thin/two-sided parts like Cotton SR-X9's
+        // yellow+green `mod6` rear pods are never painted over by backface extrusion.
+        let want_hull = batch.is_toon
+            && !transparent
+            && !is_sky
+            && batch.name != "item_cube"
+            && !batch.hull_indices.is_empty();
+
+        let (own_vbuf, own_ibuf, own_hull_ibuf, index_first, hull_index_first) = if is_dynamic {
+            let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&batch.name),
+                contents: bytemuck::cast_slice(&batch.vertices),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            });
+            let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&batch.name),
+                contents: bytemuck::cast_slice(&batch.indices),
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            });
+            let hull_ibuf = if want_hull {
+                Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(&batch.name),
+                    contents: bytemuck::cast_slice(&batch.hull_indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                }))
+            } else {
+                None
+            };
+            (Some(vbuf), Some(ibuf), hull_ibuf, 0u32, 0u32)
+        } else {
+            let base_v = mega_verts.len() as u32;
+            mega_verts.extend_from_slice(&batch.vertices);
+            let idx_first = mega_indices.len() as u32;
+            mega_indices.extend(batch.indices.iter().map(|&i| i + base_v));
+            let hull_first = if want_hull {
+                let hf = mega_indices.len() as u32;
+                mega_indices.extend(batch.hull_indices.iter().map(|&i| i + base_v));
+                hf
+            } else {
+                0
+            };
+            (None, None, None, idx_first, hull_first)
+        };
+        let hull_index_count = if want_hull {
+            batch.hull_indices.len() as u32
+        } else {
+            0
+        };
+        let draw_hull_outline = want_hull;
+
+        // Compute tight bounding sphere for fast per-frame frustum culling; leave sky & dynamic
+        // world-space pools (`fx_skid_marks`, `fx_drift_smoke`, `fx_heart_*`, `fx_award_confetti`) uncullable (`INFINITY`).
+        let local_radius = if is_sky
+            || batch.name == "fx_skid_marks"
+            || batch.name == "fx_drift_smoke"
+            || batch.name == "fx_heart_spray"
+            || batch.name == "fx_heart_glow"
+            || batch.name == "fx_heart_team"
+            || batch.name == "fx_award_confetti"
+            || batch.name == "fx_award_confetti_star"
+            || batch.name == "fx_award_confetti_tri"
+            || batch.vertices.is_empty()
+        {
+            f32::INFINITY
+        } else {
+            let mut max_r2 = 0.0f32;
+            for v in &batch.vertices {
+                let d = Vec3::from_array(v.pos) - batch.center;
+                max_r2 = max_r2.max(d.length_squared());
+            }
+            max_r2.sqrt().max(0.25)
+        };
+        let no_cull = mat.cull_mode == 1;
+        let cull_front = mat.cull_mode == 3;
+        let pipe_id = if transparent {
+            if multiply {
+                3
+            } else if additive {
+                2
+            } else if no_cull {
+                1
+            } else if cull_front {
+                4
+            } else {
+                0
+            }
+        } else {
+            let base = if no_cull {
+                2
+            } else if cull_front {
+                1
+            } else {
+                0
+            };
+            if alpha_test && self.msaa_samples > 1 {
+                base + 3
+            } else {
+                base
+            }
+        };
+
+        GpuMesh {
+            name: batch.name.clone(),
+            own_vbuf,
+            own_ibuf,
+            own_hull_ibuf,
+            index_first,
+            index_count: batch.indices.len() as u32,
+            hull_index_first,
+            hull_index_count,
+            slot_offset,
+            max_vertices: batch.vertices.len(),
+            max_indices: batch.indices.len(),
+            bind_group,
+            transparent,
+            draw_hull_outline,
+            pipe_id,
+            tex_sort_id: 0,
+            z_write: mat.z_write,
+            depth_prepass: mat.depth_prepass,
+            visible: true,
+            local_center: batch.center,
+            center: batch.center,
+            local_radius,
+            radius: local_radius,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_gpu_outline(
+        &self,
+        ol: &ToonOutlineBatch,
+        fallback_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        draw_u_buf: &wgpu::Buffer,
+        slot_offset: u32,
+        draw_u_cpu: &mut [u8],
+        mega_verts: &mut Vec<MeshVertex>,
+        mega_indices: &mut Vec<u32>,
+    ) -> GpuOutline {
+        let base_v = mega_verts.len() as u32;
+        mega_verts.extend_from_slice(&ol.vertices);
+        let index_first = mega_indices.len() as u32;
+        mega_indices.extend(ol.indices.iter().map(|&i| i + base_v));
+        let draw_u = DrawUniforms {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            tint: ol.color,
+            flags: [0.0, 0.0, 1.0, 0.0],
+            uv_xform: [0.0, 0.0, 1.0, 1.0],
+        };
+        let u_bytes = bytemuck::bytes_of(&draw_u);
+        let off = slot_offset as usize;
+        draw_u_cpu[off..off + u_bytes.len()].copy_from_slice(u_bytes);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&ol.name),
+            layout: &self.draw_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: draw_u_buf,
+                        offset: slot_offset as u64,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<DrawUniforms>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(fallback_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        let mut bmin = Vec3::splat(f32::INFINITY);
+        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        for v in &ol.vertices {
+            let p = Vec3::from_array(v.pos);
+            bmin = bmin.min(p);
+            bmax = bmax.max(p);
+        }
+        let (local_center, local_radius) = if bmin.x.is_finite() {
+            let c = 0.5 * (bmin + bmax);
+            let r = (bmax - c).length().max(0.25);
+            (c, r)
+        } else {
+            (Vec3::ZERO, f32::INFINITY)
+        };
+        GpuOutline {
+            index_first,
+            index_count: ol.indices.len() as u32,
+            slot_offset,
+            bind_group,
+            visible: true,
+            local_center,
+            center: local_center,
+            local_radius,
+            radius: local_radius,
+        }
+    }
+
+    /// Pre-allocates the cached `msaa_samples`x MSAA color target for `(width, height)` so live
+    /// race frames and window resizes never stall allocating multisampled VRAM mid-frame.
+    pub fn ensure_msaa_target(&self, width: u32, height: u32) {
+        if self.msaa_samples <= 1 {
+            return;
+        }
+        let w = width.max(1);
+        let h = height.max(1);
+        let Ok(mut map) = self.msaa_targets.lock() else {
+            return;
+        };
+        if map.contains_key(&(w, h)) {
+            return;
+        }
+        if map.len() >= 6 {
+            map.clear();
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kr-msaa-color"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: self.msaa_samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        map.insert((w, h), (tex, view));
+    }
+
+    /// Pre-allocates the offscreen radial boost blur target for `(width, height)` on boot or
+    /// window resize so pressing Nitro mid-race incurs ZERO GPU texture allocation hitch!
+    pub fn ensure_blur_target(&self, width: u32, height: u32) {
+        self.ensure_msaa_target(width, height);
+        let bw = width.max(1);
+        let bh = height.max(1);
+        let Ok(mut st) = self.blur_post.lock() else {
+            return;
+        };
+        let needs_alloc = match &st.offscreen {
+            Some((ow, oh, _, _, _)) => *ow != bw || *oh != bh,
+            None => true,
+        };
+        if !needs_alloc {
+            return;
+        }
+        let off_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kr-scene-blur-offscreen"),
+            size: wgpu::Extent3d {
+                width: bw,
+                height: bh,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let off_view = off_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let off_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("kr-post-bg"),
+            layout: &self.post_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.post_ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&off_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&st.mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.post_sampler),
+                },
+            ],
+        });
+        // Immediately fault & clear the newly allocated Metal VRAM pages during load/resize so
+        // the very first Nitro frame never stalls ~25ms on demand-paged texture initialization!
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("kr-blur-vram-commit"),
+        });
+        {
+            let _clear_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("kr-blur-vram-clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &off_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        self.queue.submit(Some(enc.finish()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+
+        st.offscreen = Some((bw, bh, off_tex, off_view, off_bg));
+    }
+
+    /// Pre-warms all Metal render pipelines (including the Nitro radial blur pass) into a tiny
+    /// offscreen target during loading so frame 1 and the first Nitro activation have zero stutter.
+    pub fn prewarm_pipelines(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        overlay: &OverlayRenderer,
+        viewport_w: u32,
+        viewport_h: u32,
+    ) {
+        let mut warm_opts = *opts;
+        warm_opts.boost_blur_strength = 0.5;
+        let w = 64u32;
+        let h = 64u32;
+        let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kr-prewarm-color"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_tex = self.create_depth_texture(w, h);
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let dummy_quad = [UiQuad::rect(0.0, 0.0, 8.0, 8.0, [1.0, 1.0, 1.0, 0.0])];
+        self.render_to_view_with_overlay(
+            scene,
+            camera,
+            &warm_opts,
+            &color_view,
+            &depth_view,
+            Some((overlay, &dummy_quad, w, h)),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        // Pre-allocate the real viewport's Nitro blur target so live Nitro never allocates mid-race.
+        self.ensure_blur_target(viewport_w, viewport_h);
+    }
+
+    pub fn render_to_view(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+    ) {
+        self.render_to_view_with_overlay(
+            scene,
+            camera,
+            opts,
+            color_view,
+            depth_view,
+            None,
+        );
+    }
+
+    /// Renders a 3D preview `GpuScene` (e.g., kart or seated character + kart) directly into a
+    /// transparent-backed GPU texture and caches it inside `ov` under `key`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_depth_texture_view(&self, width: u32, height: u32) -> wgpu::TextureView {
+        self.create_depth_texture(width.max(16), height.max(16))
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    pub fn render_preview_in_place(
+        &self,
+        ov: &OverlayRenderer,
+        tex: UiTexMeta,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        depth_view: &wgpu::TextureView,
+    ) {
+        let Some(color_view) = ov.tex_view(tex.id) else {
+            return;
+        };
+        let mut clean_opts = opts.clone();
+        clean_opts.boost_blur_strength = 0.0;
+        self.render_to_view_with_overlay(scene, camera, &clean_opts, color_view, depth_view, None);
+    }
+
+    /// Renders multiple animated 3D menu previews in a single `CommandEncoder` + single `queue.submit()`,
+    /// slashing Waiting Room & Picker WebGPU submission overhead from up to 8 submits/frame to 1!
+    pub fn render_previews_batched(
+        &self,
+        ov: &OverlayRenderer,
+        items: &[(UiTexMeta, &GpuScene, &Camera, &RenderOptions, &wgpu::TextureView)],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let frame_u_size = std::mem::size_of::<FrameUniforms>() as u64;
+        let mut staging_cpu: Vec<FrameUniforms> = Vec::with_capacity(MAX_BATCHED_PREVIEWS);
+        for chunk in items.chunks(MAX_BATCHED_PREVIEWS) {
+            staging_cpu.clear();
+            for &(_, scene, camera, opts, _) in chunk {
+                let vp = camera.view_proj(opts.left_handed_world);
+                let sun = Vec3::from_array(opts.sun_dir).normalize_or(Vec3::Z);
+                staging_cpu.push(FrameUniforms {
+                    view_proj: vp.to_cols_array_2d(),
+                    camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 1.0],
+                    sun_dir: [sun.x, sun.y, sun.z, opts.ambient],
+                    fog_color: [0.64, 0.80, 0.96, 0.0],
+                    fog_params: [180.0, 1400.0, 1.0, camera.aspect.max(0.25)],
+                });
+                scene.flush_draw_uniforms(&self.queue);
+            }
+            self.queue.write_buffer(
+                &self.preview_frame_staging,
+                0,
+                bytemuck::cast_slice(&staging_cpu),
+            );
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("kr-previews-batched-enc"),
+            });
+            for (i, &(tex, scene, camera, opts, depth_view)) in chunk.iter().enumerate() {
+                let Some(color_view) = ov.tex_view(tex.id) else {
+                    continue;
+                };
+                encoder.copy_buffer_to_buffer(
+                    &self.preview_frame_staging,
+                    (i as u64) * frame_u_size,
+                    &self.frame_buf,
+                    0,
+                    frame_u_size,
+                );
+                let clear_col = wgpu::Color {
+                    r: opts.clear_color[0],
+                    g: opts.clear_color[1],
+                    b: opts.clear_color[2],
+                    a: opts.clear_color[3],
+                };
+                self.encode_scene_pass(
+                    &mut encoder,
+                    scene,
+                    camera,
+                    opts,
+                    color_view,
+                    depth_view,
+                    None,
+                    clear_col,
+                    None,
+                );
+            }
+            self.queue.submit(Some(encoder.finish()));
+        }
+    }
+
+    /// Renders ONLY the 2D overlay (clearing the swapchain to black first) without running the 3D
+    /// world pass — used when opaque fullscreen menus (Lobby / Waiting Room / Pickers) cover the view.
+    pub fn render_overlay_only_to_view(
+        &self,
+        color_view: &wgpu::TextureView,
+        overlay: &OverlayRenderer,
+        quads: &[UiQuad],
+        sw: u32,
+        sh: u32,
+    ) {
+        let (vx, vy, vw, vh) = fit_classic_4_3_viewport(sw.max(1), sh.max(1));
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("kr-overlay-only-enc"),
+        });
+        overlay.render_pass_in_rect_with_clear(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            color_view,
+            quads,
+            vx,
+            vy,
+            vw,
+            vh,
+            Some(wgpu::Color::BLACK),
+        );
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    pub fn render_preview_to_overlay(
+        &self,
+        ov: &mut OverlayRenderer,
+        key: &str,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        width: u32,
+        height: u32,
+    ) -> UiTexMeta {
+        if let Some(existing) = ov.tex_meta(key) {
+            return existing;
+        }
+        let w = width.max(16);
+        let h = height.max(16);
+        let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(key),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_tex = self.create_depth_texture(w, h);
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut clean_opts = opts.clone();
+        clean_opts.boost_blur_strength = 0.0;
+        self.render_to_view_with_overlay(scene, camera, &clean_opts, &color_view, &depth_view, None);
+        ov.register_gpu_texture(&self.device, key, w, h, color_tex)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_scene_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        scene_target_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        vp_rect: Option<(u32, u32, u32, u32)>,
+        clear_col: wgpu::Color,
+        inline_overlay: Option<(&OverlayRenderer, u32, u32, u32, u32, u64, u64)>,
+    ) {
+        let vp = camera.view_proj(opts.left_handed_world);
+        let frustum = Frustum::from_view_proj(vp);
+
+        let mut alpha_order = scene
+            .alpha_order_scratch
+            .lock()
+            .expect("alpha_order_scratch mutex");
+        alpha_order.clear();
+        for (i, mesh) in scene.transparent.iter().enumerate() {
+            if mesh.visible
+                && mesh.index_count > 0
+                && !(!mesh.z_write && mesh.name.contains("sky"))
+                && frustum.intersects_sphere(mesh.center, mesh.radius)
+            {
+                alpha_order.push(i);
+            }
+        }
+        alpha_order.sort_unstable_by(|&a, &b| {
+            let da = scene.transparent[a].center.distance_squared(camera.eye);
+            let db = scene.transparent[b].center.distance_squared(camera.eye);
+            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let msaa_guard = if self.msaa_samples > 1 {
+            let ext = scene_target_view.texture().size();
+            let key = (ext.width.max(1), ext.height.max(1));
+            self.ensure_msaa_target(key.0, key.1);
+            Some((key, self.msaa_targets.lock().expect("msaa_targets mutex")))
+        } else {
+            None
+        };
+        let (color_attach_view, resolve_target, color_store) = match &msaa_guard {
+            Some((key, map)) => match map.get(key) {
+                Some((_, msaa_view)) => (msaa_view, Some(scene_target_view), wgpu::StoreOp::Discard),
+                None => (scene_target_view, None, wgpu::StoreOp::Store),
+            },
+            None => (scene_target_view, None, wgpu::StoreOp::Store),
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("kr-main-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_attach_view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear_col),
+                    store: color_store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let Some((vx, vy, vw, vh)) = vp_rect {
+            pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+            pass.set_scissor_rect(vx, vy, vw, vh);
+        }
+
+        // Execute pre-recorded static world (sky + track) opaque render bundle in ONE GPU call!
+        // Per WebGPU spec, `execute_bundles` inherits viewport/scissor and resets pipeline/BGs/VBs/IB
+        // afterwards, so we bind `frame_bg` and mega buffers right after it.
+        if let Some(bundle) = &scene.static_opaque_bundle {
+            pass.execute_bundles(std::iter::once(bundle));
+        }
+
+        pass.set_bind_group(0, &self.frame_bg, &[]);
+        let mut bound_mega_vb = false;
+        let mut bound_mega_ib = false;
+
+        let mut last_opaque_pipe = u8::MAX;
+        for &idx in &scene.opaque_draw_order {
+            let mesh = &scene.opaque[idx];
+            if !mesh.visible
+                || mesh.index_count == 0
+                || !frustum.intersects_sphere(mesh.center, mesh.radius)
+            {
+                continue;
+            }
+            if mesh.pipe_id != last_opaque_pipe {
+                pass.set_pipeline(self.opaque_pipeline(mesh.pipe_id));
+                last_opaque_pipe = mesh.pipe_id;
+            }
+            pass.set_bind_group(1, &mesh.bind_group, &[]);
+            if let Some(vb) = &mesh.own_vbuf {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                bound_mega_vb = false;
+            } else if !bound_mega_vb {
+                pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                bound_mega_vb = true;
+            }
+            if let Some(ib) = &mesh.own_ibuf {
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                bound_mega_ib = false;
+            } else if !bound_mega_ib {
+                pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                bound_mega_ib = true;
+            }
+            pass.draw_indexed(
+                mesh.index_first..mesh.index_first + mesh.index_count,
+                0,
+                0..1,
+            );
+        }
+
+        // Smooth inverted-hull silhouette outlines on single-sided toon faces (`0x8a4340`).
+        if !scene.hull_draw_order.is_empty() {
+            pass.set_pipeline(&self.pipe_toon_hull);
+            for &idx in &scene.hull_draw_order {
+                let mesh = &scene.opaque[idx];
+                if !mesh.visible
+                    || mesh.hull_index_count == 0
+                    || !frustum.intersects_sphere(mesh.center, mesh.radius)
+                {
+                    continue;
+                }
+                pass.set_bind_group(1, &mesh.bind_group, &[]);
+                if let Some(vb) = &mesh.own_vbuf {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    bound_mega_vb = false;
+                } else if !bound_mega_vb {
+                    pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                    bound_mega_vb = true;
+                }
+                if let Some(hib) = &mesh.own_hull_ibuf {
+                    pass.set_index_buffer(hib.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = false;
+                } else if !bound_mega_ib {
+                    pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = true;
+                }
+                pass.draw_indexed(
+                    mesh.hull_index_first..mesh.hull_index_first + mesh.hull_index_count,
+                    0,
+                    0..1,
+                );
+            }
+        }
+
+        let dynamic_outlines = &scene.outlines[scene.outline_draw_start..];
+        if !dynamic_outlines.is_empty() {
+            pass.set_pipeline(&self.pipe_outline);
+            for ol in dynamic_outlines {
+                if !ol.visible
+                    || ol.index_count == 0
+                    || !frustum.intersects_sphere(ol.center, ol.radius)
+                {
+                    continue;
+                }
+                pass.set_bind_group(1, &ol.bind_group, &[]);
+                if !bound_mega_vb {
+                    pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                    bound_mega_vb = true;
+                }
+                if !bound_mega_ib {
+                    pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = true;
+                }
+                pass.draw_indexed(ol.index_first..ol.index_first + ol.index_count, 0, 0..1);
+            }
+        }
+
+        let mut has_depth_prepass = false;
+        let mut last_alpha_pipe = u8::MAX;
+        for &idx in alpha_order.iter() {
+            let mesh = &scene.transparent[idx];
+            if mesh.depth_prepass {
+                has_depth_prepass = true;
+                continue;
+            }
+            if mesh.pipe_id != last_alpha_pipe {
+                let pipe = match mesh.pipe_id {
+                    4 => &self.pipe_alpha_ccw,
+                    3 => &self.pipe_multiply_nocull,
+                    2 => &self.pipe_additive_nocull,
+                    1 => &self.pipe_alpha_nocull,
+                    _ => &self.pipe_alpha,
+                };
+                pass.set_pipeline(pipe);
+                last_alpha_pipe = mesh.pipe_id;
+            }
+            pass.set_bind_group(1, &mesh.bind_group, &[]);
+            if let Some(vb) = &mesh.own_vbuf {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                bound_mega_vb = false;
+            } else if !bound_mega_vb {
+                pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                bound_mega_vb = true;
+            }
+            if let Some(ib) = &mesh.own_ibuf {
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                bound_mega_ib = false;
+            } else if !bound_mega_ib {
+                pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                bound_mega_ib = true;
+            }
+            pass.draw_indexed(
+                mesh.index_first..mesh.index_first + mesh.index_count,
+                0,
+                0..1,
+            );
+        }
+
+        // Two-pass translucent ghost rendering (depth-only outer shell prepass -> single alpha blend):
+        // Prevents interior kart polygons, backfaces, and Dao's front face/gloves/shoes from bleeding
+        // through the back of the ghost when viewed from behind!
+        if has_depth_prepass {
+            let mut last_dp_pipe = u8::MAX;
+            for &idx in alpha_order.iter() {
+                let mesh = &scene.transparent[idx];
+                if !mesh.depth_prepass {
+                    continue;
+                }
+                if mesh.pipe_id != last_dp_pipe {
+                    let pipe = match mesh.pipe_id {
+                        4 => &self.pipe_depth_prepass_ccw,
+                        1 => &self.pipe_depth_prepass_nocull,
+                        _ => &self.pipe_depth_prepass_cw,
+                    };
+                    pass.set_pipeline(pipe);
+                    last_dp_pipe = mesh.pipe_id;
+                }
+                pass.set_bind_group(1, &mesh.bind_group, &[]);
+                if let Some(vb) = &mesh.own_vbuf {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    bound_mega_vb = false;
+                } else if !bound_mega_vb {
+                    pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                    bound_mega_vb = true;
+                }
+                if let Some(ib) = &mesh.own_ibuf {
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = false;
+                } else if !bound_mega_ib {
+                    pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = true;
+                }
+                pass.draw_indexed(
+                    mesh.index_first..mesh.index_first + mesh.index_count,
+                    0,
+                    0..1,
+                );
+            }
+
+            last_alpha_pipe = u8::MAX;
+            for &idx in alpha_order.iter() {
+                let mesh = &scene.transparent[idx];
+                if !mesh.depth_prepass {
+                    continue;
+                }
+                if mesh.pipe_id != last_alpha_pipe {
+                    let pipe = match mesh.pipe_id {
+                        4 => &self.pipe_alpha_ccw,
+                        1 => &self.pipe_alpha_nocull,
+                        _ => &self.pipe_alpha,
+                    };
+                    pass.set_pipeline(pipe);
+                    last_alpha_pipe = mesh.pipe_id;
+                }
+                pass.set_bind_group(1, &mesh.bind_group, &[]);
+                if let Some(vb) = &mesh.own_vbuf {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    bound_mega_vb = false;
+                } else if !bound_mega_vb {
+                    pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                    bound_mega_vb = true;
+                }
+                if let Some(ib) = &mesh.own_ibuf {
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = false;
+                } else if !bound_mega_ib {
+                    pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = true;
+                }
+                pass.draw_indexed(
+                    mesh.index_first..mesh.index_first + mesh.index_count,
+                    0,
+                    0..1,
+                );
+            }
+        }
+
+        // Draw 2D HUD directly inside `kr-main-pass` before MSAA resolve so Apple Silicon TBDR
+        // never opens a second `LoadOp::Load` swapchain pass!
+        if let Some((ov, vx, vy, vw, vh, v_bytes, i_bytes)) = inline_overlay {
+            ov.draw_prepared_into_pass(&mut pass, vx, vy, vw, vh, v_bytes, i_bytes, true);
+        }
+    }
+
+    pub fn render_to_view_with_overlay(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        overlay: Option<(&OverlayRenderer, &[UiQuad], u32, u32)>,
+    ) {
+        let vp = camera.view_proj(opts.left_handed_world);
+        let sun = Vec3::from_array(opts.sun_dir).normalize_or(Vec3::Z);
+        let frame_u = FrameUniforms {
+            view_proj: vp.to_cols_array_2d(),
+            camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 1.0],
+            sun_dir: [sun.x, sun.y, sun.z, opts.ambient],
+            fog_color: [0.64, 0.80, 0.96, 0.0],
+            fog_params: [180.0, 1400.0, 1.0, camera.aspect.max(0.25)],
+        };
+        self.queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
+        scene.flush_draw_uniforms(&self.queue);
+
+        // Compute centered classic 4:3 sub-viewport inside the surface so fullscreen/maximized
+        // widescreen displays preserve exact 4:3 proportions with crisp black pillarboxes!
+        let surface_dims = overlay.map(|(_, _, sw, sh)| (sw.max(1), sh.max(1)));
+        let (vp_rect, is_pillarboxed) = match surface_dims {
+            Some((sw, sh)) => {
+                let r = fit_classic_4_3_viewport(sw, sh);
+                (Some(r), r.0 > 0 || r.1 > 0 || r.2 < sw || r.3 < sh)
+            }
+            None => (None, false),
+        };
+
+        // Upload 2D overlay vertex buffer upfront (before opening any render pass) so the HUD
+        // can be drawn inline at the end of `kr-main-pass` or `kr-post-blur-pass` with zero
+        // extra swapchain render pass or TBDR `LoadOp::Load` readback!
+        let prepared_overlay = overlay.and_then(|(ov, quads, sw, sh)| {
+            let (vx, vy, vw, vh) = vp_rect.unwrap_or((0, 0, sw, sh));
+            ov.prepare_quads(&self.device, &self.queue, quads, vw, vh)
+                .map(|(vb, ib)| (ov, vx, vy, vw, vh, vb, ib))
+        });
+
+        // Decide whether to render the 3D world into an offscreen buffer for radial boost blur (`0x7e2080`).
+        let blur_strength = opts.boost_blur_strength.clamp(0.0, 1.0);
+        let use_blur_pass = blur_strength > 0.005 && surface_dims.is_some();
+
+        if use_blur_pass {
+            if let Some((bw, bh)) = surface_dims {
+                self.ensure_blur_target(bw, bh);
+            }
+        }
+        let blur_guard = self.blur_post.lock().ok();
+        let has_blur_bg = use_blur_pass
+            && blur_guard
+                .as_ref()
+                .and_then(|st| st.offscreen.as_ref())
+                .is_some();
+        let use_blur_pass = has_blur_bg;
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("kr-render-enc"),
+        });
+
+        let scene_target_view: &wgpu::TextureView = if use_blur_pass {
+            blur_guard
+                .as_ref()
+                .and_then(|st| st.offscreen.as_ref().map(|o| &o.3))
+                .unwrap_or(color_view)
+        } else {
+            color_view
+        };
+
+        let clear_col = if is_pillarboxed && !use_blur_pass {
+            wgpu::Color::BLACK
+        } else {
+            wgpu::Color {
+                r: opts.clear_color[0],
+                g: opts.clear_color[1],
+                b: opts.clear_color[2],
+                a: opts.clear_color[3],
+            }
+        };
+
+        let inline_in_main = if !use_blur_pass {
+            prepared_overlay.filter(|&(ov, ..)| ov.scene_msaa_samples() == self.msaa_samples)
+        } else {
+            None
+        };
+        let mut overlay_drawn = inline_in_main.is_some();
+
+        self.encode_scene_pass(
+            &mut encoder,
+            scene,
+            camera,
+            opts,
+            scene_target_view,
+            depth_view,
+            vp_rect,
+            clear_col,
+            inline_in_main,
+        );
+
+        if use_blur_pass {
+            if let Some(bg) = blur_guard
+                .as_ref()
+                .and_then(|st| st.offscreen.as_ref().map(|o| &o.4))
+            {
+                let post_u = PostUniforms {
+                    params: [blur_strength, 0.5, 0.52, 0.0],
+                };
+                self.queue
+                    .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
+                let mut post_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("kr-post-blur-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                post_pass.set_pipeline(&self.pipe_post_blur);
+                if let Some((vx, vy, vw, vh)) = vp_rect {
+                    post_pass.set_scissor_rect(vx, vy, vw, vh);
+                }
+                post_pass.set_bind_group(0, bg, &[]);
+                post_pass.draw(0..3, 0..1);
+                if let Some((ov, vx, vy, vw, vh, v_bytes, i_bytes)) = prepared_overlay {
+                    ov.draw_prepared_into_pass(&mut post_pass, vx, vy, vw, vh, v_bytes, i_bytes, false);
+                    overlay_drawn = true;
+                }
+            }
+        }
+        drop(blur_guard);
+
+        if !overlay_drawn {
+            if let Some((ov, vx, vy, vw, vh, v_bytes, i_bytes)) = prepared_overlay {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("kr-ui-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                ov.draw_prepared_into_pass(&mut pass, vx, vy, vw, vh, v_bytes, i_bytes, false);
+            }
+        }
+
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_rgba(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        self.capture_rgba_with_overlay(scene, camera, opts, width, height, None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_rgba_with_overlay(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        width: u32,
+        height: u32,
+        overlay: Option<(&OverlayRenderer, &[UiQuad])>,
+    ) -> Vec<u8> {
+        let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen-color"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_tex = self.create_depth_texture(width, height);
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let ov = overlay.map(|(r, q)| (r, q, width, height));
+        self.render_to_view_with_overlay(scene, camera, opts, &color_view, &depth_view, ov);
+
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let unpadded = width * 4;
+        let padded = ((unpadded + align - 1) / align) * align;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (padded * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy-enc"),
+        });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &color_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(enc.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().expect("map recv").expect("map failed");
+
+        let mapped = slice.get_mapped_range().expect("mapped range");
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height as usize {
+            let start = row * padded as usize;
+            rgba.extend_from_slice(&mapped[start..start + unpadded as usize]);
+        }
+        drop(mapped);
+        readback.unmap();
+        rgba
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_png_with_overlay(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        width: u32,
+        height: u32,
+        overlay: Option<(&OverlayRenderer, &[UiQuad])>,
+        out_path: &Path,
+    ) {
+        let rgba = self.capture_rgba_with_overlay(scene, camera, opts, width, height, overlay);
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_raw(width, height, rgba).expect("rgba image");
+        img.save(out_path).expect("save png");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_png(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        width: u32,
+        height: u32,
+        out_path: &Path,
+    ) {
+        self.capture_png_with_overlay(scene, camera, opts, width, height, None, out_path);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn capture_1080p(
+        &self,
+        scene: &GpuScene,
+        camera: &Camera,
+        opts: &RenderOptions,
+        out_path: &Path,
+    ) {
+        self.capture_png(scene, camera, opts, RENDER_WIDTH, RENDER_HEIGHT, out_path);
+    }
+
+    pub fn create_depth_texture(&self, width: u32, height: u32) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kr-depth"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: self.msaa_samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_depth_prepass_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    front_face: wgpu::FrontFace,
+    cull_mode: Option<wgpu::Face>,
+    msaa_samples: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kr-depth-prepass-pipe"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(vertex_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::empty(),
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face,
+            cull_mode,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_mesh_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    front_face: wgpu::FrontFace,
+    cull_mode: Option<wgpu::Face>,
+    depth_write: bool,
+    alpha_blend: bool,
+    msaa_samples: u32,
+    alpha_to_coverage: bool,
+) -> wgpu::RenderPipeline {
+    let blend = if alpha_blend {
+        Some(wgpu::BlendState::ALPHA_BLENDING)
+    } else if alpha_to_coverage {
+        Some(wgpu::BlendState {
+            color: wgpu::BlendComponent::REPLACE,
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        })
+    } else {
+        Some(wgpu::BlendState::REPLACE)
+    };
+    let frag_entry = if alpha_to_coverage { "fs_cutout" } else { "fs_main" };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kr-mesh-pipe"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(vertex_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(frag_entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face,
+            cull_mode,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(depth_write),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: alpha_to_coverage,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_outline_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    msaa_samples: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kr-outline-pipe"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_outline"),
+            compilation_options: Default::default(),
+            buffers: &[Some(vertex_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_outline"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_additive_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    front_face: wgpu::FrontFace,
+    msaa_samples: u32,
+) -> wgpu::RenderPipeline {
+    let blend = Some(wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kr-additive-pipe"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(vertex_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_multiply_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    front_face: wgpu::FrontFace,
+    msaa_samples: u32,
+) -> wgpu::RenderPipeline {
+    let blend = Some(wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::Src,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kr-multiply-pipe"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(vertex_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_toon_hull_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    front_face: wgpu::FrontFace,
+    msaa_samples: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kr-toon-hull-pipe"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_toon_hull"),
+            compilation_options: Default::default(),
+            buffers: &[Some(vertex_layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_toon_hull"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face,
+            cull_mode: Some(wgpu::Face::Front),
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_post_blur_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("kr-post-blur-pipe"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_post"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_post"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2,
+        3 => Float32x4
+    ];
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<MeshVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{compile_scene, local_matrix};
+    use glam::Mat4;
+    use kr_rho::parse_reobject;
+
+    #[test]
+    fn renders_village_and_castle_without_magenta_or_blank_frame() {
+        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let gpu = KrGpu::new_headless();
+        let kart_bytes = vfs.read("KartRider/kart/Brutus_Z7/model.1s").expect("kart");
+        let kart_obj = parse_reobject(&kart_bytes).expect("parse kart");
+        let w = 640u32;
+        let h = 360u32;
+
+        for (track_id, theme, track_file) in [
+            ("village_R01", "village", "track_cn.1s"),
+            ("castle_S01", "castle", "track.1s"),
+        ] {
+            let track_bytes = vfs.read(&format!("KartRider/track/{track_id}/{track_file}")).expect("track");
+            let track_scene = compile_scene(&parse_reobject(&track_bytes).expect("parse"), Mat4::IDENTITY);
+            let sky_scene = ["skydome.1s", "skydome_cn.1s"]
+                .iter()
+                .find_map(|f| vfs.read(&format!("KartRider/track/{track_id}/{f}")).ok())
+                .and_then(|b| parse_reobject(&b).ok())
+                .map(|o| compile_scene(&o, Mat4::IDENTITY));
+
+            let start = track_scene
+                .dummies
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case("start"))
+                .expect("start dummy");
+            let r = start.rot_3x3;
+            let kart_rot = [-r[0], -r[1], r[2], -r[3], -r[4], r[5], r[6], r[7], r[8]];
+            let kart_scene = compile_scene(&kart_obj, local_matrix(kart_rot, start.pos, [1.0, 1.0, 1.0]));
+            let cam = Camera::behind_kart(start.pos, kart_rot, w as f32 / h as f32);
+
+            let mut list = Vec::new();
+            if let Some(ref sky) = sky_scene {
+                list.push((sky, Some(track_id), Some(theme), vec![]));
+            }
+            list.push((&track_scene, Some(track_id), Some(theme), vec![]));
+            list.push((&kart_scene, Some(track_id), Some(theme), vec!["KartRider/kart/Brutus_Z7"]));
+
+            let scene = gpu.upload_scenes(&vfs, &list);
+            let rgba = gpu.capture_rgba(&scene, &cam, &RenderOptions::default(), w, h);
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+
+            // Ensure non-blank diversity and zero pure magenta chroma-key leaks.
+            let mut magenta_leaks = 0usize;
+            let mut warm_pixels = 0usize;
+            let mut distinct_buckets = std::collections::HashSet::new();
+            for px in rgba.chunks_exact(4) {
+                if px[0] >= 240 && px[1] <= 20 && px[2] >= 240 {
+                    magenta_leaks += 1;
+                }
+                if px[0] > px[1].saturating_add(40) && px[0] > 140 {
+                    warm_pixels += 1;
+                }
+                distinct_buckets.insert((px[0] / 32, px[1] / 32, px[2] / 32));
+            }
+            assert_eq!(magenta_leaks, 0, "{track_id} leaked chroma-key magenta pixels");
+            assert!(distinct_buckets.len() >= 24, "{track_id} frame lacks color diversity");
+            assert!(warm_pixels >= 500, "{track_id} missing warm red/gold start gate or carpet tones");
+        }
+    }
+
+    #[test]
+    fn dynamic_group_transform_and_2d_overlay_work() {
+        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let gpu = KrGpu::new_headless();
+        let mut overlay = OverlayRenderer::new(&gpu.device, &gpu.queue, gpu.target_format);
+
+        let track_bytes = vfs.read("KartRider/track/village_R01/track_cn.1s").expect("track");
+        let track_scene = compile_scene(&parse_reobject(&track_bytes).expect("parse"), Mat4::IDENTITY);
+        let start = track_scene
+            .dummies
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case("start"))
+            .expect("start");
+        let kart_bytes = vfs.read("KartRider/kart/Brutus_Z7/model.1s").expect("kart");
+        // Upload kart at identity local coords so `set_group_transform` places it cleanly in world space.
+        let kart_scene = compile_scene(&parse_reobject(&kart_bytes).expect("kart"), Mat4::IDENTITY);
+        let r = start.rot_3x3;
+        let kart_rot = [-r[0], -r[1], r[2], -r[3], -r[4], r[5], r[6], r[7], r[8]];
+        let cam = Camera::behind_kart(start.pos, kart_rot, 640.0 / 360.0);
+
+        let mut gpu_scene = gpu.upload_scenes(
+            &vfs,
+            &[
+                (&track_scene, Some("village_R01"), Some("village"), vec![]),
+                (&kart_scene, Some("village_R01"), Some("village"), vec!["KartRider/kart/Brutus_Z7"]),
+            ],
+        );
+        assert_eq!(gpu_scene.group_count(), 2);
+
+        let m_a = local_matrix(kart_rot, start.pos, [1.0, 1.0, 1.0]);
+        gpu_scene.set_group_transform(&gpu.queue, 1, m_a);
+        let img_a = gpu.capture_rgba(&gpu_scene, &cam, &RenderOptions::default(), 640, 360);
+
+        // Shift kart 3 meters forward -> rendered frame must differ substantially cleanly around kart.
+        let fwd = Vec3::new(r[0], r[1], r[2]);
+        let shifted = (Vec3::from_array(start.pos) + fwd * 3.0).to_array();
+        let m_b = local_matrix(kart_rot, shifted, [1.0, 1.0, 1.0]);
+        gpu_scene.set_group_transform(&gpu.queue, 1, m_b);
+        let img_b = gpu.capture_rgba(&gpu_scene, &cam, &RenderOptions::default(), 640, 360);
+        let diff_px: usize = img_a
+            .chunks_exact(4)
+            .zip(img_b.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(diff_px > 400, "set_group_transform only changed {diff_px} pixels");
+
+        // Render VFS HUD sprite (`aw_01@zz.png`) + crisp bitmap label via `OverlayRenderer`.
+        let aw01 = overlay
+            .load_vfs_texture(&gpu.device, &gpu.queue, &vfs, "KartRider/stage/common/aw_01@zz.png")
+            .expect("aw_01@zz.png");
+        let mut quads = Vec::new();
+        quads.push(UiQuad::rect(16.0, 16.0, 180.0, 36.0, [0.05, 0.08, 0.14, 0.85]));
+        crate::overlay::draw_bitmap_text(&mut quads, 24.0, 24.0, 21.0, "1080P HUD", [1.0, 0.9, 0.2, 1.0]);
+        quads.push(UiQuad::sprite(
+            aw01.id,
+            400.0,
+            180.0,
+            225.0,
+            175.0,
+            aw01.uv_px(0.0, 0.0, 225.0, 175.0),
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+        let img_ov = gpu.capture_rgba_with_overlay(
+            &gpu_scene,
+            &cam,
+            &RenderOptions::default(),
+            640,
+            360,
+            Some((&overlay, &quads)),
+        );
+        let ov_diff: usize = img_b
+            .chunks_exact(4)
+            .zip(img_ov.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(ov_diff > 10_000, "overlay only altered {ov_diff} pixels");
+    }
+
+    #[test]
+    fn sustained_500_frames_no_gpu_hang_or_leak() {
+        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let gpu = KrGpu::new_headless();
+        let overlay = OverlayRenderer::new(&gpu.device, &gpu.queue, gpu.target_format);
+        let kart_bytes = vfs.read("KartRider/kart/cotton7/model.1s").expect("cotton7");
+        let kart_scene = compile_scene(&parse_reobject(&kart_bytes).expect("parse"), Mat4::IDENTITY);
+        let mut gpu_scene = gpu.upload_scenes(
+            &vfs,
+            &[(&kart_scene, None, None, vec!["KartRider/kart/cotton7"])],
+        );
+        let cam = Camera::behind_kart([0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], 16.0 / 9.0);
+        let color_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("stress-color"),
+            size: wgpu::Extent3d { width: 320, height: 180, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_tex = gpu.create_depth_texture(320, 180);
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut quads = Vec::new();
+        for f in 0..500u32 {
+            let ang = f as f32 * 0.03;
+            gpu_scene.set_group_transform(&gpu.queue, 0, Mat4::from_rotation_z(ang));
+            gpu_scene.set_group_tint(&gpu.queue, 0, [1.0, 1.0, 0.9 + 0.1 * ang.sin(), 1.0]);
+            quads.clear();
+            quads.push(UiQuad::rect(10.0, 10.0, 80.0, 20.0, [0.2, 0.4, 0.9, 0.8]));
+            gpu.render_to_view_with_overlay(
+                &gpu_scene,
+                &cam,
+                &RenderOptions::default(),
+                &color_view,
+                &depth_view,
+                Some((&overlay, &quads, 320, 180)),
+            );
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        }
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}

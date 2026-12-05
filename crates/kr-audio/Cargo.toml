@@ -1,0 +1,10 @@
+[package]
+name = "kr-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glam = "0.34"
+kr-rho = { path = "../kr-rho" }
+cpal = "0.17"
+symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis", "flac"] }

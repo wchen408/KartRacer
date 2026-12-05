@@ -1,0 +1,1825 @@
+import init, {
+  __KR_MEM_KEY,
+  KrWebVfs,
+  kr_web_apply_leaderboard_json,
+  kr_web_apply_profile_json,
+  kr_web_audio_out_l_ptr,
+  kr_web_audio_out_r_ptr,
+  kr_web_audio_voice_count,
+  kr_web_bind_host,
+  kr_web_mix_audio,
+  kr_web_mix_audio_into_buf,
+  kr_web_note_raf_ts,
+  kr_web_perf_snapshot,
+  kr_web_room_connect,
+  kr_web_room_disconnect,
+  kr_web_room_ping_clock,
+  kr_web_room_sync_stats,
+  kr_web_set_msaa,
+  kr_web_shop_error,
+} from "./pkg/kr_web.js?v=20261204-obf21";
+
+const BUILD_VERSION = "20261204-obf21";
+const RACE_TRANSITION_ARTS = [
+  `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
+  `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
+];
+const CACHE_NAME = "kartrider-rho-v3";
+const TOKEN_STORAGE_KEY = "kr_session_token";
+const textEnc = new TextEncoder();
+
+function wasmMemory() {
+  return wasmExports ? wasmExports[__KR_MEM_KEY] || wasmExports.memory : null;
+}
+
+function bytesToHex(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i++) {
+    s += u8[i].toString(16).padStart(2, "0");
+  }
+  return s;
+}
+
+function randomBytes(n) {
+  const u8 = new Uint8Array(n);
+  crypto.getRandomValues(u8);
+  return u8;
+}
+
+function bytesToBase64(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i++) {
+    s += String.fromCharCode(u8[i]);
+  }
+  return btoa(s);
+}
+
+function concatBytes(...parts) {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+// Compact RFC 6234 SHA-256 (works identically on HTTPS and plain-HTTP LAN).
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256Sync(data) {
+  const len = data.length;
+  const bitLenHi = Math.floor(len / 0x20000000);
+  const bitLenLo = (len << 3) >>> 0;
+  const paddedLen = ((len + 9 + 63) & ~63);
+  const buf = new Uint8Array(paddedLen);
+  buf.set(data);
+  buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(paddedLen - 8, bitLenHi, false);
+  dv.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  const out = new Uint8Array(32);
+  const odv = new DataView(out.buffer);
+  odv.setUint32(0, h0, false); odv.setUint32(4, h1, false);
+  odv.setUint32(8, h2, false); odv.setUint32(12, h3, false);
+  odv.setUint32(16, h4, false); odv.setUint32(20, h5, false);
+  odv.setUint32(24, h6, false); odv.setUint32(28, h7, false);
+  return out;
+}
+
+// Fast RFC 8439 ChaCha20 in-place stream XOR (used for pack unmasking & LAN fallback).
+function chacha20Xor(key32, nonce12, counter, data) {
+  const kdv = new DataView(key32.buffer, key32.byteOffset, 32);
+  const ndv = new DataView(nonce12.buffer, nonce12.byteOffset, 12);
+  const st = new Uint32Array(16);
+  st[0] = 0x61707865; st[1] = 0x3320646e; st[2] = 0x79622d32; st[3] = 0x6b206574;
+  for (let i = 0; i < 8; i++) st[4 + i] = kdv.getUint32(i * 4, true);
+  st[12] = counter >>> 0;
+  for (let i = 0; i < 3; i++) st[13 + i] = ndv.getUint32(i * 4, true);
+
+  const w = new Uint32Array(16);
+  const ks = new Uint8Array(64);
+  const ksdv = new DataView(ks.buffer);
+  for (let off = 0; off < data.length; off += 64) {
+    w.set(st);
+    for (let r = 0; r < 10; r++) {
+      // Column rounds
+      w[0] = (w[0] + w[4]) >>> 0; w[12] ^= w[0]; w[12] = (w[12] << 16) | (w[12] >>> 16);
+      w[8] = (w[8] + w[12]) >>> 0; w[4] ^= w[8]; w[4] = (w[4] << 12) | (w[4] >>> 20);
+      w[0] = (w[0] + w[4]) >>> 0; w[12] ^= w[0]; w[12] = (w[12] << 8) | (w[12] >>> 24);
+      w[8] = (w[8] + w[12]) >>> 0; w[4] ^= w[8]; w[4] = (w[4] << 7) | (w[4] >>> 25);
+
+      w[1] = (w[1] + w[5]) >>> 0; w[13] ^= w[1]; w[13] = (w[13] << 16) | (w[13] >>> 16);
+      w[9] = (w[9] + w[13]) >>> 0; w[5] ^= w[9]; w[5] = (w[5] << 12) | (w[5] >>> 20);
+      w[1] = (w[1] + w[5]) >>> 0; w[13] ^= w[1]; w[13] = (w[13] << 8) | (w[13] >>> 24);
+      w[9] = (w[9] + w[13]) >>> 0; w[5] ^= w[9]; w[5] = (w[5] << 7) | (w[5] >>> 25);
+
+      w[2] = (w[2] + w[6]) >>> 0; w[14] ^= w[2]; w[14] = (w[14] << 16) | (w[14] >>> 16);
+      w[10] = (w[10] + w[14]) >>> 0; w[6] ^= w[10]; w[6] = (w[6] << 12) | (w[6] >>> 20);
+      w[2] = (w[2] + w[6]) >>> 0; w[14] ^= w[2]; w[14] = (w[14] << 8) | (w[14] >>> 24);
+      w[10] = (w[10] + w[14]) >>> 0; w[6] ^= w[10]; w[6] = (w[6] << 7) | (w[6] >>> 25);
+
+      w[3] = (w[3] + w[7]) >>> 0; w[15] ^= w[3]; w[15] = (w[15] << 16) | (w[15] >>> 16);
+      w[11] = (w[11] + w[15]) >>> 0; w[7] ^= w[11]; w[7] = (w[7] << 12) | (w[7] >>> 20);
+      w[3] = (w[3] + w[7]) >>> 0; w[15] ^= w[3]; w[15] = (w[15] << 8) | (w[15] >>> 24);
+      w[11] = (w[11] + w[15]) >>> 0; w[7] ^= w[11]; w[7] = (w[7] << 7) | (w[7] >>> 25);
+
+      // Diagonal rounds
+      w[0] = (w[0] + w[5]) >>> 0; w[15] ^= w[0]; w[15] = (w[15] << 16) | (w[15] >>> 16);
+      w[10] = (w[10] + w[15]) >>> 0; w[5] ^= w[10]; w[5] = (w[5] << 12) | (w[5] >>> 20);
+      w[0] = (w[0] + w[5]) >>> 0; w[15] ^= w[0]; w[15] = (w[15] << 8) | (w[15] >>> 24);
+      w[10] = (w[10] + w[15]) >>> 0; w[5] ^= w[10]; w[5] = (w[5] << 7) | (w[5] >>> 25);
+
+      w[1] = (w[1] + w[6]) >>> 0; w[12] ^= w[1]; w[12] = (w[12] << 16) | (w[12] >>> 16);
+      w[11] = (w[11] + w[12]) >>> 0; w[6] ^= w[11]; w[6] = (w[6] << 12) | (w[6] >>> 20);
+      w[1] = (w[1] + w[6]) >>> 0; w[12] ^= w[1]; w[12] = (w[12] << 8) | (w[12] >>> 24);
+      w[11] = (w[11] + w[12]) >>> 0; w[6] ^= w[11]; w[6] = (w[6] << 7) | (w[6] >>> 25);
+
+      w[2] = (w[2] + w[7]) >>> 0; w[13] ^= w[2]; w[13] = (w[13] << 16) | (w[13] >>> 16);
+      w[8] = (w[8] + w[13]) >>> 0; w[7] ^= w[8]; w[7] = (w[7] << 12) | (w[7] >>> 20);
+      w[2] = (w[2] + w[7]) >>> 0; w[13] ^= w[2]; w[13] = (w[13] << 8) | (w[13] >>> 24);
+      w[8] = (w[8] + w[13]) >>> 0; w[7] ^= w[8]; w[7] = (w[7] << 7) | (w[7] >>> 25);
+
+      w[3] = (w[3] + w[4]) >>> 0; w[14] ^= w[3]; w[14] = (w[14] << 16) | (w[14] >>> 16);
+      w[9] = (w[9] + w[14]) >>> 0; w[4] ^= w[9]; w[4] = (w[4] << 12) | (w[4] >>> 20);
+      w[3] = (w[3] + w[4]) >>> 0; w[14] ^= w[3]; w[14] = (w[14] << 8) | (w[14] >>> 24);
+      w[9] = (w[9] + w[14]) >>> 0; w[4] ^= w[9]; w[4] = (w[4] << 7) | (w[4] >>> 25);
+    }
+    for (let i = 0; i < 16; i++) ksdv.setUint32(i * 4, (w[i] + st[i]) >>> 0, true);
+    st[12] = (st[12] + 1) >>> 0;
+    const end = Math.min(64, data.length - off);
+    for (let i = 0; i < end; i++) data[off + i] ^= ks[i];
+  }
+}
+
+async function inflateRawBytes(compressedU8) {
+  const ds = new DecompressionStream("deflate-raw");
+  const stream = new Response(compressedU8).body.pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function fetchDecryptedEngineBytes() {
+  const tResp = await fetch("/api/boot/ticket", {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  if (!tResp.ok) {
+    throw new Error(tResp.status === 401 ? "Session expired. Please sign in again." : `Connection error (${tResp.status})`);
+  }
+  const { tid, sn } = await tResp.json();
+  const cn = bytesToHex(randomBytes(16));
+
+  let plainZ;
+  if (window.crypto && window.crypto.subtle) {
+    const kp = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      ["deriveBits"],
+    );
+    const cpkRaw = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+    const eResp = await fetch("/api/boot/engine", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ tid, cn, cpk: bytesToBase64(cpkRaw) }),
+    });
+    if (!eResp.ok) {
+      throw new Error(`Connection error (${eResp.status})`);
+    }
+    const blob = new Uint8Array(await eResp.arrayBuffer());
+    if (blob.length < 98 || blob[0] !== 0x4b || blob[1] !== 0x52 || blob[2] !== 0x57 || blob[3] !== 0x31) {
+      throw new Error("Unable to load game data.");
+    }
+    const qs = blob.subarray(4, 69);
+    const iv = blob.subarray(69, 81);
+    const ct = blob.subarray(81);
+    const serverPub = await crypto.subtle.importKey(
+      "raw",
+      qs,
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      [],
+    );
+    const shared = new Uint8Array(
+      await crypto.subtle.deriveBits({ name: "ECDH", public: serverPub }, kp.privateKey, 256),
+    );
+    const aadBytes = textEnc.encode(`${tid}|${cn}|${sn}`);
+    const keyMaterial = concatBytes(shared, textEnc.encode("kr-ecdh-v1|"), aadBytes);
+    const keyHash = await crypto.subtle.digest("SHA-256", keyMaterial);
+    shared.fill(0);
+    keyMaterial.fill(0);
+    const aesKey = await crypto.subtle.importKey("raw", keyHash, "AES-GCM", false, ["decrypt"]);
+    plainZ = new Uint8Array(
+      await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aadBytes }, aesKey, ct),
+    );
+    blob.fill(0);
+  } else {
+    const eResp = await fetch("/api/boot/engine", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ tid, cn }),
+    });
+    if (!eResp.ok) {
+      throw new Error(`Connection error (${eResp.status})`);
+    }
+    const blob = new Uint8Array(await eResp.arrayBuffer());
+    if (blob.length < 49 || blob[0] !== 0x4b || blob[1] !== 0x52 || blob[2] !== 0x57 || blob[3] !== 0x32) {
+      throw new Error("Unable to load game data.");
+    }
+    const seed = blob.subarray(4, 36);
+    const iv = blob.subarray(36, 48);
+    plainZ = blob.slice(48);
+    const key = sha256Sync(
+      concatBytes(seed, textEnc.encode(`kr-lan-v1|${sessionToken}|${tid}|${cn}|${sn}`)),
+    );
+    chacha20Xor(key, iv, 1, plainZ);
+    key.fill(0);
+    blob.fill(0);
+  }
+
+  const wasmBytes = await inflateRawBytes(plainZ);
+  plainZ.fill(0);
+  return wasmBytes;
+}
+
+// Stage-1 slim boot packs (cached forever in CacheStorage).
+// Individual track packs AND non-equipped character packs lazy-load strictly on demand!
+const CORE_PACKS = [
+  "etc.rho",
+  "track_common.rho",
+  "effect.rho",
+  "item.rho",
+  "theme_common.rho",
+  "zeta_cn_ppl.rho",
+  "kart.rho",
+  "stage_common.rho",
+  "stage_gameReady.rho",
+  "stage_lobby.rho",
+  "stage_garage.rho",
+  "stage_speedIndiGame.rho",
+  "stage_speedTeamGame.rho",
+  "stage_itemIndiGame.rho",
+  "stage_itemTeamGame.rho",
+  "stage_timeAttack.rho",
+  "gui_.rho",
+  "gui_3rdLap.rho",
+  "gui_emoticon.rho",
+  "gui_font.rho",
+  "gui_frame.rho",
+  "gui_tachometer.rho",
+  "gui_windowTemplate.rho",
+  "gui_winmation.rho",
+  "character_common.rho",
+  "character_dao.rho",
+  "sound_bgm_main.rho",
+  "sound_fx_kart.rho",
+  "sound_fx_item.rho",
+  "sound_fx_road.rho",
+  "sound_fx_interface.rho",
+  "sound_fx_etc.rho",
+  "sound_fx_scene.rho",
+  "sound_fx_surround.rho",
+];
+
+const ui = {
+  canvasFrame: document.getElementById("canvas-frame"),
+  canvas: document.getElementById("kartrider-canvas"),
+  loginGate: document.getElementById("login-gate"),
+  loginForm: document.getElementById("login-form"),
+  loginUsername: document.getElementById("login-username"),
+  loginPassword: document.getElementById("login-password"),
+  loginError: document.getElementById("login-error"),
+  loginSubmit: document.getElementById("login-submit"),
+  loginProgress: document.getElementById("login-progress"),
+  statusLine: document.getElementById("status-line"),
+  progressFill: document.getElementById("progress-fill"),
+  raceTransition: document.getElementById("race-transition"),
+  raceTransitionImg: document.getElementById("race-transition-img"),
+  raceTransitionTrack: document.getElementById("race-transition-track"),
+  raceTransitionMode: document.getElementById("race-transition-mode"),
+  raceTransitionPct: document.getElementById("race-transition-pct"),
+  raceTransitionFill: document.getElementById("race-transition-fill"),
+  raceTransitionStep: document.getElementById("race-transition-step"),
+  toast: document.getElementById("toast"),
+};
+
+// Quietly preload both NanoBanana race transition illustrations for zero-latency switching.
+for (const src of RACE_TRANSITION_ARTS) {
+  const pre = new Image();
+  pre.decoding = "async";
+  pre.src = src;
+}
+
+let wasmReady = false;
+let wasmExports = null;
+let gameRunning = false;
+let wsConnected = false;
+let sessionBlocked = false;
+let sessionToken = "";
+let activeProfile = null;
+let audioCtx = null;
+let audioProcNode = null;
+let audioWorkletNode = null;
+let audioKeepAliveSrc = null;
+let audioGainNode = null;
+let audioAnalyser = null;
+let audioAnalyserBuf = null;
+let audioMuted = false;
+let audioMode = "none";
+let audioInitStarted = false;
+let audioWorkletAttachedAtMs = 0;
+let audioRunningSinceMs = 0;
+let audioWorkletLastCb = 0;
+let audioWorkletLastCbAtMs = 0;
+let audioRingCtrl = null;
+let audioRingL = null;
+let audioRingR = null;
+let lastAudioPumpMs = 0;
+let lastRafTickMs = 0;
+
+const AUDIO_RING_CAPACITY = 16384;
+const AUDIO_RING_MASK = AUDIO_RING_CAPACITY - 1;
+const AUDIO_RING_TARGET_FILL = 3072; // ~64.0 ms @ 48 kHz (absorbs OS/compositor hitches with 0 underruns)
+const AUDIO_RING_REFILL_STEP = 512; // ~10.7 ms chunk -> cuts JS<->WASM crossings in half at 120 Hz
+let cachedWasmF32 = null;
+
+const audioStats = {
+  state: "uninitialized",
+  mode: "none",
+  sampleRate: 0,
+  muted: false,
+  callbacks: 0,
+  nonZeroCallbacks: 0,
+  workletNonZero: 0,
+  underruns: 0,
+  activeVoices: 0,
+  outChannels: 0,
+  destChannels: 0,
+  peak: 0,
+  analyserPeak: 0,
+  lastError: "",
+};
+const diagEnabled = new URLSearchParams(window.location.search).get("diag") === "1";
+const diagState = {
+  gpuInfo: null,
+  lastRafTs: 0,
+  lastWall: 0,
+  rafDts: [],
+  wallDts: [],
+  workMs: [],
+  gpuDoneMs: [],
+  longTasks: 0,
+  maxLongTaskMs: 0,
+};
+
+// Feed exact browser compositor `requestAnimationFrame(ts)` timestamps into Rust (`kr-web`)
+// so `winit` discarding `ts` never introduces `±2 ms` wakeup jitter on Chrome, Firefox, or Safari!
+{
+  const wrapRaf = (origFn) =>
+    function wrappedRequestAnimationFrame(cb) {
+      return origFn.call(this || window, (ts) => {
+        if (wasmReady) {
+          kr_web_note_raf_ts(ts);
+        }
+        if (!diagEnabled) {
+          cb(ts);
+          return;
+        }
+        const t0 = performance.now();
+        if (diagState.lastRafTs > 0) {
+          diagState.rafDts.push(ts - diagState.lastRafTs);
+          diagState.wallDts.push(t0 - diagState.lastWall);
+        }
+        diagState.lastRafTs = ts;
+        diagState.lastWall = t0;
+        cb(ts);
+        diagState.workMs.push(performance.now() - t0);
+      });
+    };
+  let hookedProto = false;
+  try {
+    const proto = typeof Window !== "undefined" ? Window.prototype : null;
+    if (proto && typeof proto.requestAnimationFrame === "function") {
+      const origProtoRaf = proto.requestAnimationFrame;
+      Object.defineProperty(proto, "requestAnimationFrame", {
+        configurable: true,
+        writable: true,
+        value: wrapRaf(origProtoRaf),
+      });
+      hookedProto = true;
+    }
+  } catch (_) {}
+  if (!hookedProto || Object.prototype.hasOwnProperty.call(window, "requestAnimationFrame")) {
+    const origWinRaf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = wrapRaf(origWinRaf);
+  }
+}
+
+if (diagEnabled) {
+  if (navigator.gpu) {
+    const origReq = navigator.gpu.requestAdapter.bind(navigator.gpu);
+    navigator.gpu.requestAdapter = async (opts) => {
+      const ad = await origReq(opts);
+      if (ad) {
+        try {
+          const info = ad.info || {};
+          diagState.gpuInfo = {
+            vendor: info.vendor || "",
+            arch: info.architecture || "",
+            device: info.device || "",
+            desc: info.description || "",
+            fallback: Boolean(ad.isFallbackAdapter),
+          };
+        } catch (_) {}
+        const origDev = ad.requestDevice.bind(ad);
+        ad.requestDevice = async (d) => {
+          const dev = await origDev(d);
+          const origSub = dev.queue.submit.bind(dev.queue);
+          let submitSeq = 0;
+          dev.queue.submit = (cbs) => {
+            const sampleGpu = (submitSeq++ & 3) === 0;
+            const t0 = sampleGpu ? performance.now() : 0;
+            origSub(cbs);
+            if (sampleGpu) {
+              dev.queue.onSubmittedWorkDone().then(() => {
+                diagState.gpuDoneMs.push(performance.now() - t0);
+              });
+            }
+          };
+          return dev;
+        };
+      }
+      return ad;
+    };
+  }
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        diagState.longTasks += 1;
+        if (e.duration > diagState.maxLongTaskMs) {
+          diagState.maxLongTaskMs = e.duration;
+        }
+      }
+    }).observe({ entryTypes: ["longtask"] });
+  } catch (_) {}
+
+  const diagEl = document.createElement("div");
+  diagEl.style.cssText =
+    "position:fixed;left:8px;top:8px;z-index:9999;padding:6px 10px;border-radius:6px;" +
+    "background:rgba(4,10,24,0.86);color:#7dd3fc;font:11px/1.35 ui-monospace,Menlo,monospace;" +
+    "pointer-events:none;white-space:pre;border:1px solid rgba(56,189,248,0.45);";
+  document.body.appendChild(diagEl);
+
+  const summarize = (arr) => {
+    if (!arr.length) return null;
+    const s = arr.slice().sort((a, b) => a - b);
+    const p = (q) => s[Math.min(s.length - 1, Math.floor(s.length * q))];
+    return {
+      n: s.length,
+      p50: +p(0.5).toFixed(2),
+      p95: +p(0.95).toFixed(2),
+      max: +s[s.length - 1].toFixed(2),
+      gt20: s.filter((x) => x > 20).length,
+      gt30: s.filter((x) => x > 30).length,
+    };
+  };
+
+  setInterval(() => {
+    if (!wasmReady) return;
+    let rust = null;
+    try {
+      const raw = kr_web_perf_snapshot();
+      if (raw) rust = JSON.parse(raw);
+    } catch (_) {}
+    if (audioAnalyser && audioAnalyserBuf) {
+      try {
+        audioAnalyser.getFloatTimeDomainData(audioAnalyserBuf);
+        let ap = 0;
+        for (let i = 0; i < audioAnalyserBuf.length; i++) {
+          const v = Math.abs(audioAnalyserBuf[i]);
+          if (v > ap) ap = v;
+        }
+        audioStats.analyserPeak = +ap.toFixed(4);
+      } catch (_) {}
+    }
+    const payload = {
+      build: BUILD_VERSION,
+      ua: navigator.userAgent.slice(0, 120),
+      dpr: window.devicePixelRatio || 1,
+      screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
+      isolated: Boolean(self.crossOriginIsolated),
+      gpu: diagState.gpuInfo,
+      rust,
+      rafDt: summarize(diagState.rafDts),
+      wallDt: summarize(diagState.wallDts),
+      workMs: summarize(diagState.workMs),
+      gpuDoneMs: summarize(diagState.gpuDoneMs),
+      longTasks: diagState.longTasks,
+      maxLongTaskMs: +diagState.maxLongTaskMs.toFixed(1),
+      audio: {
+        mode: audioStats.mode,
+        state: audioStats.state,
+        sr: audioStats.sampleRate,
+        muted: audioStats.muted,
+        cb: audioStats.callbacks,
+        nz: audioStats.nonZeroCallbacks,
+        wnz: audioStats.workletNonZero,
+        voices: audioStats.activeVoices,
+        underruns: audioStats.underruns,
+        outCh: audioStats.outChannels,
+        destCh: audioStats.destChannels,
+        peak: +audioStats.peak.toFixed(4),
+        aPeak: audioStats.analyserPeak,
+        err: audioStats.lastError || "",
+      },
+    };
+    diagState.rafDts = [];
+    diagState.wallDts = [];
+    diagState.workMs = [];
+    diagState.gpuDoneMs = [];
+    diagState.longTasks = 0;
+    diagState.maxLongTaskMs = 0;
+
+    if (rust && payload.rafDt) {
+      const gd = payload.gpuDoneMs
+        ? `gpuDone p50=${payload.gpuDoneMs.p50} p95=${payload.gpuDoneMs.p95} max=${payload.gpuDoneMs.max}ms`
+        : "gpuDone=n/a";
+      diagEl.textContent =
+        `[${BUILD_VERSION}] ${rust.backend} MSAA=${rust.msaa} ${rust.w}x${rust.h} dpr=${payload.dpr} | ${rust.fps} FPS (lock ${rust.pacerHz || "?"}Hz rafTs=${rust.rafTs ? 1 : 0}) | ${payload.gpu?.vendor || "?"}/${payload.gpu?.arch || "?"}\n` +
+        `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30}) | work max=${payload.workMs?.max}ms\n` +
+        `${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | aud=${payload.audio.mode}/${payload.audio.state} v=${payload.audio.voices} cb=${payload.audio.cb} wnz=${payload.audio.wnz} pk=${payload.audio.peak}/${payload.audio.aPeak} ur=${payload.audio.underruns}`;
+    }
+    fetch("/api/diag", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  }, 2500);
+}
+
+if (diagEnabled) {
+  window.__krBuild = BUILD_VERSION;
+  window.__krAudioStats = audioStats;
+  window.__krSyncStats = () => (wasmReady ? JSON.parse(kr_web_room_sync_stats()) : null);
+  window.__krProfile = () => activeProfile;
+}
+
+function setLoginLoading(loading, statusText = null, pct = null) {
+  if (ui.loginForm) {
+    ui.loginForm.classList.toggle("is-loading", loading);
+  }
+  if (ui.loginUsername) {
+    ui.loginUsername.disabled = loading;
+    if (loading) ui.loginUsername.blur();
+  }
+  if (ui.loginPassword) {
+    ui.loginPassword.disabled = loading;
+    if (loading) ui.loginPassword.blur();
+  }
+  if (ui.loginSubmit) {
+    ui.loginSubmit.disabled = loading;
+    ui.loginSubmit.classList.toggle("hidden", loading);
+  }
+  if (ui.loginProgress) {
+    ui.loginProgress.classList.toggle("hidden", !loading);
+  }
+  if (statusText !== null || pct !== null) {
+    setBootStatus(statusText ?? (ui.statusLine?.textContent || ""), pct);
+  }
+}
+
+function setBootStatus(text, pct = null) {
+  if (ui.statusLine) {
+    ui.statusLine.textContent = text;
+  }
+  if (pct !== null && ui.progressFill) {
+    ui.progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  }
+}
+
+function showToast(text, persist = false) {
+  if (!ui.toast) {
+    return;
+  }
+  ui.toast.textContent = text;
+  ui.toast.classList.remove("hidden");
+  clearTimeout(showToast._timer);
+  if (!persist) {
+    showToast._timer = setTimeout(() => ui.toast.classList.add("hidden"), 2800);
+  }
+}
+
+function focusCanvas() {
+  if (ui.canvas) {
+    ui.canvas.focus({ preventScroll: true });
+  }
+}
+
+function authHeaders(extra = {}) {
+  const h = { ...extra };
+  if (sessionToken) {
+    h.Authorization = `Bearer ${sessionToken}`;
+  }
+  return h;
+}
+
+async function apiPostJson(path, bodyObj) {
+  const resp = await fetch(path, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(bodyObj),
+  });
+  const text = await resp.text();
+  let parsed = {};
+  try {
+    parsed = JSON.parse(text);
+  } catch (_) {}
+  if (!resp.ok) {
+    throw new Error(parsed.error || `HTTP ${resp.status}`);
+  }
+  return { text, parsed };
+}
+
+async function refreshLeaderboard(trackId, speedType) {
+  if (!trackId) return;
+  try {
+    const resp = await fetch(
+      `/api/tracks/${encodeURIComponent(trackId)}/leaderboard?speed=${speedType | 0}`,
+      { headers: authHeaders() },
+    );
+    if (resp.ok) {
+      const txt = await resp.text();
+      if (wasmReady) {
+        kr_web_apply_leaderboard_json(txt);
+      }
+    }
+  } catch (_) {}
+}
+
+function mixZeroCopyInto(dstL, dstR, frames, sampleRate, leadUs) {
+  const mem = wasmMemory();
+  if (!mem) {
+    return kr_web_mix_audio(dstL, dstR, sampleRate | 0);
+  }
+  const voices = kr_web_mix_audio_into_buf(frames, sampleRate | 0, leadUs | 0);
+  const buf = mem.buffer;
+  const ptrL = kr_web_audio_out_l_ptr();
+  const ptrR = kr_web_audio_out_r_ptr();
+  dstL.set(new Float32Array(buf, ptrL, frames));
+  dstR.set(new Float32Array(buf, ptrR, frames));
+  return voices;
+}
+
+function pumpAudioRing() {
+  lastRafTickMs = performance.now();
+  if (
+    audioMode !== "worklet" ||
+    !audioCtx ||
+    audioCtx.state !== "running" ||
+    !audioRingCtrl ||
+    !wasmReady
+  ) {
+    return;
+  }
+  const r = Atomics.load(audioRingCtrl, 0);
+  const w = Atomics.load(audioRingCtrl, 1);
+  const queued = (w - r) | 0;
+  const cb = Atomics.load(audioRingCtrl, 3) >>> 0;
+  audioStats.state = audioCtx.state;
+  audioStats.callbacks = cb;
+  audioStats.underruns = Atomics.load(audioRingCtrl, 2) >>> 0;
+  audioStats.workletNonZero = Atomics.load(audioRingCtrl, 4) >>> 0;
+  audioStats.outChannels = Atomics.load(audioRingCtrl, 5) | 0;
+  audioStats.muted = audioMuted;
+  if (cb !== audioWorkletLastCb) {
+    audioWorkletLastCb = cb;
+    audioWorkletLastCbAtMs = lastRafTickMs;
+  }
+
+  const freeSpace = AUDIO_RING_CAPACITY - queued;
+  const targetNeed = AUDIO_RING_TARGET_FILL - queued;
+  if (targetNeed < AUDIO_RING_REFILL_STEP || freeSpace < 128) {
+    return;
+  }
+  const frames = Math.min(targetNeed, freeSpace) & ~63;
+  if (frames <= 0) {
+    return;
+  }
+  lastAudioPumpMs = performance.now();
+
+  if (audioMuted) {
+    const start = w & AUDIO_RING_MASK;
+    const first = Math.min(frames, AUDIO_RING_CAPACITY - start);
+    audioRingL.fill(0, start, start + first);
+    audioRingR.fill(0, start, start + first);
+    const rem = frames - first;
+    if (rem > 0) {
+      audioRingL.fill(0, 0, rem);
+      audioRingR.fill(0, 0, rem);
+    }
+    Atomics.store(audioRingCtrl, 1, (w + frames) | 0);
+    audioStats.activeVoices = kr_web_audio_voice_count();
+    return;
+  }
+
+  try {
+    const sr = audioCtx.sampleRate | 0;
+    const leadUs = sr > 0 ? Math.round((Math.max(0, queued) * 1_000_000) / sr) : 0;
+    const voices = kr_web_mix_audio_into_buf(frames, sr, leadUs);
+    audioStats.activeVoices = voices;
+    const buf = wasmMemory().buffer;
+    if (!cachedWasmF32 || cachedWasmF32.buffer !== buf) {
+      cachedWasmF32 = new Float32Array(buf);
+    }
+    const offL = kr_web_audio_out_l_ptr() >>> 2;
+    const offR = kr_web_audio_out_r_ptr() >>> 2;
+
+    if (diagEnabled) {
+      let pk = 0;
+      for (let i = 0; i < frames; i += 16) {
+        const a = Math.abs(cachedWasmF32[offL + i]);
+        const b = Math.abs(cachedWasmF32[offR + i]);
+        if (a > pk) pk = a;
+        if (b > pk) pk = b;
+      }
+      audioStats.peak = pk;
+    }
+
+    const start = w & AUDIO_RING_MASK;
+    const first = Math.min(frames, AUDIO_RING_CAPACITY - start);
+    audioRingL.set(cachedWasmF32.subarray(offL, offL + first), start);
+    audioRingR.set(cachedWasmF32.subarray(offR, offR + first), start);
+    const rem = frames - first;
+    if (rem > 0) {
+      audioRingL.set(cachedWasmF32.subarray(offL + first, offL + frames), 0);
+      audioRingR.set(cachedWasmF32.subarray(offR + first, offR + frames), 0);
+    }
+    Atomics.store(audioRingCtrl, 1, (w + frames) | 0);
+    if (voices > 0) {
+      audioStats.nonZeroCallbacks += 1;
+    }
+  } catch (err) {
+    audioStats.lastError = String(err);
+  }
+}
+
+// Bound privately into Rust via `kr_web_bind_host` (zero public `window` hook exposure).
+
+function fallbackFromBrokenWorklet(reason) {
+  audioStats.lastError = String(reason || "worklet fallback");
+  if (audioKeepAliveSrc) {
+    try {
+      audioKeepAliveSrc.stop();
+      audioKeepAliveSrc.disconnect();
+    } catch (_) {}
+    audioKeepAliveSrc = null;
+  }
+  if (audioWorkletNode) {
+    try {
+      audioWorkletNode.disconnect();
+    } catch (_) {}
+    audioWorkletNode = null;
+  }
+  audioMode = "none";
+  attachScriptProcessorFallback();
+}
+
+function checkWorkletHealth() {
+  if (audioMode !== "worklet" || !audioCtx || audioCtx.state !== "running" || !audioRingCtrl) {
+    return;
+  }
+  const now = performance.now();
+  const cb = Atomics.load(audioRingCtrl, 3) >>> 0;
+  audioStats.callbacks = cb;
+  if (cb !== audioWorkletLastCb) {
+    audioWorkletLastCb = cb;
+    audioWorkletLastCbAtMs = now;
+    return;
+  }
+  const startRef = Math.max(audioWorkletAttachedAtMs, audioRunningSinceMs);
+  if (cb === 0 && startRef > 0 && now - startRef > 900) {
+    fallbackFromBrokenWorklet("worklet stalled (0 callbacks)");
+  } else if (cb > 0 && audioWorkletLastCbAtMs > 0 && now - audioWorkletLastCbAtMs > 1800) {
+    fallbackFromBrokenWorklet("worklet halted after idle");
+  }
+}
+
+function attachScriptProcessorFallback() {
+  if (!audioCtx || !audioGainNode || audioProcNode || audioWorkletNode) {
+    return;
+  }
+  // 1024-frame ScriptProcessorNode (~21.3 ms @ 48 kHz) fallback for plain-HTTP LAN or stalled worklet.
+  audioMode = "script_processor";
+  audioStats.mode = audioMode;
+  audioProcNode = audioCtx.createScriptProcessor(1024, 0, 2);
+  audioProcNode.onaudioprocess = (ev) => {
+    const left = ev.outputBuffer.getChannelData(0);
+    const right = ev.outputBuffer.getChannelData(1);
+    audioStats.callbacks += 1;
+    audioStats.state = audioCtx.state;
+    audioStats.sampleRate = audioCtx.sampleRate;
+    audioStats.muted = audioMuted;
+    if (!wasmReady || audioMuted) {
+      left.fill(0);
+      right.fill(0);
+      audioStats.activeVoices = wasmReady ? kr_web_audio_voice_count() : 0;
+      return;
+    }
+    try {
+      const voices = mixZeroCopyInto(left, right, left.length, audioCtx.sampleRate, 0);
+      audioStats.activeVoices = voices;
+      if (diagEnabled) {
+        let pk = 0;
+        for (let i = 0; i < left.length; i += 16) {
+          const a = Math.abs(left[i]);
+          const b = Math.abs(right[i]);
+          if (a > pk) pk = a;
+          if (b > pk) pk = b;
+        }
+        audioStats.peak = pk;
+      }
+      if (voices > 0) {
+        audioStats.nonZeroCallbacks += 1;
+      }
+    } catch (err) {
+      left.fill(0);
+      right.fill(0);
+      audioStats.lastError = String(err);
+    }
+  };
+  audioProcNode.connect(audioGainNode);
+}
+
+function ensureWebAudio() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) {
+    return false;
+  }
+  try {
+    if (!audioCtx) {
+      // Avoid forcing `{ latencyHint: "interactive" }` which can fail silently on macOS Chrome
+      // with Bluetooth / AirPods / external CoreAudio sinks; `"balanced"` negotiates a reliable
+      // CoreAudio hardware buffer while our 53 ms SPSC ring absorbs render-thread jitter.
+      try {
+        audioCtx = new Ctx({ latencyHint: "balanced" });
+      } catch (_) {
+        audioCtx = new Ctx();
+      }
+      audioGainNode = audioCtx.createGain();
+      audioGainNode.gain.value = audioMuted ? 0.0 : 1.0;
+      audioGainNode.connect(audioCtx.destination);
+      audioStats.destChannels = audioCtx.destination ? audioCtx.destination.channelCount | 0 : 0;
+      if (diagEnabled && typeof audioCtx.createAnalyser === "function") {
+        try {
+          audioAnalyser = audioCtx.createAnalyser();
+          audioAnalyser.fftSize = 256;
+          audioAnalyserBuf = new Float32Array(audioAnalyser.fftSize);
+          audioGainNode.connect(audioAnalyser);
+        } catch (_) {}
+      }
+      audioCtx.onstatechange = () => {
+        if (!audioCtx) return;
+        audioStats.state = audioCtx.state;
+        audioStats.sampleRate = audioCtx.sampleRate;
+        if (audioCtx.state === "running") {
+          audioRunningSinceMs = performance.now();
+          audioWorkletLastCbAtMs = audioRunningSinceMs;
+          pumpAudioRing();
+        } else {
+          audioRunningSinceMs = 0;
+        }
+      };
+      if (audioCtx.state === "running") {
+        audioRunningSinceMs = performance.now();
+      }
+    }
+    // Wait until WASM linear memory is instantiated before locking in Worklet vs Fallback,
+    // so early user-gesture unlock (e.g. clicking ENTER BOOM HILL on login) captures Chrome's
+    // autoplay activation without prematurely bypassing AudioWorklet!
+    if (!audioInitStarted && wasmReady && wasmMemory()) {
+      audioInitStarted = true;
+      const canUseWorkletSab =
+        Boolean(self.crossOriginIsolated) &&
+        typeof SharedArrayBuffer !== "undefined" &&
+        Boolean(audioCtx.audioWorklet) &&
+        Boolean(wasmMemory());
+      if (canUseWorkletSab) {
+        const sab = new SharedArrayBuffer(32 + AUDIO_RING_CAPACITY * 8);
+        audioRingCtrl = new Int32Array(sab, 0, 8);
+        audioRingL = new Float32Array(sab, 32, AUDIO_RING_CAPACITY);
+        audioRingR = new Float32Array(sab, 32 + AUDIO_RING_CAPACITY * 4, AUDIO_RING_CAPACITY);
+        audioCtx.audioWorklet
+          .addModule(`./dist/aw.min.js?v=${BUILD_VERSION}`)
+          .then(() => {
+            if (!audioCtx || audioWorkletNode || audioProcNode) {
+              return;
+            }
+            audioWorkletNode = new AudioWorkletNode(audioCtx, "kr-audio-ring", {
+              numberOfInputs: 1,
+              numberOfOutputs: 1,
+              outputChannelCount: [2],
+              processorOptions: { sab, capacity: AUDIO_RING_CAPACITY },
+            });
+            audioWorkletNode.onprocessorerror = (ev) => {
+              fallbackFromBrokenWorklet(`worklet processorerror: ${ev?.message || ev}`);
+            };
+            // Feed a silent ConstantSourceNode keep-alive so Chrome's WebAudio graph optimizer
+            // never prunes or suspends a 0-input AudioWorklet after idle silence in the room!
+            if (typeof audioCtx.createConstantSource === "function") {
+              try {
+                audioKeepAliveSrc = audioCtx.createConstantSource();
+                audioKeepAliveSrc.offset.value = 0;
+                audioKeepAliveSrc.connect(audioWorkletNode);
+                audioKeepAliveSrc.start();
+              } catch (_) {}
+            }
+            audioWorkletNode.connect(audioGainNode);
+            audioMode = "worklet";
+            audioStats.mode = audioMode;
+            audioWorkletAttachedAtMs = performance.now();
+            if (audioCtx.state === "running" && audioRunningSinceMs === 0) {
+              audioRunningSinceMs = audioWorkletAttachedAtMs;
+            }
+            audioWorkletLastCb = 0;
+            audioWorkletLastCbAtMs = audioWorkletAttachedAtMs;
+            pumpAudioRing();
+          })
+          .catch((err) => {
+            fallbackFromBrokenWorklet(`worklet fallback: ${err}`);
+          });
+      } else {
+        attachScriptProcessorFallback();
+      }
+    }
+    if (audioGainNode) {
+      audioGainNode.gain.value = audioMuted ? 0.0 : 1.0;
+    }
+    if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
+      const p = audioCtx.resume();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          if (audioCtx) {
+            audioStats.state = audioCtx.state;
+            audioStats.sampleRate = audioCtx.sampleRate;
+            if (audioCtx.state === "running") {
+              audioRunningSinceMs = performance.now();
+              audioWorkletLastCbAtMs = audioRunningSinceMs;
+            }
+          }
+          pumpAudioRing();
+        }).catch(() => {});
+      }
+    } else {
+      if (audioRunningSinceMs === 0) {
+        audioRunningSinceMs = performance.now();
+      }
+      pumpAudioRing();
+    }
+    audioStats.state = audioCtx.state;
+    audioStats.sampleRate = audioCtx.sampleRate;
+    return audioCtx.state === "running";
+  } catch (err) {
+    audioStats.lastError = `ensureWebAudio: ${err}`;
+    return false;
+  }
+}
+
+function toggleAudioMute() {
+  if (!audioCtx || audioCtx.state !== "running") {
+    audioMuted = false;
+    ensureWebAudio();
+    showToast("Audio On");
+    return;
+  }
+  audioMuted = !audioMuted;
+  if (audioGainNode) {
+    audioGainNode.gain.value = audioMuted ? 0.0 : 1.0;
+  }
+  audioStats.muted = audioMuted;
+  showToast(audioMuted ? "Audio Muted" : "Audio On");
+}
+
+async function fetchDataBytes(fileName) {
+  const url = `./data/${encodeURIComponent(fileName)}`;
+  if ("caches" in window) {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      const hit = await cache.match(url);
+      if (hit && hit.ok) {
+        return new Uint8Array(await hit.arrayBuffer());
+      }
+    } catch (_) {}
+  }
+
+  const nonce = randomBytes(12);
+  const nonceHex = bytesToHex(nonce);
+  const resp = await fetch(url, {
+    headers: authHeaders({ "X-KR-Mask": nonceHex }),
+  });
+  if (!resp.ok) {
+    throw new Error(`Connection error (${resp.status})`);
+  }
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  if (resp.headers.get("X-KR-Masked") === "1") {
+    const key = sha256Sync(textEnc.encode(`kr-pack-v1|${sessionToken}|/data/${fileName}|${nonceHex}`));
+    chacha20Xor(key, nonce, 1, bytes);
+    key.fill(0);
+  }
+  if ("caches" in window) {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(
+        url,
+        new Response(bytes, { headers: { "Content-Type": "application/octet-stream" } }),
+      );
+    } catch (_) {}
+  }
+  return bytes;
+}
+
+async function fetchPacksParallel(names, concurrency = 6, onProgress = null) {
+  const unique = [...new Set(names)];
+  const results = new Array(unique.length);
+  let cursor = 0;
+  let done = 0;
+
+  async function worker() {
+    while (cursor < unique.length) {
+      const idx = cursor++;
+      const name = unique[idx];
+      const data = await fetchDataBytes(name);
+      results[idx] = { name, data };
+      done += 1;
+      if (onProgress) {
+        onProgress(done, unique.length, name);
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, unique.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+function friendlyAssetLabel(name) {
+  const lower = String(name || "").toLowerCase();
+  const themeMap = {
+    village: "village",
+    forest: "forest",
+    desert: "desert",
+    ice: "ice",
+    tomb: "tomb",
+    mine: "mine",
+    northeu: "Northeu",
+    factory: "factory",
+    pirate: "pirate",
+    fairy: "fairyland",
+    moonhill: "Moonhill",
+    gold: "Golden",
+    china: "China",
+    castle: "castle",
+    nemo: "Toy World",
+    wkc: "World Circuit",
+    jurassic: "Jurassic",
+    beach: "beach",
+    korea: "Korea",
+  };
+  const themeName = (key) => themeMap[key] || key.replace(/[_-]+/g, " ");
+  if (lower.startsWith("track_common")) return "Loading tracks...";
+  if (lower.startsWith("track_")) {
+    const t = lower.slice(6).replace(/\.rho$/, "").split("_")[0];
+    return `Loading ${themeName(t)} track...`;
+  }
+  if (lower.startsWith("theme_common")) return "Loading themes...";
+  if (lower.startsWith("theme_")) {
+    const t = lower.slice(6).replace(/\.rho$/, "");
+    return `Loading ${themeName(t)} theme...`;
+  }
+  if (lower.startsWith("sound_bgm_")) {
+    const t = lower.slice(10).replace(/\.rho$/, "");
+    return t === "main" ? "Loading soundtrack..." : `Loading ${themeName(t)} soundtrack...`;
+  }
+  if (lower.startsWith("sound_fx_")) return "Loading sound effects...";
+  if (lower.startsWith("character_")) return "Loading riders...";
+  if (lower.startsWith("kart")) return "Loading karts...";
+  if (lower.startsWith("gui_") || lower.startsWith("stage_")) return "Loading interface...";
+  if (lower.startsWith("effect") || lower.startsWith("item")) return "Loading race items...";
+  return "Loading game content...";
+}
+
+// Bound privately to Rust WASM (`kr-web`) for Stage-2 lazy asset streaming on track select / race start.
+async function fetchPacksForWasm(names) {
+  showToast("Loading track & theme...", true);
+  try {
+    return await fetchPacksParallel(names, 4, (_done, _total, name) => {
+      showToast(friendlyAssetLabel(name), true);
+    });
+  } finally {
+    if (ui.toast) {
+      ui.toast.classList.add("hidden");
+    }
+  }
+}
+
+// Bound privately to Rust WASM (`kr-web`) to fetch lightweight PNG track preview cards on demand.
+async function fetchTrackPreviewsForWasm(folders) {
+  const unique = [...new Set(folders)].filter(Boolean);
+  const results = [];
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < unique.length) {
+      const folder = unique[cursor++];
+      const url = `/api/tracks/${encodeURIComponent(folder)}/preview.png`;
+      try {
+        let bytes = null;
+        if ("caches" in window) {
+          try {
+            const cache = await caches.open(CACHE_NAME);
+            const hit = await cache.match(url);
+            if (hit && hit.ok) {
+              bytes = new Uint8Array(await hit.arrayBuffer());
+            } else {
+              const resp = await fetch(url);
+              if (resp.ok) {
+                await cache.put(url, resp.clone());
+                bytes = new Uint8Array(await resp.arrayBuffer());
+              }
+            }
+          } catch (_) {}
+        }
+        if (!bytes) {
+          const resp = await fetch(url);
+          if (resp.ok) {
+            bytes = new Uint8Array(await resp.arrayBuffer());
+          }
+        }
+        if (bytes && bytes.length > 0) {
+          results.push({ folder, data: bytes });
+        }
+      } catch (_) {}
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(6, unique.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+// Bound privately to Rust WASM (`kr-web`) to fetch Time Attack PB or #1 Server Record ghost replay.
+async function fetchTrackGhostForWasm(trackId, speedType, target) {
+  try {
+    const resp = await fetch(
+      `/api/tracks/${encodeURIComponent(trackId)}/ghost?speed=${speedType | 0}&target=${encodeURIComponent(target)}`,
+      { headers: authHeaders() },
+    );
+    if (!resp.ok) {
+      return null;
+    }
+    return new Uint8Array(await resp.arrayBuffer());
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearRoomQueryParam() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("room")) {
+      url.searchParams.delete("room");
+      window.history.replaceState({}, "", url.toString());
+    }
+  } catch (_) {}
+}
+
+function connectRoomWebSocket(initialRoom = "") {
+  if (!wasmReady || !activeProfile) {
+    return;
+  }
+  const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const wsUrl = sessionToken
+    ? `${wsProto}//${window.location.host}/ws?token=${encodeURIComponent(sessionToken)}`
+    : `${wsProto}//${window.location.host}/ws`;
+  sessionBlocked = false;
+  try {
+    kr_web_room_disconnect();
+  } catch (_) {}
+  try {
+    kr_web_room_connect(
+      wsUrl,
+      initialRoom,
+      activeProfile.username,
+      activeProfile.equippedKartFolder || "cotton7",
+      activeProfile.equippedKartId ?? 114,
+      handleRoomSocketEvent,
+    );
+  } catch (err) {
+    console.warn("WebSocket room connect skipped:", err);
+  }
+}
+
+async function performSignOut() {
+  sendTabByeBeacon();
+  try {
+    kr_web_room_disconnect();
+  } catch (_) {}
+  try {
+    if (sessionToken) {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: authHeaders(),
+      });
+    }
+  } catch (_) {}
+  sessionToken = "";
+  activeProfile = null;
+  try {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch (_) {}
+  if (audioCtx && audioCtx.state === "running") {
+    try {
+      await audioCtx.suspend();
+    } catch (_) {}
+  }
+  const cleanUrl = new URL(window.location.href);
+  cleanUrl.searchParams.delete("room");
+  cleanUrl.searchParams.delete("name");
+  cleanUrl.searchParams.delete("logout");
+  window.location.replace(cleanUrl.toString());
+}
+
+let tabByeSent = false;
+function sendTabByeBeacon() {
+  if (tabByeSent || !sessionToken) {
+    return;
+  }
+  tabByeSent = true;
+  try {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(`/api/ws/bye?token=${encodeURIComponent(sessionToken)}`);
+    }
+  } catch (_) {}
+}
+
+function updateRaceTransitionOverlay(st) {
+  if (!ui.raceTransition) return;
+  if (st.active) {
+    clearTimeout(updateRaceTransitionOverlay._hideTimer);
+    const artIdx = Math.abs(Number(st.art || 0)) % RACE_TRANSITION_ARTS.length;
+    const artSrc = RACE_TRANSITION_ARTS[artIdx];
+    if (ui.raceTransitionImg && ui.raceTransitionImg.dataset.art !== String(artIdx)) {
+      ui.raceTransitionImg.dataset.art = String(artIdx);
+      ui.raceTransitionImg.src = artSrc;
+    }
+    if (ui.raceTransitionTrack && st.track) {
+      ui.raceTransitionTrack.textContent = String(st.track);
+    }
+    if (ui.raceTransitionMode && st.mode) {
+      ui.raceTransitionMode.textContent = String(st.mode);
+    }
+    const pct = Math.max(4, Math.min(100, Math.round(Number(st.pct || 0))));
+    if (ui.raceTransitionFill) {
+      ui.raceTransitionFill.style.width = `${pct}%`;
+    }
+    if (ui.raceTransitionPct) {
+      ui.raceTransitionPct.textContent = `${pct}%`;
+    }
+    if (ui.raceTransitionStep && st.step) {
+      ui.raceTransitionStep.textContent = String(st.step);
+    }
+    ui.raceTransition.classList.remove("hidden", "fading");
+  } else {
+    if (ui.raceTransitionFill) {
+      ui.raceTransitionFill.style.width = "100%";
+    }
+    if (ui.raceTransitionPct) {
+      ui.raceTransitionPct.textContent = "100%";
+    }
+    if (ui.raceTransitionStep && st.step) {
+      ui.raceTransitionStep.textContent = String(st.step);
+    }
+    if (!ui.raceTransition.classList.contains("hidden")) {
+      ui.raceTransition.classList.add("fading");
+      clearTimeout(updateRaceTransitionOverlay._hideTimer);
+      updateRaceTransitionOverlay._hideTimer = setTimeout(() => {
+        if (ui.raceTransition) {
+          ui.raceTransition.classList.add("hidden");
+          ui.raceTransition.classList.remove("fading");
+        }
+        focusCanvas();
+      }, 240);
+    }
+  }
+}
+
+function handleRustStatus(kind, payload) {
+  if (kind === "race_transition") {
+    try {
+      updateRaceTransitionOverlay(JSON.parse(payload));
+    } catch (_) {}
+  } else if (kind === "ready") {
+    if (ui.loginGate) {
+      ui.loginGate.classList.add("hidden");
+    }
+    if (ui.toast && !sessionBlocked) {
+      clearTimeout(showToast._timer);
+      ui.toast.classList.add("hidden");
+    }
+    if (!audioMuted) {
+      ensureWebAudio();
+      pumpAudioRing();
+    }
+    focusCanvas();
+  } else if (kind === "session_blocked") {
+    sessionBlocked = true;
+    showToast(String(payload || "Account is already active in another session."), true);
+  } else if (kind === "loading") {
+    if (ui.loginGate && !ui.loginGate.classList.contains("hidden")) {
+      setBootStatus(payload, 98);
+    } else {
+      showToast(payload, true);
+    }
+  } else if (kind === "error") {
+    showToast(`Error: ${payload}`, false);
+  } else if (kind === "toggle_audio") {
+    toggleAudioMute();
+  } else if (kind === "audio_state") {
+    try {
+      const st = JSON.parse(payload);
+      const enabled = !!st.enabled;
+      audioMuted = !enabled;
+      if (enabled && (!audioCtx || audioCtx.state !== "running" || (wasmReady && !audioInitStarted))) {
+        ensureWebAudio();
+      }
+      if (audioGainNode) {
+        audioGainNode.gain.value = enabled ? 1.0 : 0.0;
+      }
+      audioStats.muted = audioMuted;
+    } catch (_) {}
+  } else if (kind === "shop_buy") {
+    try {
+      const req = JSON.parse(payload);
+      apiPostJson("/api/shop/buy", req)
+        .then(({ text, parsed }) => {
+          activeProfile = parsed;
+          kr_web_apply_profile_json(text);
+          showToast(`Purchased! Remaining Lucci: ${parsed.lucci}`);
+        })
+        .catch((err) => {
+          kr_web_shop_error(String(err.message || err));
+          showToast(String(err.message || err));
+        });
+    } catch (_) {}
+  } else if (kind === "equip_loadout") {
+    try {
+      const req = JSON.parse(payload);
+      apiPostJson("/api/profile/equip", req)
+        .then(({ text, parsed }) => {
+          activeProfile = parsed;
+          kr_web_apply_profile_json(text);
+        })
+        .catch(() => {});
+    } catch (_) {}
+  } else if (kind === "track_selected") {
+    try {
+      const req = JSON.parse(payload);
+      refreshLeaderboard(req.trackId, req.speedType);
+    } catch (_) {}
+  } else if (kind === "room_left") {
+    clearRoomQueryParam();
+  } else if (kind === "reconnect_ws") {
+    if (ui.toast) {
+      clearTimeout(showToast._timer);
+      ui.toast.classList.add("hidden");
+    }
+    showToast("Reconnecting...");
+    connectRoomWebSocket("");
+  } else if (kind === "sign_out") {
+    performSignOut();
+  } else if (kind === "race_finished") {
+    try {
+      const req = JSON.parse(payload);
+      apiPostJson("/api/runs", req)
+        .then(({ parsed }) => {
+          if (parsed.profile) {
+            activeProfile = parsed.profile;
+            kr_web_apply_profile_json(JSON.stringify(parsed.profile));
+          }
+          refreshLeaderboard(req.trackId, req.speedType);
+          const tag = parsed.isServerRecord
+            ? "NEW #1 RECORD!"
+            : parsed.isPb
+              ? "NEW PERSONAL BEST!"
+              : "RACE COMPLETE!";
+          showToast(`${tag} +${parsed.lucciEarned} LUCCI`);
+        })
+        .catch((err) => {
+          console.warn("run submit failed:", err);
+        });
+    } catch (_) {}
+  }
+}
+
+function handleRoomSocketEvent(kind, payload) {
+  if (kind === "ws_open") {
+    wsConnected = true;
+  } else if (kind === "ws_closed") {
+    wsConnected = false;
+  } else if (kind === "session_blocked") {
+    sessionBlocked = true;
+    showToast(String(payload || "Account is already active in another session."), true);
+  } else if (kind === "room") {
+    try {
+      const msg = JSON.parse(payload);
+      if (msg.kind === "snapshot" && msg.roomCode) {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get("room") !== msg.roomCode) {
+          url.searchParams.set("room", msg.roomCode);
+          window.history.replaceState({}, "", url.toString());
+        }
+        if (msg.settings && msg.settings.trackId) {
+          refreshLeaderboard(msg.settings.trackId, msg.settings.speedType ?? 3);
+        }
+      }
+    } catch (_) {}
+  }
+}
+
+async function bootGameWithProfile(profile) {
+  activeProfile = profile;
+  if (ui.loginGate) {
+    ui.loginGate.classList.remove("hidden");
+  }
+  if (ui.loginUsername && !ui.loginUsername.value) {
+    ui.loginUsername.value = profile.username || "";
+  }
+  setLoginLoading(true, `Welcome, ${profile.username}!`, 8);
+
+  try {
+    const wasmBytes = await fetchDecryptedEngineBytes();
+    wasmExports = await init({ module_or_path: wasmBytes });
+    wasmBytes.fill(0);
+    kr_web_bind_host(
+      pumpAudioRing,
+      fetchPacksForWasm,
+      fetchTrackPreviewsForWasm,
+      fetchTrackGhostForWasm,
+    );
+    wasmReady = true;
+    if (!audioMuted) {
+      ensureWebAudio();
+    }
+    kr_web_apply_profile_json(JSON.stringify(profile));
+
+    setBootStatus("Loading tracks & themes...", 16);
+    const pkBytes = await fetchDataBytes("aaa.pk");
+    const vfs = new KrWebVfs(pkBytes);
+
+    const params = new URLSearchParams(window.location.search);
+    const initialTrack = params.get("track") || "village_R01";
+    const initialRoom = (params.get("room") || "").trim().toUpperCase();
+    const initialGpu = params.get("gpu") || "auto";
+    const initialScale = (params.get("scale") || "balanced").trim().toLowerCase();
+    const rawFpsParam = params.get("fps");
+    const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
+    const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
+    const initialAa = (params.get("aa") || "4").trim().toLowerCase();
+    kr_web_set_msaa(initialAa === "off" || initialAa === "0" || initialAa === "1" ? 1 : 4);
+    const equippedChar = (profile.equippedChar || "dao").toLowerCase();
+    const equippedKartFolder = profile.equippedKartFolder || "cotton7";
+    const equippedKartId = profile.equippedKartId ?? 114;
+
+    // Stage 1: Mount slim core packs + player's own equipped character + initial room track.
+    const metaPacks = await fetchPacksParallel(["etc.rho", "track_common.rho"], 2);
+    for (const p of metaPacks) {
+      vfs.mount_pack(p.name, p.data);
+    }
+    const stage1Packs = [...CORE_PACKS, `character_${equippedChar}.rho`];
+    const neededCore = stage1Packs.filter((p) => !vfs.has_pack(p));
+    const neededTrack = Array.from(vfs.missing_packs_for_track(initialTrack));
+    const allNeeded = [...new Set([...neededCore, ...neededTrack])];
+
+    if (allNeeded.length > 0) {
+      setBootStatus("Loading tracks & themes...", 22);
+      const loaded = await fetchPacksParallel(allNeeded, 6, (done, total, name) => {
+        const pct = Math.round(22 + (done / total) * 70);
+        setBootStatus(friendlyAssetLabel(name), pct);
+      });
+      for (const item of loaded) {
+        vfs.mount_pack(item.name, item.data);
+      }
+    }
+
+    // Mount lightweight original 3D Award Pedestal assets (~64 KB total) into virtual memory VFS
+    // so both Solo (1/2/3) and Team (冠军) post-race Award Podium stages render authentic meshes!
+    try {
+      const podiumFiles = [
+        ["award_indi.1s", "vfs:stuff/award/board/award_indi.1s"],
+        ["award_team.1s", "vfs:stuff/award/board/award_team.1s"],
+        ["award_indi.png", "vfs:zeta/cn/ppl/result/default/award_indi.png"],
+        ["award_team.png", "vfs:zeta/cn/ppl/result/default/award_team.png"],
+        ["star_alpha.png", "vfs:stuff/award/effect/별알파.png"],
+        ["tri_alpha.png", "vfs:stuff/award/effect/세모알파.png"],
+      ];
+      await Promise.all(
+        podiumFiles.map(async ([name, vfsKey]) => {
+          const resp = await fetch(`/api/podium_asset/${name}`);
+          if (resp.ok) {
+            const buf = new Uint8Array(await resp.arrayBuffer());
+            vfs.mount_pack(vfsKey, buf);
+          }
+        })
+      );
+    } catch (_) {}
+
+    // Fetch initial track leaderboard right away so Track Card shows PB & #1 Record!
+    refreshLeaderboard(initialTrack, 3);
+
+    // Connect control/data-plane WebSocket room client straight to this server.
+    connectRoomWebSocket(initialRoom);
+
+    // Size canvas 1:1 to physical display pixels on both non-Retina (1x) and Retina (2x/3x) displays:
+    // `balanced` = up to 2400x1800, `fast` = 1200x900, `crisp` = 2880x2160, `native` = 3840x2880.
+    const scaleCaps = {
+      fast: [1200, 900],
+      "720p": [1200, 900],
+      perf: [1200, 900],
+      balanced: [2400, 1800],
+      "1080p": [2400, 1800],
+      crisp: [2880, 2160],
+      "1440p": [2880, 2160],
+      high: [2880, 2160],
+      native: [3840, 2880],
+      "4k": [3840, 2880],
+      retina: [3840, 2880],
+      ultra: [3840, 2880],
+    };
+    const [capW, capH] = scaleCaps[initialScale] || [2400, 1800];
+    const syncCanvasBackingSize = () => {
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const rect = ui.canvasFrame.getBoundingClientRect();
+      const rawW = Math.max(800, Math.round((rect.width || 960) * dpr));
+      const rawH = Math.max(600, Math.round((rect.height || 720) * dpr));
+      const scaleRatio = Math.min(1, capW / rawW, capH / rawH);
+      const targetW = Math.max(16, Math.round(rawW * scaleRatio));
+      const targetH = Math.max(16, Math.round(rawH * scaleRatio));
+      if (ui.canvas.width !== targetW || ui.canvas.height !== targetH) {
+        ui.canvas.width = targetW;
+        ui.canvas.height = targetH;
+      }
+    };
+    syncCanvasBackingSize();
+
+    // Keep backing resolution locked 1:1 to physical pixels across window resize & Retina <-> non-Retina monitor moves
+    if (typeof ResizeObserver === "function" && !window.__krResizeObserver) {
+      let lastCssW = 0;
+      let lastCssH = 0;
+      window.__krResizeObserver = new ResizeObserver((entries) => {
+        const cr = entries[0] && entries[0].contentRect;
+        if (!cr) return;
+        const cw = Math.round(cr.width);
+        const ch = Math.round(cr.height);
+        if (cw > 0 && ch > 0 && (cw !== lastCssW || ch !== lastCssH)) {
+          lastCssW = cw;
+          lastCssH = ch;
+          window.dispatchEvent(new Event("resize"));
+        }
+      });
+      window.__krResizeObserver.observe(ui.canvasFrame);
+    }
+    const watchDpr = () => {
+      const curDpr = window.devicePixelRatio || 1;
+      const mq = window.matchMedia && window.matchMedia(`(resolution: ${curDpr}dppx)`);
+      if (!mq) return;
+      const onChange = () => {
+        window.dispatchEvent(new Event("resize"));
+        watchDpr();
+      };
+      if (typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", onChange, { once: true });
+      }
+    };
+    if (!window.__krDprWatching) {
+      window.__krDprWatching = true;
+      watchDpr();
+    }
+
+    setBootStatus("Entering Boom Hill...", 96);
+    gameRunning = true;
+    vfs.start_game(
+      "kartrider-canvas",
+      initialTrack,
+      "speed",
+      3,
+      equippedKartFolder,
+      0,
+      initialGpu,
+      initialFps,
+      initialScale,
+      handleRustStatus,
+    );
+  } catch (err) {
+    setBootStatus("Unable to start game. Please refresh and try again.", 100);
+    console.error(err);
+  }
+}
+
+async function initAuthGate() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("logout") === "1") {
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("logout");
+      window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    } catch (_) {}
+  }
+
+  // 1) Auto-login via `?name=<USER>` query parameter if provided (handy for friend invite links).
+  const urlName = (params.get("name") || "").trim();
+  if (urlName.length >= 2) {
+    try {
+      const { parsed } = await apiPostJson("/api/auth/login", { username: urlName });
+      sessionToken = parsed.token;
+      try {
+        localStorage.setItem(TOKEN_STORAGE_KEY, sessionToken);
+      } catch (_) {}
+      await bootGameWithProfile(parsed.profile);
+      return;
+    } catch (_) {}
+  }
+
+  // 2) Auto-resume existing session token from localStorage (instant zero-click return!).
+  let saved = "";
+  try {
+    saved = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch (_) {}
+  if (saved) {
+    sessionToken = saved;
+    try {
+      const resp = await fetch("/api/profile", { headers: authHeaders() });
+      if (resp.ok) {
+        const prof = await resp.json();
+        await bootGameWithProfile(prof);
+        return;
+      }
+    } catch (_) {}
+    sessionToken = "";
+  }
+
+  // 3) Show ultra-thin username (+ optional password) login card — zero `.rho` packs downloaded yet!
+  if (ui.loginGate) {
+    ui.loginGate.classList.remove("hidden");
+  }
+  if (ui.loginUsername) {
+    ui.loginUsername.focus();
+  }
+  if (ui.loginForm) {
+    ui.loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      // Capture Chrome/Safari autoplay user-gesture synchronously on login submit before any `await`.
+      unlockWebAudioFromGesture();
+      if (ui.loginError) ui.loginError.classList.add("hidden");
+      const username = (ui.loginUsername?.value || "").trim();
+      const password = ui.loginPassword?.value || "";
+      if (username.length < 2) {
+        if (ui.loginError) {
+          ui.loginError.textContent = "Username must be at least 2 characters.";
+          ui.loginError.classList.remove("hidden");
+        }
+        return;
+      }
+      setLoginLoading(true, "Connecting...", 4);
+      try {
+        const body = password ? { username, password } : { username };
+        const { parsed } = await apiPostJson("/api/auth/login", body);
+        sessionToken = parsed.token;
+        try {
+          localStorage.setItem(TOKEN_STORAGE_KEY, sessionToken);
+        } catch (_) {}
+        await bootGameWithProfile(parsed.profile);
+      } catch (err) {
+        setLoginLoading(false);
+        if (ui.loginError) {
+          ui.loginError.textContent = String(err.message || err);
+          ui.loginError.classList.remove("hidden");
+        }
+      }
+    });
+  }
+}
+
+function unlockWebAudioFromGesture() {
+  if (audioMuted) {
+    return;
+  }
+  if (!audioCtx || audioCtx.state !== "running" || (wasmReady && !audioInitStarted)) {
+    ensureWebAudio();
+  }
+}
+
+for (const evt of ["pointerdown", "pointerup", "mousedown", "click", "touchstart", "touchend"]) {
+  window.addEventListener(evt, unlockWebAudioFromGesture, { capture: true, passive: true });
+}
+
+ui.canvas.addEventListener("pointerdown", () => {
+  unlockWebAudioFromGesture();
+  focusCanvas();
+});
+
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (gameRunning || wasmReady) {
+      unlockWebAudioFromGesture();
+      const tag = document.activeElement && document.activeElement.tagName;
+      const typingInDom = tag === "INPUT" || tag === "TEXTAREA";
+      if (
+        !typingInDom &&
+        (e.code === "ArrowUp" ||
+          e.code === "ArrowDown" ||
+          e.code === "ArrowLeft" ||
+          e.code === "ArrowRight" ||
+          e.code === "Space")
+      ) {
+        e.preventDefault();
+      }
+    }
+    if (e.key === "F11") {
+      e.preventDefault();
+      if (!document.fullscreenElement) {
+        ui.canvasFrame.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  },
+  { capture: true },
+);
+
+function handleTabUnload() {
+  sendTabByeBeacon();
+  try {
+    kr_web_room_disconnect();
+  } catch (_) {}
+}
+
+window.addEventListener("pagehide", handleTabUnload);
+window.addEventListener("beforeunload", handleTabUnload);
+window.addEventListener("pageshow", () => {
+  tabByeSent = false;
+});
+
+// Keep clock sync, audio ring & worklet health alive before RAF starts or if the browser pauses
+// RAF in a background tab. While racing in the foreground, `room_post_step` & `pumpAudioRing`
+// drive both inside the single VSync frame loop with zero extra timer contention!
+setInterval(() => {
+  const now = performance.now();
+  if (wasmReady && wsConnected && (!gameRunning || now - lastRafTickMs > 120)) {
+    try {
+      kr_web_room_ping_clock();
+    } catch (_) {}
+  }
+  checkWorkletHealth();
+  if (audioMode === "worklet" && now - lastAudioPumpMs > 25) {
+    pumpAudioRing();
+  }
+}, 25);
+
+initAuthGate();

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KartRider</title>
+  <link rel="stylesheet" href="./styles.css?v=20261204-obf21" />
+</head>
+<body>
+  <main class="stage-viewport">
+    <div id="canvas-frame" class="canvas-frame">
+      <canvas id="kartrider-canvas" tabindex="0"></canvas>
+      <div id="race-transition" class="race-transition hidden" aria-live="polite">
+        <img
+          id="race-transition-img"
+          class="race-transition-img"
+          src="./assets/race-load-1.jpg?v=20261204-obf21"
+          width="1200"
+          height="896"
+          alt=""
+          draggable="false"
+        />
+        <div class="race-transition-top">
+          <div class="race-transition-pill">
+            <span id="race-transition-track" class="race-transition-track">VILLAGE_R01</span>
+            <span class="race-transition-sep">•</span>
+            <span id="race-transition-mode" class="race-transition-mode">SPEED SOLO</span>
+          </div>
+        </div>
+        <div class="race-transition-dock">
+          <div class="race-transition-dock-hdr">
+            <span class="race-transition-dock-title">LOADING RACE CIRCUIT</span>
+            <span id="race-transition-pct" class="race-transition-pct">18%</span>
+            <svg class="race-transition-checker" viewBox="0 0 212 38" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <pattern id="rtChecker" width="16" height="16" patternUnits="userSpaceOnUse">
+                  <rect width="8" height="8" fill="#5282b8" fill-opacity="0.55" />
+                  <rect x="8" width="8" height="8" fill="#e2e8f0" fill-opacity="0.45" />
+                  <rect y="8" width="8" height="8" fill="#e2e8f0" fill-opacity="0.45" />
+                  <rect x="8" y="8" width="8" height="8" fill="#5282b8" fill-opacity="0.55" />
+                </pattern>
+                <linearGradient id="rtCheckerFade" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                  <stop offset="55%" stop-color="#ffffff" stop-opacity="0.7" />
+                  <stop offset="100%" stop-color="#ffffff" stop-opacity="1" />
+                </linearGradient>
+                <mask id="rtCheckerMask">
+                  <rect x="0" y="0" width="212" height="38" fill="url(#rtCheckerFade)" />
+                </mask>
+              </defs>
+              <rect width="212" height="38" fill="url(#rtChecker)" mask="url(#rtCheckerMask)" />
+            </svg>
+          </div>
+          <div class="race-transition-dock-body">
+            <div class="progress-track">
+              <div id="race-transition-fill" class="progress-fill" style="width: 14%"></div>
+            </div>
+            <p id="race-transition-step" class="race-transition-step">Preparing race grid &amp; checking track assets...</p>
+          </div>
+        </div>
+      </div>
+      <div id="toast" class="toast hidden"></div>
+    </div>
+
+    <div id="login-gate" class="login-gate">
+      <div class="login-scene">
+        <img
+          class="login-bg-img"
+          src="./assets/login-bg.jpg?v=20261204-obf21"
+          width="1376"
+          height="768"
+          alt=""
+          draggable="false"
+        />
+        <form id="login-form" class="login-box" autocomplete="off">
+          <div class="login-box-header" aria-hidden="true">
+            <svg class="login-header-checker" viewBox="0 0 212 38" preserveAspectRatio="none">
+              <defs>
+                <pattern id="uiChecker" width="16" height="16" patternUnits="userSpaceOnUse">
+                  <rect width="8" height="8" fill="#5282b8" fill-opacity="0.55" />
+                  <rect x="8" width="8" height="8" fill="#e2e8f0" fill-opacity="0.45" />
+                  <rect y="8" width="8" height="8" fill="#e2e8f0" fill-opacity="0.45" />
+                  <rect x="8" y="8" width="8" height="8" fill="#5282b8" fill-opacity="0.55" />
+                </pattern>
+                <linearGradient id="checkerFade" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                  <stop offset="55%" stop-color="#ffffff" stop-opacity="0.7" />
+                  <stop offset="100%" stop-color="#ffffff" stop-opacity="1" />
+                </linearGradient>
+                <mask id="checkerMask">
+                  <rect x="0" y="0" width="212" height="38" fill="url(#checkerFade)" />
+                </mask>
+              </defs>
+              <rect x="0" y="0" width="212" height="38" fill="url(#uiChecker)" mask="url(#checkerMask)" />
+            </svg>
+          </div>
+
+          <div class="login-box-body">
+            <div class="login-field-group">
+              <label class="field-label" for="login-username">RIDER NAME</label>
+              <input id="login-username" class="field-input" type="text" maxlength="16" placeholder="Name" required />
+            </div>
+
+            <div class="login-field-group">
+              <label class="field-label" for="login-password">PASSWORD</label>
+              <input id="login-password" class="field-input" type="password" maxlength="64" placeholder="Optional" />
+            </div>
+
+            <p id="login-error" class="login-error hidden"></p>
+
+            <div class="login-action-area">
+              <button id="login-submit" class="login-btn" type="submit">PLAY</button>
+
+              <div id="login-progress" class="login-progress hidden" aria-live="polite">
+                <div class="progress-track">
+                  <div id="progress-fill" class="progress-fill" style="width: 4%"></div>
+                </div>
+                <p id="status-line" class="boot-status">Connecting...</p>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="./dist/app.min.js?v=20261204-obf21"></script>
+</body>
+</html>
