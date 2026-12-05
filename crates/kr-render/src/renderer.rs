@@ -17,6 +17,7 @@ use crate::camera::{RENDER_HEIGHT, RENDER_WIDTH};
 use crate::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
 use crate::scene::{CompiledScene, DrawBatch, MaterialState, MeshVertex, ToonOutlineBatch};
 use crate::tex::{DecodedTexture, TextureResolver, build_mip_chain, decode_image_bytes};
+use crate::upscale::{GpuVillageUpscaler, UpscaleBatch};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -472,6 +473,7 @@ pub struct KrGpu {
     post_sampler: wgpu::Sampler,
     blur_post: Mutex<BlurPostState>,
     msaa_targets: Mutex<HashMap<(u32, u32), (wgpu::Texture, wgpu::TextureView)>>,
+    pub upscaler: GpuVillageUpscaler,
 }
 
 impl KrGpu {
@@ -958,6 +960,7 @@ impl KrGpu {
             },
         );
         let mask_view = mask_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let upscaler = GpuVillageUpscaler::new(&adapter, &device, uniform_align);
 
         Ok(Self {
             device,
@@ -996,6 +999,7 @@ impl KrGpu {
                 offscreen: None,
             }),
             msaa_targets: Mutex::new(HashMap::new()),
+            upscaler,
         })
     }
 
@@ -1104,10 +1108,50 @@ impl KrGpu {
         let mut outlines = Vec::new();
         let mut groups = Vec::with_capacity(scenes.len());
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let village_hd_enabled =
+            self.upscaler.can_render_srgb && std::env::var_os("KR_DISABLE_VILLAGE_HD").is_none();
+        #[cfg(target_arch = "wasm32")]
+        let village_hd_enabled = self.upscaler.can_render_srgb;
+
+        // Pre-scan wrap modes for Village world/skydome scenes so tiling textures (roads, curbs,
+        // brick walls, fences) upscale seamlessly across tile edges without bleeding billboards.
+        let mut village_repeat_hints: HashMap<String, (bool, bool)> = HashMap::new();
+        if village_hd_enabled {
+            for (scene, track_id, theme, extra_dirs) in scenes {
+                let is_village_world = extra_dirs.is_empty()
+                    && (theme.is_some_and(|th| th.eq_ignore_ascii_case("village"))
+                        || track_id.is_some_and(|tid| tid.to_ascii_lowercase().starts_with("village_")));
+                if !is_village_world {
+                    continue;
+                }
+                for batch in &scene.batches {
+                    if let Some(ref tname) = batch.material.texture_name {
+                        let key = format!(
+                            "{}|{}||{}",
+                            track_id.unwrap_or(""),
+                            theme.unwrap_or(""),
+                            tname.to_ascii_lowercase(),
+                        );
+                        let rep_u = matches!(batch.material.wrap_u, 0 | 1 | 2);
+                        let rep_v = matches!(batch.material.wrap_v, 0 | 1 | 2);
+                        let entry = village_repeat_hints.entry(key).or_insert((false, false));
+                        entry.0 |= rep_u;
+                        entry.1 |= rep_v;
+                    }
+                }
+            }
+        }
+        let mut upscale_batch: Option<UpscaleBatch> = None;
+
         for (scene, track_id, theme, extra_dirs) in scenes {
             let op_start = opaque.len();
             let tr_start = transparent.len();
             let ol_start = outlines.len();
+            let is_village_world = village_hd_enabled
+                && extra_dirs.is_empty()
+                && (theme.is_some_and(|th| th.eq_ignore_ascii_case("village"))
+                    || track_id.is_some_and(|tid| tid.to_ascii_lowercase().starts_with("village_")));
 
             for batch in &scene.batches {
                 let mut mat = batch.material.clone();
@@ -1151,7 +1195,24 @@ impl KrGpu {
                         };
                         if let Some(dec) = loaded {
                             let ha = dec.has_alpha;
-                            let (t, v) = self.upload_texture(&dec);
+                            let (t, v) = if is_village_world && !mat.paint_blend {
+                                let (rep_u, rep_v) = village_repeat_hints
+                                    .get(&key)
+                                    .copied()
+                                    .unwrap_or((false, false));
+                                let ub = upscale_batch
+                                    .get_or_insert_with(|| UpscaleBatch::new(&self.device));
+                                self.upscaler.upscale_texture(
+                                    &self.device,
+                                    &self.queue,
+                                    ub,
+                                    &dec,
+                                    rep_u,
+                                    rep_v,
+                                )
+                            } else {
+                                self.upload_texture(&dec)
+                            };
                             let tid = next_tex_sort_id;
                             next_tex_sort_id += 1;
                             tex_views.insert(key.clone(), (tid, t, v, ha));
@@ -1236,6 +1297,10 @@ impl KrGpu {
                 model: Mat4::IDENTITY,
                 tint: [1.0, 1.0, 1.0, 1.0],
             });
+        }
+
+        if let Some(ub) = upscale_batch {
+            ub.finish(&self.device, &self.queue);
         }
 
         if mega_verts.is_empty() {
