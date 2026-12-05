@@ -17,9 +17,9 @@ import init, {
   kr_web_room_sync_stats,
   kr_web_set_msaa,
   kr_web_shop_error,
-} from "./pkg/kr_web.js?v=20261204-obf21";
+} from "./pkg/kr_web.js?v=20261204-obf22";
 
-const BUILD_VERSION = "20261204-obf21";
+const BUILD_VERSION = "20261204-obf22";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,

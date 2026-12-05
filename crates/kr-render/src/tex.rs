@@ -474,8 +474,28 @@ fn dilate_transparent_rgb(width: u32, height: u32, rgba: &mut [u8]) {
     }
 }
 
-/// Build full 2x2 alpha-weighted box-filtered mip chain starting from mip 0.
+/// Build full 2x2 gamma-correct (linear-light) alpha-weighted box-filtered mip chain starting from mip 0.
 pub fn build_mip_chain(width: u32, height: u32, base_rgba: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut srgb_to_lin = [0.0f32; 256];
+    for (i, slot) in srgb_to_lin.iter_mut().enumerate() {
+        let x = i as f32 / 255.0;
+        *slot = if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        };
+    }
+    #[inline]
+    fn lin_to_srgb_u8(v: f32) -> u8 {
+        let x = v.clamp(0.0, 1.0);
+        let s = if x <= 0.0031308 {
+            x * 12.92
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+    }
+
     let mut mips = vec![(width, height, base_rgba.to_vec())];
     let mut w = width;
     let mut h = height;
@@ -491,29 +511,32 @@ pub fn build_mip_chain(width: u32, height: u32, base_rgba: &[u8]) -> Vec<(u32, u
                 let sy0 = (y * 2).min(h - 1);
                 let sy1 = (y * 2 + 1).min(h - 1);
                 let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
-                let mut rgb_w = [0u32; 3];
-                let mut rgb_u = [0u32; 3];
+                let mut rgb_w = [0.0f32; 3];
+                let mut rgb_u = [0.0f32; 3];
                 let mut a_sum = 0u32;
-                let mut w_sum = 0u32;
+                let mut w_sum = 0.0f32;
                 for &(sx, sy) in &coords {
                     let i = ((sy * w + sx) * 4) as usize;
-                    let a = prev[i + 3] as u32;
-                    a_sum += a;
+                    let a_u8 = prev[i + 3];
+                    let a = a_u8 as f32 * (1.0 / 255.0);
+                    a_sum += a_u8 as u32;
                     for c in 0..3 {
-                        rgb_w[c] += prev[i + c] as u32 * a;
-                        rgb_u[c] += prev[i + c] as u32;
+                        let lin = srgb_to_lin[prev[i + c] as usize];
+                        rgb_w[c] += lin * a;
+                        rgb_u[c] += lin;
                     }
                     w_sum += a;
                 }
                 let o = ((y * nw + x) * 4) as usize;
                 for c in 0..3 {
-                    next[o + c] = if w_sum > 0 {
-                        (rgb_w[c] / w_sum) as u8
+                    let avg_lin = if w_sum > 1e-4 {
+                        rgb_w[c] / w_sum
                     } else {
-                        (rgb_u[c] / 4) as u8
+                        rgb_u[c] * 0.25
                     };
+                    next[o + c] = lin_to_srgb_u8(avg_lin);
                 }
-                next[o + 3] = (a_sum / 4) as u8;
+                next[o + 3] = ((a_sum + 2) / 4).min(255) as u8;
             }
         }
         mips.push((nw, nh, next));

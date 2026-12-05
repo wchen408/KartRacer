@@ -3,6 +3,7 @@ pub mod overlay;
 pub mod renderer;
 pub mod scene;
 pub mod tex;
+pub mod upscale;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod viewer;
 

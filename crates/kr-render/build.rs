@@ -49,6 +49,7 @@ fn main() {
         ("MAIN", "src/shader.wgsl"),
         ("POST", "src/shader_post.wgsl"),
         ("UI", "src/shader_ui.wgsl"),
+        ("UPSCALE", "src/shader_upscale.wgsl"),
     ];
 
     let mut generated = String::from(
