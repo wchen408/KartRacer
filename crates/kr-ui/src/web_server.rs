@@ -493,6 +493,10 @@ fn handle_connection(
                     } else {
                         (None, 0)
                     };
+                    let claim_id = query_param(query_str, "claim")
+                        .and_then(percent_decode)
+                        .map(|s| s.trim().chars().take(64).collect::<String>())
+                        .filter(|s| !s.is_empty());
                     let accept = websocket_accept_key(ws_key);
                     let resp = format!(
                         "HTTP/1.1 101 Switching Protocols\r\n\
@@ -508,6 +512,7 @@ fn handle_connection(
                                 conn: ws_conn,
                                 auth_username,
                                 auth_rp,
+                                claim_id,
                             }));
                         }
                     }
@@ -954,8 +959,23 @@ fn dispatch_api(
             return write_json_err(writer, 400, "Bad Request", "username is required", req.keep_alive);
         };
         let password = json_str(&body_str, "password");
+        let claim_id = json_str(&body_str, "claimId")
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty());
         return match store.login_or_register(&username, password.as_deref()) {
             Ok(out) => {
+                if let Err(reason) =
+                    acquire_user_session(room_tx, &out.profile.username, claim_id)
+                {
+                    // Revoke only this newly minted token (never touches the active session's token).
+                    let _ = store.logout_session(&out.token);
+                    return write_session_conflict(
+                        writer,
+                        &reason,
+                        &out.profile.username,
+                        req.keep_alive,
+                    );
+                }
                 let json = format!(
                     "{{\"token\":\"{}\",\"isNewAccount\":{},\"profile\":{}}}",
                     escape_json(&out.token),
@@ -981,7 +1001,10 @@ fn dispatch_api(
         if let Some(tok) = tok_opt {
             if let Ok(Some(uname)) = store.logout_session(tok) {
                 if let Some(key) = RoomHub::normalize_user_key(&uname) {
-                    let _ = room_tx.send(HubEvent::DisconnectUser(key));
+                    let _ = room_tx.send(HubEvent::ReleaseSession {
+                        user_key: key,
+                        claim_id: None,
+                    });
                 }
             }
         }
@@ -989,27 +1012,84 @@ fn dispatch_api(
     }
 
     if path == "/api/ws/bye" && req.method == Method::Post {
-        // Fired via `navigator.sendBeacon` on tab close / reload: drops any live WS owned by
-        // this session IMMEDIATELY (without revoking the persistent login token) so reopening
-        // the tab never suffers a ghost-session lockout.
+        // Fired via `navigator.sendBeacon` on tab close / reload: drops any loading lease or
+        // live WS owned by THIS specific tab `claim` IMMEDIATELY (without revoking the persistent
+        // login token and WITHOUT disturbing another active tab when a blocked tab closes!).
         let tok_opt = bearer_token(req)
             .or_else(|| query_param(query, "token"));
+        let body_str = String::from_utf8_lossy(&req.body);
+        let claim_id = query_param(query, "claim")
+            .and_then(percent_decode)
+            .or_else(|| json_str(&body_str, "claimId"))
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty());
         if let Some(tok) = tok_opt {
             if let Ok(Some(profile)) = store.resolve_session(tok) {
                 if let Some(key) = RoomHub::normalize_user_key(&profile.username) {
-                    let _ = room_tx.send(HubEvent::DisconnectUser(key));
+                    let _ = room_tx.send(HubEvent::ReleaseSession {
+                        user_key: key,
+                        claim_id,
+                    });
                 }
             }
         }
         return write_json(writer, 200, "OK", "{\"ok\":true}", req.keep_alive, false);
     }
 
+    if path == "/api/session/claim" && req.method == Method::Post {
+        // Acquires or refreshes the per-account loading lease while the client downloads WASM &
+        // `.rho` packs on the login loading page, immediately blocking simultaneous 2nd tabs/devices!
+        let Some(tok) = bearer_token(req) else {
+            return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
+        };
+        let body_str = String::from_utf8_lossy(&req.body);
+        let Some(claim_id) = json_str(&body_str, "claimId")
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty())
+        else {
+            return write_json_err(writer, 400, "Bad Request", "claimId is required", req.keep_alive);
+        };
+        return match store.resolve_session(tok) {
+            Ok(Some(profile)) => {
+                match acquire_user_session(room_tx, &profile.username, Some(claim_id)) {
+                    Ok(()) => write_json(writer, 200, "OK", "{\"ok\":true}", req.keep_alive, false),
+                    Err(reason) => write_session_conflict(
+                        writer,
+                        &reason,
+                        &profile.username,
+                        req.keep_alive,
+                    ),
+                }
+            }
+            Ok(None) => write_json_err(writer, 401, "Unauthorized", "session expired", req.keep_alive),
+            Err(e) => write_json_err(writer, 500, "Internal Server Error", &e, req.keep_alive),
+        };
+    }
+
     if path == "/api/profile" && matches!(req.method, Method::Get | Method::Head) {
         let Some(tok) = bearer_token(req) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
+        let claim_id = query_param(query, "claim")
+            .and_then(percent_decode)
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty());
         return match store.resolve_session(tok) {
             Ok(Some(profile)) => {
+                if !head_only {
+                    if let Some(cid) = claim_id {
+                        if let Err(reason) =
+                            acquire_user_session(room_tx, &profile.username, Some(cid))
+                        {
+                            return write_session_conflict(
+                                writer,
+                                &reason,
+                                &profile.username,
+                                req.keep_alive,
+                            );
+                        }
+                    }
+                }
                 write_json(writer, 200, "OK", &profile.to_json(), req.keep_alive, head_only)
             }
             Ok(None) => write_json_err(writer, 401, "Unauthorized", "session expired", req.keep_alive),
@@ -1703,18 +1783,74 @@ struct IncomingWs {
     conn: WsConn,
     auth_username: Option<String>,
     auth_rp: u32,
+    claim_id: Option<String>,
+}
+
+struct LoadingLease {
+    claim_id: String,
+    expires_at: Instant,
 }
 
 enum HubEvent {
     Incoming(IncomingWs),
-    DisconnectUser(String),
+    AcquireSession {
+        user_key: String,
+        display_name: String,
+        claim_id: Option<String>,
+        reply: Sender<Result<(), String>>,
+    },
+    ReleaseSession {
+        user_key: String,
+        claim_id: Option<String>,
+    },
     UpdateUserRp { user_key: String, rp: u32 },
+}
+
+fn write_session_conflict(
+    writer: &mut TcpStream,
+    reason: &str,
+    username: &str,
+    keep_alive: bool,
+) -> io::Result<()> {
+    let json = format!(
+        "{{\"error\":\"{}\",\"code\":\"SESSION_ACTIVE\",\"username\":\"{}\"}}",
+        escape_json(reason),
+        escape_json(username)
+    );
+    write_json(writer, 409, "Conflict", &json, keep_alive, false)
+}
+
+fn acquire_user_session(
+    room_tx: &Sender<HubEvent>,
+    display_name: &str,
+    claim_id: Option<String>,
+) -> Result<(), String> {
+    let Some(user_key) = RoomHub::normalize_user_key(display_name) else {
+        return Ok(());
+    };
+    let (reply_tx, reply_rx) = mpsc::channel();
+    if room_tx
+        .send(HubEvent::AcquireSession {
+            user_key,
+            display_name: display_name.trim().to_string(),
+            claim_id,
+            reply: reply_tx,
+        })
+        .is_err()
+    {
+        return Ok(());
+    }
+    match reply_rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(res) => res,
+        Err(_) => Ok(()),
+    }
 }
 
 struct HubClient {
     conn: WsConn,
     auth_username: Option<String>,
     auth_rp: u32,
+    claim_id: Option<String>,
     user_key: Option<String>,
     room_code: Option<String>,
     slot: u8,
@@ -1724,6 +1860,7 @@ struct HubClient {
 
 const WS_IDLE_PING_SECS: u64 = 5;
 const WS_DEAD_TIMEOUT_SECS: u64 = 20;
+const LOADING_LEASE_TTL_SECS: u64 = 15;
 
 const LOAD_BARRIER_TIMEOUT_MS: u32 = 25_000;
 /// 600 ms settle buffer + exact 3.000000 s `3-2-1-GO!` countdown so all clients receive the
@@ -1829,6 +1966,7 @@ impl RoomState {
 
 struct RoomHub {
     clients: HashMap<u64, HubClient>,
+    loading_leases: HashMap<String, LoadingLease>,
     rooms: HashMap<String, RoomState>,
     start: Instant,
     next_client_id: u64,
@@ -1839,10 +1977,42 @@ impl RoomHub {
     fn new() -> Self {
         Self {
             clients: HashMap::new(),
+            loading_leases: HashMap::new(),
             rooms: HashMap::new(),
             start: Instant::now(),
             next_client_id: 1,
             next_room_seq: 1,
+        }
+    }
+
+    fn active_conflict_reason(display_name: &str) -> String {
+        format!(
+            "Account '{display_name}' is already active in another tab or device. Close the other session first."
+        )
+    }
+
+    /// Checks whether an existing WS client is genuinely dead (exceeded `WS_DEAD_TIMEOUT_SECS` or
+    /// failed a live TCP ping probe after `WS_IDLE_PING_SECS`). Live background tabs answer browser
+    /// WebSocket Pings automatically every 5s and are NEVER falsely evicted by a second tab!
+    fn probe_existing_ws_dead(&mut self, existing_cid: u64, now: Instant) -> bool {
+        let Some(ec) = self.clients.get_mut(&existing_cid) else {
+            return true;
+        };
+        let idle = now.duration_since(ec.last_activity);
+        if idle >= Duration::from_secs(WS_DEAD_TIMEOUT_SECS) {
+            true
+        } else if idle >= Duration::from_secs(WS_IDLE_PING_SECS) {
+            ec.conn.send_ping(b"kr").is_err() || ec.conn.flush_tx().is_err()
+        } else {
+            false
+        }
+    }
+
+    fn evict_ws_client(&mut self, cid: u64) {
+        self.remove_client_from_room(cid);
+        if let Some(mut old) = self.clients.remove(&cid) {
+            let _ = old.conn.send_close();
+            let _ = old.conn.flush_tx();
         }
     }
 
@@ -2782,28 +2952,67 @@ impl RoomHub {
             self.clients.remove(&cid);
             active = true;
         }
+        // Reap expired loading-page leases so a crashed/killed loading tab never leaves a ghost lock.
+        let before_leases = self.loading_leases.len();
+        self.loading_leases.retain(|_, lease| now < lease.expires_at);
+        if self.loading_leases.len() != before_leases {
+            active = true;
+        }
 
-        // 2) Drain hub control events (`DisconnectUser`, `UpdateUserRp`) and newly upgraded WS sessions.
-        //    Process `DisconnectUser` / `UpdateUserRp` cleanly before accepting incoming sockets so
-        //    a rapid tab-close (`sendBeacon("/api/ws/bye")`) + reopen never collides!
-        let mut pending_incoming: Vec<IncomingWs> = Vec::new();
+        // 2) Drain hub control events (`ReleaseSession`, `UpdateUserRp`), login/loading session
+        //    claims (`AcquireSession`), and newly upgraded WS sessions (`Incoming`).
+        //    Process `ReleaseSession` & `UpdateUserRp` first so a rapid tab reload (`sendBeacon`
+        //    `/api/ws/bye?claim=...`) frees the old tab's lease/WS cleanly before the reloaded tab
+        //    acquires its fresh claim!
+        enum PendingSessionOp {
+            Acquire {
+                user_key: String,
+                display_name: String,
+                claim_id: Option<String>,
+                reply: Sender<Result<(), String>>,
+            },
+            Incoming(IncomingWs),
+        }
+        let mut pending_ops: Vec<PendingSessionOp> = Vec::new();
         while let Ok(ev) = new_rx.try_recv() {
             match ev {
-                HubEvent::Incoming(inc) => pending_incoming.push(inc),
-                HubEvent::DisconnectUser(key) => {
+                HubEvent::Incoming(inc) => pending_ops.push(PendingSessionOp::Incoming(inc)),
+                HubEvent::AcquireSession {
+                    user_key,
+                    display_name,
+                    claim_id,
+                    reply,
+                } => pending_ops.push(PendingSessionOp::Acquire {
+                    user_key,
+                    display_name,
+                    claim_id,
+                    reply,
+                }),
+                HubEvent::ReleaseSession { user_key, claim_id } => {
+                    // Release matching loading lease (or all leases for user on explicit Sign Out).
+                    let should_drop_lease = self.loading_leases.get(&user_key).is_some_and(|l| {
+                        claim_id.is_none() || claim_id.as_deref() == Some(l.claim_id.as_str())
+                    });
+                    if should_drop_lease {
+                        self.loading_leases.remove(&user_key);
+                        active = true;
+                    }
+                    // Release matching live WebSocket (only matching `claim_id` when specified,
+                    // so closing a blocked 2nd tab NEVER disconnects a live 1st tab!).
                     let matching: Vec<u64> = self
                         .clients
                         .iter()
                         .filter_map(|(&cid, c)| {
-                            (c.user_key.as_deref() == Some(key.as_str())).then_some(cid)
+                            let same_user = c.user_key.as_deref() == Some(user_key.as_str());
+                            let claim_ok = match claim_id.as_deref() {
+                                None => true,
+                                Some(req_cid) => c.claim_id.as_deref() == Some(req_cid),
+                            };
+                            (same_user && claim_ok).then_some(cid)
                         })
                         .collect();
                     for cid in matching {
-                        self.remove_client_from_room(cid);
-                        if let Some(mut c) = self.clients.remove(&cid) {
-                            let _ = c.conn.send_close();
-                            let _ = c.conn.flush_tx();
-                        }
+                        self.evict_ws_client(cid);
                         active = true;
                     }
                 }
@@ -2834,58 +3043,111 @@ impl RoomHub {
             }
         }
 
-        for mut incoming in pending_incoming {
-            let user_key = incoming
-                .auth_username
-                .as_deref()
-                .and_then(Self::normalize_user_key);
-            if let (Some(uname), Some(key)) = (incoming.auth_username.as_deref(), user_key.as_deref()) {
-                if let Some(existing_cid) = self.find_live_user_conflict(None, key) {
-                    // Actively probe the existing socket ONLY if it has been quiet for >= 3s:
-                    // an actively communicating live tab (< 3s) is rejected immediately without
-                    // injecting a spurious Ping frame, while a silent/crashed tab (>= 6s or dead
-                    // write pipe) is reaped cleanly so reopening never hits a 20s zombie lockout!
-                    let stale_or_dead = if let Some(ec) = self.clients.get_mut(&existing_cid) {
-                        let idle = now.duration_since(ec.last_activity);
-                        if idle >= Duration::from_secs(6) {
-                            true
-                        } else if idle >= Duration::from_secs(3) {
-                            ec.conn.send_ping(b"kr").is_err() || ec.conn.flush_tx().is_err()
-                        } else {
-                            false
+        // 3) Serialize all `AcquireSession` (login / loading-page claims) and `Incoming` WS
+        //    upgrades atomically in exact FIFO arrival order!
+        for op in pending_ops {
+            match op {
+                PendingSessionOp::Acquire {
+                    user_key,
+                    display_name,
+                    claim_id,
+                    reply,
+                } => {
+                    let mut blocked: Option<String> = None;
+                    if let Some(existing_cid) = self.find_live_user_conflict(None, &user_key) {
+                        let same_claim = claim_id.is_some()
+                            && self
+                                .clients
+                                .get(&existing_cid)
+                                .and_then(|c| c.claim_id.as_deref())
+                                == claim_id.as_deref();
+                        if !same_claim {
+                            if self.probe_existing_ws_dead(existing_cid, now) {
+                                self.evict_ws_client(existing_cid);
+                            } else {
+                                blocked = Some(Self::active_conflict_reason(&display_name));
+                            }
                         }
-                    } else {
-                        true
-                    };
-                    if stale_or_dead {
-                        self.remove_client_from_room(existing_cid);
-                        if let Some(mut old) = self.clients.remove(&existing_cid) {
-                            let _ = old.conn.send_close();
-                            let _ = old.conn.flush_tx();
-                        }
-                    } else {
-                        Self::reject_duplicate_ws(&mut incoming.conn, uname);
-                        active = true;
-                        continue;
                     }
+                    if blocked.is_none() {
+                        if let Some(lease) = self.loading_leases.get(&user_key) {
+                            if now < lease.expires_at
+                                && claim_id.as_deref() != Some(lease.claim_id.as_str())
+                            {
+                                blocked = Some(Self::active_conflict_reason(&display_name));
+                            }
+                        }
+                    }
+                    if let Some(reason) = blocked {
+                        let _ = reply.send(Err(reason));
+                    } else {
+                        if let Some(cid) = claim_id {
+                            self.loading_leases.insert(
+                                user_key,
+                                LoadingLease {
+                                    claim_id: cid,
+                                    expires_at: now + Duration::from_secs(LOADING_LEASE_TTL_SECS),
+                                },
+                            );
+                        }
+                        let _ = reply.send(Ok(()));
+                    }
+                    active = true;
+                }
+                PendingSessionOp::Incoming(mut incoming) => {
+                    let user_key = incoming
+                        .auth_username
+                        .as_deref()
+                        .and_then(Self::normalize_user_key);
+                    if let (Some(uname), Some(key)) =
+                        (incoming.auth_username.as_deref(), user_key.as_deref())
+                    {
+                        if let Some(existing_cid) = self.find_live_user_conflict(None, key) {
+                            let same_claim = incoming.claim_id.is_some()
+                                && self
+                                    .clients
+                                    .get(&existing_cid)
+                                    .and_then(|c| c.claim_id.as_deref())
+                                    == incoming.claim_id.as_deref();
+                            if same_claim || self.probe_existing_ws_dead(existing_cid, now) {
+                                self.evict_ws_client(existing_cid);
+                            } else {
+                                Self::reject_duplicate_ws(&mut incoming.conn, uname);
+                                active = true;
+                                continue;
+                            }
+                        }
+                        if let Some(lease) = self.loading_leases.get(key) {
+                            if now < lease.expires_at
+                                && incoming.claim_id.as_deref() != Some(lease.claim_id.as_str())
+                            {
+                                Self::reject_duplicate_ws(&mut incoming.conn, uname);
+                                active = true;
+                                continue;
+                            }
+                        }
+                        // Seamlessly promote any matching loading lease into this live WS session!
+                        self.loading_leases.remove(key);
+                    }
+                    let id = self.next_client_id;
+                    self.next_client_id += 1;
+                    self.clients.insert(
+                        id,
+                        HubClient {
+                            conn: incoming.conn,
+                            auth_username: incoming.auth_username,
+                            auth_rp: incoming.auth_rp,
+                            claim_id: incoming.claim_id,
+                            user_key,
+                            room_code: None,
+                            slot: 0,
+                            last_activity: now,
+                            last_ping_sent: now,
+                        },
+                    );
+                    active = true;
                 }
             }
-            let id = self.next_client_id;
-            self.next_client_id += 1;
-            self.clients.insert(
-                id,
-                HubClient {
-                    conn: incoming.conn,
-                    auth_username: incoming.auth_username,
-                    auth_rp: incoming.auth_rp,
-                    user_key,
-                    room_code: None,
-                    slot: 0,
-                    last_activity: now,
-                    last_ping_sent: now,
-                },
-            );
-            active = true;
         }
 
         // Enforce load-barrier timeout AND closed-loop 10-second post-finish return-to-room timer!
@@ -3809,6 +4071,154 @@ mod tests {
         let snap3 = recv_snapshot(&mut ws3);
         assert_eq!(snap3.room_code, "RECONN");
         assert_eq!(snap3.members[0].name, "SoloRacer");
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn login_loading_page_blocks_simultaneous_same_account_and_allows_other_accounts() {
+        let (base, web, data) = make_temp_roots();
+        let cfg = WebServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: Some(web),
+            data_dir: data,
+            db_path: None,
+            unlock_all: false,
+            extra_ports: Vec::new(),
+        };
+        let (listener, addr, web_root, data_root) = bind_server(&cfg).unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        let post_json = |path: &str, token: Option<&str>, body: &str| -> String {
+            let auth = token
+                .map(|t| format!("Authorization: Bearer {t}\r\n"))
+                .unwrap_or_default();
+            String::from_utf8(raw_http_request(
+                addr,
+                &format!(
+                    "POST {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            ))
+            .unwrap()
+        };
+        let get_authed = |path: &str, token: &str| -> String {
+            String::from_utf8(raw_http_request(
+                addr,
+                &format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                ),
+            ))
+            .unwrap()
+        };
+
+        // 1) Tab 1 logs in at the login page -> acquires a loading lease BEFORE connecting WS!
+        let r1 = post_json(
+            "/api/auth/login",
+            None,
+            r#"{"username":"SimultaneousRacer","claimId":"tab1_claim"}"#,
+        );
+        assert!(r1.starts_with("HTTP/1.1 200 OK\r\n"), "{r1}");
+        let tok1 = json_str(r1.split("\r\n\r\n").nth(1).unwrap(), "token").unwrap();
+
+        // 2) Simultaneously while Tab 1 is still loading (no WS yet!), Tab 2 tries manual login
+        //    with the SAME account (case-insensitive) -> IMMEDIATELY blocked with 409 Conflict!
+        let r2_login = post_json(
+            "/api/auth/login",
+            None,
+            r#"{"username":"simultaneousracer","claimId":"tab2_claim"}"#,
+        );
+        assert!(r2_login.starts_with("HTTP/1.1 409 Conflict\r\n"), "{r2_login}");
+        assert!(r2_login.contains("SESSION_ACTIVE"), "{r2_login}");
+
+        // 3) Simultaneously, Tab 2 tries auto-resuming via saved localStorage token (`GET /api/profile?claim=tab2_claim`)
+        //    -> IMMEDIATELY blocked with 409 Conflict right on the login page!
+        let r2_prof = get_authed("/api/profile?claim=tab2_claim", &tok1);
+        assert!(r2_prof.starts_with("HTTP/1.1 409 Conflict\r\n"), "{r2_prof}");
+        assert!(r2_prof.contains("SESSION_ACTIVE"), "{r2_prof}");
+
+        // 4) Simultaneously, Tab 2 tries `/api/session/claim` -> 409 Conflict!
+        let r2_claim = post_json("/api/session/claim", Some(&tok1), r#"{"claimId":"tab2_claim"}"#);
+        assert!(r2_claim.starts_with("HTTP/1.1 409 Conflict\r\n"), "{r2_claim}");
+
+        // 5) Simultaneously, Tab 2 tries connecting directly to `/ws?token=...&claim=tab2_claim`
+        //    while Tab 1 holds the loading lease -> immediately kicked!
+        let mut ws_tab2 =
+            WsConn::connect(&format!("ws://{addr}/ws?token={tok1}&claim=tab2_claim")).unwrap();
+        match recv_next_ws(&mut ws_tab2, Duration::from_secs(2)) {
+            WsMessage::Text(txt) => match RoomServerMsg::from_json(&txt).unwrap() {
+                RoomServerMsg::Kicked { reason } => {
+                    assert!(reason.to_ascii_lowercase().contains("already active"), "{reason}");
+                }
+                other => panic!("expected Kicked while Tab 1 holds loading lease, got {other:?}"),
+            },
+            other => panic!("expected Text Kicked while Tab 1 holds loading lease, got {other:?}"),
+        }
+
+        // 6) Meanwhile, a DIFFERENT player account logging in simultaneously succeeds cleanly!
+        let r_other = post_json(
+            "/api/auth/login",
+            None,
+            r#"{"username":"OtherMultiplayerFriend","claimId":"friend_tab1"}"#,
+        );
+        assert!(r_other.starts_with("HTTP/1.1 200 OK\r\n"), "{r_other}");
+
+        // 7) Closing blocked Tab 2 (`/api/ws/bye?token=...&claim=tab2_claim`) MUST NOT release
+        //    Tab 1's loading lease; Tab 1 refreshes its lease & promotes cleanly to live WS!
+        let r2_bye = post_json(
+            &format!("/api/ws/bye?token={tok1}&claim=tab2_claim"),
+            None,
+            "",
+        );
+        assert!(r2_bye.starts_with("HTTP/1.1 200 OK\r\n"), "{r2_bye}");
+        let r1_refresh = post_json("/api/session/claim", Some(&tok1), r#"{"claimId":"tab1_claim"}"#);
+        assert!(r1_refresh.starts_with("HTTP/1.1 200 OK\r\n"), "{r1_refresh}");
+
+        let mut ws_tab1 =
+            WsConn::connect(&format!("ws://{addr}/ws?token={tok1}&claim=tab1_claim")).unwrap();
+        ws_tab1
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("LOAD1".into()),
+                    name: "SimultaneousRacer".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let snap1 = recv_snapshot(&mut ws_tab1);
+        assert_eq!(snap1.room_code, "LOAD1");
+
+        // 8) While Tab 1 is live on WS, Tab 3 trying `/api/auth/login` is blocked with 409 Conflict!
+        let r3_login = post_json(
+            "/api/auth/login",
+            None,
+            r#"{"username":"SimultaneousRacer","claimId":"tab3_claim"}"#,
+        );
+        assert!(r3_login.starts_with("HTTP/1.1 409 Conflict\r\n"), "{r3_login}");
+
+        // 9) Tab 1 reloads (`POST /api/ws/bye?token=...&claim=tab1_claim`) -> releases immediately
+        //    so Tab 1's fresh reloaded claim resumes cleanly with zero ghost lockout!
+        let r1_bye = post_json(
+            &format!("/api/ws/bye?token={tok1}&claim=tab1_claim"),
+            None,
+            "",
+        );
+        assert!(r1_bye.starts_with("HTTP/1.1 200 OK\r\n"), "{r1_bye}");
+        std::thread::sleep(Duration::from_millis(20));
+
+        let r1_reload = get_authed("/api/profile?claim=tab1_reloaded", &tok1);
+        assert!(r1_reload.starts_with("HTTP/1.1 200 OK\r\n"), "{r1_reload}");
 
         let _ = fs::remove_dir_all(base);
     }
