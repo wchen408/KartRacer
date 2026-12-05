@@ -1093,7 +1093,14 @@ impl RaceWorld {
             down: false,
         }; 32];
         let mut ev_len = 0usize;
-        if !can_move || self.player_finished || self.player_status.is_immobilized(self.now_ms) {
+        let player_immobilized = self.player_status.is_immobilized(self.now_ms);
+        if player_immobilized
+            && self.player.boost_kind != BoostKind::None
+            && !self.player.boost_kind.is_sticky()
+        {
+            self.player.trigger_boost(0, BoostKind::None);
+        }
+        if !can_move || self.player_finished || player_immobilized {
             input.throttle = 0.0;
             input.brake = 0.0;
             input.steer = 0.0;
@@ -1127,18 +1134,25 @@ impl RaceWorld {
             self.respawn_player();
         }
 
-        if can_move && item_trigger && !self.player_finished {
+        if can_move && item_trigger && !self.player_finished && !player_immobilized {
             if self.config.mode.is_item_mode() {
-                if let Some(kind) = self.player_inventory.consume_front() {
-                    self.activate_item(0, kind);
+                // Exact `0x621cc0` Item-mode Booster guard: do not consume or fire a Booster item
+                // if forward throttle is not held or another boost is already active!
+                let can_use_front = match self.player_inventory.slots[0] {
+                    Some(ItemKind::Booster) => self.player.can_activate_n2o(input.throttle),
+                    Some(_) => true,
+                    None => false,
+                };
+                if can_use_front {
+                    if let Some(kind) = self.player_inventory.consume_front() {
+                        self.activate_item(0, kind);
+                    }
                 }
-            } else if self.player_n2o_cooldown_ms <= self.now_ms && self.player.n2o_stock > 0 {
+            } else if self.player_n2o_cooldown_ms <= self.now_ms
+                && self.player.n2o_stock > 0
+                && self.player.can_activate_n2o(input.throttle)
+            {
                 input.trigger_booster = true;
-                self.player_n2o_cooldown_ms = self.now_ms + 300;
-                self.events.push(RaceEvent::ItemUsed {
-                    racer_idx: 0,
-                    item: ItemKind::Booster,
-                });
             }
         }
 
@@ -1146,6 +1160,13 @@ impl RaceWorld {
         if sim_player_physics {
             self.player
                 .update_with_events(step_ms, input, &ev_buf[..ev_len], &self.track);
+            if self.player.n2o_activated_last_step {
+                self.player_n2o_cooldown_ms = self.now_ms + 300;
+                self.events.push(RaceEvent::ItemUsed {
+                    racer_idx: 0,
+                    item: ItemKind::Booster,
+                });
+            }
             if self.player.mini_boost_triggered_last_step {
                 self.events.push(RaceEvent::MiniBoost { racer_idx: 0 });
             }
@@ -2747,6 +2768,7 @@ impl RaceWorld {
             "boosterStart",
             "boosterZone",
             "boosterJumpZone",
+            "boosterDelivery",
         ] {
             if let Some(p) = bank
                 .resolve_kart_engine(engine_family, cue)
@@ -2805,10 +2827,13 @@ impl RaceWorld {
                 mixer.set_engine_loop(clip, self.player.speed_kmh, self.player.is_boosting());
             }
         }
-        // Continuous looping drift tire screech (`sound/fx/kart/drift.ogg`) — engages immediately
-        // on `is_drifting` OR `is_sliding_visually` so there is zero delay on Shift+Steer!
+        // Continuous looping drift tire screech (`sound/fx/kart/drift.ogg`) matching
+        // `GoPlayKart::updateSound` (`0x006803bd..0x00680461` + `0x8fcd10` stopSound).
         if let Ok(drift_clip) = bank.load(vfs, "sound/fx/kart/drift") {
             let drift_active = self.player.on_ground
+                && !self.player_finished
+                && self.phase == RacePhase::Racing
+                && !self.player_status.is_immobilized(self.now_ms)
                 && (self.player.is_drifting || self.player.is_sliding_visually)
                 && self.player.speed_kmh > 32.0;
             let slip_norm = (self.player.drift_slip_ratio / 0.85).clamp(0.25, 1.0);
@@ -2819,6 +2844,59 @@ impl RaceWorld {
                 0.55 * slip_norm,
                 0.85 + 0.25 * speed_norm,
             );
+        }
+        // State-driven tracked booster channel matching `GoPlayKart::updateSound`
+        // (`0x00680650..0x00680adc`, `playSound(id, 0xc)` + `stopSound(handle)` `0x8fcd10`):
+        // - Plays ONLY when `self.player.boost_kind` is actually active (never on rejected `Ctrl`!).
+        // - Stops immediately the exact frame `boost_kind` ends, is cancelled (e.g. lifting `Up`),
+        //   or changes (respawn, finish, immobilized, boost-to-boost transition).
+        let boost_audio_spec: Option<(u8, &str, &str, f32)> = if self.player.is_boosting()
+            && !self.player_finished
+            && matches!(self.phase, RacePhase::Racing | RacePhase::FinishHold)
+        {
+            match self.player.boost_kind {
+                BoostKind::Normal | BoostKind::Team | BoostKind::Animal => {
+                    Some((1, "booster", "sound/fx/kart/engine_pro/booster", 0.90))
+                }
+                BoostKind::Mini => {
+                    Some((2, "boosterDrift", "sound/fx/kart/engine_pro/boosterDrift", 0.85))
+                }
+                BoostKind::Start => {
+                    Some((3, "boosterStart", "sound/fx/kart/engine_common/boosterStart", 0.95))
+                }
+                BoostKind::BoostPad => {
+                    Some((4, "boosterZone", "sound/fx/kart/engine_common/boosterZone", 0.95))
+                }
+                BoostKind::JumpPad | BoostKind::DirectionalJump | BoostKind::TwistJump => Some((
+                    5,
+                    "boosterJumpZone",
+                    "sound/fx/kart/engine_common/boosterJumpZone",
+                    0.95,
+                )),
+                BoostKind::MovingZone => Some((
+                    6,
+                    "boosterDelivery",
+                    "sound/fx/kart/engine_common/boosterZone",
+                    0.95,
+                )),
+                BoostKind::None => None,
+            }
+        } else {
+            None
+        };
+        if let Some((slot_key, cue_name, fallback_path, gain)) = boost_audio_spec {
+            let resolved = bank
+                .resolve_kart_engine(engine_family, cue_name)
+                .or_else(|| bank.resolve_kart_engine("pro", cue_name))
+                .map(str::to_string)
+                .unwrap_or_else(|| fallback_path.to_string());
+            let clip = bank
+                .load(vfs, &resolved)
+                .or_else(|_| bank.load(vfs, fallback_path))
+                .ok();
+            mixer.sync_booster_sound(slot_key, self.player.boost_generation, clip, gain);
+        } else {
+            mixer.sync_booster_sound(0, 0, None, 0.0);
         }
         for ev in events {
             match ev {
@@ -2831,44 +2909,6 @@ impl RaceWorld {
                     if !self.countdown_audio_scheduled {
                         let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/count_go", 1.0, 0.0);
                     }
-                }
-                RaceEvent::MiniBoost { racer_idx: 0 } => {
-                    let cue = bank
-                        .resolve_kart_engine(engine_family, "boosterDrift")
-                        .or_else(|| bank.resolve_kart_engine("pro", "boosterDrift"))
-                        .map(str::to_string)
-                        .unwrap_or_else(|| "sound/fx/kart/engine_pro/boosterDrift".to_string());
-                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.85, 0.0);
-                }
-                RaceEvent::StartBoost { racer_idx: 0 } => {
-                    // Authentic launch boost cue (`sound/fx/kart/engine_*/boosterStart.ogg`,
-                    // matching `0x5633ac` / `0x591149`).
-                    let cue = bank
-                        .resolve_kart_engine(engine_family, "boosterStart")
-                        .or_else(|| bank.resolve_kart_engine("pro", "boosterStart"))
-                        .map(str::to_string)
-                        .unwrap_or_else(|| "sound/fx/kart/engine_common/boosterStart".to_string());
-                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.95, 0.0);
-                }
-                RaceEvent::BoostZone { racer_idx: 0 } => {
-                    // Authentic green boost pad & speed-tunnel SFX (`0x5633f4`: `boosterZone.ogg`).
-                    let cue = bank
-                        .resolve_kart_engine(engine_family, "boosterZone")
-                        .or_else(|| bank.resolve_kart_engine("pro", "boosterZone"))
-                        .map(str::to_string)
-                        .unwrap_or_else(|| "sound/fx/kart/engine_common/boosterZone".to_string());
-                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.95, 0.0);
-                }
-                RaceEvent::JumpZone { racer_idx: 0 } => {
-                    // Authentic jump coil / directional jump pad SFX (`0x56343d`: `boosterJumpZone.ogg`).
-                    let cue = bank
-                        .resolve_kart_engine(engine_family, "boosterJumpZone")
-                        .or_else(|| bank.resolve_kart_engine("pro", "boosterJumpZone"))
-                        .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            "sound/fx/kart/engine_common/boosterJumpZone".to_string()
-                        });
-                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, &cue, 0.95, 0.0);
                 }
                 RaceEvent::WallCrash {
                     racer_idx: 0,
@@ -2966,12 +3006,20 @@ impl RaceWorld {
                         }
                     }
                 }
-                RaceEvent::ItemUsed { item, .. } => {
-                    let booster_cue = bank
-                        .resolve_kart_engine(engine_family, "booster")
-                        .or_else(|| bank.resolve_kart_engine("pro", "booster"))
-                        .map(str::to_string)
-                        .unwrap_or_else(|| "sound/fx/kart/engine_pro/booster".to_string());
+                RaceEvent::ItemUsed { racer_idx, item } => {
+                    // `ItemKind::Booster` audio is driven 100% statefully by `sync_booster_sound`
+                    // above (`0x6806e9`), and personal item-use cues only play for the local kart
+                    // (except global offensive attacks like Devil/UFO at softer volume when fired by rivals).
+                    if *item == ItemKind::Booster {
+                        continue;
+                    }
+                    let gain = if *racer_idx == 0 {
+                        0.85
+                    } else if matches!(item, ItemKind::Devil | ItemKind::Ufo) {
+                        0.45
+                    } else {
+                        continue;
+                    };
                     let path = match item {
                         ItemKind::Rocket => "sound/fx/item/rocket/shooting",
                         ItemKind::WaterFly => "sound/fx/item/waterFly/fired",
@@ -2981,12 +3029,12 @@ impl RaceWorld {
                         ItemKind::Magnet => "sound/fx/item/magnet/using",
                         ItemKind::Ufo => "sound/fx/item/areaUfo/using",
                         ItemKind::Shield | ItemKind::Angel => "sound/fx/item/angel/using",
-                        ItemKind::Booster => booster_cue.as_str(),
                         ItemKind::Cloud => "sound/fx/item/cloud/disappear",
                         ItemKind::Banana => "sound/fx/kart/throw",
                         ItemKind::TimeBomb => "sound/fx/item/timeBomb/trapped",
+                        ItemKind::Booster => unreachable!(),
                     };
-                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.85, 0.0);
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, gain, 0.0);
                 }
                 _ => {}
             }

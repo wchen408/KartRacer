@@ -139,6 +139,12 @@ struct MixerState {
     engine: Option<Voice>,
     drift: Option<Voice>,
     drift_target_gain: f32,
+    /// State-driven tracked booster voice matching `GoPlayKart::updateSound` (`0x006802c0` + `0x8fcd10`):
+    /// plays once per boost activation and stops immediately when the boost ends or changes.
+    booster: Option<Voice>,
+    booster_key: u8,
+    booster_gen: u32,
+    booster_target_gain: f32,
     sfx: Vec<Voice>,
 }
 
@@ -167,6 +173,10 @@ impl AudioMixer {
                 engine: None,
                 drift: None,
                 drift_target_gain: 0.0,
+                booster: None,
+                booster_key: 0,
+                booster_gen: 0,
+                booster_target_gain: 0.0,
                 sfx: Vec::new(),
             })),
         }
@@ -284,6 +294,72 @@ impl AudioMixer {
             g.drift = None;
             g.drift_target_gain = 0.0;
         }
+    }
+
+    /// Synchronize the tracked state-driven kart booster sound channel verbatim to
+    /// `GoPlayKart::updateSound` (`0x00680650..0x00680adc`, `playSound(..., 0xc)` + `stopSound` `0x8fcd10`):
+    /// - `active_key == 0` (no boost active) or `clip.is_none()` immediately cuts any active
+    ///   booster voice with a crisp `~8 ms` de-click fade so audio never lingers past boost end.
+    /// - A new `(active_key, generation)` starts the corresponding one-shot clip cleanly from frame 0.
+    /// - Staying on the same `(active_key, generation)` lets the one-shot play naturally without
+    ///   looping or re-triggering.
+    pub fn sync_booster_sound(
+        &self,
+        active_key: u8,
+        generation: u32,
+        clip: Option<Arc<AudioClip>>,
+        gain: f32,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            let Some(clip) = clip.filter(|_| active_key != 0) else {
+                g.booster_key = 0;
+                g.booster_target_gain = 0.0;
+                return;
+            };
+            if g.booster_key != active_key || g.booster_gen != generation {
+                let target = gain.clamp(0.0, 2.0);
+                g.booster_key = active_key;
+                g.booster_gen = generation;
+                g.booster_target_gain = target;
+                g.booster = Some(Voice {
+                    clip,
+                    frame_pos: 0.0,
+                    pitch: 1.0,
+                    gain: target,
+                    pan: 0.0,
+                    looping: false,
+                    start_at_us: None,
+                    tag: 0,
+                });
+            }
+        }
+    }
+
+    /// Immediately silence and clear any tracked booster sound (pause, menu, podium, reset).
+    pub fn stop_booster(&self) {
+        if let Ok(mut g) = self.state.lock() {
+            g.booster = None;
+            g.booster_key = 0;
+            g.booster_gen = 0;
+            g.booster_target_gain = 0.0;
+        }
+    }
+
+    /// Returns true if the tracked booster channel currently has an audible active voice.
+    pub fn is_booster_playing(&self) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .is_some_and(|g| g.booster.as_ref().is_some_and(|v| v.gain > 0.002))
+    }
+
+    /// Returns true if the tracked drift tire-screech channel currently has an audible voice.
+    pub fn is_drift_playing(&self) -> bool {
+        self.state.lock().ok().is_some_and(|g| {
+            g.drift
+                .as_ref()
+                .is_some_and(|v| v.gain > 0.002 || g.drift_target_gain > 0.002)
+        })
     }
 
     pub fn play_sfx(&self, clip: Arc<AudioClip>, gain: f32, pan: f32, pitch: f32) {
@@ -448,15 +524,16 @@ impl AudioMixer {
         }
         let target_drift_gain = g.drift_target_gain;
         if let Some(drift) = g.drift.as_mut() {
-            // Snappy per-sample 8 ms attack / 35 ms release envelope so drift tire screech reacts
-            // instantaneously to Shift+Steer with zero clicks or sluggish buffer-step lag.
+            // Crisp per-sample ~3.5 ms attack / ~8 ms de-click stop matching `GoPlayKart::updateSound`
+            // (`0x6803bd..0x680461` + `SoundManager::stopSound` `0x8fcd10`) with zero clicks and zero
+            // lingering tire screech after drifting ends.
             let frames = out_stereo.len() / 2;
             let total_frames = drift.clip.frame_count() as f64;
             if total_frames > 0.0 && (drift.gain > 0.002 || target_drift_gain > 0.002) {
                 let inc =
                     (drift.clip.sample_rate as f64 / out_sample_rate as f64) * drift.pitch as f64;
-                let atk_alpha = (1.0 - (-180.0 / out_sample_rate as f32).exp()).clamp(0.0, 1.0);
-                let rel_alpha = (1.0 - (-35.0 / out_sample_rate as f32).exp()).clamp(0.0, 1.0);
+                let atk_alpha = (1.0 - (-280.0 / out_sample_rate as f32).exp()).clamp(0.0, 1.0);
+                let rel_alpha = (1.0 - (-550.0 / out_sample_rate as f32).exp()).clamp(0.0, 1.0);
                 for f in 0..frames {
                     let alpha = if target_drift_gain > drift.gain {
                         atk_alpha
@@ -473,11 +550,64 @@ impl AudioMixer {
                         if drift.frame_pos >= total_frames {
                             drift.frame_pos %= total_frames;
                         }
+                    } else if target_drift_gain <= 0.001 {
+                        drift.gain = 0.0;
+                        drift.frame_pos = 0.0;
+                        break;
                     }
                 }
             } else if target_drift_gain <= 0.001 {
                 drift.gain = 0.0;
                 drift.frame_pos = 0.0;
+            }
+        }
+        let target_booster_gain = g.booster_target_gain;
+        if let Some(booster) = g.booster.as_mut() {
+            let frames = out_stereo.len() / 2;
+            let total_frames = booster.clip.frame_count() as f64;
+            let mut keep = false;
+            if total_frames > 0.0 && booster.frame_pos < total_frames {
+                let inc = (booster.clip.sample_rate as f64 / out_sample_rate as f64)
+                    * booster.pitch as f64;
+                if target_booster_gain <= 0.001 {
+                    // Crisp ~8 ms anti-click cut matching `SoundManager::stopSound` (`0x8fcd10`).
+                    let rel_alpha =
+                        (1.0 - (-550.0 / out_sample_rate as f32).exp()).clamp(0.0, 1.0);
+                    keep = true;
+                    for f in 0..frames {
+                        booster.gain += (0.0 - booster.gain) * rel_alpha;
+                        if booster.gain <= 0.001 || booster.frame_pos >= total_frames {
+                            booster.gain = 0.0;
+                            keep = false;
+                            break;
+                        }
+                        let [l, r] = booster.clip.sample_stereo_linear(booster.frame_pos, false);
+                        let g_s = booster.gain * sfx_scale;
+                        out_stereo[f * 2] += l * g_s;
+                        out_stereo[f * 2 + 1] += r * g_s;
+                        booster.frame_pos += inc;
+                    }
+                } else {
+                    booster.gain = target_booster_gain;
+                    let g_s = booster.gain * sfx_scale;
+                    keep = true;
+                    for f in 0..frames {
+                        if booster.frame_pos >= total_frames {
+                            keep = false;
+                            break;
+                        }
+                        let [l, r] = booster.clip.sample_stereo_linear(booster.frame_pos, false);
+                        out_stereo[f * 2] += l * g_s;
+                        out_stereo[f * 2 + 1] += r * g_s;
+                        booster.frame_pos += inc;
+                    }
+                    if booster.frame_pos >= total_frames {
+                        keep = false;
+                    }
+                }
+            }
+            if !keep {
+                g.booster = None;
             }
         }
         g.sfx.retain_mut(|v| step_voice(v, sfx_scale, out_stereo));
@@ -492,9 +622,11 @@ impl AudioMixer {
             return 0;
         };
         let drift_active = g.drift.as_ref().is_some_and(|v| v.gain > 0.002);
+        let booster_active = g.booster.as_ref().is_some_and(|v| v.gain > 0.002);
         usize::from(g.bgm.is_some())
             + usize::from(g.engine.is_some())
             + usize::from(drift_active)
+            + usize::from(booster_active)
             + g.sfx.len()
     }
 }

@@ -64,6 +64,9 @@ pub struct InputState {
     pub drift_mask: u8,
     #[doc(hidden)]
     pub item_mask: u8,
+    /// Latched rising edge for `Ctrl`/`Space` so fast `<16 ms` taps are never dropped between frames.
+    #[doc(hidden)]
+    pub item_press_pending: bool,
     /// Chronological DirectInput-style discrete event FIFO replayed in exact order by `GoPlayKart`.
     #[doc(hidden)]
     pub key_events: [KartKeyEvent; MAX_KEY_EVENTS],
@@ -88,6 +91,7 @@ impl Default for InputState {
             right_mask: 0,
             drift_mask: 0,
             item_mask: 0,
+            item_press_pending: false,
             key_events: [KartKeyEvent {
                 key: KartKey::Accel,
                 down: false,
@@ -115,6 +119,7 @@ impl InputState {
     #[inline]
     pub fn clear_events(&mut self) {
         self.key_event_len = 0;
+        self.item_press_pending = false;
     }
 
     #[inline]
@@ -173,12 +178,16 @@ impl InputState {
 
     #[inline]
     pub fn set_item_bit(&mut self, bit: u8, down: bool) {
+        let was_down = self.item_mask != 0;
         if down {
             self.item_mask |= bit;
         } else {
             self.item_mask &= !bit;
         }
         self.item_or_boost = self.item_mask != 0;
+        if self.item_or_boost && !was_down {
+            self.item_press_pending = true;
+        }
     }
 
     pub fn set_left(&mut self, down: bool) {
@@ -854,6 +863,7 @@ impl KartRiderSession {
             }
             self.mixer.stop_engine();
             self.mixer.stop_drift();
+            self.mixer.stop_booster();
             let lobby_key = self
                 .bank
                 .resolve_path("sound/bgm/main/multi")
@@ -2240,7 +2250,8 @@ impl KartRiderSession {
         }
         let clamped_ms = sim_dt_ms.min(50);
         if clamped_ms > 0 {
-            let item_edge = input_state.item_or_boost && !self.prev_item_pressed;
+            let item_edge =
+                input_state.item_press_pending || (input_state.item_or_boost && !self.prev_item_pressed);
             let reset_edge = input_state.reset && !self.prev_reset_pressed;
             self.prev_item_pressed = input_state.item_or_boost;
             self.prev_reset_pressed = input_state.reset;
@@ -2297,7 +2308,8 @@ impl KartRiderSession {
             return;
         }
         let clamped_ms = dt_ms.clamp(1, 50);
-        let item_edge = input_state.item_or_boost && !self.prev_item_pressed;
+        let item_edge =
+            input_state.item_press_pending || (input_state.item_or_boost && !self.prev_item_pressed);
         let reset_edge = input_state.reset && !self.prev_reset_pressed;
         self.prev_item_pressed = input_state.item_or_boost;
         self.prev_reset_pressed = input_state.reset;
@@ -4214,6 +4226,7 @@ impl KartRiderSession {
         }
         self.mixer.stop_engine();
         self.mixer.stop_drift();
+        self.mixer.stop_booster();
         self.menu.race_pause_open = false;
         self.render_opts.boost_blur_strength = 0.0;
 
@@ -4555,6 +4568,7 @@ impl KartRiderSession {
             .unwrap_or_else(|| RenderOptions::default().sun_dir);
         self.mixer.stop_engine();
         self.mixer.stop_drift();
+        self.mixer.stop_booster();
         self.menu.open = true;
         self.menu.race_pause_open = false;
         self.menu.screen = MenuScreen::Room;

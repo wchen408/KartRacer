@@ -632,6 +632,7 @@ mod tests {
         // Finish fanfare (`game_win`) + `race_over` MUST play once and end cleanly (no repeat loop).
         mixer.stop_engine();
         mixer.stop_drift();
+        mixer.stop_booster();
         let mut drain = vec![0.0f32; 48_000 * 2];
         for _ in 0..12 {
             mixer.mix_stereo_frames(&mut drain, 48_000);
@@ -666,29 +667,36 @@ mod tests {
                 speed_type: 2,
                 kart_id: 114,
                 ai_count: 0,
+                skip_countdown: true,
                 ..Default::default()
             },
         )
         .expect("spawn northeu_R01");
         let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
         let mixer = kr_audio::AudioMixer::new();
+        mixer.set_volumes(1.0, 1.0, 1.0, false, false);
         world.prewarm_audio_bank(&vfs, &mut bank);
 
-        let before = mixer.active_voice_count();
-        world.dispatch_audio(
-            &[
-                RaceEvent::BoostZone { racer_idx: 0 },
-                RaceEvent::JumpZone { racer_idx: 0 },
-            ],
-            &vfs,
-            &mut bank,
-            &mixer,
-        );
-        assert!(
-            mixer.active_voice_count() >= before + 2,
-            "boosterZone & boosterJumpZone SFX must both decode and mix into AudioMixer (before={before}, after={})",
-            mixer.active_voice_count()
-        );
+        // State-driven `GoPlayKart::updateSound` (`0x68077c..0x680943`): `boosterZone` plays while
+        // `BoostKind::BoostPad` is active, transitions cleanly to `boosterJumpZone` on `JumpPad`,
+        // and stops promptly when `BoostKind::None` returns!
+        let mut buf = vec![0.0f32; 960 * 2];
+        world.player.trigger_boost(1000, kr_physics::BoostKind::BoostPad);
+        world.dispatch_audio(&[RaceEvent::BoostZone { racer_idx: 0 }], &vfs, &mut bank, &mixer);
+        assert!(mixer.is_booster_playing(), "boosterZone must play while BoostPad is active");
+        mixer.mix_stereo_frames(&mut buf, 48_000);
+        assert!(buf.iter().any(|&s| s.abs() > 1e-4), "boosterZone must mix audible frames");
+
+        world.player.trigger_boost(1000, kr_physics::BoostKind::JumpPad);
+        world.dispatch_audio(&[RaceEvent::JumpZone { racer_idx: 0 }], &vfs, &mut bank, &mixer);
+        assert!(mixer.is_booster_playing(), "boosterJumpZone must play while JumpPad is active");
+        mixer.mix_stereo_frames(&mut buf, 48_000);
+        assert!(buf.iter().any(|&s| s.abs() > 1e-4), "boosterJumpZone must mix audible frames");
+
+        world.player.trigger_boost(0, kr_physics::BoostKind::None);
+        world.dispatch_audio(&[], &vfs, &mut bank, &mixer);
+        mixer.mix_stereo_frames(&mut buf, 48_000);
+        assert!(!mixer.is_booster_playing(), "zone booster sound must stop cleanly when boost ends");
     }
 
     #[test]
@@ -2107,5 +2115,158 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn audio_sync_matches_decompiled_n2o_and_drift_lifecycle() {
+        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir).expect("mount data dir");
+        let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
+        let mixer = kr_audio::AudioMixer::new();
+        mixer.set_volumes(1.0, 1.0, 1.0, false, false);
+
+        let cfg = RaceConfig {
+            track_id: "village_R01".into(),
+            mode: GameMode::SpeedIndi,
+            ai_count: 1,
+            laps_override: Some(2),
+            speed_type: 2,
+            skip_countdown: true,
+            ..Default::default()
+        };
+        let mut world = RaceWorld::from_vfs(&vfs, cfg).expect("load village_R01");
+        world.prewarm_audio_bank(&vfs, &mut bank);
+
+        let gas = KartInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+        let idle = KartInput::default();
+        let mut audio_buf = vec![0.0f32; 960 * 2]; // 20 ms @ 48 kHz
+
+        // Case 1: Pressing Ctrl with 0 N2O stock -> no boost, no ItemUsed, no booster audio!
+        world.player.n2o_stock = 0;
+        world.step(16, gas, true, false);
+        let evs = world.drain_events();
+        world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        assert_eq!(world.player.boost_kind, kr_physics::BoostKind::None);
+        assert!(!evs.iter().any(|e| matches!(e, RaceEvent::ItemUsed { item: ItemKind::Booster, .. })));
+        assert!(!mixer.is_booster_playing(), "empty N2O Ctrl must not play booster sound");
+
+        // Case 2: Pressing Ctrl WITHOUT holding Up/Forward (`0x4937d0` / `0x67eaef`) ->
+        // bottle NOT wasted, N2O NOT activated, ZERO booster audio!
+        world.player.n2o_stock = 2;
+        world.step(16, idle, true, false);
+        let evs = world.drain_events();
+        world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        assert_eq!(world.player.n2o_stock, 2, "Ctrl without Up held must not consume N2O bottle");
+        assert_eq!(world.player.boost_kind, kr_physics::BoostKind::None);
+        assert!(!evs.iter().any(|e| matches!(e, RaceEvent::ItemUsed { item: ItemKind::Booster, .. })));
+        assert!(!mixer.is_booster_playing(), "rejected Ctrl without Up must not play booster sound");
+
+        // Case 3: Pressing Ctrl WITH Up held -> N2O activates & booster sound starts!
+        world.step(16, gas, true, false);
+        let evs = world.drain_events();
+        world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        assert_eq!(world.player.n2o_stock, 1);
+        assert_eq!(world.player.boost_kind, kr_physics::BoostKind::Normal);
+        assert!(evs.iter().any(|e| matches!(e, RaceEvent::ItemUsed { racer_idx: 0, item: ItemKind::Booster })));
+        assert!(mixer.is_booster_playing(), "active N2O must start tracked booster sound");
+        let gen_after_first = world.player.boost_generation;
+
+        // Case 4: Hitting Ctrl AGAIN while ALREADY boosting (`0x4936d0`) -> bottle kept, NO ItemUsed,
+        // boost_generation unchanged, ZERO duplicate booster SFX!
+        world.now_ms += 400; // past 300 ms cooldown
+        world.step(16, gas, true, false);
+        let evs = world.drain_events();
+        world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        assert_eq!(world.player.n2o_stock, 1, "Ctrl while already boosting must not consume 2nd bottle");
+        assert_eq!(world.player.boost_generation, gen_after_first);
+        assert!(!evs.iter().any(|e| matches!(e, RaceEvent::ItemUsed { item: ItemKind::Booster, .. })));
+
+        // Case 5: Releasing Up cancels N2O (`0x67e804`) -> booster sound MUST stop immediately (`0x680737`)!
+        world.step(16, idle, false, false);
+        let evs = world.drain_events();
+        world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        assert_eq!(world.player.boost_kind, kr_physics::BoostKind::None);
+        mixer.mix_stereo_frames(&mut audio_buf, 48_000);
+        assert!(
+            !mixer.is_booster_playing(),
+            "releasing Up cancels N2O and must stop booster audio within 20 ms"
+        );
+
+        // Case 6: Pressing Ctrl during Mini/Start/BoostPad (`0x4936d0`/`0x493750`) -> blocked, no phantom audio!
+        world.player.trigger_boost(500, kr_physics::BoostKind::Mini);
+        world.now_ms += 400;
+        world.step(16, gas, true, false);
+        let evs = world.drain_events();
+        world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        assert_eq!(world.player.n2o_stock, 1, "Ctrl during Mini boost must not consume N2O");
+        assert_eq!(world.player.boost_kind, kr_physics::BoostKind::Mini);
+        assert!(!evs.iter().any(|e| matches!(e, RaceEvent::ItemUsed { item: ItemKind::Booster, .. })));
+
+        // Clear mini boost cleanly and verify audio stops.
+        world.player.trigger_boost(0, kr_physics::BoostKind::None);
+        world.player.mini_boost_active_s = 0.0;
+        world.dispatch_audio(&[], &vfs, &mut bank, &mixer);
+        mixer.mix_stereo_frames(&mut audio_buf, 48_000);
+        assert!(!mixer.is_booster_playing());
+
+        // Case 7: AI kart using ItemKind::Booster must NOT play local player's booster sound!
+        mixer.stop_engine();
+        world.dispatch_audio(
+            &[RaceEvent::ItemUsed {
+                racer_idx: 1,
+                item: ItemKind::Booster,
+            }],
+            &vfs,
+            &mut bank,
+            &mixer,
+        );
+        assert!(!mixer.is_booster_playing());
+        assert_eq!(mixer.active_voice_count(), 1, "only engine loop should exist, zero AI booster SFX");
+
+        // Case 8: Drift sound engages when drifting at speed and stops promptly when drift ends!
+        for _ in 0..90 {
+            world.step(16, gas, false, false);
+            let _ = world.drain_events();
+        }
+        assert!(world.player.speed_kmh > 80.0, "kart should accelerate cleanly");
+        let drift_inp = KartInput {
+            throttle: 1.0,
+            steer: 1.0,
+            drift: true,
+            right_down: Some(true),
+            left_down: Some(false),
+            ..Default::default()
+        };
+        for _ in 0..10 {
+            world.step(16, drift_inp, false, false);
+            let evs = world.drain_events();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        }
+        assert!(mixer.is_drift_playing(), "drift screech must be playing during active drift");
+
+        // Stop drifting and straighten out until drift state ends -> drift audio must stop promptly!
+        for _ in 0..120 {
+            world.step(16, gas, false, false);
+            let evs = world.drain_events();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+            if !world.player.is_drifting && !world.player.is_sliding_visually {
+                break;
+            }
+        }
+        assert!(
+            !world.player.is_drifting && !world.player.is_sliding_visually,
+            "kart should exit drift cleanly"
+        );
+        mixer.mix_stereo_frames(&mut audio_buf, 48_000);
+        assert!(
+            !mixer.is_drift_playing(),
+            "drift screech must stop promptly (<20 ms) after drift stops"
+        );
     }
 }

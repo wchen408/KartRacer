@@ -17,9 +17,9 @@ import init, {
   kr_web_room_sync_stats,
   kr_web_set_msaa,
   kr_web_shop_error,
-} from "./pkg/kr_web.js?v=20261204-obf24";
+} from "./pkg/kr_web.js?v=20261204-obf25";
 
-const BUILD_VERSION = "20261204-obf24";
+const BUILD_VERSION = "20261204-obf25";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -392,8 +392,8 @@ let lastRafTickMs = 0;
 
 const AUDIO_RING_CAPACITY = 16384;
 const AUDIO_RING_MASK = AUDIO_RING_CAPACITY - 1;
-const AUDIO_RING_TARGET_FILL = 3072; // ~64.0 ms @ 48 kHz (absorbs OS/compositor hitches with 0 underruns)
-const AUDIO_RING_REFILL_STEP = 512; // ~10.7 ms chunk -> cuts JS<->WASM crossings in half at 120 Hz
+const AUDIO_RING_TARGET_FILL = 2048; // ~42.7 ms @ 48 kHz (16 AudioWorklet quanta — crisp action-audio sync, 0 underruns)
+const AUDIO_RING_REFILL_STEP = 256; // ~5.3 ms chunk -> responsive start/stop transitions at 60/120 Hz
 let cachedWasmF32 = null;
 
 const audioStats = {

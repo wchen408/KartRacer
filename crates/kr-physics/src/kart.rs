@@ -230,10 +230,16 @@ pub struct GoPlayKart {
     pub n2o_slots: [N2oSlotKind; 3],
     pub boost_kind: BoostKind,
     pub boost_timer_ms: u32,
+    /// Monotonically incremented whenever a new non-`None` boost begins (`FUN_0067ea60`),
+    /// allowing `GoPlayKart::updateSound` (`0x006802c0`) to distinguish fresh boost activations
+    /// from an ongoing boost without fire-and-forget SFX leaks.
+    pub boost_generation: u32,
     pub hit_wall_last_step: bool,
     pub wall_impact_speed: f32,
     pub mini_boost_triggered_last_step: bool,
     pub n2o_bottle_gained_last_step: bool,
+    /// True only on the step where `Ctrl` / `trigger_booster` actually consumed & activated N2O.
+    pub n2o_activated_last_step: bool,
     /// Pulsed when a `BS` green boost pad / speed tunnel or `MZ` moving zone triggers `boosterZone.ogg` (`0x6791c0` / `0x678fd0`).
     pub boost_zone_triggered_last_step: bool,
     /// Pulsed when a `JM` jump coil or `DJ` directional jump pad triggers `boosterJumpZone.ogg` (`0x679400`).
@@ -346,10 +352,12 @@ impl GoPlayKart {
             n2o_slots: [N2oSlotKind::Empty; 3],
             boost_kind: BoostKind::None,
             boost_timer_ms: 0,
+            boost_generation: 0,
             hit_wall_last_step: false,
             wall_impact_speed: 0.0,
             mini_boost_triggered_last_step: false,
             n2o_bottle_gained_last_step: false,
+            n2o_activated_last_step: false,
             boost_zone_triggered_last_step: false,
             jump_zone_triggered_last_step: false,
             is_locked: false,
@@ -484,6 +492,7 @@ impl GoPlayKart {
         self.pad_cooldown_s = 0.0;
         self.boost_zone_triggered_last_step = false;
         self.jump_zone_triggered_last_step = false;
+        self.n2o_activated_last_step = false;
 
         if let Some(world) = track
             && let Some(hit) = world.raycast_track_fast(
@@ -601,8 +610,25 @@ impl GoPlayKart {
 
     /// Triggers a booster of `kind` for `duration_ms` (`FUN_0067ea60`).
     pub fn trigger_boost(&mut self, duration_ms: u32, kind: BoostKind) {
+        if kind != BoostKind::None && (duration_ms > 0 || kind == BoostKind::Mini) {
+            self.boost_generation = self.boost_generation.wrapping_add(1).max(1);
+        }
+        if kind == BoostKind::Mini && duration_ms > 0 && self.mini_boost_active_s <= 0.0 {
+            self.mini_boost_active_s = duration_ms as f32 * 0.001;
+        } else if kind == BoostKind::None {
+            self.mini_boost_active_s = 0.0;
+        }
         self.boost_timer_ms = duration_ms;
         self.boost_kind = kind;
+    }
+
+    /// Exact `SpeedGameStage`/`SpeedTeamGameStage`/`ItemGameStage` N2O activation gate
+    /// (`0x591204`, `0x8057e3`, `0x621cc0`, `0x67eaef`):
+    /// requires unlocked kart, forward throttle held (`0x4937d0`), and no player/zone boost
+    /// already active (`!0x4936d0 && !0x493750`).
+    #[inline]
+    pub fn can_activate_n2o(&self, throttle: f32) -> bool {
+        !self.is_locked && throttle > 0.0 && !self.is_boosting()
     }
 
     /// Returns whether any booster (`Normal`, `Team`, `Mini`, `Start`, `BoostPad`, `JumpPad`, `DirectionalJump`, `MovingZone`, `TwistJump`, `Animal`) is active.
@@ -748,6 +774,9 @@ impl GoPlayKart {
             self.drift_entry_flag = false;
             self.drift_triggering = false;
             self.drift_trigger_timer_s = 0.0;
+            self.drift_release_grace_s = 0.0;
+            self.tire_marks_active = false;
+            self.is_sliding_visually = false;
             self.prev_throttle_pressed = false;
             self.prev_drift_pressed = false;
             self.prev_brake_pressed = false;
@@ -837,6 +866,7 @@ impl GoPlayKart {
         self.n2o_bottle_gained_last_step = false;
         self.boost_zone_triggered_last_step = false;
         self.jump_zone_triggered_last_step = false;
+        self.n2o_activated_last_step = false;
         self.tire_marks_active = false;
 
         // Reconstruct pre-event input state so chronological event replay transitions smoothly
@@ -855,26 +885,6 @@ impl GoPlayKart {
             self.process_key_edges(input);
             input
         };
-
-        if input.trigger_booster
-            && self.n2o_stock > 0
-            && !matches!(self.boost_kind, BoostKind::Normal | BoostKind::Team)
-        {
-            if let Some(slot_kind) = self.pop_n2o_bottle() {
-                self.mini_boost_active_s = 0.0;
-                match slot_kind {
-                    N2oSlotKind::Team => {
-                        // Exact `SpeedTeamGameStage` (`0x8058df`): Blue Team Booster (`BoostKind::Team`)
-                        // uses `spec.team_booster_time_ms` (~4250ms vs 3000ms) and `team_booster_factor`.
-                        let ms = (self.spec.team_booster_time_ms.max(self.spec.normal_booster_time_ms)) as u32;
-                        self.trigger_boost(ms, BoostKind::Team);
-                    }
-                    N2oSlotKind::Normal | N2oSlotKind::Empty => {
-                        self.trigger_boost(self.spec.normal_booster_time_ms as u32, BoostKind::Normal);
-                    }
-                }
-            }
-        }
 
         let mut remaining = clamped_ms;
         if !events.is_empty() && !self.is_locked {
@@ -926,6 +936,37 @@ impl GoPlayKart {
             self.prev_active_drift_cmd = input.drift && self.prev_steer_sign != 0;
         } else if self.is_locked && !events.is_empty() {
             self.process_key_edges(input);
+        }
+
+        // Exact `0x591204` / `0x8057e3` / `0x67eaef` N2O activation AFTER key events reconcile:
+        // requires forward throttle held (`0x4937d0`) and no active player/zone boost (`!0x4936d0 && !0x493750`).
+        // Never wastes a bottle or triggers phantom audio if `Up` is released or a boost is already active!
+        if input.trigger_booster
+            && self.n2o_stock > 0
+            && self.can_activate_n2o(live_input.throttle)
+        {
+            if let Some(slot_kind) = self.pop_n2o_bottle() {
+                self.mini_boost_active_s = 0.0;
+                match slot_kind {
+                    N2oSlotKind::Team => {
+                        // Exact `SpeedTeamGameStage` (`0x8058df`): Blue Team Booster (`BoostKind::Team`)
+                        // uses `spec.team_booster_time_ms` (~4250ms vs 3000ms) and `team_booster_factor`.
+                        let ms = self
+                            .spec
+                            .team_booster_time_ms
+                            .max(self.spec.normal_booster_time_ms)
+                            as u32;
+                        self.trigger_boost(ms, BoostKind::Team);
+                    }
+                    N2oSlotKind::Normal | N2oSlotKind::Empty => {
+                        self.trigger_boost(
+                            self.spec.normal_booster_time_ms as u32,
+                            BoostKind::Normal,
+                        );
+                    }
+                }
+                self.n2o_activated_last_step = true;
+            }
         }
 
         while remaining > 0 {
