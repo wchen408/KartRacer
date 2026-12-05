@@ -2593,6 +2593,7 @@ mod wasm_app {
                         sess.menu.race_pause_open = false;
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
                         sess.mixer.stop_bgm();
                         sess.reset_bgm_state();
                         self.input = InputState::default();
@@ -2618,6 +2619,7 @@ mod wasm_app {
                         sess.menu.race_pause_is_mp = false;
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
                         self.input = InputState::default();
                         ROOM_CLIENT.with(|c| {
                             let mut b = c.borrow_mut();
@@ -2645,6 +2647,7 @@ mod wasm_app {
                         sess.menu.race_pause_is_mp = false;
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
                         self.input = InputState::default();
                         ROOM_CLIENT.with(|c| {
                             let mut b = c.borrow_mut();
@@ -2679,6 +2682,7 @@ mod wasm_app {
                         );
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
                         sess.mixer.stop_bgm();
                         kr_web_room_disconnect();
                         emit_sign_out = true;
@@ -3306,7 +3310,9 @@ mod wasm_app {
             self.step_race_transition();
             let hold_transition = self.race_transition.is_some();
             let eff_input = self.effective_input();
-            self.input.clear_events();
+            if sim_dt_ms > 0 {
+                self.input.clear_events();
+            }
             if let (
                 Some(gpu),
                 Some(sess),
@@ -3779,6 +3785,7 @@ mod wasm_app {
                             } else {
                                 sess.mixer.stop_engine();
                                 sess.mixer.stop_drift();
+                                sess.mixer.stop_booster();
                                 sess.menu.open = true;
                                 sess.menu.race_pause_open = false;
                                 sess.menu.screen = MenuScreen::Room;
@@ -3821,6 +3828,7 @@ mod wasm_app {
                     if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
                         sess.menu.open = true;
                         sess.menu.race_pause_open = false;
                         sess.menu.race_pause_is_mp = false;
@@ -3840,6 +3848,7 @@ mod wasm_app {
                     if let Some(sess) = &mut self.session {
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
                         sess.menu.open = true;
                         sess.menu.race_pause_open = false;
                         sess.menu.screen = MenuScreen::Lobby;
@@ -4058,6 +4067,7 @@ mod wasm_app {
                                 if is_solo {
                                     sess.mixer.stop_engine();
                                     sess.mixer.stop_drift();
+                                    sess.mixer.stop_booster();
                                     self.input = InputState::default();
                                 }
                             }
@@ -4132,6 +4142,7 @@ mod wasm_app {
                         KeyCode::ShiftRight => self.input.set_drift_bit(2, down),
                         KeyCode::Space => self.input.set_item_bit(1, down),
                         KeyCode::ControlLeft => self.input.set_item_bit(2, down),
+                        KeyCode::ControlRight => self.input.set_item_bit(4, down),
                         KeyCode::KeyR => self.input.reset = down,
                         _ => {}
                     }

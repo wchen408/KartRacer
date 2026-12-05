@@ -130,4 +130,74 @@ mod tests {
             buf_hit[120 * 2]
         );
     }
+
+    #[test]
+    fn state_driven_booster_and_drift_stop_promptly_without_lingering() {
+        let sr = 48_000u32;
+        // 4-second constant-amplitude synthetic clip so we can verify exact early stop behavior.
+        let long_clip = std::sync::Arc::new(AudioClip {
+            sample_rate: sr,
+            channels: 1,
+            samples: vec![0.6f32; (sr as usize) * 4].into(),
+        });
+        let short_clip = std::sync::Arc::new(AudioClip {
+            sample_rate: sr,
+            channels: 1,
+            samples: vec![0.6f32; 480].into(), // 10 ms one-shot
+        });
+        let mixer = AudioMixer::new();
+        mixer.set_volumes(1.0, 1.0, 1.0, false, false);
+
+        // 1) State-driven booster plays while active and cuts cleanly within 15 ms on boost end!
+        mixer.sync_booster_sound(1, 1, Some(std::sync::Arc::clone(&long_clip)), 0.9);
+        assert!(mixer.is_booster_playing());
+        let mut buf = vec![0.0f32; 512 * 2];
+        mixer.mix_stereo_frames(&mut buf, sr);
+        assert!(buf.iter().any(|&s| s.abs() > 0.4), "booster must produce audible output");
+
+        // Boost ends early (e.g. releasing Up key / respawn / finish) -> must stop within 15 ms (720 frames)!
+        mixer.sync_booster_sound(0, 0, None, 0.0);
+        let mut stop_buf = vec![0.0f32; 720 * 2];
+        mixer.mix_stereo_frames(&mut stop_buf, sr);
+        assert!(
+            !mixer.is_booster_playing(),
+            "booster voice must stop within 15 ms of boost end (no lingering audio)"
+        );
+        let mut post_buf = vec![0.0f32; 256 * 2];
+        mixer.mix_stereo_frames(&mut post_buf, sr);
+        assert!(
+            post_buf.iter().all(|&s| s == 0.0),
+            "no residual booster samples may play after stop"
+        );
+
+        // 2) Same (key, generation) one-shot does NOT loop or re-trigger after finishing naturally.
+        mixer.sync_booster_sound(2, 2, Some(std::sync::Arc::clone(&short_clip)), 0.85);
+        assert!(mixer.is_booster_playing());
+        let mut finish_buf = vec![0.0f32; 1024 * 2];
+        mixer.mix_stereo_frames(&mut finish_buf, sr);
+        assert!(!mixer.is_booster_playing());
+        mixer.sync_booster_sound(2, 2, Some(short_clip), 0.85);
+        assert!(
+            !mixer.is_booster_playing(),
+            "staying on same (key, generation) must not re-trigger finished one-shot"
+        );
+
+        // 3) Drift loop engages crisply and cuts cleanly within 15 ms when drift stops!
+        mixer.set_drift_loop(std::sync::Arc::clone(&long_clip), true, 0.55, 1.0);
+        assert!(mixer.is_drift_playing());
+        mixer.mix_stereo_frames(&mut buf, sr);
+        assert!(buf.iter().any(|&s| s.abs() > 0.2), "drift must be audible while drifting");
+
+        mixer.set_drift_loop(long_clip, false, 0.0, 1.0);
+        mixer.mix_stereo_frames(&mut stop_buf, sr);
+        assert!(
+            !mixer.is_drift_playing(),
+            "drift screech must stop within 15 ms of drift end"
+        );
+        mixer.mix_stereo_frames(&mut post_buf, sr);
+        assert!(
+            post_buf.iter().all(|&s| s == 0.0),
+            "no residual drift samples may play after drift stops"
+        );
+    }
 }

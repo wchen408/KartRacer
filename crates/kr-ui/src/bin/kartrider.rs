@@ -1241,6 +1241,7 @@ impl App {
                 sess.menu.race_pause_open = false;
                 sess.mixer.stop_engine();
                 sess.mixer.stop_drift();
+                sess.mixer.stop_booster();
                 sess.mixer.stop_bgm();
                 sess.reset_bgm_state();
                 self.input = InputState::default();
@@ -1272,6 +1273,7 @@ impl App {
                 sess.menu.race_pause_is_mp = false;
                 sess.mixer.stop_engine();
                 sess.mixer.stop_drift();
+                sess.mixer.stop_booster();
                 self.input = InputState::default();
                 if let Some(ws) = self.ws_client.as_mut() {
                     if ws.snapshot.is_some() {
@@ -1290,6 +1292,7 @@ impl App {
                 sess.menu.race_pause_is_mp = false;
                 sess.mixer.stop_engine();
                 sess.mixer.stop_drift();
+                sess.mixer.stop_booster();
                 self.input = InputState::default();
                 if let Some(ws) = self.ws_client.as_mut() {
                     ws.snapshot = None;
@@ -1685,6 +1688,7 @@ impl ApplicationHandler for App {
                             if is_solo {
                                 s.mixer.stop_engine();
                                 s.mixer.stop_drift();
+                                s.mixer.stop_booster();
                                 self.input = InputState::default();
                             }
                         }
@@ -1758,6 +1762,7 @@ impl ApplicationHandler for App {
                     KeyCode::ShiftRight => self.input.set_drift_bit(2, down),
                     KeyCode::Space => self.input.set_item_bit(1, down),
                     KeyCode::ControlLeft => self.input.set_item_bit(2, down),
+                    KeyCode::ControlRight => self.input.set_item_bit(4, down),
                     KeyCode::KeyR => self.input.reset = down,
                     _ => {}
                 }
@@ -1812,6 +1817,7 @@ impl ApplicationHandler for App {
                                         } else {
                                             sess.mixer.stop_engine();
                                             sess.mixer.stop_drift();
+                                            sess.mixer.stop_booster();
                                             sess.menu.open = true;
                                             sess.menu.race_pause_open = false;
                                             sess.menu.screen = MenuScreen::Room;
