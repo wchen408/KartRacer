@@ -1,0 +1,586 @@
+//! Item system: probabilities (`itemProb_*.bml`), item configs (`item/*/item.bml`),
+//! world item cubes (`ToItemCube`), active hazards & targeted item resolution.
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use kr_rho::reobject::{ReObject, ReObjectKind};
+use kr_rho::{BinXmlNode, Vfs};
+
+use crate::course::decode_xml_text;
+
+/// Canonical KartRider item kinds (mapping `.bml` `idx` and names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ItemKind {
+    Cloud,      // idx 0
+    Devil,      // idx 2
+    Ufo,        // idx 3
+    WaterFly,   // idx 4
+    Magnet,     // idx 5
+    Booster,    // idx 6
+    Rocket,     // idx 7
+    Banana,     // idx 8
+    WaterBomb,  // idx 9
+    Shield,     // idx 10
+    Angel,      // idx 11
+    Emp,        // idx 12
+    TimeBomb,   // idx 13
+}
+
+impl ItemKind {
+    pub fn from_bml_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "cloud" | "darkcloud" => Some(Self::Cloud),
+            "devil" | "newdevil" => Some(Self::Devil),
+            "ufo" | "areaufo" | "movingufo" => Some(Self::Ufo),
+            "waterfly" => Some(Self::WaterFly),
+            "magnet" | "supermag" => Some(Self::Magnet),
+            "booster" => Some(Self::Booster),
+            "rocket" | "goldrocket" | "cokerocket" => Some(Self::Rocket),
+            "banana" | "mine" => Some(Self::Banana),
+            "waterbomb" | "cokebomb" | "snowbomb" | "infectedbomb" | "piratebomb" => {
+                Some(Self::WaterBomb)
+            }
+            "shield" | "goldshield" | "supershield" => Some(Self::Shield),
+            "angel" => Some(Self::Angel),
+            "emp" => Some(Self::Emp),
+            "timebomb" | "timecokebomb" | "timesnowbomb" | "timeinfectedbomb" => {
+                Some(Self::TimeBomb)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn from_idx(idx: u32) -> Option<Self> {
+        match idx {
+            0 => Some(Self::Cloud),
+            2 => Some(Self::Devil),
+            3 => Some(Self::Ufo),
+            4 => Some(Self::WaterFly),
+            5 => Some(Self::Magnet),
+            6 => Some(Self::Booster),
+            7 => Some(Self::Rocket),
+            8 => Some(Self::Banana),
+            9 => Some(Self::WaterBomb),
+            10 => Some(Self::Shield),
+            11 => Some(Self::Angel),
+            12 => Some(Self::Emp),
+            13 => Some(Self::TimeBomb),
+            _ => None,
+        }
+    }
+
+    pub fn asset_dir(&self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::Devil => "devil",
+            Self::Ufo => "ufo",
+            Self::WaterFly => "waterFly",
+            Self::Magnet => "magnet",
+            Self::Booster => "booster",
+            Self::Rocket => "rocket",
+            Self::Banana => "banana",
+            Self::WaterBomb => "waterBomb",
+            Self::Shield => "shield",
+            Self::Angel => "angel",
+            Self::Emp => "emp",
+            Self::TimeBomb => "timeBomb",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankTier {
+    High,
+    Mid,
+    Low,
+}
+
+impl RankTier {
+    pub fn from_rank(rank: usize, total_racers: usize) -> Self {
+        if total_racers <= 2 {
+            if rank == 0 {
+                Self::High
+            } else {
+                Self::Low
+            }
+        } else if rank <= 1 {
+            Self::High
+        } else if rank + 2 >= total_racers {
+            Self::Low
+        } else {
+            Self::Mid
+        }
+    }
+}
+
+/// Duration/radius configuration parsed from `item/<kind>/item.bml`.
+#[derive(Debug, Clone)]
+pub struct ItemBehaviorSpec {
+    pub use_ms: u32,
+    pub set_ms: u32,
+    pub affect_ms: u32,
+    pub shield_ms: u32,
+    pub size: f32,
+}
+
+impl Default for ItemBehaviorSpec {
+    fn default() -> Self {
+        Self {
+            use_ms: 1000,
+            set_ms: 1000,
+            affect_ms: 2000,
+            shield_ms: 500,
+            size: 2.0,
+        }
+    }
+}
+
+/// Complete item probability & timing table loaded from `.rho` packs (`item.rho` + `etc.rho`).
+#[derive(Debug, Clone)]
+pub struct ItemTableConfig {
+    pub indi_probs: Vec<(ItemKind, [u32; 3])>, // [high, mid, low]
+    pub team_probs: Vec<(ItemKind, [u32; 3])>,
+    pub specs: HashMap<ItemKind, ItemBehaviorSpec>,
+}
+
+impl ItemTableConfig {
+    pub fn load(vfs: &Vfs) -> Self {
+        let indi_probs = vfs
+            .read_bml("item/slot/itemProb_indi@zz.bml")
+            .map(|n| parse_prob_bml(&n))
+            .unwrap_or_else(|_| default_indi_probs());
+        let team_probs = vfs
+            .read_bml("item/slot/itemProb_team@zz.bml")
+            .map(|n| parse_prob_bml(&n))
+            .unwrap_or_else(|_| indi_probs.clone());
+
+        let mut specs = HashMap::new();
+        for kind in [
+            ItemKind::Cloud,
+            ItemKind::Devil,
+            ItemKind::Ufo,
+            ItemKind::WaterFly,
+            ItemKind::Magnet,
+            ItemKind::Booster,
+            ItemKind::Rocket,
+            ItemKind::Banana,
+            ItemKind::WaterBomb,
+            ItemKind::Shield,
+            ItemKind::Angel,
+            ItemKind::Emp,
+            ItemKind::TimeBomb,
+        ] {
+            let mut spec = match kind {
+                ItemKind::Cloud => ItemBehaviorSpec {
+                    use_ms: 666,
+                    set_ms: 30000,
+                    affect_ms: 5000,
+                    shield_ms: 500,
+                    size: 10.0,
+                },
+                ItemKind::WaterBomb => ItemBehaviorSpec {
+                    use_ms: 1000,
+                    set_ms: 1000,
+                    affect_ms: 2000,
+                    shield_ms: 500,
+                    size: 10.0,
+                },
+                ItemKind::TimeBomb => ItemBehaviorSpec {
+                    use_ms: 3000,
+                    set_ms: 1000,
+                    affect_ms: 2000,
+                    shield_ms: 500,
+                    size: 15.0,
+                },
+                ItemKind::Banana => ItemBehaviorSpec {
+                    use_ms: 500,
+                    set_ms: 30000,
+                    affect_ms: 2000,
+                    shield_ms: 500,
+                    size: 2.0,
+                },
+                ItemKind::Ufo => ItemBehaviorSpec {
+                    use_ms: 1500,
+                    set_ms: 0,
+                    affect_ms: 3000,
+                    shield_ms: 1500,
+                    size: 1.0,
+                },
+                ItemKind::Devil => ItemBehaviorSpec {
+                    use_ms: 500,
+                    set_ms: 1000,
+                    affect_ms: 5000,
+                    shield_ms: 2000,
+                    size: 1.0,
+                },
+                ItemKind::Shield => ItemBehaviorSpec {
+                    use_ms: 2000,
+                    set_ms: 0,
+                    affect_ms: 2000,
+                    shield_ms: 500,
+                    size: 1.0,
+                },
+                ItemKind::Angel => ItemBehaviorSpec {
+                    use_ms: 500,
+                    set_ms: 0,
+                    affect_ms: 4000,
+                    shield_ms: 500,
+                    size: 1.0,
+                },
+                ItemKind::Magnet => ItemBehaviorSpec {
+                    use_ms: 3000,
+                    set_ms: 0,
+                    affect_ms: 3000,
+                    shield_ms: 500,
+                    size: 1.0,
+                },
+                ItemKind::WaterFly => ItemBehaviorSpec {
+                    use_ms: 2000,
+                    set_ms: 0,
+                    affect_ms: 2000,
+                    shield_ms: 500,
+                    size: 1.0,
+                },
+                ItemKind::Rocket => ItemBehaviorSpec {
+                    use_ms: 1500,
+                    set_ms: 0,
+                    affect_ms: 1500,
+                    shield_ms: 500,
+                    size: 1.0,
+                },
+                ItemKind::Emp => ItemBehaviorSpec {
+                    use_ms: 500,
+                    set_ms: 0,
+                    affect_ms: 1500,
+                    shield_ms: 500,
+                    size: 1.0,
+                },
+                ItemKind::Booster => ItemBehaviorSpec {
+                    use_ms: 3000,
+                    set_ms: 0,
+                    affect_ms: 3000,
+                    shield_ms: 500,
+                    size: 1.0,
+                },
+            };
+            let bml_path = format!("item/{}/item.bml", kind.asset_dir());
+            if let Ok(root) = vfs.read_bml(&bml_path) {
+                for s in root.children_named("state") {
+                    let sname = s.attr("name").unwrap_or("");
+                    let life = s.attr_u32("life").unwrap_or(0);
+                    match sname {
+                        "Use" if life > 0 => spec.use_ms = life,
+                        "Set" => {
+                            if life > 0 {
+                                spec.set_ms = life;
+                            }
+                            if let Some(sz) = s.attr("size").and_then(|v| v.parse::<f32>().ok()) {
+                                spec.size = sz;
+                            }
+                        }
+                        "Affect" if life > 0 => spec.affect_ms = life,
+                        "Shield" if life > 0 => spec.shield_ms = life,
+                        _ => {}
+                    }
+                }
+            }
+            specs.insert(kind, spec);
+        }
+        Self {
+            indi_probs,
+            team_probs,
+            specs,
+        }
+    }
+
+    pub fn spec(&self, kind: ItemKind) -> &ItemBehaviorSpec {
+        static FALLBACK: ItemBehaviorSpec = ItemBehaviorSpec {
+            use_ms: 1000,
+            set_ms: 1000,
+            affect_ms: 2000,
+            shield_ms: 500,
+            size: 2.0,
+        };
+        self.specs.get(&kind).unwrap_or(&FALLBACK)
+    }
+
+    /// Roll a random item matching `itemProb_*.bml` weights for the racer's current rank tier.
+    pub fn roll_item(&self, team_mode: bool, rank_tier: RankTier, rng_seed: u64) -> ItemKind {
+        let table = if team_mode {
+            &self.team_probs
+        } else {
+            &self.indi_probs
+        };
+        let col = match rank_tier {
+            RankTier::High => 0,
+            RankTier::Mid => 1,
+            RankTier::Low => 2,
+        };
+        let total_w: u32 = table.iter().map(|(_, w)| w[col]).sum();
+        if total_w == 0 {
+            return ItemKind::Booster;
+        }
+        let mut pick = (rng_seed % total_w as u64) as u32;
+        for &(kind, w) in table {
+            let wt = w[col];
+            if wt == 0 {
+                continue;
+            }
+            if pick < wt {
+                return kind;
+            }
+            pick -= wt;
+        }
+        ItemKind::Booster
+    }
+}
+
+fn parse_prob_bml(node: &BinXmlNode) -> Vec<(ItemKind, [u32; 3])> {
+    let mut out = Vec::new();
+    for c in node.children_named("item") {
+        let kind = c
+            .attr("name")
+            .and_then(ItemKind::from_bml_name)
+            .or_else(|| c.attr_u32("idx").and_then(ItemKind::from_idx));
+        let Some(kind) = kind else { continue };
+        let h = c.attr_u32("highrank").unwrap_or(0);
+        let m = c.attr_u32("midrank").unwrap_or(0);
+        let l = c.attr_u32("lowrank").unwrap_or(0);
+        out.push((kind, [h, m, l]));
+    }
+    if out.is_empty() {
+        default_indi_probs()
+    } else {
+        out
+    }
+}
+
+fn default_indi_probs() -> Vec<(ItemKind, [u32; 3])> {
+    vec![
+        (ItemKind::Cloud, [51, 0, 0]),
+        (ItemKind::Banana, [25, 0, 0]),
+        (ItemKind::Shield, [24, 0, 0]),
+        (ItemKind::Rocket, [0, 24, 0]),
+        (ItemKind::WaterFly, [0, 11, 12]),
+        (ItemKind::Magnet, [0, 17, 31]),
+        (ItemKind::Booster, [0, 17, 31]),
+        (ItemKind::WaterBomb, [0, 24, 20]),
+        (ItemKind::Ufo, [0, 7, 0]),
+        (ItemKind::Devil, [0, 0, 6]),
+    ]
+}
+
+/// Interactive item cube spawned from `ToItemCube` in `TrackContainer::objects`.
+#[derive(Debug, Clone)]
+pub struct WorldItemCube {
+    pub name: String,
+    pub pos: Vec3,
+    pub item_type: u32,
+    pub respawn_at_ms: u32,
+}
+
+impl WorldItemCube {
+    pub fn collect_from_track(root: &ReObject) -> Vec<Self> {
+        let mut cubes = Vec::new();
+        let ReObjectKind::TrackContainer { objects, .. } = &root.kind else {
+            return cubes;
+        };
+        for o in objects {
+            if let ReObjectKind::ToItemCube {
+                name,
+                trans,
+                item_type,
+                ..
+            } = &o.kind
+            {
+                cubes.push(Self {
+                    name: name.clone(),
+                    pos: Vec3::from_array(*trans),
+                    item_type: *item_type,
+                    respawn_at_ms: 0,
+                });
+            }
+        }
+        cubes
+    }
+
+    pub fn is_active(&self, time_ms: u32) -> bool {
+        time_ms >= self.respawn_at_ms
+    }
+}
+
+/// 2-slot KartRider item inventory (`GoItemSlot`).
+#[derive(Debug, Clone)]
+pub struct ItemSlotInventory {
+    pub slots: [Option<ItemKind>; 2],
+    pub n2o_charges: u8,
+}
+
+impl Default for ItemSlotInventory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ItemSlotInventory {
+    pub fn new() -> Self {
+        Self {
+            slots: [None, None],
+            n2o_charges: 0,
+        }
+    }
+
+    pub fn push_item(&mut self, item: ItemKind) -> bool {
+        if self.slots[0].is_none() {
+            self.slots[0] = Some(item);
+            true
+        } else if self.slots[1].is_none() {
+            self.slots[1] = Some(item);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn consume_front(&mut self) -> Option<ItemKind> {
+        let front = self.slots[0].take()?;
+        self.slots[0] = self.slots[1].take();
+        Some(front)
+    }
+
+    pub fn swap_slots(&mut self) {
+        if self.slots[0].is_some() && self.slots[1].is_some() {
+            self.slots.swap(0, 1);
+        }
+    }
+}
+
+/// Per-racer status effects caused by active items (`Shield`, `WaterBomb`, `Devil`, `Ufo`, etc.).
+#[derive(Debug, Clone, Default)]
+pub struct RacerItemStatus {
+    pub shield_until_ms: u32,
+    pub angel_until_ms: u32,
+    pub magnet_until_ms: u32,
+    pub trapped_until_ms: u32,
+    pub ufo_until_ms: u32,
+    pub devil_until_ms: u32,
+    pub cloud_until_ms: u32,
+    pub spin_until_ms: u32,
+}
+
+impl RacerItemStatus {
+    pub fn has_shield(&self, now_ms: u32) -> bool {
+        now_ms < self.shield_until_ms || now_ms < self.angel_until_ms
+    }
+
+    /// Try blocking an incoming attack; consumes standard `Shield` (returns `true` if blocked).
+    pub fn try_block_attack(&mut self, now_ms: u32) -> bool {
+        if now_ms < self.angel_until_ms {
+            return true;
+        }
+        if now_ms < self.shield_until_ms {
+            self.shield_until_ms = 0;
+            return true;
+        }
+        false
+    }
+
+    pub fn is_immobilized(&self, now_ms: u32) -> bool {
+        now_ms < self.trapped_until_ms || now_ms < self.spin_until_ms
+    }
+
+    pub fn speed_scale(&self, now_ms: u32) -> f32 {
+        let mut s = 1.0f32;
+        if now_ms < self.ufo_until_ms {
+            s *= 0.45;
+        }
+        if now_ms < self.magnet_until_ms {
+            s *= 1.25;
+        }
+        if now_ms < self.trapped_until_ms {
+            s *= 0.12;
+        } else if now_ms < self.spin_until_ms {
+            s *= 0.35;
+        }
+        s
+    }
+
+    pub fn invert_steering(&self, now_ms: u32) -> bool {
+        now_ms < self.devil_until_ms
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HazardKind {
+    Banana,
+    WaterBomb,
+    TimeBomb,
+    Cloud,
+}
+
+/// Active projectile, zone, or trap on the track.
+#[derive(Debug, Clone)]
+pub struct ActiveHazard {
+    pub kind: HazardKind,
+    pub owner_idx: usize,
+    pub pos: Vec3,
+    pub radius: f32,
+    pub activate_at_ms: u32,
+    pub expires_at_ms: u32,
+    pub triggered: bool,
+}
+
+/// Quick helper to read `etc/aiLevel@kr.xml` `AiLevelList` tier thresholds.
+#[derive(Debug, Clone)]
+pub struct AiLevelTier {
+    pub min_pt: u32,
+    pub max_pt: u32,
+    pub difficulty: String,
+    pub min_interval_ms: u32,
+    pub max_interval_ms: u32,
+    pub speed: f32,
+    pub accel: f32,
+}
+
+pub fn load_ai_levels(vfs: &Vfs) -> Vec<AiLevelTier> {
+    let mut out = Vec::new();
+    let Ok(bytes) = vfs.read("etc/aiLevel@kr.xml") else {
+        return out;
+    };
+    let text = decode_xml_text(&bytes);
+    for line in text.lines() {
+        if !line.contains("<AiLevel ") {
+            continue;
+        }
+        let point = crate::course::extract_xml_attr(line, "point").unwrap_or("50-55");
+        let (min_pt, max_pt) = point
+            .split_once('-')
+            .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
+            .unwrap_or((50, 55));
+        let difficulty = crate::course::extract_xml_attr(line, "itemLevel")
+            .unwrap_or("normal")
+            .to_string();
+        let interval = crate::course::extract_xml_attr(line, "itemInterval").unwrap_or("4000-10000");
+        let (min_interval_ms, max_interval_ms) = interval
+            .split_once('-')
+            .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
+            .unwrap_or((4000, 10000));
+        let speed = crate::course::extract_xml_attr(line, "speed")
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(50.0);
+        let accel = crate::course::extract_xml_attr(line, "accel")
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(18.0);
+        out.push(AiLevelTier {
+            min_pt,
+            max_pt,
+            difficulty,
+            min_interval_ms,
+            max_interval_ms,
+            speed,
+            accel,
+        });
+    }
+    out
+}

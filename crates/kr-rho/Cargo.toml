@@ -1,0 +1,7 @@
+[package]
+name = "kr-rho"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+flate2 = "1.1"

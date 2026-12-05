@@ -1,0 +1,17 @@
+[package]
+name = "kr-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kr-rho = { path = "../kr-rho" }
+wgpu = "30"
+winit = "0.30"
+glam = "0.34"
+bytemuck = { version = "1", features = ["derive"] }
+image = "0.25"
+pollster = "1"
+web-time = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", features = ["webgpu", "webgl"] }

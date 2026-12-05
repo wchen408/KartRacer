@@ -1,0 +1,35 @@
+[package]
+name = "kr-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kr-rho = { path = "../kr-rho" }
+kr-proto = { path = "../kr-proto" }
+kr-launcher = { path = "../kr-launcher" }
+kr-render = { path = "../kr-render" }
+kr-physics = { path = "../kr-physics" }
+kr-net = { path = "../kr-net" }
+kr-game = { path = "../kr-game" }
+kr-audio = { path = "../kr-audio" }
+kr-store = { path = "../kr-store" }
+glam = "0.34"
+wgpu = "30"
+winit = "0.30"
+pollster = "1"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+p256 = { version = "0.13", features = ["ecdh"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+getrandom = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", features = ["webgpu", "webgl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
+objc2 = "0.5"
+objc2-foundation = { version = "0.2", features = ["NSGeometry"] }
+objc2-app-kit = { version = "0.2", features = ["NSView", "NSWindow"] }

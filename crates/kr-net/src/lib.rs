@@ -1,0 +1,364 @@
+//! KartRider multiplayer UDP protocol (`GameKartPacket`, `GameControlPacket`, `UdpTimeSync`),
+//! `GoNetKart` dead-reckoning interpolation, and non-blocking `UdpCommunicator`.
+
+pub mod packets;
+pub mod room;
+pub mod sync;
+pub mod transport;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ws;
+
+pub use packets::{
+    GameControlPacket, GameKartBumpPacket, GameKartPacket, NetPacket, UdpTimeSyncReq,
+    UdpTimeSyncResp, UdpTimeSyncUsReq, UdpTimeSyncUsResp,
+};
+pub use room::{
+    MAX_ROOM_SLOTS, RoomCmd, RoomMember, RoomPhase, RoomServerMsg, RoomSettings, RoomSnapshot,
+    SERVER_SENDER_SLOT, normalize_room_code, pack_relay_frame, unpack_relay_frame,
+};
+pub use sync::{
+    ClockSync, GoNetKart, NET_MAX_CATCHUP_MS, NET_STALE_TIMEOUT_MS, NET_SUBSTEP_MS,
+    NetSendScheduler,
+};
+pub use transport::{UdpCommunicator, UdpPeerState};
+
+pub fn crate_ready() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use glam::{Quat, Vec3};
+    use kr_physics::{GoPlayKart, KartInput, KartPhysSpec, TrackCollisionWorld};
+    use kr_rho::{Vfs, parse_reobject};
+
+    use super::*;
+
+    #[test]
+    fn wire_packet_roundtrips_match_binary_spec() {
+        let kp = GameKartPacket {
+            is_half: false,
+            sim_time_ms: 42_180,
+            flags: [0b0011_1101, 0x06, 0x0f],
+            pos: Vec3::new(143.5, 550.25, 27.1),
+            quat: Quat::from_rotation_z(0.45),
+            aux_quat: Some(Quat::from_rotation_x(0.15)),
+            vel: Vec3::new(1.5, 48.0, -0.2),
+            ang_vel: Vec3::new(0.0, 0.0, 0.65),
+            forward_vec: Vec3::new(-0.3, 0.95, 0.0).normalize(),
+            wheel_vec: Vec3::new(0.12, 48.0, 2.3),
+            aux_a: 0.85,
+            aux_b: 2500.0,
+            ext_flags: 2,
+            course_state: [2, 14, 712.5f32.to_bits(), 1],
+        };
+        let wire = kp.encode();
+        let decoded = NetPacket::decode_datagram(&wire).expect("decode GameKartPacket");
+        assert_eq!(decoded, NetPacket::Kart(kp.clone()));
+
+        let mut half = kp;
+        half.is_half = true;
+        half.aux_quat = None;
+        half.flags[0] &= 0x1f;
+        let hwire = half.encode();
+        assert!(hwire.len() < wire.len());
+        assert_eq!(
+            NetPacket::decode_datagram(&hwire),
+            Some(NetPacket::Kart(half))
+        );
+
+        let mut ctrl = GameControlPacket {
+            timestamp_ms: 9001,
+            src_dest: Some((0, 3)),
+            kind: 7,
+            sub_id: 1,
+            param: 1200,
+            extra_u16: Some(42),
+            payload_head: 0x1234_5678,
+            ..Default::default()
+        };
+        ctrl.payload_a[0] = 0xaa;
+        ctrl.payload_b[9] = 0x55;
+        let cwire = ctrl.encode();
+        assert_eq!(
+            NetPacket::decode_datagram(&cwire),
+            Some(NetPacket::Control(ctrl))
+        );
+
+        let us_req = UdpTimeSyncUsReq {
+            client_send_us: 0x0001_2345_6789_abcd,
+        };
+        assert_eq!(
+            NetPacket::decode_datagram(&us_req.encode()),
+            Some(NetPacket::TimeSyncUsReq(us_req))
+        );
+        let us_resp = UdpTimeSyncUsResp {
+            client_send_us: 0x0001_2345_6789_abcd,
+            server_time_us: 0x0002_fedc_ba98_7654,
+        };
+        assert_eq!(
+            NetPacket::decode_datagram(&us_resp.encode()),
+            Some(NetPacket::TimeSyncUsResp(us_resp))
+        );
+    }
+
+    #[test]
+    fn clock_sync_us_rejects_asymmetric_spikes_to_sub_millisecond() {
+        let mut clock = ClockSync::default();
+        // True offset = +5_123_456 us (5.123456 s).
+        // Mix clean 400 us LAN probes with ugly +45,000 us asymmetric download/GC spikes!
+        let true_off: i64 = 5_123_456;
+        let spikes_us: [u64; 12] = [
+            42_000, 380, 18_000, 410, 390, 55_000, 400, 29_000, 395, 405, 60_000, 385,
+        ];
+        for (i, &rtt) in spikes_us.iter().enumerate() {
+            let send = 10_000_000u64 + (i as u64) * 25_000;
+            // On spike probes, simulate massive one-way asymmetry (90% outbound stall).
+            let one_way_in = if rtt > 2_000 { rtt / 10 } else { rtt / 2 };
+            let server = (send as i64 + (rtt - one_way_in) as i64 + true_off) as u64;
+            let recv = send + rtt;
+            clock.record_reply_us(send, server, recv);
+        }
+        assert!(clock.is_calibrated());
+        let err_us = (clock.offset_us - true_off as f64).abs();
+        assert!(
+            err_us < 100.0,
+            "expected sub-0.1ms accuracy despite 60ms asymmetric spikes, got err={err_us:.1} us"
+        );
+    }
+
+    #[test]
+    fn clock_sync_and_udp_dead_reckoning_loopback_with_goplaykart() {
+        let mut clock = ClockSync::default();
+        // True server offset = +125ms, RTT = 24ms -> server timestamp on arrival = send + 12 + 125
+        for i in 0..8u32 {
+            let send = 1000 + i * 250;
+            let recv = send + 24;
+            let server = send + 12 + 125;
+            clock.record_reply(send, server, recv);
+        }
+        assert_eq!(clock.rtt_ms, 24);
+        assert!((clock.offset_ms - 125).abs() <= 2);
+
+        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let root = parse_reobject(&vfs.read("track/village_R01/track.1s").expect("track"))
+            .expect("parse track");
+        let track = TrackCollisionWorld::from_track(&root);
+        let start = track.primary_start().expect("start");
+        let spec = KartPhysSpec::from_kart_id(0, 2).expect("spec");
+        let mut driver = GoPlayKart::new(spec);
+        driver.spawn_at(start, Some(&track));
+
+        let mut tx = UdpCommunicator::bind("127.0.0.1:0").expect("bind tx");
+        let mut rx = UdpCommunicator::bind("127.0.0.1:0").expect("bind rx");
+        tx.add_peer(1, rx.local_addr().unwrap());
+        rx.add_peer(0, tx.local_addr().unwrap());
+
+        let poll_wait = |comm: &mut UdpCommunicator, now: u32| -> Vec<(u8, NetPacket)> {
+            let mut all = Vec::new();
+            for _ in 0..20 {
+                let mut ev = comm.poll_and_step(now);
+                if !ev.is_empty() {
+                    all.append(&mut ev);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            all
+        };
+
+        // Time sync handshake across real OS UDP socket
+        assert!(tx.send_time_sync(1, 500));
+        let rx_sync = poll_wait(&mut rx, 520);
+        assert!(rx_sync.iter().any(|(_, p)| matches!(p, NetPacket::TimeSyncReq(_))));
+        let sync_events = poll_wait(&mut tx, 524);
+        assert!(
+            sync_events
+                .iter()
+                .any(|(_, p)| matches!(p, NetPacket::TimeSyncResp(_))),
+            "expected PrUdpTimeSync reply over loopback UDP"
+        );
+
+        let mut max_err = 0.0f32;
+        let mut now_ms = 1000u32;
+        let input = KartInput {
+            throttle: 1.0,
+            steer: 0.08,
+            ..Default::default()
+        };
+        for frame in 0..100u32 {
+            now_ms += 20;
+            driver.update(20, input, &track);
+            // Send at ~25 Hz (every 2nd 20ms frame -> simulates 40ms network interval)
+            if frame % 2 == 0 {
+                let pkt = GameKartPacket::from_go_play_kart(&driver, now_ms, 1, frame, frame as f32, false);
+                assert_eq!(tx.send_kart_state(&pkt), 1);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let _ = rx.poll_and_step(now_ms);
+            if frame > 5 {
+                let peer_kart = &rx.peer(0).unwrap().kart;
+                assert!(peer_kart.connected);
+                let err = (peer_kart.pos - driver.pos).length();
+                max_err = max_err.max(err);
+            }
+        }
+        println!("kr-net loopback 25Hz dead-reckoning max_err={max_err:.4}m rx_pkts={}", rx.peer(0).unwrap().rx_packets);
+        assert!(
+            max_err < 1.5,
+            "dead-reckoning drift exceeded 1.5m under 25Hz packets: {max_err:.3}m"
+        );
+        assert!(rx.peer(0).unwrap().kart.speed_kmh > 80.0);
+
+        // Item attack control packet over same socket
+        let attack = GameControlPacket {
+            timestamp_ms: now_ms,
+            kind: 7,
+            sub_id: 1,
+            param: 1,
+            ..Default::default()
+        };
+        assert_eq!(tx.send_control(&attack), 1);
+        let evs = poll_wait(&mut rx, now_ms + 20);
+        assert!(evs.iter().any(|(_, p)| matches!(p, NetPacket::Control(_))));
+
+        // After 5000ms silence (`0x1389` timeout in GoNetKart::update), peer must disconnect cleanly
+        let _ = rx.poll_and_step(now_ms + 5100);
+        assert!(!rx.peer(0).unwrap().kart.connected);
+    }
+
+    #[test]
+    fn net_kart_is_c0_continuous_rejects_stale_and_never_drifts_idle() {
+        let mut nk = GoNetKart::default();
+        let make_pkt = |t: u32, pos: Vec3, vel: Vec3, yaw: f32| GameKartPacket {
+            sim_time_ms: t,
+            pos,
+            vel,
+            quat: Quat::from_rotation_z(yaw),
+            ang_vel: Vec3::new(0.0, 0.0, 0.4),
+            ..Default::default()
+        };
+
+        // First packet initializes pose cleanly.
+        nk.apply_packet_with_latency(&make_pkt(1000, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 40.0, 0.0), 0.0), 1000, 10);
+        nk.update(1000);
+        assert!(nk.connected);
+
+        // Simulate 32ms forward (16x 2ms steps), then inject a packet with a 0.9m lateral offset:
+        // rendered position MUST stay C0 continuous right across arrival (no teleport flash!),
+        // then smoothly converge without overshooting.
+        let mut t = 1000u32;
+        for _ in 0..16 {
+            t += 2;
+            nk.update(t);
+        }
+        let pos_before = nk.pos;
+        nk.apply_packet_with_latency(
+            &make_pkt(1032, Vec3::new(0.9, 1.28, 0.0), Vec3::new(0.0, 40.0, 0.0), 0.15),
+            t,
+            10,
+        );
+        // Zero instant jump right on packet ingest!
+        assert!((nk.pos - pos_before).length() < 1e-4, "packet caused instant pop: {:?} -> {:?}", pos_before, nk.pos);
+
+        // Out-of-order older packet must be ignored completely.
+        let target_before = nk.target_pos;
+        nk.apply_packet_with_latency(
+            &make_pkt(1010, Vec3::new(-5.0, 0.0, 0.0), Vec3::ZERO, 1.5),
+            t + 2,
+            10,
+        );
+        assert_eq!(nk.target_pos, target_before);
+
+        // Converge smoothly with no wild sideways overshoot (> 1.1m).
+        for _ in 0..80 {
+            t += 2;
+            nk.update(t);
+            assert!(nk.pos.x >= -0.05 && nk.pos.x <= 1.15, "lateral overshoot detected: x={}", nk.pos.x);
+        }
+
+        // Stationary kart must not creep or drift when idle.
+        nk.apply_packet_with_latency(
+            &make_pkt(2000, Vec3::new(10.0, 20.0, 0.0), Vec3::ZERO, 0.0),
+            2000,
+            25,
+        );
+        nk.update(2000);
+        let idle_pos = nk.pos;
+        for step in 1..=50u32 {
+            nk.update(2000 + step * 10);
+        }
+        assert!((nk.pos - idle_pos).length() < 0.05, "stationary kart drifted: {:?} -> {:?}", idle_pos, nk.pos);
+
+        // Verify adaptive NetSendScheduler cadence (60Hz moving, 10Hz idle, immediate on bump/edge).
+        let mut sched = NetSendScheduler::default();
+        assert_eq!(sched.poll(0, 0.0, false, false, 1, false, false), Some(false)); // initial full
+        assert_eq!(sched.poll(16, 0.0, false, false, 1, false, false), None);       // idle throttled <100ms
+        assert_eq!(sched.poll(105, 0.0, false, false, 1, false, false), Some(true)); // idle heartbeat
+        assert_eq!(sched.poll(16, 120.0, false, false, 1, false, false), Some(true)); // moving 60Hz half
+        assert_eq!(sched.poll(5, 120.0, true, false, 1, false, false), Some(false));  // drift edge -> immediate full
+        assert_eq!(sched.poll(2, 120.0, true, false, 1, false, true), Some(false));   // bump -> immediate full
+    }
+
+    #[test]
+    fn kart_bump_packet_roundtrip_and_local_recoil_handover() {
+        let bp = GameKartBumpPacket {
+            target_slot: 2,
+            sim_time_ms: 12_345,
+            dv: Vec3::new(4.25, -2.5, 0.1),
+            d_omega: Vec3::new(0.0, 0.0, -0.85),
+            impact_speed: 6.4,
+        };
+        let wire = bp.encode();
+        assert_eq!(
+            NetPacket::decode_datagram(&wire),
+            Some(NetPacket::KartBump(bp))
+        );
+
+        let bad = GameKartBumpPacket {
+            dv: Vec3::new(f32::NAN, 0.0, 0.0),
+            ..bp
+        };
+        assert_eq!(NetPacket::decode_datagram(&bad.encode()), None);
+
+        // Local frame-0 recoil immediately moves remote kart along `recoil_dv` and survives an
+        // in-flight pre-bounce packet, then hands over cleanly once peer velocity jumps!
+        let mut nk = GoNetKart::default();
+        let make_pkt = |t: u32, pos: Vec3, vel: Vec3| GameKartPacket {
+            sim_time_ms: t,
+            pos,
+            vel,
+            quat: Quat::IDENTITY,
+            ..Default::default()
+        };
+        nk.apply_packet(&make_pkt(1000, Vec3::ZERO, Vec3::new(0.0, 20.0, 0.0)), 1000);
+        nk.update(1000);
+
+        nk.apply_local_bump_recoil(Vec3::new(0.25, 0.0, 0.0), Vec3::new(6.0, 0.0, 0.0), -0.9);
+        assert!(nk.pos.x >= 0.24, "expected immediate separation on frame 0");
+        nk.update(1030);
+        assert!(nk.pos.x > 0.35, "expected predictive recoil movement: x={}", nk.pos.x);
+
+        // In-flight pre-bounce packet (same velocity) must not snap kart backwards.
+        let pos_before_inflight = nk.pos;
+        nk.apply_packet(&make_pkt(1030, Vec3::new(0.0, 0.6, 0.0), Vec3::new(0.0, 20.0, 0.0)), 1030);
+        assert!(
+            (nk.pos - pos_before_inflight).length() < 1e-4,
+            "in-flight packet must stay C0 continuous"
+        );
+
+        // Authoritative post-bounce packet (velocity jumped >3 m/s) smoothly takes over.
+        let pos_before_post = nk.pos;
+        nk.apply_packet(&make_pkt(1060, Vec3::new(0.55, 1.2, 0.0), Vec3::new(6.0, 20.0, 0.0)), 1060);
+        assert!(
+            (nk.pos - pos_before_post).length() < 1e-4,
+            "post-bounce handover must stay C0 continuous"
+        );
+    }
+}

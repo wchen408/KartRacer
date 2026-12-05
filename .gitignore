@@ -1,0 +1,26 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Runtime SQLite databases & temporary captures
+*.db
+*.db-shm
+*.db-wal
+kr_shot_*.png
+kr_render_*.png
+
+# Generated WebAssembly build outputs (rebuilt by scripts/build_web.sh)
+/web/.vault/
+/web/dist/
+/web/pkg/
+
+# Large reverse-engineering caches
+/re_evidence/ghidra_cache/
+
+# OS & editor junk
+.DS_Store
+*.swp
+*.swo
+*~
+__pycache__/
+*.pyc

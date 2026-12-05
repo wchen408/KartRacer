@@ -1,0 +1,4181 @@
+//! WebAssembly + WebGPU / WebGL2 browser entry point for KartRider Rust Edition.
+//! Keeps native macOS Metal desktop builds untouched via `#[cfg(target_arch = "wasm32")]`.
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn crate_ready() -> bool {
+    true
+}
+
+/// Virtual-clock whole-refresh-slot frame pacer.
+///
+/// On Apple Silicon ProMotion (`120 Hz`) displays, browser `requestAnimationFrame` display-link
+/// ticks can arrive in bursts (e.g. `20.0, 16.6, 3.3, 13.2, 0.7, 11.4 ms`) even while the panel
+/// presents frames at steady `8.33 ms` slots. Advancing a virtual display clock `v` strictly in
+/// whole refresh slots `max(1, round((ts - v) / P)) * P` eliminates half-slot / 0.7 ms micro-steps
+/// and bursty speed oscillation while self-correcting phase back toward real wall-clock time.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) struct FramePacer {
+    hist: [f64; 64],
+    hist_len: usize,
+    hist_pos: usize,
+    frames_since_recalc: u32,
+    period_ms: f64,
+    locked_hz: u32,
+    virtual_ts_ms: f64,
+    last_ts_ms: f64,
+    anchored: bool,
+    frac_us: f64,
+    // Native display `rAF` rate tracker & phase-locked high-refresh divider (`Cap60` / `Cap30`).
+    cap_raw_hist: [f64; 32],
+    cap_raw_len: usize,
+    cap_raw_pos: usize,
+    cap_raw_since_recalc: u32,
+    cap_last_raw_ts_ms: f64,
+    native_period_ms: f64,
+    next_cap_ts_ms: f64,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+impl FramePacer {
+    pub(crate) fn new() -> Self {
+        Self {
+            hist: [0.0; 64],
+            hist_len: 0,
+            hist_pos: 0,
+            frames_since_recalc: 0,
+            period_ms: 0.0,
+            locked_hz: 0,
+            virtual_ts_ms: 0.0,
+            last_ts_ms: 0.0,
+            anchored: false,
+            frac_us: 0.0,
+            cap_raw_hist: [0.0; 32],
+            cap_raw_len: 0,
+            cap_raw_pos: 0,
+            cap_raw_since_recalc: 0,
+            cap_last_raw_ts_ms: 0.0,
+            native_period_ms: 0.0,
+            next_cap_ts_ms: 0.0,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.hist_len = 0;
+        self.hist_pos = 0;
+        self.frames_since_recalc = 0;
+        self.period_ms = 0.0;
+        self.locked_hz = 0;
+        self.virtual_ts_ms = 0.0;
+        self.last_ts_ms = 0.0;
+        self.anchored = false;
+        self.frac_us = 0.0;
+        self.cap_raw_len = 0;
+        self.cap_raw_pos = 0;
+        self.cap_raw_since_recalc = 0;
+        self.cap_last_raw_ts_ms = 0.0;
+        self.native_period_ms = 0.0;
+        self.next_cap_ts_ms = 0.0;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn locked_hz(&self) -> u32 {
+        self.locked_hz
+    }
+
+    /// Phase-locked high-refresh frame divider (e.g. `120 Hz -> 60 FPS` on ProMotion / Firefox /
+    /// WebGL2). Tracks the raw `rAF` median independently so a native `60 Hz` panel (`<= ~70 Hz`)
+    /// NEVER drops a frame from slight crystal-oscillator drift (`60.06 Hz` vs `60.00 Hz`), while
+    /// `90/120/144/240 Hz` panels lock cleanly to exact whole-slot intervals.
+    pub(crate) fn should_render_capped(&mut self, ts_ms: f64, cap_ms: f64) -> bool {
+        if cap_ms <= 0.0 {
+            return true;
+        }
+        let raw_dt = if self.cap_last_raw_ts_ms > 0.0 && ts_ms >= self.cap_last_raw_ts_ms {
+            ts_ms - self.cap_last_raw_ts_ms
+        } else {
+            0.0
+        };
+        self.cap_last_raw_ts_ms = ts_ms;
+
+        if raw_dt > 0.1 && raw_dt <= 100.0 {
+            self.cap_raw_hist[self.cap_raw_pos] = raw_dt;
+            self.cap_raw_pos = (self.cap_raw_pos + 1) % self.cap_raw_hist.len();
+            if self.cap_raw_len < self.cap_raw_hist.len() {
+                self.cap_raw_len += 1;
+            }
+            self.cap_raw_since_recalc += 1;
+            let recalc = (self.native_period_ms <= 0.0 && self.cap_raw_len >= 4)
+                || (self.cap_raw_len >= 8 && self.cap_raw_since_recalc >= 8);
+            if recalc {
+                self.cap_raw_since_recalc = 0;
+                let mut sorted = [0.0f64; 32];
+                sorted[..self.cap_raw_len].copy_from_slice(&self.cap_raw_hist[..self.cap_raw_len]);
+                sorted[..self.cap_raw_len].sort_by(|a, b| a.total_cmp(b));
+                self.native_period_ms = sorted[self.cap_raw_len / 2];
+            }
+        }
+
+        // If the display is already refreshing at or below the cap rate (e.g., native 60 Hz panel
+        // with a 60 FPS cap), pass every VSync through untouched with zero risk of phase skips!
+        if self.native_period_ms > 0.0 && self.native_period_ms >= cap_ms * 0.85 {
+            self.next_cap_ts_ms = 0.0;
+            return true;
+        }
+
+        let tol_ms = (cap_ms * 0.18).min(3.0);
+        if self.next_cap_ts_ms <= 0.0 || (ts_ms - self.next_cap_ts_ms).abs() > 6.0 * cap_ms {
+            self.next_cap_ts_ms = ts_ms + cap_ms;
+            return true;
+        }
+        if ts_ms + tol_ms < self.next_cap_ts_ms {
+            return false;
+        }
+        let err = ts_ms - self.next_cap_ts_ms;
+        let advance_slots = if err < 0.80 * cap_ms {
+            1.0
+        } else {
+            (err / cap_ms).round().clamp(1.0, 6.0) + 1.0
+        };
+        self.next_cap_ts_ms += advance_slots * cap_ms;
+        // Gently track small display-oscillator mismatch (e.g., 119.88 Hz vs 120.00 Hz) so the
+        // virtual deadline stays phase-centered on the display ticks indefinitely.
+        if err.abs() < 0.5 * cap_ms {
+            self.next_cap_ts_ms += err * 0.04;
+        }
+        true
+    }
+
+    /// Returns `Some(cap_ms)` when the divider is actively dividing a higher-refresh display down
+    /// to `cap_ms`, or `None` when the native display is already at or below the cap rate (so
+    /// `pace_timestamp` locks to the display's real native rate, e.g. `50 Hz` or `60 Hz`).
+    pub(crate) fn effective_forced_period_ms(&self, cap_ms: f64) -> Option<f64> {
+        if self.native_period_ms > 0.0 && self.native_period_ms >= cap_ms * 0.85 {
+            None
+        } else {
+            Some(cap_ms)
+        }
+    }
+
+    /// Advance the virtual slot clock given the current monotonic timestamp `ts_ms`.
+    /// When `forced_period_ms` is `Some(p)` (e.g. `?fps=60` / `?fps=30`), locks strictly to `p`.
+    pub(crate) fn pace_timestamp(
+        &mut self,
+        ts_ms: f64,
+        forced_period_ms: Option<f64>,
+        unlocked: bool,
+    ) -> u64 {
+        let raw_dt_ms = if self.last_ts_ms > 0.0 && ts_ms >= self.last_ts_ms {
+            ts_ms - self.last_ts_ms
+        } else {
+            0.0
+        };
+        self.last_ts_ms = ts_ms;
+
+        if unlocked {
+            self.anchored = false;
+            self.frac_us = 0.0;
+            let clamped = if raw_dt_ms > 0.0 {
+                raw_dt_ms.clamp(0.5, 50.0)
+            } else {
+                1000.0 / 60.0
+            };
+            return (clamped * 1000.0).round() as u64;
+        }
+
+        if let Some(fp) = forced_period_ms {
+            if fp > 0.0 {
+                self.period_ms = fp;
+                self.locked_hz = (1000.0 / fp).round() as u32;
+            }
+        } else if raw_dt_ms > 0.1 && raw_dt_ms <= 100.0 {
+            self.hist[self.hist_pos] = raw_dt_ms;
+            self.hist_pos = (self.hist_pos + 1) % self.hist.len();
+            if self.hist_len < self.hist.len() {
+                self.hist_len += 1;
+            }
+            self.frames_since_recalc += 1;
+            let should_recalc = (self.period_ms <= 0.0 && self.hist_len >= 8)
+                || (self.hist_len >= 16 && self.frames_since_recalc >= 16);
+            if should_recalc {
+                self.frames_since_recalc = 0;
+                let mut sorted = [0.0f64; 64];
+                sorted[..self.hist_len].copy_from_slice(&self.hist[..self.hist_len]);
+                sorted[..self.hist_len].sort_by(|a, b| a.total_cmp(b));
+                let med_ms = sorted[self.hist_len / 2];
+                const STD_RATES: [u32; 9] = [240, 165, 144, 120, 90, 75, 60, 50, 30];
+                let mut best_hz = 60u32;
+                let mut best_diff = f64::INFINITY;
+                for &hz in &STD_RATES {
+                    let p = 1000.0 / hz as f64;
+                    let d = (p - med_ms).abs();
+                    if d < best_diff {
+                        best_diff = d;
+                        best_hz = hz;
+                    }
+                }
+                let best_p = 1000.0 / best_hz as f64;
+                if best_diff <= med_ms * 0.12 {
+                    self.period_ms = best_p;
+                    self.locked_hz = best_hz;
+                } else {
+                    self.period_ms = med_ms.clamp(1000.0 / 240.0, 1000.0 / 24.0);
+                    self.locked_hz = (1000.0 / self.period_ms).round() as u32;
+                }
+            }
+        }
+
+        if self.period_ms <= 0.0 {
+            // Warm-up (< 8 samples): anchor and step by clamped raw delta until median locks.
+            self.virtual_ts_ms = ts_ms;
+            self.anchored = true;
+            self.frac_us = 0.0;
+            let init_ms = if raw_dt_ms > 0.0 {
+                raw_dt_ms.clamp(2.0, 50.0)
+            } else {
+                1000.0 / 60.0
+            };
+            return (init_ms * 1000.0).round() as u64;
+        }
+
+        let err_ms = ts_ms - self.virtual_ts_ms;
+        // Guard against same-timestamp duplicate redraws (e.g., canvas resize mid-frame): never
+        // advance a whole display slot when zero wall time has elapsed!
+        if self.anchored && raw_dt_ms < 0.25 && err_ms < 0.25 * self.period_ms {
+            return 0;
+        }
+        if !self.anchored || err_ms.abs() > 6.0 * self.period_ms {
+            // Re-anchor cleanly after tab switches, track loads, or long OS stalls.
+            self.virtual_ts_ms = ts_ms;
+            self.anchored = true;
+            self.frac_us = 0.0;
+            return (self.period_ms * 1000.0).round().clamp(500.0, 50_000.0) as u64;
+        }
+
+        // Advance strictly in whole display-refresh slots (`>= 1`) with `1.80x` hysteresis so a
+        // transient `4-6 ms` wakeup delay at `120 Hz` never falsely jumps to 2 slots (`16.67 ms`)
+        // and pushes the virtual clock ahead of real time.
+        let slots = if err_ms < 1.80 * self.period_ms {
+            1.0
+        } else {
+            (err_ms / self.period_ms).round().clamp(1.0, 6.0)
+        };
+        let step_ms = slots * self.period_ms;
+        self.virtual_ts_ms += step_ms;
+        let exact_us = step_ms * 1000.0 + self.frac_us;
+        let step_us = exact_us.floor();
+        self.frac_us = exact_us - step_us;
+        (step_us as u64).clamp(500, 50_000)
+    }
+}
+
+#[cfg(test)]
+mod pacer_tests {
+    use super::FramePacer;
+
+    #[test]
+    fn virtual_clock_quantizes_promotion_120hz_bursts_to_whole_slots() {
+        let mut p = FramePacer::new();
+        let slot_ms = 1000.0 / 120.0;
+        let mut ts = 1000.0;
+        // Warm up on 24 normal 120 Hz frames so median locks cleanly to 120 Hz.
+        for _ in 0..24 {
+            ts += slot_ms;
+            let _ = p.pace_timestamp(ts, None, false);
+        }
+        assert_eq!(p.locked_hz(), 120);
+
+        // Replay the exact M1 Pro ProMotion Chromium trace burst sequence!
+        let burst_dts = [20.0, 16.6, 3.3, 13.2, 0.7, 11.4, 8.33, 8.34, 8.33];
+        let mut total_step_ms = 0.0;
+        let mut total_real_ms = 0.0;
+        for &dt in &burst_dts {
+            ts += dt;
+            total_real_ms += dt;
+            let step_us = p.pace_timestamp(ts, None, false);
+            let step_ms = step_us as f64 / 1000.0;
+            total_step_ms += step_ms;
+            // Every rendered frame MUST advance by >= 1 whole 120 Hz slot (never < half a slot!).
+            assert!(
+                step_ms >= slot_ms * 0.99,
+                "frame advanced under a full slot: {step_ms:.3}ms on raw dt={dt}ms"
+            );
+            // Every rendered frame MUST be an exact whole integer multiple of `slot_ms`!
+            let slots = (step_ms / slot_ms).round();
+            let frac_err = (step_ms - slots * slot_ms).abs() / slot_ms;
+            assert!(
+                frac_err < 0.01,
+                "step {step_ms:.3}ms is not a whole multiple of {slot_ms:.3}ms"
+            );
+        }
+        // Self-corrected virtual clock converges right back within 1 slot of real elapsed time.
+        assert!(
+            (total_step_ms - total_real_ms).abs() <= slot_ms,
+            "virtual clock drifted: virtual={total_step_ms:.2}ms vs real={total_real_ms:.2}ms"
+        );
+    }
+
+    #[test]
+    fn virtual_clock_reanchors_after_tab_switch_stall() {
+        let mut p = FramePacer::new();
+        let slot_ms = 1000.0 / 60.0;
+        let mut ts = 100.0;
+        for _ in 0..16 {
+            ts += slot_ms;
+            let _ = p.pace_timestamp(ts, None, false);
+        }
+        assert_eq!(p.locked_hz(), 60);
+        // Simulate a 2-second tab-background stall.
+        ts += 2000.0;
+        let step_us = p.pace_timestamp(ts, None, false);
+        assert!((step_us as f64 - 16_667.0).abs() <= 2.0);
+        // Subsequent normal frame stays locked to 16.667 ms.
+        ts += slot_ms;
+        let next_us = p.pace_timestamp(ts, None, false);
+        assert!((next_us as f64 - 16_667.0).abs() <= 2.0);
+    }
+
+    #[test]
+    fn firefox_1ms_quantized_120hz_cap60_divides_cleanly_without_jitter() {
+        let mut p = FramePacer::new();
+        let cap_ms = 1000.0 / 60.0;
+        let mut rendered = 0usize;
+        let mut steps_us = Vec::new();
+        // Simulate 240 Firefox ProMotion 120 Hz rAF ticks rounded to 1 ms integer buckets
+        // (matching Firefox `privacy.reduceTimerPrecision` + macOS CVDisplayLink cadence).
+        for i in 0..240 {
+            let ts = (1000.0 + i as f64 * (1000.0 / 120.0)).round();
+            if !p.should_render_capped(ts, cap_ms) {
+                continue;
+            }
+            rendered += 1;
+            let forced = p.effective_forced_period_ms(cap_ms);
+            let step_us = p.pace_timestamp(ts, forced, false);
+            steps_us.push(step_us);
+        }
+        assert_eq!(rendered, 120, "expected exact 2:1 division (120/240 ticks)");
+        assert_eq!(p.locked_hz(), 60);
+        for &us in &steps_us[2..] {
+            assert!(
+                (us as f64 - 16_666.67).abs() <= 2.0,
+                "expected exact 60 Hz step ~16667 us, got {us} us"
+            );
+        }
+    }
+
+    #[test]
+    fn native_60hz_with_clock_drift_never_skips_under_cap60() {
+        let mut p = FramePacer::new();
+        let cap_ms = 1000.0 / 60.0;
+        let mut rendered = 0usize;
+        // 60.15 Hz panel (16.625 ms per tick) for 300 frames (5 seconds): must NEVER drop a frame!
+        let mut ts = 500.0;
+        for _ in 0..300 {
+            ts += 1000.0 / 60.15;
+            assert!(
+                p.should_render_capped(ts, cap_ms),
+                "Cap60 spuriously skipped a frame on a native 60.15 Hz display at ts={ts:.2}"
+            );
+            let forced = p.effective_forced_period_ms(cap_ms);
+            let _ = p.pace_timestamp(ts, forced, false);
+            rendered += 1;
+        }
+        assert_eq!(rendered, 300);
+        assert_eq!(p.locked_hz(), 60);
+    }
+
+    #[test]
+    fn hysteresis_absorbs_5ms_120hz_wakeup_jitter_without_double_stepping() {
+        let mut p = FramePacer::new();
+        let slot_ms = 1000.0 / 120.0;
+        let mut ts = 1000.0;
+        for _ in 0..24 {
+            ts += slot_ms;
+            let _ = p.pace_timestamp(ts, None, false);
+        }
+        assert_eq!(p.locked_hz(), 120);
+
+        // Single 5 ms delayed wakeup followed by an early recovery tick (total = 2 exact slots).
+        // With 1.80x hysteresis, both frames must advance cleanly by 1 slot (8.33 ms) instead of
+        // jumping 2 slots + 1 slot and pushing the virtual clock ahead!
+        for &dt in &[slot_ms + 5.0, slot_ms - 5.0, slot_ms, slot_ms] {
+            ts += dt;
+            let us = p.pace_timestamp(ts, None, false);
+            assert!(
+                (us as f64 - 8_333.33).abs() <= 2.0,
+                "expected smooth 1-slot 8333 us step under 5 ms jitter, got {us} us (dt={dt:.2})"
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_app {
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+
+    use kr_game::{
+        GameMode, KartCatalog, RaceConfig, RacePhase, RaceWorld, RemoteKartConfig, TeamId,
+        TrackCatalog,
+    };
+    use kr_net::packets::{NetPacket, UdpTimeSyncUsReq};
+    use kr_net::room::{
+        RoomCmd, RoomListing, RoomPhase as NetRoomPhase, RoomServerMsg, RoomSettings, RoomSnapshot,
+        SERVER_SENDER_SLOT, unpack_relay_frame,
+    };
+    use kr_net::sync::{ClockSync, NetSendScheduler};
+    use kr_net::{GameKartBumpPacket, GameKartPacket};
+    use kr_physics::KartConfigTable;
+    use kr_render::camera::{CLASSIC_ASPECT, fit_classic_4_3_viewport};
+    use kr_render::renderer::KrGpu;
+    use kr_rho::Vfs;
+    use kr_ui::menu_ui::{MenuAction, MenuScreen, RoomModal};
+    use kr_ui::stage_flow::{InputState, KartRiderSession, PodiumAction, infer_theme};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen_futures::{JsFuture, spawn_local};
+    use web_sys::{BinaryType, CloseEvent, ErrorEvent, HtmlCanvasElement, MessageEvent, WebSocket};
+    use web_time::Instant;
+    use winit::application::ApplicationHandler;
+    use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    use winit::platform::web::{
+        ActiveEventLoopExtWebSys, EventLoopExtWebSys, WaitUntilStrategy,
+        WindowAttributesExtWebSys,
+    };
+    use winit::window::{Window, WindowId};
+
+    use super::FramePacer;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FpsMode {
+        Auto,
+        AutoPrefer60,
+        LowLat,
+        Unlocked,
+        Vsync,
+        Cap120,
+        Cap60,
+        Cap30,
+    }
+
+    impl FpsMode {
+        fn parse(s: &str) -> Self {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "auto-ff" | "firefox" => Self::AutoPrefer60,
+                "auto" | "" => Self::Auto,
+                "unlocked" | "uncapped" | "max" => Self::Unlocked,
+                "lowlat" | "low-lat" => Self::LowLat,
+                "120" | "120hz" | "cap120" => Self::Cap120,
+                "60" | "60hz" | "cap60" => Self::Cap60,
+                "30" | "30hz" | "cap30" => Self::Cap30,
+                _ => Self::Vsync,
+            }
+        }
+
+        /// Returns the active frame-cap period in ms given the chosen GPU backend.
+        /// - Explicit `?fps=60` / `?fps=30` / `?fps=120` / `?fps=vsync` are always honored.
+        /// - Automatic mode (`Auto` / `AutoPrefer60`) phase-locks `WebGL2` and Firefox to `60 FPS`
+        ///   on high-refresh ProMotion displays (exact 2:1 division, zero missed 8.33 ms slots and
+        ///   zero WebGL2/WebRender judder) while native `60 Hz` panels pass every VSync untouched.
+        fn effective_cap_period_ms(self, backend_name: &str) -> Option<f64> {
+            match self {
+                Self::Cap60 | Self::AutoPrefer60 => Some(1000.0 / 60.0),
+                Self::Cap30 => Some(1000.0 / 30.0),
+                Self::Cap120 => Some(1000.0 / 120.0),
+                Self::Auto if backend_name == "WebGL2" => Some(1000.0 / 60.0),
+                _ => None,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RenderScale {
+        Fast,
+        Balanced,
+        Crisp,
+        Native,
+    }
+
+    impl RenderScale {
+        fn parse(s: &str) -> Self {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "fast" | "720p" | "perf" => Self::Fast,
+                "crisp" | "1440p" | "high" => Self::Crisp,
+                "native" | "4k" | "retina" | "ultra" => Self::Native,
+                _ => Self::Balanced,
+            }
+        }
+
+        fn cap_dimensions(self, raw_w: u32, raw_h: u32, is_webgl2: bool) -> (u32, u32) {
+            let (max_w, max_h) = match self {
+                Self::Fast => (1200u32, 900u32),
+                Self::Balanced if is_webgl2 => (1600u32, 1200u32),
+                // Full 1:1 physical pixels on both non-Retina (1x) and Retina (2x) displays up to 2400x1800
+                Self::Balanced => (2400u32, 1800u32),
+                Self::Crisp => (2880u32, 2160u32),
+                Self::Native => (3840u32, 2880u32),
+            };
+            let w = raw_w.max(16) as f32;
+            let h = raw_h.max(16) as f32;
+            let s = (max_w as f32 / w).min(max_h as f32 / h).min(1.0);
+            (
+                (w * s).round().max(16.0) as u32,
+                (h * s).round().max(16.0) as u32,
+            )
+        }
+    }
+
+    #[derive(Default)]
+    struct PerfTelemetry {
+        backend: &'static str,
+        msaa: u32,
+        w: u32,
+        h: u32,
+        menu_open: bool,
+        fps: f32,
+        pacer_hz: u32,
+        raf_ts_active: bool,
+        work_ms: f32,
+        max_step_us: u64,
+        max_acq_us: u64,
+        max_ren_us: u64,
+        max_pres_us: u64,
+        max_pump_us: u64,
+        resizes: u32,
+        outdated: u32,
+        timeouts: u32,
+        ready: bool,
+    }
+
+    thread_local! {
+        static WEB_PROXY: RefCell<Option<EventLoopProxy<WebEvent>>> = const { RefCell::new(None) };
+        static ROOM_CLIENT: RefCell<Option<WasmRoomClient>> = const { RefCell::new(None) };
+        static ACTIVE_MIXER: RefCell<Option<kr_audio::AudioMixer>> = const { RefCell::new(None) };
+        static AUDIO_MIX_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static AUDIO_OUT_L: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static AUDIO_OUT_R: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static AUDIO_PUMP_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+        static FETCH_PACKS_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+        static FETCH_PREVIEWS_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+        static FETCH_GHOST_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+        static INITIAL_PROFILE: RefCell<Option<kr_store::PlayerProfile>> = const { RefCell::new(None) };
+        static SESSION_BLOCKED_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
+        static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(4) };
+        static LAST_RAF_TS_MS: Cell<f64> = const { Cell::new(0.0) };
+        static PERF_TELEMETRY: RefCell<PerfTelemetry> = RefCell::new(PerfTelemetry::default());
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_msaa(max_samples: u32) {
+        REQUESTED_MAX_MSAA.with(|c| c.set(if max_samples >= 4 { 4 } else { 1 }));
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_note_raf_ts(ts_ms: f64) {
+        if ts_ms.is_finite() && ts_ms > 0.0 {
+            LAST_RAF_TS_MS.with(|c| c.set(ts_ms));
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_perf_snapshot() -> String {
+        PERF_TELEMETRY.with(|c| {
+            let mut t = c.borrow_mut();
+            if !t.ready {
+                return String::new();
+            }
+            let out = format!(
+                "{{\"backend\":{},\"msaa\":{},\"w\":{},\"h\":{},\"menuOpen\":{},\"fps\":{:.1},\"pacerHz\":{},\"rafTs\":{},\"workMs\":{:.2},\"maxStepUs\":{},\"maxAcqUs\":{},\"maxRenUs\":{},\"maxPresUs\":{},\"maxPumpUs\":{},\"resizes\":{},\"outdated\":{},\"timeouts\":{}}}",
+                json_escape(t.backend),
+                t.msaa,
+                t.w,
+                t.h,
+                if t.menu_open { "true" } else { "false" },
+                t.fps,
+                t.pacer_hz,
+                if t.raf_ts_active { "true" } else { "false" },
+                t.work_ms,
+                t.max_step_us,
+                t.max_acq_us,
+                t.max_ren_us,
+                t.max_pres_us,
+                t.max_pump_us,
+                t.resizes,
+                t.outdated,
+                t.timeouts,
+            );
+            // Reset peak timers ONLY when polled by diagnostics so spikes anywhere in the
+            // full 2.5s window are never discarded prematurely!
+            t.max_step_us = 0;
+            t.max_acq_us = 0;
+            t.max_ren_us = 0;
+            t.max_pres_us = 0;
+            t.max_pump_us = 0;
+            out
+        })
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_bind_host(
+        pump_audio: js_sys::Function,
+        fetch_packs: js_sys::Function,
+        fetch_previews: js_sys::Function,
+        fetch_ghost: js_sys::Function,
+    ) {
+        AUDIO_PUMP_FN.with(|c| *c.borrow_mut() = Some(pump_audio));
+        FETCH_PACKS_FN.with(|c| *c.borrow_mut() = Some(fetch_packs));
+        FETCH_PREVIEWS_FN.with(|c| *c.borrow_mut() = Some(fetch_previews));
+        FETCH_GHOST_FN.with(|c| *c.borrow_mut() = Some(fetch_ghost));
+    }
+
+    fn pump_web_audio() {
+        AUDIO_PUMP_FN.with(|cell| {
+            if let Some(ref func) = *cell.borrow() {
+                let _ = func.call0(&JsValue::UNDEFINED);
+            }
+        });
+    }
+
+    const COUNTDOWN_SFX_TAG: u8 = 1;
+
+    struct WasmRoomClient {
+        ws: WebSocket,
+        on_room_msg: js_sys::Function,
+        clock: ClockSync,
+        tx_sched: NetSendScheduler,
+        started_at: Instant,
+        last_ping_at: Instant,
+        last_kart_tx_at: Instant,
+        snap: Option<RoomSnapshot>,
+        snap_local_us: u64,
+        launched_race_id: u32,
+        calibrating_race_id: u32,
+        calibrating_started_at: Option<Instant>,
+        reported_loaded_race_id: u32,
+        reported_finished_race_id: u32,
+        scheduled_audio_race_id: u32,
+        scheduled_go_local_us: i64,
+        local_name: String,
+        local_kart_id: i16,
+        local_kart_folder: String,
+        local_char_name: String,
+        rooms: Vec<RoomListing>,
+        pending_kart_pkts: Vec<(u8, GameKartPacket)>,
+        pending_bump_pkts: Vec<(u8, GameKartBumpPacket)>,
+        _on_open: Closure<dyn FnMut()>,
+        _on_message: Closure<dyn FnMut(MessageEvent)>,
+        _on_close: Closure<dyn FnMut(CloseEvent)>,
+        _on_error: Closure<dyn FnMut(ErrorEvent)>,
+    }
+
+    impl WasmRoomClient {
+        fn local_now_us(&self) -> u64 {
+            self.started_at.elapsed().as_micros().min(i64::MAX as u128) as u64
+        }
+
+        fn send_cmd(&self, cmd: &RoomCmd) -> Result<(), JsValue> {
+            if self.ws.ready_state() != WebSocket::OPEN {
+                return Err(JsValue::from_str("WebSocket is not open"));
+            }
+            self.ws.send_with_str(&cmd.to_json())
+        }
+
+        fn send_binary(&self, data: &[u8]) {
+            if self.ws.ready_state() == WebSocket::OPEN {
+                let _ = self.ws.send_with_u8_array(data);
+            }
+        }
+
+        fn send_time_sync_probe(&mut self) {
+            if self.ws.ready_state() != WebSocket::OPEN {
+                return;
+            }
+            self.last_ping_at = Instant::now();
+            let req = UdpTimeSyncUsReq {
+                client_send_us: self.local_now_us(),
+            }
+            .encode();
+            self.send_binary(&req);
+        }
+
+        fn estimated_server_now_us(&self, now_us: u64, snap: &RoomSnapshot) -> i64 {
+            if self.clock.samples > 0 {
+                self.clock.local_to_server_us(now_us)
+            } else {
+                snap.server_now_us
+                    .saturating_add(now_us.saturating_sub(self.snap_local_us))
+                    as i64
+            }
+        }
+    }
+
+    fn race_config_from_room_snap(
+        snap: &RoomSnapshot,
+        fallback_name: &str,
+        fallback_kart_id: i16,
+        fallback_kart_folder: &str,
+    ) -> RaceConfig {
+        let mut remote_racers = Vec::new();
+        let mut player_name = fallback_name.to_string();
+        let mut player_team = TeamId::Red;
+        let mut kart_id = fallback_kart_id;
+        let mut kart_folder = fallback_kart_folder.to_string();
+        let mut char_name = "dao".to_string();
+        for m in &snap.members {
+            if m.slot == snap.you_slot {
+                player_name = m.name.clone();
+                player_team = TeamId::from_u8(m.team);
+                kart_id = m.kart_id;
+                kart_folder = m.kart_folder.clone();
+                char_name = m.char_name.clone();
+            } else {
+                remote_racers.push(RemoteKartConfig {
+                    slot: m.slot,
+                    name: m.name.clone(),
+                    team: TeamId::from_u8(m.team),
+                    kart_id: m.kart_id,
+                    kart_folder: m.kart_folder.clone(),
+                    char_name: m.char_name.clone(),
+                });
+            }
+        }
+        RaceConfig {
+            track_id: snap.settings.track_id.clone(),
+            mode: parse_mode_str(&snap.settings.mode),
+            speed_type: snap.settings.speed_type,
+            kart_id,
+            kart_folder: Some(kart_folder),
+            kart_override: None,
+            ai_count: snap.settings.ai_count.min(7),
+            ai_difficulty_pt: 75,
+            laps_override: None,
+            skip_countdown: false,
+            local_slot: snap.you_slot,
+            player_team,
+            player_name,
+            char_name,
+            remote_racers,
+            ..Default::default()
+        }
+    }
+
+    fn room_pre_step(sess: &mut KartRiderSession, warming_gpu: bool, hold_transition: bool) {
+        if hold_transition {
+            sess.world.hold_for_network_sync();
+        }
+        ROOM_CLIENT.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let Some(rc) = borrow.as_mut() else {
+                return;
+            };
+            let one_way_ms = if rc.clock.samples > 0 {
+                sess.world.local_ping_ms = rc.clock.rtt_ms.min(4095) as u16;
+                (rc.clock.rtt_ms / 2).min(75)
+            } else {
+                0
+            };
+            let ws_state = rc.ws.ready_state();
+            sess.world.local_disconnected =
+                ws_state == WebSocket::CLOSING || ws_state == WebSocket::CLOSED;
+            for (slot, pkt) in rc.pending_kart_pkts.drain(..) {
+                sess.world
+                    .apply_remote_kart_packet_with_latency(slot, &pkt, one_way_ms);
+            }
+            for (slot, bp) in rc.pending_bump_pkts.drain(..) {
+                sess.world.apply_remote_kart_bump(slot, &bp);
+            }
+            let in_net_race = rc.snap.as_ref().is_some_and(|s| {
+                matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing)
+            });
+            if !in_net_race {
+                // Solo Race / Time Attack owns its local 3-2-1-GO countdown — keep held ONLY
+                // while the NanoBanana race loading transition screen is still active!
+                if hold_transition {
+                    sess.world.hold_for_network_sync();
+                } else {
+                    sess.world.network_countdown_locked = false;
+                }
+                return;
+            }
+            if warming_gpu || hold_transition {
+                sess.world.hold_for_network_sync();
+                return;
+            }
+            let now_us = rc.local_now_us();
+            let Some(ref snap) = rc.snap else {
+                return;
+            };
+            if snap.phase == NetRoomPhase::Racing {
+                for r in &mut sess.world.remote_karts {
+                    if !snap.members.iter().any(|m| m.slot == r.slot) {
+                        r.disconnected = true;
+                    }
+                }
+            }
+            let snap_phase = snap.phase;
+            let snap_race_id = snap.race_id;
+            let snap_server_race_start_us = snap.server_race_start_us;
+            let snap_finish_countdown_end_us = snap.finish_countdown_end_us;
+            let server_now_us = rc.estimated_server_now_us(now_us, snap);
+            if snap_phase == NetRoomPhase::Loading {
+                sess.world.hold_for_network_sync();
+                sess.world.server_finish_countdown_ms = None;
+            } else if snap_phase == NetRoomPhase::Racing && snap_server_race_start_us > 0 {
+                let remaining_us = snap_server_race_start_us as i64 - server_now_us;
+                sess.world.server_finish_countdown_ms = if snap_finish_countdown_end_us > 0 {
+                    let rem_fin_us = snap_finish_countdown_end_us as i64 - server_now_us;
+                    Some((rem_fin_us.max(0) / 1000) as u32)
+                } else {
+                    None
+                };
+
+                // Pre-schedule all 4 countdown SFX (`3`, `2`, `1`, `GO!`) at exact local
+                // microseconds so every client plays on the identical hardware audio sample
+                // (`±0.02 ms` at 48 kHz), completely free of 16.7 ms VSync frame jitter!
+                let local_go_us = if rc.clock.samples > 0 {
+                    rc.clock.server_to_local_us(snap_server_race_start_us)
+                } else {
+                    now_us as i64 + remaining_us
+                };
+                if rc.scheduled_audio_race_id != snap_race_id && remaining_us > 20_000 {
+                    rc.scheduled_audio_race_id = snap_race_id;
+                    rc.scheduled_go_local_us = local_go_us;
+                    sess.mixer.cancel_tagged_sfx(COUNTDOWN_SFX_TAG);
+                    let count_n = sess.bank.load(&sess.vfs, "sound/fx/etc/count_n").ok();
+                    let count_go = sess.bank.load(&sess.vfs, "sound/fx/etc/count_go").ok();
+                    if let Some(ref clip_n) = count_n {
+                        for step_s in [3i64, 2, 1] {
+                            let target_us = local_go_us - step_s * 1_000_000;
+                            if target_us > now_us as i64 - 40_000 {
+                                sess.mixer.play_sfx_at_us(
+                                    clip_n.clone(),
+                                    0.9,
+                                    0.0,
+                                    1.0,
+                                    target_us.max(0) as u64,
+                                    COUNTDOWN_SFX_TAG,
+                                );
+                            }
+                        }
+                    }
+                    if let Some(clip_go) = count_go {
+                        sess.mixer.play_sfx_at_us(
+                            clip_go,
+                            1.0,
+                            0.0,
+                            1.0,
+                            local_go_us.max(0) as u64,
+                            COUNTDOWN_SFX_TAG,
+                        );
+                    }
+                    sess.world.countdown_audio_scheduled = true;
+                } else if rc.scheduled_audio_race_id == snap_race_id && remaining_us > 0 {
+                    // Gently keep pending scheduled tones aligned if clock offset refines further.
+                    let delta_us = local_go_us - rc.scheduled_go_local_us;
+                    if delta_us.abs() >= 100 && delta_us.abs() <= 50_000 {
+                        sess.mixer
+                            .nudge_pending_tagged_sfx(COUNTDOWN_SFX_TAG, delta_us);
+                        rc.scheduled_go_local_us = local_go_us;
+                    }
+                }
+
+                sess.world
+                    .sync_countdown_to_server_remaining_us(remaining_us);
+            }
+        });
+    }
+
+    fn room_post_step(world: &mut RaceWorld) {
+        ROOM_CLIENT.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let Some(rc) = borrow.as_mut() else {
+                world.pending_remote_bumps.clear();
+                return;
+            };
+            if rc.snap.is_none() {
+                world.pending_remote_bumps.clear();
+                return;
+            }
+
+            // Drive active post-load clock calibration burst & high-precision Loading/Countdown
+            // probes before signaling `ReportLoaded` to the room barrier!
+            let mut report_race_id: Option<u32> = None;
+            let ping_interval_ms: u128 = if let Some(ref snap) = rc.snap {
+                let is_calibrating = snap.race_id > 0
+                    && rc.calibrating_race_id == snap.race_id
+                    && rc.reported_loaded_race_id != snap.race_id;
+                if is_calibrating {
+                    let cal_elapsed_ms = rc
+                        .calibrating_started_at
+                        .map(|t| t.elapsed().as_millis())
+                        .unwrap_or(0);
+                    if rc.clock.is_calibrated() || cal_elapsed_ms >= 650 {
+                        report_race_id = Some(snap.race_id);
+                    }
+                    22
+                } else if snap.phase == NetRoomPhase::Loading {
+                    75
+                } else if snap.phase == NetRoomPhase::Racing && snap.server_race_start_us > 0 {
+                    let now_us = rc.local_now_us();
+                    let server_now_us = rc.estimated_server_now_us(now_us, snap);
+                    if server_now_us < snap.server_race_start_us as i64 {
+                        75
+                    } else {
+                        400
+                    }
+                } else {
+                    400
+                }
+            } else {
+                400
+            };
+
+            if let Some(race_id) = report_race_id {
+                rc.reported_loaded_race_id = race_id;
+                let _ = rc.send_cmd(&RoomCmd::ReportLoaded { race_id });
+            }
+            if let Some(ref snap) = rc.snap {
+                let done_local = world.player_finished || world.phase == RacePhase::Finished;
+                if snap.phase == NetRoomPhase::Racing
+                    && done_local
+                    && snap.race_id > 0
+                    && rc.reported_finished_race_id != snap.race_id
+                {
+                    let finish_time_ms = if world.player_finished {
+                        world.player_finish_ms.unwrap_or_else(|| world.elapsed_race_ms())
+                    } else {
+                        u32::MAX
+                    };
+                    if rc
+                        .send_cmd(&RoomCmd::ReportFinished {
+                            race_id: snap.race_id,
+                            finish_time_ms,
+                        })
+                        .is_ok()
+                    {
+                        rc.reported_finished_race_id = snap.race_id;
+                    }
+                }
+            }
+
+            if rc.last_ping_at.elapsed().as_millis() >= ping_interval_ms {
+                rc.send_time_sync_probe();
+            }
+
+            let has_peers = rc
+                .snap
+                .as_ref()
+                .is_some_and(|s| s.phase == NetRoomPhase::Racing && s.members.len() > 1);
+            if !has_peers || rc.launched_race_id == 0 {
+                world.pending_remote_bumps.clear();
+                return;
+            }
+            for bp in world.pending_remote_bumps.drain(..) {
+                let bytes = bp.encode();
+                rc.send_binary(&bytes);
+            }
+            let force = world.bumped_last_step;
+            let elapsed_ms = rc.last_kart_tx_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            if let Some(is_half) = rc.tx_sched.poll(
+                elapsed_ms,
+                world.player.speed_kmh,
+                world.player.is_drifting,
+                world.player.is_boosting(),
+                world.player_progress.lap.max(1) as u32,
+                world.player_finished,
+                force,
+            ) {
+                rc.last_kart_tx_at = Instant::now();
+                let bytes = world.build_local_kart_packet(is_half).encode();
+                rc.send_binary(&bytes);
+            }
+        });
+    }
+
+    fn json_escape(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    fn parse_mode_str(s: &str) -> GameMode {
+        match s.to_ascii_lowercase().as_str() {
+            "item" | "itemindi" | "item_indi" => GameMode::ItemIndi,
+            "time" | "timeattack" | "time_attack" => GameMode::TimeAttack,
+            "speedteam" | "speed_team" => GameMode::SpeedTeam,
+            "itemteam" | "item_team" => GameMode::ItemTeam,
+            _ => GameMode::SpeedIndi,
+        }
+    }
+
+    fn mode_to_key(mode: GameMode) -> &'static str {
+        match mode {
+            GameMode::SpeedIndi => "speed",
+            GameMode::ItemIndi => "item",
+            GameMode::TimeAttack => "time",
+            GameMode::SpeedTeam => "speedteam",
+            GameMode::ItemTeam => "itemteam",
+        }
+    }
+
+    fn emit_status(cb: &js_sys::Function, kind: &str, payload: &str) {
+        let _ = cb.call2(
+            &JsValue::NULL,
+            &JsValue::from_str(kind),
+            &JsValue::from_str(payload),
+        );
+    }
+
+    fn install_panic_hook() {
+        #[cfg(debug_assertions)]
+        {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| {
+                std::panic::set_hook(Box::new(|info| {
+                    web_sys::console::error_1(&JsValue::from_str(&format!("panic: {info}")));
+                }));
+            });
+        }
+    }
+
+    /// Incremental in-memory VFS loader exposed to browser JavaScript.
+    #[wasm_bindgen]
+    pub struct KrWebVfs {
+        vfs: Vfs,
+    }
+
+    #[wasm_bindgen]
+    impl KrWebVfs {
+        #[wasm_bindgen(constructor)]
+        pub fn new(pk_bytes: &[u8]) -> Result<KrWebVfs, JsValue> {
+            install_panic_hook();
+            let vfs = Vfs::from_pk_bytes(pk_bytes)
+                .map_err(|_| JsValue::from_str("Failed to load game catalog"))?;
+            Ok(Self { vfs })
+        }
+
+        pub fn mount_pack(&mut self, file_name: &str, bytes: &[u8]) -> Result<bool, JsValue> {
+            if let Some(vfs_path) = file_name.strip_prefix("vfs:") {
+                self.vfs.insert_memory_file(vfs_path, bytes.to_vec());
+                return Ok(true);
+            }
+            self.vfs
+                .mount_pack_bytes(file_name, bytes.to_vec())
+                .map_err(|_| JsValue::from_str("Failed to load game data"))
+        }
+
+        pub fn has_pack(&self, file_name: &str) -> bool {
+            self.vfs.has_pack(file_name)
+        }
+
+        pub fn missing_packs_for_track(&self, track_id: &str) -> js_sys::Array {
+            let catalog = TrackCatalog::load(&self.vfs);
+            let folder = catalog
+                .get(track_id)
+                .map(|m| m.folder.as_str())
+                .unwrap_or(track_id);
+            let theme = infer_theme(folder);
+            let track_prefix = format!("KartRider/track/{folder}");
+            let arr = js_sys::Array::new();
+            let mut seen = Vec::<String>::new();
+            for arch in &self.vfs.manifest().archives {
+                let f = &arch.file_name;
+                let matches_track = arch.vfs_prefix.eq_ignore_ascii_case(&track_prefix)
+                    || f.eq_ignore_ascii_case(&format!("track_{folder}.rho"));
+                let matches_theme = f.eq_ignore_ascii_case(&format!("theme_{theme}.rho"));
+                let matches_bgm = f.eq_ignore_ascii_case(&format!("sound_bgm_{theme}.rho"));
+                if (matches_track || matches_theme || matches_bgm)
+                    && !self.vfs.has_pack(f)
+                    && !seen.iter().any(|x| x.eq_ignore_ascii_case(f))
+                {
+                    seen.push(f.clone());
+                    arr.push(&JsValue::from_str(f));
+                }
+            }
+            arr
+        }
+
+        pub fn list_catalog_json(&self) -> String {
+            let track_cat = TrackCatalog::load(&self.vfs);
+            let kart_cat = KartCatalog::load(&self.vfs);
+
+            let is_race_track = |id: &str| {
+                track_cat.get(id).is_some_and(|m| {
+                    !m.game_type.eq_ignore_ascii_case("flag")
+                        && !m.game_type.eq_ignore_ascii_case("bigBonus")
+                })
+            };
+            let mut seen_folders = std::collections::HashSet::<String>::new();
+            let mut preferred = Vec::<String>::new();
+            for id in [
+                "village_R01",
+                "forest_R02",
+                "desert_R01",
+                "tomb_R01",
+                "northeu_R01",
+                "ice_R01",
+                "castle_I01",
+                "castle_R01",
+            ] {
+                if let Some(meta) = track_cat.get(id) {
+                    let fk = meta.folder.to_ascii_lowercase();
+                    if is_race_track(id)
+                        && track_cat.has_track_pack_in_manifest(&self.vfs, id)
+                        && seen_folders.insert(fk)
+                    {
+                        preferred.push(id.to_string());
+                    }
+                }
+            }
+            let mut remaining: Vec<(&str, bool)> = track_cat
+                .all_ids()
+                .into_iter()
+                .map(|id| {
+                    let is_canonical = track_cat
+                        .get(id)
+                        .is_some_and(|m| m.folder.eq_ignore_ascii_case(id));
+                    (id, is_canonical)
+                })
+                .collect();
+            remaining.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+            });
+            for (id, _) in remaining {
+                let fk = track_cat
+                    .get(id)
+                    .map(|m| m.folder.to_ascii_lowercase())
+                    .unwrap_or_else(|| id.to_ascii_lowercase());
+                if is_race_track(id)
+                    && track_cat.has_track_pack_in_manifest(&self.vfs, id)
+                    && seen_folders.insert(fk)
+                {
+                    preferred.push(id.to_string());
+                }
+            }
+
+            let mut json = String::from("{\"tracks\":[");
+            for (i, id) in preferred.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                let meta = track_cat.get(id);
+                let laps = meta.map(|m| m.laps).unwrap_or(2);
+                let diff = meta.map(|m| m.difficulty).unwrap_or(2);
+                let folder = meta.map(|m| m.folder.as_str()).unwrap_or(id);
+                json.push_str("{\"id\":");
+                json.push_str(&json_escape(id));
+                json.push_str(",\"folder\":");
+                json.push_str(&json_escape(folder));
+                json.push_str(",\"laps\":");
+                json.push_str(&laps.to_string());
+                json.push_str(",\"difficulty\":");
+                json.push_str(&diff.to_string());
+                json.push('}');
+            }
+            json.push_str("],\"karts\":[");
+            for (i, k) in kart_cat.playable().iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"id\":");
+                json.push_str(&k.kart_id.to_string());
+                json.push_str(",\"folder\":");
+                json.push_str(&json_escape(&k.folder));
+                json.push_str(",\"grade\":");
+                json.push_str(&k.grade.to_string());
+                json.push('}');
+            }
+            json.push_str("]}");
+            json
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn start_game(
+            self,
+            canvas_id: &str,
+            track_id: &str,
+            mode_str: &str,
+            speed_type: u8,
+            kart_query: &str,
+            ai_count: usize,
+            gpu_pref: &str,
+            fps_mode: &str,
+            scale_mode: &str,
+            on_status: js_sys::Function,
+        ) -> Result<(), JsValue> {
+            let win = web_sys::window().ok_or_else(|| JsValue::from_str("missing window"))?;
+            let doc = win.document().ok_or_else(|| JsValue::from_str("missing document"))?;
+            let el = doc
+                .get_element_by_id(canvas_id)
+                .ok_or_else(|| JsValue::from_str(&format!("canvas #{canvas_id} not found")))?;
+            let canvas: HtmlCanvasElement = el
+                .dyn_into::<HtmlCanvasElement>()
+                .map_err(|_| JsValue::from_str("target element is not a <canvas>"))?;
+
+            let kart_catalog = KartCatalog::load(&self.vfs);
+            let (kart_id, kart_folder) = resolve_kart(&kart_catalog, kart_query);
+            let mut cfg = RaceConfig {
+                track_id: track_id.to_string(),
+                mode: parse_mode_str(mode_str),
+                speed_type,
+                kart_id,
+                kart_folder: Some(kart_folder),
+                kart_override: None,
+                ai_count: ai_count.min(7),
+                ai_difficulty_pt: 75,
+                laps_override: None,
+                skip_countdown: false,
+                ..Default::default()
+            };
+            ROOM_CLIENT.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                if let Some(rc) = borrow.as_mut() {
+                    if let Some(ref snap) = rc.snap {
+                        if matches!(snap.phase, NetRoomPhase::Loading | NetRoomPhase::Racing) {
+                            cfg = race_config_from_room_snap(
+                                snap,
+                                &rc.local_name,
+                                rc.local_kart_id,
+                                &rc.local_kart_folder,
+                            );
+                            rc.launched_race_id = snap.race_id;
+                        }
+                    }
+                }
+            });
+
+            let event_loop = EventLoop::<WebEvent>::with_user_event()
+                .build()
+                .map_err(|e| JsValue::from_str(&format!("event loop error: {e}")))?;
+            let proxy = event_loop.create_proxy();
+            WEB_PROXY.with(|cell| {
+                *cell.borrow_mut() = Some(proxy.clone());
+            });
+
+            let render_scale = RenderScale::parse(scale_mode);
+            let fps_mode = FpsMode::parse(fps_mode);
+            let dpr = win.device_pixel_ratio().max(1.0);
+            let raw_w = (canvas.client_width().max(720) as f64 * dpr).round() as u32;
+            let raw_h = (canvas.client_height().max(540) as f64 * dpr).round() as u32;
+            let (init_w, init_h) = render_scale.cap_dimensions(raw_w, raw_h, false);
+            if canvas.width() != init_w || canvas.height() != init_h {
+                canvas.set_width(init_w);
+                canvas.set_height(init_h);
+            }
+
+            let app = WebApp {
+                pending_vfs: Some(self.vfs),
+                pending_cfg: Some(cfg),
+                raw_size: (raw_w, raw_h),
+                pending_size: (init_w, init_h),
+                gpu_pref: gpu_pref.to_string(),
+                fps_mode,
+                render_scale,
+                raf_pending: false,
+                rendered_this_tick: false,
+                canvas: Some(canvas),
+                on_status,
+                proxy,
+                window: None,
+                gpu: None,
+                surface: None,
+                surface_cfg: None,
+                view_format: None,
+                depth_view: None,
+                session: None,
+                backend_name: "initializing",
+                input: InputState::default(),
+                touch_input: InputState::default(),
+                boot_instant: Instant::now(),
+                last_tick: Instant::now(),
+                accum_us: 0,
+                pacer: FramePacer::new(),
+                fps_window_start: Instant::now(),
+                fps_window_frames: 0,
+                ema_work_ms: 2.0,
+                max_step_us: 0,
+                max_acq_us: 0,
+                max_ren_us: 0,
+                max_pres_us: 0,
+                resize_count: 0,
+                outdated_count: 0,
+                timeout_count: 0,
+                loading_packs: false,
+                loading_char_packs: false,
+                loading_track_previews: false,
+                requested_track_previews: std::collections::HashSet::new(),
+                session_blocked_reason: None,
+                pending_room_cfg: None,
+                pending_compile_cfg: None,
+                race_transition: None,
+                transition_counter: 0,
+                warm_frames_remaining: 0,
+                init_started: false,
+                cursor_pos: (0.0, 0.0),
+                left_mouse_down: false,
+            };
+
+            event_loop.spawn_app(app);
+            Ok(())
+        }
+    }
+
+    fn resolve_kart(catalog: &KartCatalog, query: &str) -> (i16, String) {
+        if let Some(e) = catalog.find(query) {
+            return (e.kart_id, e.folder.clone());
+        }
+        let fallback_id = query.parse::<i16>().unwrap_or(114).clamp(0, 1000);
+        let fallback_folder = catalog
+            .by_id(fallback_id)
+            .map(|e| e.folder.clone())
+            .unwrap_or_else(|| "cotton7".to_string());
+        (fallback_id, fallback_folder)
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_reload(
+        track_id: &str,
+        mode_str: &str,
+        speed_type: u8,
+        kart_query: &str,
+        ai_count: usize,
+    ) {
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::RequestConfig {
+                    track_id: track_id.to_string(),
+                    mode_str: mode_str.to_string(),
+                    speed_type,
+                    kart_query: kart_query.to_string(),
+                    ai_count: ai_count.min(7),
+                });
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_unlock_audio() {
+        // AudioContext lifecycle is driven synchronously by JS WebAudio (`kr_web_mix_audio`)
+        // inside browser user-gesture handlers; keep this export for backwards compatibility.
+    }
+
+    /// Mixes stereo PCM frames from the active Rust `AudioMixer` directly into browser WebAudio
+    /// output channels (`out_l`, `out_r`). Returns the active voice count.
+    #[wasm_bindgen]
+    pub fn kr_web_mix_audio(out_l: &mut [f32], out_r: &mut [f32], sample_rate: u32) -> u32 {
+        let frames = out_l.len().min(out_r.len());
+        if frames == 0 || sample_rate == 0 {
+            out_l.fill(0.0);
+            out_r.fill(0.0);
+            return 0;
+        }
+        let now_us = ROOM_CLIENT.with(|c| c.borrow().as_ref().map(|rc| rc.local_now_us()));
+        ACTIVE_MIXER.with(|cell| {
+            let borrow = cell.borrow();
+            let Some(mixer) = borrow.as_ref() else {
+                out_l.fill(0.0);
+                out_r.fill(0.0);
+                return 0;
+            };
+            AUDIO_MIX_SCRATCH.with(|scratch_cell| {
+                let mut scratch = scratch_cell.borrow_mut();
+                let needed = frames * 2;
+                if scratch.len() != needed {
+                    scratch.resize(needed, 0.0);
+                }
+                mixer.mix_stereo_frames_at(&mut scratch[..needed], sample_rate, now_us);
+                for i in 0..frames {
+                    out_l[i] = scratch[i * 2];
+                    out_r[i] = scratch[i * 2 + 1];
+                }
+            });
+            mixer.active_voice_count() as u32
+        })
+    }
+
+    /// Zero-copy stereo mix into persistent WASM planar buffers (`AUDIO_OUT_L` / `AUDIO_OUT_R`).
+    /// JS reads directly from `wasm.memory.buffer` at `kr_web_audio_out_l_ptr()` / `_r_ptr()`
+    /// with ZERO per-callback `wasm-bindgen` malloc/free! `lead_us` offsets scheduled SFX timestamps
+    /// by the ring buffer's queued duration so multiplayer countdown audio remains sample-accurate.
+    #[wasm_bindgen]
+    pub fn kr_web_mix_audio_into_buf(frames: usize, sample_rate: u32, lead_us: u32) -> u32 {
+        if frames == 0 || sample_rate == 0 {
+            return 0;
+        }
+        let now_us = ROOM_CLIENT.with(|c| {
+            c.borrow()
+                .as_ref()
+                .map(|rc| rc.local_now_us().saturating_add(lead_us as u64))
+        });
+        AUDIO_OUT_L.with(|l_cell| {
+            AUDIO_OUT_R.with(|r_cell| {
+                let mut out_l = l_cell.borrow_mut();
+                let mut out_r = r_cell.borrow_mut();
+                if out_l.len() < frames {
+                    out_l.resize(frames, 0.0);
+                }
+                if out_r.len() < frames {
+                    out_r.resize(frames, 0.0);
+                }
+                ACTIVE_MIXER.with(|cell| {
+                    let borrow = cell.borrow();
+                    let Some(mixer) = borrow.as_ref() else {
+                        out_l[..frames].fill(0.0);
+                        out_r[..frames].fill(0.0);
+                        return 0;
+                    };
+                    AUDIO_MIX_SCRATCH.with(|scratch_cell| {
+                        let mut scratch = scratch_cell.borrow_mut();
+                        let needed = frames * 2;
+                        if scratch.len() < needed {
+                            scratch.resize(needed, 0.0);
+                        }
+                        mixer.mix_stereo_frames_at(&mut scratch[..needed], sample_rate, now_us);
+                        for i in 0..frames {
+                            out_l[i] = scratch[i * 2];
+                            out_r[i] = scratch[i * 2 + 1];
+                        }
+                    });
+                    mixer.active_voice_count() as u32
+                })
+            })
+        })
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_audio_out_l_ptr() -> *const f32 {
+        AUDIO_OUT_L.with(|c| c.borrow().as_ptr())
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_audio_out_r_ptr() -> *const f32 {
+        AUDIO_OUT_R.with(|c| c.borrow().as_ptr())
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_audio_voice_count() -> u32 {
+        ACTIVE_MIXER.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|m| m.active_voice_count() as u32)
+                .unwrap_or(0)
+        })
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_toggle_menu() {
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::ToggleMenu);
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_perf(fps_mode: &str, scale_mode: &str) {
+        let fps = FpsMode::parse(fps_mode);
+        let scale = RenderScale::parse(scale_mode);
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::SetPerf { fps, scale });
+            }
+        });
+    }
+
+    fn send_room_cmd(cmd: &RoomCmd) -> Result<(), JsValue> {
+        ROOM_CLIENT.with(|cell| {
+            let borrow = cell.borrow();
+            let rc = borrow
+                .as_ref()
+                .ok_or_else(|| JsValue::from_str("Not connected to a room"))?;
+            rc.send_cmd(cmd)
+        })
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_connect(
+        ws_url: &str,
+        room_code: &str,
+        player_name: &str,
+        kart_folder: &str,
+        kart_id: i16,
+        on_room_msg: js_sys::Function,
+    ) -> Result<(), JsValue> {
+        kr_web_room_disconnect();
+        SESSION_BLOCKED_REASON.with(|c| {
+            *c.borrow_mut() = None;
+        });
+
+        let ws = WebSocket::new(ws_url)?;
+        ws.set_binary_type(BinaryType::Arraybuffer);
+
+        let clean_name = if player_name.trim().is_empty() {
+            "WebRacer".to_string()
+        } else {
+            player_name.trim().to_string()
+        };
+        let clean_folder = if kart_folder.trim().is_empty() {
+            "cotton7".to_string()
+        } else {
+            kart_folder.trim().to_string()
+        };
+        let clean_char = INITIAL_PROFILE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .map(|p| p.equipped_char.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "dao".to_string())
+        });
+        let clean_code = room_code.trim();
+        let initial_join = if clean_code.is_empty() {
+            None
+        } else {
+            Some(RoomCmd::CreateOrJoin {
+                room_code: Some(clean_code.to_string()),
+                name: clean_name.clone(),
+                kart_id,
+                kart_folder: clean_folder.clone(),
+                char_name: clean_char.clone(),
+            })
+        };
+
+        let on_open = Closure::<dyn FnMut()>::new(move || {
+            let mut cb_out: Option<js_sys::Function> = None;
+            let mut ping_bytes: Option<Vec<u8>> = None;
+            let mut ws_clone: Option<WebSocket> = None;
+            ROOM_CLIENT.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                if let Some(rc) = borrow.as_mut() {
+                    if let Some(ref join_cmd) = initial_join {
+                        let _ = rc.send_cmd(join_cmd);
+                    }
+                    let _ = rc.send_cmd(&RoomCmd::ListRooms);
+                    ping_bytes = Some(
+                        UdpTimeSyncUsReq {
+                            client_send_us: rc.local_now_us(),
+                        }
+                        .encode(),
+                    );
+                    ws_clone = Some(rc.ws.clone());
+                    cb_out = Some(rc.on_room_msg.clone());
+                }
+            });
+            WEB_PROXY.with(|p| {
+                if let Some(proxy) = p.borrow().as_ref() {
+                    let _ = proxy.send_event(WebEvent::WsConnected(true));
+                }
+            });
+            if let (Some(w), Some(bytes)) = (ws_clone, ping_bytes) {
+                let _ = w.send_with_u8_array(&bytes);
+            }
+            if let Some(cb) = cb_out {
+                emit_status(&cb, "ws_open", "");
+            }
+        });
+        ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+            let data = ev.data();
+            if let Some(txt) = data.as_string() {
+                let mut cb_out: Option<js_sys::Function> = None;
+                let mut launch_cfg: Option<RaceConfig> = None;
+                let mut ui_event: Option<WebEvent> = None;
+                ROOM_CLIENT.with(|cell| {
+                    let mut borrow = cell.borrow_mut();
+                    let Some(rc) = borrow.as_mut() else {
+                        return;
+                    };
+                    cb_out = Some(rc.on_room_msg.clone());
+                    match RoomServerMsg::from_json(&txt) {
+                        Some(RoomServerMsg::Snapshot(snap)) => {
+                            let now_us = rc.local_now_us();
+                            rc.snap_local_us = now_us;
+                            let should_auto_launch = matches!(
+                                snap.phase,
+                                NetRoomPhase::Loading | NetRoomPhase::Racing
+                            ) && snap.race_id != rc.launched_race_id;
+                            if should_auto_launch {
+                                let has_proxy = WEB_PROXY.with(|p| p.borrow().is_some());
+                                if has_proxy {
+                                    rc.launched_race_id = snap.race_id;
+                                    rc.calibrating_race_id = 0;
+                                    rc.calibrating_started_at = None;
+                                    rc.reported_loaded_race_id = 0;
+                                    rc.reported_finished_race_id = 0;
+                                    rc.scheduled_audio_race_id = 0;
+                                    launch_cfg = Some(race_config_from_room_snap(
+                                        &snap,
+                                        &rc.local_name,
+                                        rc.local_kart_id,
+                                        &rc.local_kart_folder,
+                                    ));
+                                }
+                            } else if snap.phase == NetRoomPhase::Lobby {
+                                rc.launched_race_id = 0;
+                                rc.calibrating_race_id = 0;
+                                rc.calibrating_started_at = None;
+                                rc.reported_loaded_race_id = 0;
+                                rc.reported_finished_race_id = 0;
+                                rc.scheduled_audio_race_id = 0;
+                                ACTIVE_MIXER.with(|m| {
+                                    if let Some(mixer) = m.borrow().as_ref() {
+                                        mixer.cancel_tagged_sfx(COUNTDOWN_SFX_TAG);
+                                    }
+                                });
+                            }
+                            ui_event = Some(WebEvent::RoomSnapshot(snap.clone()));
+                            rc.snap = Some(snap);
+                        }
+                        Some(RoomServerMsg::RoomList { rooms }) => {
+                            rc.rooms = rooms.clone();
+                            ui_event = Some(WebEvent::RoomList { rooms });
+                        }
+                        Some(RoomServerMsg::Chat { slot, text, .. }) => {
+                            ui_event = Some(WebEvent::RoomChat { slot, text });
+                        }
+                        Some(RoomServerMsg::Kicked { reason }) => {
+                            rc.snap = None;
+                            rc.launched_race_id = 0;
+                            if reason.to_ascii_lowercase().contains("already active") {
+                                SESSION_BLOCKED_REASON.with(|c| {
+                                    *c.borrow_mut() = Some(reason.clone());
+                                });
+                                if let Some(ref cb) = cb_out {
+                                    emit_status(cb, "session_blocked", &reason);
+                                }
+                                ui_event = Some(WebEvent::SessionBlocked(reason));
+                            } else {
+                                ui_event = Some(WebEvent::KickedFromRoom(reason));
+                            }
+                        }
+                        Some(RoomServerMsg::Error { message }) => {
+                            ui_event = Some(WebEvent::RoomError(message));
+                        }
+                        None => {}
+                    }
+                });
+                if let Some(ev) = ui_event {
+                    WEB_PROXY.with(|p| {
+                        if let Some(proxy) = p.borrow().as_ref() {
+                            let _ = proxy.send_event(ev);
+                        }
+                    });
+                }
+                if let Some(cfg) = launch_cfg {
+                    WEB_PROXY.with(|p| {
+                        if let Some(proxy) = p.borrow().as_ref() {
+                            let _ = proxy.send_event(WebEvent::LaunchRoomConfig(cfg));
+                        }
+                    });
+                }
+                if let Some(cb) = cb_out {
+                    emit_status(&cb, "room", &txt);
+                }
+                return;
+            }
+
+            if let Ok(abuf) = data.dyn_into::<js_sys::ArrayBuffer>() {
+                let bytes = js_sys::Uint8Array::new(&abuf).to_vec();
+                if let Some((slot, payload)) = unpack_relay_frame(&bytes) {
+                    if let Some(pkt) = NetPacket::decode_datagram(payload) {
+                        ROOM_CLIENT.with(|cell| {
+                            let mut borrow = cell.borrow_mut();
+                            let Some(rc) = borrow.as_mut() else {
+                                return;
+                            };
+                            match pkt {
+                                NetPacket::TimeSyncUsResp(r) if slot == SERVER_SENDER_SLOT => {
+                                    let now_us = rc.local_now_us();
+                                    rc.clock.record_reply_us(
+                                        r.client_send_us,
+                                        r.server_time_us,
+                                        now_us,
+                                    );
+                                    if let Some(ref snap) = rc.snap {
+                                        if snap.race_id > 0
+                                            && rc.calibrating_race_id == snap.race_id
+                                            && rc.reported_loaded_race_id != snap.race_id
+                                            && rc.clock.is_calibrated()
+                                        {
+                                            let rid = snap.race_id;
+                                            rc.reported_loaded_race_id = rid;
+                                            let _ = rc.send_cmd(&RoomCmd::ReportLoaded {
+                                                race_id: rid,
+                                            });
+                                        }
+                                    }
+                                }
+                                NetPacket::TimeSyncResp(r) if slot == SERVER_SENDER_SLOT => {
+                                    let now_ms = (rc.local_now_us() / 1000) as u32;
+                                    rc.clock.record_reply(
+                                        r.client_send_ms,
+                                        r.server_time_ms,
+                                        now_ms,
+                                    );
+                                }
+                                NetPacket::Kart(kp) => {
+                                    if rc.pending_kart_pkts.len() < 128 {
+                                        rc.pending_kart_pkts.push((slot, kp));
+                                    }
+                                }
+                                NetPacket::KartBump(bp) => {
+                                    if rc.pending_bump_pkts.len() < 32 {
+                                        rc.pending_bump_pkts.push((slot, bp));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+
+        let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |ev: CloseEvent| {
+            let reason = if ev.reason().is_empty() {
+                format!("code {}", ev.code())
+            } else {
+                ev.reason()
+            };
+            let cb_out = ROOM_CLIENT.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                borrow.take().map(|rc| rc.on_room_msg)
+            });
+            WEB_PROXY.with(|p| {
+                if let Some(proxy) = p.borrow().as_ref() {
+                    let _ = proxy.send_event(WebEvent::WsConnected(false));
+                }
+            });
+            if let Some(cb) = cb_out {
+                emit_status(&cb, "ws_closed", &reason);
+            }
+        });
+        ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+
+        let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |ev: ErrorEvent| {
+            let cb_out = ROOM_CLIENT.with(|cell| cell.borrow().as_ref().map(|rc| rc.on_room_msg.clone()));
+            if let Some(cb) = cb_out {
+                emit_status(&cb, "ws_error", &ev.message());
+            }
+        });
+        ws.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+
+        let now = Instant::now();
+        ROOM_CLIENT.with(|cell| {
+            *cell.borrow_mut() = Some(WasmRoomClient {
+                ws,
+                on_room_msg,
+                clock: ClockSync::default(),
+                tx_sched: NetSendScheduler::default(),
+                started_at: now,
+                last_ping_at: now,
+                last_kart_tx_at: now,
+                snap: None,
+                snap_local_us: 0,
+                launched_race_id: 0,
+                calibrating_race_id: 0,
+                calibrating_started_at: None,
+                reported_loaded_race_id: 0,
+                reported_finished_race_id: 0,
+                scheduled_audio_race_id: 0,
+                scheduled_go_local_us: 0,
+                local_name: clean_name,
+                local_kart_id: kart_id,
+                local_kart_folder: clean_folder,
+                local_char_name: clean_char,
+                rooms: Vec::new(),
+                pending_kart_pkts: Vec::with_capacity(16),
+                pending_bump_pkts: Vec::with_capacity(8),
+                _on_open: on_open,
+                _on_message: on_message,
+                _on_close: on_close,
+                _on_error: on_error,
+            });
+        });
+        Ok(())
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_ping_clock() {
+        ROOM_CLIENT.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let Some(rc) = borrow.as_mut() else {
+                return;
+            };
+            if rc.ws.ready_state() != WebSocket::OPEN {
+                return;
+            }
+            let min_gap_ms: u128 = if let Some(ref snap) = rc.snap {
+                let is_calibrating = snap.race_id > 0
+                    && rc.calibrating_race_id == snap.race_id
+                    && rc.reported_loaded_race_id != snap.race_id;
+                if is_calibrating {
+                    20
+                } else if snap.phase == NetRoomPhase::Loading {
+                    75
+                } else {
+                    400
+                }
+            } else {
+                400
+            };
+            if rc.last_ping_at.elapsed().as_millis() >= min_gap_ms {
+                rc.send_time_sync_probe();
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_sync_stats() -> String {
+        ROOM_CLIENT.with(|cell| {
+            let borrow = cell.borrow();
+            let Some(rc) = borrow.as_ref() else {
+                return "{}".to_string();
+            };
+            format!(
+                "{{\"rttUs\":{},\"bestRttUs\":{},\"offsetUs\":{:.1},\"samples\":{},\"calibrated\":{}}}",
+                rc.clock.rtt_us,
+                rc.clock.best_rtt_us,
+                rc.clock.offset_us,
+                rc.clock.samples,
+                if rc.clock.is_calibrated() { "true" } else { "false" }
+            )
+        })
+    }
+
+    /// Starts the clean post-load idle microsecond clock calibration burst after all `.rho` packs,
+    /// audio PCM buffers, and warm-up GPU frames have completed. `ReportLoaded` is sent once
+    /// `ClockSync::is_calibrated()` locks onto minimum-RTT samples (typically ~150 ms on LAN).
+    fn begin_post_load_clock_calibration() {
+        ROOM_CLIENT.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let Some(rc) = borrow.as_mut() else {
+                return;
+            };
+            let Some(ref snap) = rc.snap else {
+                return;
+            };
+            if snap.race_id > 0
+                && rc.launched_race_id == snap.race_id
+                && rc.reported_loaded_race_id != snap.race_id
+                && rc.calibrating_race_id != snap.race_id
+            {
+                let rid = snap.race_id;
+                let is_solo = snap.members.len() <= 1;
+                rc.calibrating_race_id = rid;
+                rc.calibrating_started_at = Some(Instant::now());
+                if is_solo {
+                    // Solo rooms don't need to wait for a multi-probe burst; report loaded at once.
+                    rc.reported_loaded_race_id = rid;
+                    let _ = rc.send_cmd(&RoomCmd::ReportLoaded { race_id: rid });
+                    rc.send_time_sync_probe();
+                } else {
+                    // Discard noisy RTT samples captured during HTTP pack downloads and fire a
+                    // fresh microsecond probe burst while the network & main thread are idle!
+                    rc.clock.reset_for_calibration();
+                    rc.send_time_sync_probe();
+                }
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_disconnect() {
+        ROOM_CLIENT.with(|cell| {
+            if let Some(rc) = cell.borrow_mut().take() {
+                rc.ws.set_onopen(None);
+                rc.ws.set_onmessage(None);
+                rc.ws.set_onclose(None);
+                rc.ws.set_onerror(None);
+                let _ = rc.ws.close();
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_update_settings(
+        track_id: &str,
+        mode_str: &str,
+        speed_type: u8,
+        ai_count: usize,
+    ) -> Result<(), JsValue> {
+        send_room_cmd(&RoomCmd::UpdateSettings(RoomSettings {
+            track_id: track_id.to_string(),
+            mode: mode_str.to_string(),
+            speed_type: speed_type.min(5),
+            ai_count: ai_count.min(7),
+        }))
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_update_member(
+        player_name: &str,
+        kart_folder: &str,
+        kart_id: i16,
+        ready: bool,
+    ) -> Result<(), JsValue> {
+        ROOM_CLIENT.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let rc = borrow
+                .as_mut()
+                .ok_or_else(|| JsValue::from_str("Not connected to a room"))?;
+            if !player_name.trim().is_empty() {
+                rc.local_name = player_name.trim().to_string();
+            }
+            if !kart_folder.trim().is_empty() {
+                rc.local_kart_folder = kart_folder.trim().to_string();
+            }
+            rc.local_kart_id = kart_id;
+            rc.send_cmd(&RoomCmd::UpdateMember {
+                name: Some(rc.local_name.clone()),
+                kart_id: Some(kart_id),
+                kart_folder: Some(rc.local_kart_folder.clone()),
+                char_name: None,
+                ready: Some(ready),
+                team: None,
+            })
+        })
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_transfer_owner(target_slot: u8) -> Result<(), JsValue> {
+        send_room_cmd(&RoomCmd::TransferOwner { target_slot })
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_kick(target_slot: u8) -> Result<(), JsValue> {
+        send_room_cmd(&RoomCmd::KickMember { target_slot })
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_start_race() -> Result<(), JsValue> {
+        send_room_cmd(&RoomCmd::StartRace)
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_room_return_lobby() -> Result<(), JsValue> {
+        send_room_cmd(&RoomCmd::ReturnToLobby)
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_touch_input(
+        throttle: bool,
+        brake: bool,
+        left: bool,
+        right: bool,
+        drift: bool,
+        item_or_boost: bool,
+        reset: bool,
+    ) {
+        let mut st = InputState {
+            throttle,
+            brake,
+            drift,
+            item_or_boost,
+            reset,
+            ..Default::default()
+        };
+        if left {
+            st.set_left(true);
+        }
+        if right {
+            st.set_right(true);
+        }
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::TouchInput(st));
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_apply_profile_json(json: &str) {
+        let Some(prof) = kr_store::PlayerProfile::from_json(json) else {
+            return;
+        };
+        INITIAL_PROFILE.with(|c| {
+            *c.borrow_mut() = Some(prof.clone());
+        });
+        ROOM_CLIENT.with(|c| {
+            if let Some(rc) = c.borrow_mut().as_mut() {
+                rc.local_name = prof.username.clone();
+                rc.local_kart_id = prof.equipped_kart_id;
+                rc.local_kart_folder = prof.equipped_kart_folder.clone();
+                rc.local_char_name = prof.equipped_char.clone();
+                let _ = rc.send_cmd(&RoomCmd::UpdateMember {
+                    name: Some(prof.username.clone()),
+                    kart_id: Some(prof.equipped_kart_id),
+                    kart_folder: Some(prof.equipped_kart_folder.clone()),
+                    char_name: Some(prof.equipped_char.clone()),
+                    ready: None,
+                    team: None,
+                });
+            }
+        });
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::ProfileUpdated(prof));
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_apply_leaderboard_json(json: &str) {
+        let Some(lb) = kr_store::TrackLeaderboard::from_json(json) else {
+            return;
+        };
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::LeaderboardUpdated(lb));
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_shop_error(msg: &str) {
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::RoomError(msg.to_string()));
+            }
+        });
+    }
+
+    struct ReadyBundle {
+        gpu: KrGpu,
+        surface: wgpu::Surface<'static>,
+        surface_cfg: wgpu::SurfaceConfiguration,
+        view_format: Option<wgpu::TextureFormat>,
+        depth_view: wgpu::TextureView,
+        session: KartRiderSession,
+        backend_name: &'static str,
+    }
+
+    enum WebEvent {
+        SessionReady(Result<ReadyBundle, String>),
+        RequestConfig {
+            track_id: String,
+            mode_str: String,
+            speed_type: u8,
+            kart_query: String,
+            ai_count: usize,
+        },
+        LaunchRoomConfig(RaceConfig),
+        PacksReady {
+            cfg: RaceConfig,
+            packs: Vec<(String, Vec<u8>)>,
+        },
+        CharPacksReady(Vec<(String, Vec<u8>)>),
+        TrackPreviewsReady(Vec<(String, Vec<u8>)>),
+        PacksFailed(String),
+        ToggleMenu,
+        TouchInput(InputState),
+        SetPerf {
+            fps: FpsMode,
+            scale: RenderScale,
+        },
+        WsConnected(bool),
+        RoomSnapshot(RoomSnapshot),
+        RoomList {
+            rooms: Vec<RoomListing>,
+        },
+        RoomChat {
+            slot: u8,
+            text: String,
+        },
+        RoomError(String),
+        KickedFromRoom(String),
+        SessionBlocked(String),
+        ProfileUpdated(kr_store::PlayerProfile),
+        LeaderboardUpdated(kr_store::TrackLeaderboard),
+    }
+
+    struct RaceTransitionState {
+        track_id: String,
+        mode_label: &'static str,
+        art_index: u8,
+        started_at: Instant,
+        min_hold_ms: u64,
+        scene_compiled: bool,
+        calibration_started: bool,
+        net_race_id: u32,
+        last_emitted_stage: u8,
+        last_emitted_note: String,
+    }
+
+    struct WebApp {
+        pending_vfs: Option<Vfs>,
+        pending_cfg: Option<RaceConfig>,
+        raw_size: (u32, u32),
+        pending_size: (u32, u32),
+        gpu_pref: String,
+        fps_mode: FpsMode,
+        render_scale: RenderScale,
+        raf_pending: bool,
+        rendered_this_tick: bool,
+        canvas: Option<HtmlCanvasElement>,
+        on_status: js_sys::Function,
+        proxy: EventLoopProxy<WebEvent>,
+        window: Option<Arc<Window>>,
+        gpu: Option<KrGpu>,
+        surface: Option<wgpu::Surface<'static>>,
+        surface_cfg: Option<wgpu::SurfaceConfiguration>,
+        view_format: Option<wgpu::TextureFormat>,
+        depth_view: Option<wgpu::TextureView>,
+        session: Option<KartRiderSession>,
+        backend_name: &'static str,
+        input: InputState,
+        touch_input: InputState,
+        boot_instant: Instant,
+        last_tick: Instant,
+        accum_us: u64,
+        pacer: FramePacer,
+        fps_window_start: Instant,
+        fps_window_frames: u32,
+        ema_work_ms: f32,
+        max_step_us: u64,
+        max_acq_us: u64,
+        max_ren_us: u64,
+        max_pres_us: u64,
+        resize_count: u32,
+        outdated_count: u32,
+        timeout_count: u32,
+        loading_packs: bool,
+        loading_char_packs: bool,
+        loading_track_previews: bool,
+        requested_track_previews: std::collections::HashSet<String>,
+        session_blocked_reason: Option<String>,
+        pending_room_cfg: Option<RaceConfig>,
+        pending_compile_cfg: Option<RaceConfig>,
+        race_transition: Option<RaceTransitionState>,
+        transition_counter: u8,
+        warm_frames_remaining: u8,
+        init_started: bool,
+        cursor_pos: (f64, f64),
+        left_mouse_down: bool,
+    }
+
+    async fn create_web_gpu_and_session(
+        window: Arc<Window>,
+        vfs: Vfs,
+        cfg: RaceConfig,
+        gpu_pref: String,
+        fallback_size: (u32, u32),
+    ) -> Result<ReadyBundle, String> {
+        let (w, h) = fallback_size;
+
+        let try_order: Vec<(wgpu::Backends, &'static str)> =
+            if matches!(gpu_pref.trim().to_ascii_lowercase().as_str(), "webgl" | "webgl2" | "gl") {
+                vec![(wgpu::Backends::GL, "WebGL2")]
+            } else {
+                vec![
+                    (wgpu::Backends::BROWSER_WEBGPU, "WebGPU"),
+                    (wgpu::Backends::GL, "WebGL2"),
+                ]
+            };
+
+        let mut picked = None;
+        for (backend, name) in try_order {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: backend,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let Ok(surface) = instance.create_surface(window.clone()) else {
+                continue;
+            };
+            if let Ok(adapter) = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                    ..Default::default()
+                })
+                .await
+            {
+                picked = Some((surface, adapter, name));
+                break;
+            }
+        }
+
+        let (surface, adapter, backend_name) = picked.ok_or_else(|| {
+            "Graphics acceleration is unavailable in this browser".to_string()
+        })?;
+
+        let (surface_cfg, target_format, view_format) = KrGpu::configure_surface_srgb(
+            &adapter,
+            &surface,
+            w,
+            h,
+            wgpu::PresentMode::AutoVsync,
+        );
+        let max_msaa = REQUESTED_MAX_MSAA.with(|c| c.get());
+        let gpu =
+            KrGpu::from_adapter_async_with_msaa(&adapter, target_format, false, max_msaa).await?;
+        gpu.device.on_uncaptured_error(Arc::new(|err| {
+            web_sys::console::error_1(&JsValue::from_str(&format!("kr-web GPU uncaptured error: {err}")));
+        }));
+        surface.configure(&gpu.device, &surface_cfg);
+        let depth_view = gpu
+            .create_depth_texture(w, h)
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let session = KartRiderSession::boot_with_kart_configs(
+            &gpu,
+            Arc::new(vfs),
+            None,
+            cfg,
+            KartConfigTable::default(),
+            CLASSIC_ASPECT,
+            false,
+        )?;
+        gpu.ensure_blur_target(w, h);
+
+        Ok(ReadyBundle {
+            gpu,
+            surface,
+            surface_cfg,
+            view_format,
+            depth_view,
+            session,
+            backend_name,
+        })
+    }
+
+    async fn js_fetch_packs(names: Vec<String>) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let func = FETCH_PACKS_FN
+            .with(|c| c.borrow().clone())
+            .ok_or_else(|| "host hook unavailable".to_string())?;
+        let js_names = js_sys::Array::new();
+        for name in names {
+            js_names.push(&JsValue::from_str(&name));
+        }
+        let promise_val = func
+            .call1(&JsValue::UNDEFINED, &js_names)
+            .map_err(|_| "pack fetch failed".to_string())?;
+        let promise: js_sys::Promise = promise_val
+            .dyn_into()
+            .map_err(|_| "pack fetch invalid promise".to_string())?;
+        let resolved = JsFuture::from(promise)
+            .await
+            .map_err(|_| "pack download failed".to_string())?;
+        let arr: js_sys::Array = resolved
+            .dyn_into()
+            .map_err(|_| "pack fetch invalid result".to_string())?;
+        let mut out = Vec::with_capacity(arr.length() as usize);
+        for item in arr.iter() {
+            let name = js_sys::Reflect::get(&item, &JsValue::from_str("name"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .ok_or_else(|| "missing pack name".to_string())?;
+            let data_val = js_sys::Reflect::get(&item, &JsValue::from_str("data"))
+                .map_err(|_| "missing pack data".to_string())?;
+            let u8arr = js_sys::Uint8Array::new(&data_val);
+            out.push((name, u8arr.to_vec()));
+        }
+        Ok(out)
+    }
+
+    async fn js_fetch_track_previews(
+        folders: Vec<String>,
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let func = FETCH_PREVIEWS_FN
+            .with(|c| c.borrow().clone())
+            .ok_or_else(|| "host hook unavailable".to_string())?;
+        let js_folders = js_sys::Array::new();
+        for f in folders {
+            js_folders.push(&JsValue::from_str(&f));
+        }
+        let promise_val = func
+            .call1(&JsValue::UNDEFINED, &js_folders)
+            .map_err(|_| "preview fetch failed".to_string())?;
+        let promise: js_sys::Promise = promise_val
+            .dyn_into()
+            .map_err(|_| "preview fetch invalid promise".to_string())?;
+        let resolved = JsFuture::from(promise)
+            .await
+            .map_err(|_| "preview download failed".to_string())?;
+        let arr: js_sys::Array = resolved
+            .dyn_into()
+            .map_err(|_| "preview fetch invalid result".to_string())?;
+        let mut out = Vec::with_capacity(arr.length() as usize);
+        for item in arr.iter() {
+            let folder = js_sys::Reflect::get(&item, &JsValue::from_str("folder"))
+                .ok()
+                .and_then(|v| v.as_string());
+            let data_val = js_sys::Reflect::get(&item, &JsValue::from_str("data")).ok();
+            if let (Some(folder), Some(data_val)) = (folder, data_val) {
+                let u8arr = js_sys::Uint8Array::new(&data_val);
+                if u8arr.length() > 0 {
+                    out.push((folder, u8arr.to_vec()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn js_fetch_track_ghost(
+        track_id: String,
+        speed_type: u8,
+        target: &'static str,
+    ) -> Option<kr_store::GhostTrack> {
+        let func = FETCH_GHOST_FN.with(|c| c.borrow().clone())?;
+        let promise_val = func
+            .call3(
+                &JsValue::UNDEFINED,
+                &JsValue::from_str(&track_id),
+                &JsValue::from_f64(speed_type as f64),
+                &JsValue::from_str(target),
+            )
+            .ok()?;
+        let promise: js_sys::Promise = promise_val.dyn_into().ok()?;
+        let resolved = JsFuture::from(promise).await.ok()?;
+        if resolved.is_null() || resolved.is_undefined() {
+            return None;
+        }
+        let u8arr = js_sys::Uint8Array::new(&resolved);
+        if u8arr.length() == 0 {
+            return None;
+        }
+        kr_store::GhostTrack::decode_compressed(&u8arr.to_vec()).ok()
+    }
+
+    impl WebApp {
+        fn map_cursor_to_overlay(&self, pos: (f64, f64)) -> (f32, f32) {
+            if let Some(cfg) = &self.surface_cfg {
+                let (rw, rh) = self.raw_size;
+                let sx = cfg.width as f32 / rw.max(1) as f32;
+                let sy = cfg.height as f32 / rh.max(1) as f32;
+                let (vp_x, vp_y, _, _) = fit_classic_4_3_viewport(cfg.width, cfg.height);
+                (pos.0 as f32 * sx - vp_x as f32, pos.1 as f32 * sy - vp_y as f32)
+            } else {
+                (pos.0 as f32, pos.1 as f32)
+            }
+        }
+
+        fn execute_menu_action(&mut self, action: MenuAction) {
+            if let Some(ref blocked) = self.session_blocked_reason {
+                let is_blocked_action = matches!(
+                    action,
+                    MenuAction::CreateRoom
+                        | MenuAction::JoinRoom(_)
+                        | MenuAction::RefreshRooms
+                        | MenuAction::QuickSolo
+                        | MenuAction::StartRace
+                        | MenuAction::RaceRetry
+                );
+                if is_blocked_action {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.open = true;
+                        sess.menu.screen = MenuScreen::Lobby;
+                        sess.menu.room_snapshot = None;
+                        sess.menu.server_connected = false;
+                        sess.menu.status_error = Some(blocked.to_ascii_uppercase());
+                    }
+                    emit_status(&self.on_status, "session_blocked", blocked);
+                    return;
+                }
+            }
+            let mut solo_launch_cfg: Option<RaceConfig> = None;
+            let mut audio_state_json: Option<String> = None;
+            let mut shop_buy_json: Option<String> = None;
+            let mut equip_json: Option<String> = None;
+            let mut track_sel_json: Option<String> = None;
+            let mut emit_room_left = false;
+            let mut emit_sign_out = false;
+            let mut emit_reconnect = false;
+
+            if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                match action {
+                    MenuAction::CreateRoom => {
+                        let name = sess.menu.rider_name.clone();
+                        let kart_id = sess.menu.current_kart_id();
+                        let kart_folder = sess.menu.current_kart_dir().to_string();
+                        let char_name = sess.menu.current_char_name().to_string();
+                        let sent = ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                rc.local_name = name.clone();
+                                rc.local_kart_id = kart_id;
+                                rc.local_kart_folder = kart_folder.clone();
+                                rc.local_char_name = char_name.clone();
+                                rc.send_cmd(&RoomCmd::CreateOrJoin {
+                                    room_code: None,
+                                    name,
+                                    kart_id,
+                                    kart_folder,
+                                    char_name,
+                                })
+                                .is_ok()
+                            } else {
+                                false
+                            }
+                        });
+                        if !sent {
+                            sess.menu.screen = MenuScreen::Room;
+                        }
+                    }
+                    MenuAction::JoinRoom(code) => {
+                        let name = sess.menu.rider_name.clone();
+                        let kart_id = sess.menu.current_kart_id();
+                        let kart_folder = sess.menu.current_kart_dir().to_string();
+                        let char_name = sess.menu.current_char_name().to_string();
+                        ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                rc.local_name = name.clone();
+                                rc.local_kart_id = kart_id;
+                                rc.local_kart_folder = kart_folder.clone();
+                                rc.local_char_name = char_name.clone();
+                                let _ = rc.send_cmd(&RoomCmd::CreateOrJoin {
+                                    room_code: Some(code),
+                                    name,
+                                    kart_id,
+                                    kart_folder,
+                                    char_name,
+                                });
+                            }
+                        });
+                    }
+                    MenuAction::LeaveRoom => {
+                        ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                rc.snap = None;
+                                rc.launched_race_id = 0;
+                                let _ = rc.send_cmd(&RoomCmd::LeaveRoom);
+                            }
+                        });
+                        emit_room_left = true;
+                    }
+                    MenuAction::RefreshRooms => {
+                        ROOM_CLIENT.with(|c| {
+                            if let Some(rc) = c.borrow().as_ref() {
+                                let _ = rc.send_cmd(&RoomCmd::ListRooms);
+                            }
+                        });
+                    }
+                    MenuAction::QuickSolo => {
+                        ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                rc.snap = None;
+                                let _ = rc.send_cmd(&RoomCmd::LeaveRoom);
+                            }
+                        });
+                        sess.menu.room_snapshot = None;
+                        sess.menu.screen = MenuScreen::Room;
+                    }
+                    MenuAction::UpdateSettings(settings) => {
+                        track_sel_json = Some(format!(
+                            "{{\"trackId\":{},\"speedType\":{}}}",
+                            json_escape(&settings.track_id),
+                            settings.speed_type
+                        ));
+                        ROOM_CLIENT.with(|c| {
+                            if let Some(rc) = c.borrow().as_ref() {
+                                let _ = rc.send_cmd(&RoomCmd::UpdateSettings(settings));
+                            }
+                        });
+                    }
+                    MenuAction::UpdateMember {
+                        name,
+                        kart_id,
+                        kart_folder,
+                        char_name,
+                        ready,
+                        team,
+                    } => {
+                        if kart_id.is_some() || char_name.is_some() {
+                            let kid = kart_id.unwrap_or_else(|| sess.menu.current_kart_id());
+                            let kdir = kart_folder
+                                .clone()
+                                .unwrap_or_else(|| sess.menu.current_kart_dir().to_string());
+                            let ch = char_name
+                                .clone()
+                                .unwrap_or_else(|| sess.menu.current_char_name().to_string());
+                            equip_json = Some(format!(
+                                "{{\"kartId\":{kid},\"kartFolder\":{},\"charName\":{}}}",
+                                json_escape(&kdir),
+                                json_escape(&ch)
+                            ));
+                        }
+                        ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                if let Some(ref n) = name {
+                                    rc.local_name = n.clone();
+                                }
+                                if let Some(id) = kart_id {
+                                    rc.local_kart_id = id;
+                                }
+                                if let Some(ref f) = kart_folder {
+                                    rc.local_kart_folder = f.clone();
+                                }
+                                if let Some(ref ch) = char_name {
+                                    rc.local_char_name = ch.clone();
+                                }
+                                let _ = rc.send_cmd(&RoomCmd::UpdateMember {
+                                    name,
+                                    kart_id,
+                                    kart_folder,
+                                    char_name,
+                                    ready,
+                                    team,
+                                });
+                            }
+                        });
+                    }
+                    MenuAction::BuyKart {
+                        kart_id,
+                        kart_folder,
+                    } => {
+                        shop_buy_json = Some(format!(
+                            "{{\"itemKind\":\"kart\",\"itemKey\":\"{kart_id}\",\"kartFolder\":{}}}",
+                            json_escape(&kart_folder)
+                        ));
+                        sess.menu.status_notice = Some(format!(
+                            "PURCHASING {}...",
+                            kart_folder.to_ascii_uppercase()
+                        ));
+                    }
+                    MenuAction::BuyChar { char_name } => {
+                        shop_buy_json = Some(format!(
+                            "{{\"itemKind\":\"char\",\"itemKey\":{}}}",
+                            json_escape(&char_name)
+                        ));
+                        sess.menu.status_notice = Some(format!(
+                            "PURCHASING {}...",
+                            char_name.to_ascii_uppercase()
+                        ));
+                    }
+                    MenuAction::KickMember(target_slot) => {
+                        ROOM_CLIENT.with(|c| {
+                            if let Some(rc) = c.borrow().as_ref() {
+                                let _ = rc.send_cmd(&RoomCmd::KickMember { target_slot });
+                            }
+                        });
+                    }
+                    MenuAction::StartRace => {
+                        let sent_net = ROOM_CLIENT.with(|c| {
+                            if let Some(rc) = c.borrow().as_ref() {
+                                if rc.snap.is_some() {
+                                    return rc.send_cmd(&RoomCmd::StartRace).is_ok();
+                                }
+                            }
+                            false
+                        });
+                        if !sent_net {
+                            solo_launch_cfg = Some(sess.menu.to_race_config());
+                        }
+                    }
+                    MenuAction::ResumeRace => {
+                        sess.menu.open = false;
+                        sess.menu.race_pause_open = false;
+                    }
+                    MenuAction::RaceRetry => {
+                        sess.menu.race_pause_open = false;
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        sess.mixer.stop_bgm();
+                        sess.reset_bgm_state();
+                        self.input = InputState::default();
+                        let sent_net = ROOM_CLIENT.with(|c| {
+                            if let Some(rc) = c.borrow().as_ref() {
+                                if rc.snap.is_some() {
+                                    return rc.send_cmd(&RoomCmd::StartRace).is_ok();
+                                }
+                            }
+                            false
+                        });
+                        if !sent_net {
+                            solo_launch_cfg = Some(sess.world.config.clone());
+                        }
+                    }
+                    MenuAction::RaceReturnToRoom => {
+                        Self::dismiss_race_transition(
+                            &self.on_status,
+                            &mut self.pending_compile_cfg,
+                            &mut self.race_transition,
+                        );
+                        sess.menu.race_pause_open = false;
+                        sess.menu.race_pause_is_mp = false;
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        self.input = InputState::default();
+                        ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                if rc.snap.is_some() {
+                                    rc.launched_race_id = 0;
+                                    let _ = rc.send_cmd(&RoomCmd::ReturnToLobby);
+                                }
+                            }
+                        });
+                        sess.menu.open = true;
+                        sess.menu.screen = MenuScreen::Room;
+                        sess.menu.modal = RoomModal::None;
+                        sess.menu.race_loaded = false;
+                        sess.sync_bgm_for_stage();
+                        sess.ensure_menu_preview(gpu);
+                    }
+                    MenuAction::RaceForfeitToLobby => {
+                        Self::dismiss_race_transition(
+                            &self.on_status,
+                            &mut self.pending_compile_cfg,
+                            &mut self.race_transition,
+                        );
+                        sess.menu.race_pause_open = false;
+                        sess.menu.race_pause_is_mp = false;
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        self.input = InputState::default();
+                        ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                rc.snap = None;
+                                rc.launched_race_id = 0;
+                                let _ = rc.send_cmd(&RoomCmd::LeaveRoom);
+                            }
+                        });
+                        sess.menu.open = true;
+                        sess.menu.screen = MenuScreen::Lobby;
+                        sess.menu.room_snapshot = None;
+                        sess.menu.modal = RoomModal::None;
+                        sess.menu.race_loaded = false;
+                        sess.menu.status_notice = Some("LEFT RACE".into());
+                        sess.sync_bgm_for_stage();
+                        sess.ensure_menu_preview(gpu);
+                        emit_room_left = true;
+                    }
+                    MenuAction::SendChat(text) => {
+                        ROOM_CLIENT.with(|c| {
+                            if let Some(rc) = c.borrow_mut().as_mut() {
+                                let _ = rc.send_cmd(&RoomCmd::Chat { text });
+                            }
+                        });
+                    }
+                    MenuAction::SignOut => {
+                        Self::dismiss_race_transition(
+                            &self.on_status,
+                            &mut self.pending_compile_cfg,
+                            &mut self.race_transition,
+                        );
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        sess.mixer.stop_bgm();
+                        kr_web_room_disconnect();
+                        emit_sign_out = true;
+                    }
+                    MenuAction::ReconnectServer => {
+                        self.session_blocked_reason = None;
+                        SESSION_BLOCKED_REASON.with(|c| *c.borrow_mut() = None);
+                        sess.menu.status_error = None;
+                        emit_reconnect = true;
+                    }
+                    MenuAction::SetAudio {
+                        master_pct,
+                        bgm_pct,
+                        sfx_pct,
+                        audio_enabled,
+                        bgm_muted,
+                        sfx_muted,
+                    } => {
+                        let m = if audio_enabled {
+                            master_pct as f32 / 100.0
+                        } else {
+                            0.0
+                        };
+                        sess.mixer.set_volumes(
+                            m,
+                            bgm_pct as f32 / 100.0,
+                            sfx_pct as f32 / 100.0,
+                            !audio_enabled || bgm_muted,
+                            !audio_enabled || sfx_muted,
+                        );
+                        audio_state_json = Some(format!(
+                            "{{\"enabled\":{},\"master\":{m:.3}}}",
+                            if audio_enabled { "true" } else { "false" }
+                        ));
+                    }
+                }
+                sess.ensure_menu_preview(gpu);
+            }
+            self.ensure_menu_char_packs();
+            self.ensure_menu_track_previews();
+
+            if let Some(j) = audio_state_json {
+                emit_status(&self.on_status, "audio_state", &j);
+            }
+            if let Some(j) = shop_buy_json {
+                emit_status(&self.on_status, "shop_buy", &j);
+            }
+            if let Some(j) = equip_json {
+                emit_status(&self.on_status, "equip_loadout", &j);
+            }
+            if let Some(j) = track_sel_json {
+                emit_status(&self.on_status, "track_selected", &j);
+            }
+            if emit_room_left {
+                emit_status(&self.on_status, "room_left", "");
+            }
+            if emit_reconnect {
+                emit_status(&self.on_status, "reconnect_ws", "");
+            }
+            if emit_sign_out {
+                emit_status(&self.on_status, "sign_out", "");
+            }
+            if let Some(cfg) = solo_launch_cfg {
+                self.launch_race_config(cfg);
+            }
+        }
+
+        fn ensure_menu_char_packs(&mut self) {
+            if self.loading_char_packs {
+                return;
+            }
+            let Some(sess) = &self.session else {
+                return;
+            };
+            if !sess.menu.open {
+                return;
+            }
+            let manifest: Vec<String> = sess
+                .vfs
+                .manifest()
+                .archives
+                .iter()
+                .map(|a| a.file_name.clone())
+                .collect();
+            let mut missing: Vec<String> = Vec::new();
+            for (ch, _) in sess.menu.visible_preview_rider_combos() {
+                let want = format!("character_{ch}.rho");
+                if let Some(real) = manifest.iter().find(|f| f.eq_ignore_ascii_case(&want)) {
+                    if !sess.vfs.has_pack(real) && !missing.iter().any(|x| x == real) {
+                        missing.push(real.clone());
+                    }
+                }
+            }
+            if missing.is_empty() {
+                return;
+            }
+            self.loading_char_packs = true;
+            let proxy = self.proxy.clone();
+            spawn_local(async move {
+                match js_fetch_packs(missing).await {
+                    Ok(packs) => {
+                        let _ = proxy.send_event(WebEvent::CharPacksReady(packs));
+                    }
+                    Err(_) => {
+                        let _ = proxy.send_event(WebEvent::CharPacksReady(Vec::new()));
+                    }
+                }
+            });
+        }
+
+        fn ensure_menu_track_previews(&mut self) {
+            if self.loading_track_previews {
+                return;
+            }
+            let Some(sess) = &self.session else {
+                return;
+            };
+            if !sess.menu.open {
+                return;
+            }
+            let mut missing: Vec<String> = Vec::new();
+            for folder in sess.missing_preview_track_folders() {
+                let key = folder.to_ascii_lowercase();
+                if self.requested_track_previews.insert(key) {
+                    missing.push(folder);
+                }
+            }
+            if missing.is_empty() {
+                return;
+            }
+            self.loading_track_previews = true;
+            let proxy = self.proxy.clone();
+            spawn_local(async move {
+                match js_fetch_track_previews(missing).await {
+                    Ok(items) => {
+                        let _ = proxy.send_event(WebEvent::TrackPreviewsReady(items));
+                    }
+                    Err(_) => {
+                        let _ = proxy.send_event(WebEvent::TrackPreviewsReady(Vec::new()));
+                    }
+                }
+            });
+        }
+
+        fn notify_ready(&mut self) {
+            // Render 2 warm-up GPU frames before starting post-load clock calibration and
+            // signaling `ReportLoaded` so WebGPU/WebGL2 shader pipeline compilation & texture
+            // uploads never stall after the room countdown begins!
+            self.warm_frames_remaining = 2;
+            if let Some(sess) = &mut self.session {
+                sess.mixer.cancel_tagged_sfx(COUNTDOWN_SFX_TAG);
+                let in_room = ROOM_CLIENT.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .and_then(|rc| rc.snap.as_ref())
+                        .is_some_and(|s| matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing))
+                });
+                if in_room {
+                    sess.world.hold_for_network_sync();
+                }
+                let kart_dir = sess
+                    .world
+                    .config
+                    .kart_folder
+                    .as_deref()
+                    .unwrap_or("cotton7");
+                let info = format!(
+                    "{{\"backend\":{},\"track\":{},\"kart\":{},\"mode\":{},\"speedType\":{},\"aiCount\":{},\"localSlot\":{},\"remoteCount\":{}}}",
+                    json_escape(self.backend_name),
+                    json_escape(&sess.world.config.track_id),
+                    json_escape(kart_dir),
+                    json_escape(mode_to_key(sess.world.config.mode)),
+                    sess.world.config.speed_type,
+                    sess.world.config.ai_count,
+                    sess.world.config.local_slot,
+                    sess.world.remote_karts.len(),
+                );
+                emit_status(&self.on_status, "ready", &info);
+            }
+        }
+
+        fn emit_race_transition_msg(
+            on_status: &js_sys::Function,
+            active: bool,
+            art_index: u8,
+            pct: u8,
+            track: &str,
+            mode: &str,
+            step: &str,
+        ) {
+            let payload = format!(
+                "{{\"active\":{},\"art\":{},\"pct\":{},\"track\":{},\"mode\":{},\"step\":{}}}",
+                if active { "true" } else { "false" },
+                art_index % 2,
+                pct.min(100),
+                json_escape(track),
+                json_escape(mode),
+                json_escape(step),
+            );
+            emit_status(on_status, "race_transition", &payload);
+        }
+
+        fn dismiss_race_transition(
+            on_status: &js_sys::Function,
+            pending_compile: &mut Option<RaceConfig>,
+            slot: &mut Option<RaceTransitionState>,
+        ) {
+            *pending_compile = None;
+            if let Some(tr) = slot.take() {
+                Self::emit_race_transition_msg(
+                    on_status,
+                    false,
+                    tr.art_index,
+                    100,
+                    &tr.track_id,
+                    tr.mode_label,
+                    "",
+                );
+            }
+        }
+
+        fn clear_race_transition(&mut self) {
+            Self::dismiss_race_transition(
+                &self.on_status,
+                &mut self.pending_compile_cfg,
+                &mut self.race_transition,
+            );
+        }
+
+        fn step_race_transition(&mut self) {
+            let Some(elapsed_ms) = self
+                .race_transition
+                .as_ref()
+                .map(|tr| tr.started_at.elapsed().as_millis() as u64)
+            else {
+                return;
+            };
+
+            // Deferred 3D scene compilation (runs 1 frame after the transition art has painted!)
+            let mut need_notify_ready = false;
+            let mut compile_err: Option<String> = None;
+            if elapsed_ms >= 70 && self.pending_compile_cfg.is_some() {
+                if let (Some(gpu), Some(sess), Some(tr)) = (
+                    &self.gpu,
+                    &mut self.session,
+                    &mut self.race_transition,
+                ) {
+                    if let Some(cfg) = self.pending_compile_cfg.take() {
+                        tr.last_emitted_stage = tr.last_emitted_stage.max(1);
+                        Self::emit_race_transition_msg(
+                            &self.on_status,
+                            true,
+                            tr.art_index,
+                            56,
+                            &tr.track_id,
+                            tr.mode_label,
+                            "Compiling 3D circuit geometry, road colliders & textures...",
+                        );
+                        let aspect = sess.camera.aspect;
+                        match sess.reload_race(gpu, cfg, aspect) {
+                            Ok(()) => {
+                                sess.menu.open = false;
+                                sess.menu.race_loaded = true;
+                                sess.menu.status_error = None;
+                                sess.world.hold_for_network_sync();
+                                sess.sync_bgm_for_stage();
+                                if let Some(scfg) = &self.surface_cfg {
+                                    gpu.ensure_blur_target(scfg.width, scfg.height);
+                                }
+                                tr.scene_compiled = true;
+                                need_notify_ready = true;
+                            }
+                            Err(err) => {
+                                sess.menu.open = true;
+                                sess.menu.status_error = Some(err.clone());
+                                compile_err = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(err) = compile_err {
+                self.clear_race_transition();
+                emit_status(&self.on_status, "error", &err);
+                return;
+            }
+            if need_notify_ready {
+                self.notify_ready();
+            }
+
+            let Some(ref mut tr) = self.race_transition else {
+                return;
+            };
+            if tr.scene_compiled {
+                if elapsed_ms >= 760 && tr.last_emitted_stage < 2 {
+                    tr.last_emitted_stage = 2;
+                    Self::emit_race_transition_msg(
+                        &self.on_status,
+                        true,
+                        tr.art_index,
+                        76,
+                        &tr.track_id,
+                        tr.mode_label,
+                        "Assembling karts, 24-bone character rigs & audio banks...",
+                    );
+                } else if elapsed_ms >= 1_500 && tr.last_emitted_stage < 3 {
+                    tr.last_emitted_stage = 3;
+                    Self::emit_race_transition_msg(
+                        &self.on_status,
+                        true,
+                        tr.art_index,
+                        91,
+                        &tr.track_id,
+                        tr.mode_label,
+                        "Synchronizing starting grid & race countdown lights...",
+                    );
+                }
+            }
+
+            if tr.scene_compiled && self.warm_frames_remaining == 0 && elapsed_ms >= tr.min_hold_ms {
+                if tr.net_race_id > 0 {
+                    if !tr.calibration_started {
+                        tr.calibration_started = true;
+                        begin_post_load_clock_calibration();
+                    }
+                    let room_state = ROOM_CLIENT.with(|cell| {
+                        let b = cell.borrow();
+                        let rc = b.as_ref()?;
+                        let snap = rc.snap.as_ref()?;
+                        let loaded = snap.members.iter().filter(|m| m.loaded).count();
+                        let total = snap.members.len();
+                        Some((snap.phase, snap.race_id, loaded, total))
+                    });
+                    match room_state {
+                        Some((NetRoomPhase::Loading, rid, loaded, total)) if rid == tr.net_race_id => {
+                            let note = format!(
+                                "Waiting for all racers to finish loading ({loaded}/{total})..."
+                            );
+                            if tr.last_emitted_note != note {
+                                tr.last_emitted_note = note.clone();
+                                Self::emit_race_transition_msg(
+                                    &self.on_status,
+                                    true,
+                                    tr.art_index,
+                                    96,
+                                    &tr.track_id,
+                                    tr.mode_label,
+                                    &note,
+                                );
+                            }
+                        }
+                        _ => {
+                            let art = tr.art_index;
+                            let track = tr.track_id.clone();
+                            let mode = tr.mode_label;
+                            self.race_transition = None;
+                            Self::emit_race_transition_msg(
+                                &self.on_status,
+                                false,
+                                art,
+                                100,
+                                &track,
+                                mode,
+                                "All racers loaded — 3, 2, 1, GO!",
+                            );
+                        }
+                    }
+                } else {
+                    if let Some(sess) = &mut self.session {
+                        sess.world.release_solo_countdown_from_transition();
+                    }
+                    let art = tr.art_index;
+                    let track = tr.track_id.clone();
+                    let mode = tr.mode_label;
+                    self.race_transition = None;
+                    Self::emit_race_transition_msg(
+                        &self.on_status,
+                        false,
+                        art,
+                        100,
+                        &track,
+                        mode,
+                        "Starting grid ready — 3, 2, 1, GO!",
+                    );
+                }
+            }
+        }
+
+        fn launch_race_config(&mut self, mut cfg: RaceConfig) {
+            let Some(sess) = &mut self.session else {
+                return;
+            };
+            // Attach persistent DB Personal Best so the in-race `BEST` HUD reflects your real record!
+            if cfg.db_best_time_ms.is_none() {
+                cfg.db_best_time_ms = sess
+                    .menu
+                    .profile
+                    .as_ref()
+                    .and_then(|p| p.best_for_track(&cfg.track_id, cfg.speed_type))
+                    .map(|r| r.best_time_ms)
+                    .or_else(|| sess.menu.current_track_pb_ms());
+            }
+
+            let mode_label = match cfg.mode {
+                GameMode::SpeedIndi => "SPEED SOLO",
+                GameMode::ItemIndi => "ITEM SOLO",
+                GameMode::TimeAttack => "TIME ATTACK",
+                GameMode::SpeedTeam => "SPEED TEAM",
+                GameMode::ItemTeam => "ITEM TEAM",
+            };
+            let net_race_id = ROOM_CLIENT.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|rc| rc.snap.as_ref())
+                    .filter(|s| matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing))
+                    .map(|s| s.race_id)
+                    .unwrap_or(0)
+            });
+            let art_index = self.transition_counter % 2;
+            self.transition_counter = self.transition_counter.wrapping_add(1);
+            let track_upper = cfg.track_id.to_ascii_uppercase();
+            self.race_transition = Some(RaceTransitionState {
+                track_id: track_upper.clone(),
+                mode_label,
+                art_index,
+                started_at: Instant::now(),
+                min_hold_ms: 2_400,
+                scene_compiled: false,
+                calibration_started: false,
+                net_race_id,
+                last_emitted_stage: 0,
+                last_emitted_note: String::new(),
+            });
+            sess.menu.open = false;
+            sess.menu.status_error = None;
+            sess.world.hold_for_network_sync();
+
+            let shadow_target = if cfg.ghost_track.is_none()
+                && (cfg.mode == GameMode::TimeAttack || cfg.remote_racers.is_empty())
+            {
+                sess.menu.shadow_mode.api_target()
+            } else {
+                None
+            };
+            let missing = sess.missing_packs_for_race(&cfg);
+            if missing.is_empty() && shadow_target.is_none() {
+                Self::emit_race_transition_msg(
+                    &self.on_status,
+                    true,
+                    art_index,
+                    22,
+                    &track_upper,
+                    mode_label,
+                    "Preparing race grid & verifying cached track artifacts...",
+                );
+                self.pending_compile_cfg = Some(cfg);
+                return;
+            }
+
+            if self.loading_packs {
+                self.pending_room_cfg = Some(cfg);
+                return;
+            }
+            self.loading_packs = true;
+            let step_msg = if missing.is_empty() {
+                "Fetching track ghost & preparing circuit assets...".to_string()
+            } else {
+                format!(
+                    "Downloading {} track & rider artifact pack(s)...",
+                    missing.len()
+                )
+            };
+            Self::emit_race_transition_msg(
+                &self.on_status,
+                true,
+                art_index,
+                30,
+                &track_upper,
+                mode_label,
+                &step_msg,
+            );
+
+            let proxy = self.proxy.clone();
+            let vfs_manifest_archives: Vec<String> = sess
+                .vfs
+                .manifest()
+                .archives
+                .iter()
+                .map(|a| a.file_name.clone())
+                .collect();
+            let already_has_pack: Vec<String> = vfs_manifest_archives
+                .iter()
+                .filter(|f| sess.vfs.has_pack(f))
+                .cloned()
+                .collect();
+
+            spawn_local(async move {
+                let mut missing_all = missing;
+                if let Some(target) = shadow_target {
+                    if let Some(gt) =
+                        js_fetch_track_ghost(cfg.track_id.clone(), cfg.speed_type, target).await
+                    {
+                        let g_pack = format!("character_{}.rho", gt.char_name.to_ascii_lowercase());
+                        if let Some(real_name) = vfs_manifest_archives
+                            .iter()
+                            .find(|f| f.eq_ignore_ascii_case(&g_pack))
+                        {
+                            if !already_has_pack.iter().any(|x| x.eq_ignore_ascii_case(real_name))
+                                && !missing_all.iter().any(|x| x.eq_ignore_ascii_case(real_name))
+                            {
+                                missing_all.push(real_name.clone());
+                            }
+                        }
+                        cfg.ghost_is_server_record = target == "wr";
+                        cfg.ghost_track = Some(gt);
+                    }
+                }
+                if missing_all.is_empty() {
+                    let _ = proxy.send_event(WebEvent::PacksReady {
+                        cfg,
+                        packs: Vec::new(),
+                    });
+                    return;
+                }
+                match js_fetch_packs(missing_all).await {
+                    Ok(packs) => {
+                        let _ = proxy.send_event(WebEvent::PacksReady { cfg, packs });
+                    }
+                    Err(err) => {
+                        let _ = proxy.send_event(WebEvent::PacksFailed(err));
+                    }
+                }
+            });
+        }
+
+        fn effective_input(&self) -> InputState {
+            let mut inp = self.input;
+            inp.throttle |= self.touch_input.throttle;
+            inp.brake |= self.touch_input.brake;
+            inp.drift |= self.touch_input.drift;
+            inp.item_or_boost |= self.touch_input.item_or_boost;
+            inp.reset |= self.touch_input.reset;
+            if self.touch_input.left && !inp.left && !inp.right {
+                inp.left = true;
+                inp.last_steer_dir = -1;
+            }
+            if self.touch_input.right && !inp.left && !inp.right {
+                inp.right = true;
+                inp.last_steer_dir = 1;
+            }
+            inp
+        }
+        fn apply_surface_resize(&mut self, width: u32, height: u32) {
+            if width <= 8 || height <= 8 {
+                return;
+            }
+            self.raw_size = (width, height);
+            let is_webgl2 = self.backend_name == "WebGL2";
+            let (w, h) = self.render_scale.cap_dimensions(width, height, is_webgl2);
+            self.pending_size = (w, h);
+            if let (Some(gpu), Some(surface), Some(cfg), Some(sess)) = (
+                &self.gpu,
+                &self.surface,
+                &mut self.surface_cfg,
+                &mut self.session,
+            ) {
+                let max_dim = gpu.device.limits().max_texture_dimension_2d.max(16);
+                let (w, h) = (w.min(max_dim), h.min(max_dim));
+                if cfg.width != w || cfg.height != h {
+                    self.resize_count = self.resize_count.saturating_add(1);
+                    cfg.width = w;
+                    cfg.height = h;
+                    surface.configure(&gpu.device, cfg);
+                    let dt = gpu.create_depth_texture(w, h);
+                    self.depth_view = Some(dt.create_view(&wgpu::TextureViewDescriptor::default()));
+                    gpu.ensure_blur_target(w, h);
+                    sess.camera.aspect = CLASSIC_ASPECT;
+                }
+            }
+        }
+
+        fn ensure_raf(&mut self) {
+            if !self.raf_pending {
+                if let Some(w) = &self.window {
+                    self.raf_pending = true;
+                    w.request_redraw();
+                }
+            }
+        }
+
+        fn step_and_render_frame(&mut self) {
+            let frame_start = Instant::now();
+            // Prefer the browser compositor's monotonic `requestAnimationFrame(ts)` timestamp,
+            // falling back to local monotonic elapsed ms if RAF hasn't supplied `ts` yet.
+            let cur_raf_ts = LAST_RAF_TS_MS.with(|c| c.get());
+            let raf_ts_active = cur_raf_ts > 0.0;
+            let ts_ms = if self.fps_mode != FpsMode::Unlocked && raf_ts_active {
+                cur_raf_ts
+            } else {
+                (frame_start - self.boot_instant).as_secs_f64() * 1000.0
+            };
+
+            let cap_period_ms = self.fps_mode.effective_cap_period_ms(self.backend_name);
+            let forced_period_ms = if let Some(cap_ms) = cap_period_ms {
+                if !self.pacer.should_render_capped(ts_ms, cap_ms) {
+                    return;
+                }
+                self.pacer.effective_forced_period_ms(cap_ms)
+            } else {
+                None
+            };
+            self.last_tick = frame_start;
+            let paced_us = self.pacer.pace_timestamp(
+                ts_ms,
+                forced_period_ms,
+                self.fps_mode == FpsMode::Unlocked,
+            );
+            self.accum_us = self.accum_us.saturating_add(paced_us);
+            let sim_steps = self.accum_us / 2_000;
+            let sim_dt_ms = (sim_steps * 2).min(50) as u32;
+            self.accum_us %= 2_000;
+            let interp_alpha = (self.accum_us as f32 / 2_000.0).clamp(0.0, 1.0);
+            let render_dt_s = paced_us as f32 * 1e-6;
+
+            self.step_race_transition();
+            let hold_transition = self.race_transition.is_some();
+            let eff_input = self.effective_input();
+            self.input.clear_events();
+            if let (
+                Some(gpu),
+                Some(sess),
+                Some(surface),
+                Some(cfg),
+                Some(depth_view),
+            ) = (
+                &self.gpu,
+                &mut self.session,
+                &self.surface,
+                &self.surface_cfg,
+                &self.depth_view,
+            ) {
+                let warming_gpu = self.warm_frames_remaining > 0;
+                let t_step0 = Instant::now();
+                room_pre_step(sess, warming_gpu, hold_transition);
+                sess.step_frame_paced(sim_dt_ms, render_dt_s, interp_alpha, eff_input, gpu);
+                room_post_step(&mut sess.world);
+                let step_us = t_step0.elapsed().as_micros() as u64;
+                self.max_step_us = self.max_step_us.max(step_us);
+                if let Some(gt) = sess.world.pending_finished_ghost.take() {
+                    let ghost_b64 = gt
+                        .encode_compressed()
+                        .ok()
+                        .map(|b| kr_store::base64_encode(&b))
+                        .unwrap_or_default();
+                    let splits = sess
+                        .world
+                        .lap_splits_ms
+                        .iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let rank = sess.world.rank_of(0).clamp(1, 8);
+                    let payload = format!(
+                        "{{\"trackId\":{},\"mode\":{},\"speedType\":{},\"kartId\":{},\"kartFolder\":{},\"charName\":{},\"finishTimeMs\":{},\"lapSplitsMs\":[{splits}],\"rank\":{rank},\"ghostB64\":{}}}",
+                        json_escape(&gt.track_id),
+                        json_escape(mode_to_key(sess.world.config.mode)),
+                        gt.speed_type,
+                        gt.kart_id,
+                        json_escape(&gt.kart_folder),
+                        json_escape(&gt.char_name),
+                        gt.finish_time_ms,
+                        json_escape(&ghost_b64),
+                    );
+                    emit_status(&self.on_status, "race_finished", &payload);
+                }
+                if sess.is_award_podium_open() {
+                    if sess.podium_auto_return_ready() {
+                        self.input = InputState::default();
+                        sess.exit_award_podium_to_room(gpu);
+                    }
+                } else if sess.world.phase == RacePhase::Finished && !sess.menu.open {
+                    let is_mp = ROOM_CLIENT.with(|c| {
+                        c.borrow().as_ref().is_some_and(|rc| {
+                            rc.ws.ready_state() == WebSocket::OPEN && rc.snap.is_some()
+                        })
+                    });
+                    let waiting_on_server_room = ROOM_CLIENT.with(|c| {
+                        c.borrow().as_ref().is_some_and(|rc| {
+                            rc.ws.ready_state() == WebSocket::OPEN
+                                && rc
+                                    .snap
+                                    .as_ref()
+                                    .is_some_and(|s| s.phase == NetRoomPhase::Racing)
+                        })
+                    });
+                    let timed_out_waiting = sess.finish_cam_elapsed_ms >= 13_500.0;
+                    let retire_hold_done =
+                        sess.world.player_finished || sess.finish_cam_elapsed_ms >= 2_400.0;
+                    if (!waiting_on_server_room && retire_hold_done) || timed_out_waiting {
+                        if timed_out_waiting && waiting_on_server_room {
+                            ROOM_CLIENT.with(|c| {
+                                if let Some(rc) = c.borrow_mut().as_mut() {
+                                    rc.launched_race_id = 0;
+                                    let _ = rc.send_cmd(&RoomCmd::ReturnToLobby);
+                                }
+                            });
+                        }
+                        self.input = InputState::default();
+                        sess.enter_award_podium(gpu, is_mp);
+                    }
+                }
+                let t_acq0 = Instant::now();
+                let tex_res = surface.get_current_texture();
+                let acq_us = t_acq0.elapsed().as_micros() as u64;
+                self.max_acq_us = self.max_acq_us.max(acq_us);
+                let mut ren_us = 0u64;
+                let mut pres_us = 0u64;
+                match tex_res {
+                    wgpu::CurrentSurfaceTexture::Success(frame)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                        let t_ren0 = Instant::now();
+                        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                            format: self.view_format,
+                            ..Default::default()
+                        });
+                        sess.render_to_view(
+                            gpu,
+                            &view,
+                            depth_view,
+                            cfg.width,
+                            cfg.height,
+                        );
+                        ren_us = t_ren0.elapsed().as_micros() as u64;
+                        self.max_ren_us = self.max_ren_us.max(ren_us);
+                        let t_pres0 = Instant::now();
+                        gpu.queue.present(frame);
+                        pres_us = t_pres0.elapsed().as_micros() as u64;
+                        self.max_pres_us = self.max_pres_us.max(pres_us);
+                        if self.warm_frames_remaining > 0 {
+                            self.warm_frames_remaining -= 1;
+                            if self.warm_frames_remaining == 0 && self.race_transition.is_none() {
+                                begin_post_load_clock_calibration();
+                            }
+                        }
+
+                        let work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+                        let ema_alpha =
+                            (paced_us.max(500) as f32 * 1e-6 * 6.0).clamp(0.01, 0.25);
+                        self.ema_work_ms += (work_ms - self.ema_work_ms) * ema_alpha;
+                        sess.live_frame_ms = self.ema_work_ms;
+                        self.fps_window_frames += 1;
+                        let win_s = self.fps_window_start.elapsed().as_secs_f32();
+                        if win_s >= 0.35 {
+                            sess.live_fps = self.fps_window_frames as f32 / win_s;
+                            self.max_step_us = 0;
+                            self.max_acq_us = 0;
+                            self.max_ren_us = 0;
+                            self.max_pres_us = 0;
+                            self.fps_window_frames = 0;
+                            self.fps_window_start = Instant::now();
+                        }
+                    }
+                    wgpu::CurrentSurfaceTexture::Lost
+                    | wgpu::CurrentSurfaceTexture::Outdated => {
+                        self.outdated_count = self.outdated_count.saturating_add(1);
+                        surface.configure(&gpu.device, cfg);
+                        gpu.ensure_blur_target(cfg.width, cfg.height);
+                    }
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => {
+                        self.timeout_count = self.timeout_count.saturating_add(1);
+                        if self.warm_frames_remaining > 0 {
+                            self.warm_frames_remaining = 0;
+                            begin_post_load_clock_calibration();
+                        }
+                    }
+                    other => {
+                        web_sys::console::warn_1(&JsValue::from_str(&format!(
+                            "kr-web skipped frame: {other:?}"
+                        )));
+                    }
+                }
+                // Top up the off-thread AudioWorklet SharedArrayBuffer ring right after submitting
+                // GPU commands so CPU audio mixing overlaps GPU rasterization cleanly.
+                let t_pump0 = Instant::now();
+                pump_web_audio();
+                let pump_us = t_pump0.elapsed().as_micros() as u64;
+                PERF_TELEMETRY.with(|c| {
+                    let mut t = c.borrow_mut();
+                    t.ready = true;
+                    t.backend = self.backend_name;
+                    t.msaa = gpu.msaa_samples;
+                    t.w = cfg.width;
+                    t.h = cfg.height;
+                    t.menu_open = sess.menu.open;
+                    t.fps = sess.live_fps;
+                    t.pacer_hz = self.pacer.locked_hz();
+                    t.raf_ts_active = raf_ts_active;
+                    t.work_ms = self.ema_work_ms;
+                    t.max_step_us = t.max_step_us.max(step_us);
+                    t.max_acq_us = t.max_acq_us.max(acq_us);
+                    t.max_ren_us = t.max_ren_us.max(ren_us);
+                    t.max_pres_us = t.max_pres_us.max(pres_us);
+                    t.max_pump_us = t.max_pump_us.max(pump_us);
+                    t.resizes = self.resize_count;
+                    t.outdated = self.outdated_count;
+                    t.timeouts = self.timeout_count;
+                });
+            }
+            self.rendered_this_tick = true;
+        }
+    }
+
+    impl ApplicationHandler<WebEvent> for WebApp {
+        fn new_events(&mut self, _event_loop: &ActiveEventLoop, _cause: winit::event::StartCause) {
+            self.rendered_this_tick = false;
+        }
+
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            if self.init_started {
+                return;
+            }
+            self.init_started = true;
+            let Some(canvas) = self.canvas.take() else {
+                return;
+            };
+            let attrs = Window::default_attributes()
+                .with_title("KartRider")
+                .with_canvas(Some(canvas))
+                .with_prevent_default(true)
+                .with_append(false);
+            let window = Arc::new(
+                event_loop
+                    .create_window(attrs)
+                    .expect("create browser canvas window"),
+            );
+            self.window = Some(window.clone());
+
+            let Some(vfs) = self.pending_vfs.take() else {
+                return;
+            };
+            let Some(cfg) = self.pending_cfg.take() else {
+                return;
+            };
+            let gpu_pref = self.gpu_pref.clone();
+            let fallback_size = self.pending_size;
+            let proxy = self.proxy.clone();
+            emit_status(&self.on_status, "loading", "Entering Boom Hill...");
+
+            spawn_local(async move {
+                let res =
+                    create_web_gpu_and_session(window, vfs, cfg, gpu_pref, fallback_size).await;
+                let _ = proxy.send_event(WebEvent::SessionReady(res));
+            });
+        }
+
+        fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: WebEvent) {
+            match event {
+                WebEvent::SessionReady(Ok(mut ready)) => {
+                    let now = Instant::now();
+                    ACTIVE_MIXER.with(|cell| {
+                        *cell.borrow_mut() = Some(ready.session.mixer.clone());
+                    });
+                    // Sync any already-arrived room snapshot / room directory into the native
+                    // in-canvas KartRider Waiting Room UI and open directly into the room unless
+                    // a multiplayer race is already loading/active!
+                    ROOM_CLIENT.with(|cell| {
+                        if let Some(rc) = cell.borrow().as_ref() {
+                            ready.session.menu.server_connected =
+                                rc.ws.ready_state() == WebSocket::OPEN;
+                            if !rc.rooms.is_empty() {
+                                ready.session.menu.apply_room_list(rc.rooms.clone());
+                            }
+                            if let Some(ref snap) = rc.snap {
+                                let in_race = matches!(
+                                    snap.phase,
+                                    NetRoomPhase::Loading | NetRoomPhase::Racing
+                                );
+                                ready.session.menu.apply_room_snapshot(snap.clone());
+                                ready.session.menu.open = !in_race;
+                                ready.session.menu.race_loaded = in_race;
+                            } else {
+                                ready.session.menu.open = true;
+                                ready.session.menu.screen = MenuScreen::Lobby;
+                                ready.session.menu.race_loaded = false;
+                            }
+                        } else {
+                            ready.session.menu.open = true;
+                            ready.session.menu.screen = MenuScreen::Lobby;
+                            ready.session.menu.race_loaded = false;
+                        }
+                    });
+                    INITIAL_PROFILE.with(|cell| {
+                        if let Some(prof) = cell.borrow().clone() {
+                            ready.session.menu.apply_profile(prof);
+                        }
+                    });
+                    if let Some(blocked) = SESSION_BLOCKED_REASON.with(|c| c.borrow().clone()) {
+                        self.session_blocked_reason = Some(blocked.clone());
+                        ready.session.menu.open = true;
+                        ready.session.menu.screen = MenuScreen::Lobby;
+                        ready.session.menu.room_snapshot = None;
+                        ready.session.menu.server_connected = false;
+                        ready.session.menu.status_error = Some(blocked.to_ascii_uppercase());
+                        emit_status(&self.on_status, "session_blocked", &blocked);
+                    }
+                    ready.session.sync_bgm_for_stage();
+                    ready.session.ensure_menu_preview(&ready.gpu);
+
+                    self.gpu = Some(ready.gpu);
+                    self.surface = Some(ready.surface);
+                    self.surface_cfg = Some(ready.surface_cfg);
+                    self.view_format = ready.view_format;
+                    self.depth_view = Some(ready.depth_view);
+                    self.session = Some(ready.session);
+                    self.backend_name = ready.backend_name;
+                    let (rw, rh) = self.raw_size;
+                    self.apply_surface_resize(rw, rh);
+                    self.last_tick = now;
+                    self.fps_window_start = now;
+                    self.fps_window_frames = 0;
+                    self.accum_us = 0;
+                    self.pacer.reset();
+                    self.notify_ready();
+                    self.ensure_menu_char_packs();
+            self.ensure_menu_track_previews();
+                    self.ensure_raf();
+                }
+                WebEvent::SessionReady(Err(err)) => {
+                    emit_status(&self.on_status, "error", &err);
+                }
+                WebEvent::RequestConfig {
+                    track_id,
+                    mode_str,
+                    speed_type,
+                    kart_query,
+                    ai_count,
+                } => {
+                    let Some(sess) = &self.session else {
+                        return;
+                    };
+                    let (kart_id, kart_folder) = resolve_kart(&sess.kart_catalog, &kart_query);
+                    let cfg = RaceConfig {
+                        track_id,
+                        mode: parse_mode_str(&mode_str),
+                        speed_type,
+                        kart_id,
+                        kart_folder: Some(kart_folder),
+                        kart_override: None,
+                        ai_count,
+                        ai_difficulty_pt: 75,
+                        laps_override: None,
+                        skip_countdown: false,
+                        ..Default::default()
+                    };
+                    self.launch_race_config(cfg);
+                }
+                WebEvent::LaunchRoomConfig(cfg) => {
+                    self.launch_race_config(cfg);
+                }
+                WebEvent::PacksReady { cfg, packs } => {
+                    self.loading_packs = false;
+                    let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) else {
+                        return;
+                    };
+                    for (name, bytes) in packs {
+                        if let Err(err) = sess.mount_pack_bytes(&name, bytes) {
+                            sess.menu.status_error = Some(err.clone());
+                            emit_status(&self.on_status, "error", &err);
+                            return;
+                        }
+                    }
+                    if let Some(newer_cfg) = self.pending_room_cfg.take() {
+                        self.launch_race_config(newer_cfg);
+                        return;
+                    }
+                    if let Some(ref mut tr) = self.race_transition {
+                        tr.last_emitted_stage = tr.last_emitted_stage.max(1);
+                        Self::emit_race_transition_msg(
+                            &self.on_status,
+                            true,
+                            tr.art_index,
+                            58,
+                            &tr.track_id,
+                            tr.mode_label,
+                            "Compiling 3D circuit geometry, road colliders & textures...",
+                        );
+                    }
+                    let aspect = sess.camera.aspect;
+                    match sess.reload_race(gpu, cfg, aspect) {
+                        Ok(()) => {
+                            sess.menu.open = false;
+                            sess.menu.race_loaded = true;
+                            sess.menu.status_error = None;
+                            if self.race_transition.is_some() {
+                                sess.world.hold_for_network_sync();
+                            }
+                            sess.sync_bgm_for_stage();
+                            if let Some(scfg) = &self.surface_cfg {
+                                gpu.ensure_blur_target(scfg.width, scfg.height);
+                            }
+                            if let Some(ref mut tr) = self.race_transition {
+                                tr.scene_compiled = true;
+                            }
+                            self.notify_ready();
+                        }
+                        Err(err) => {
+                            sess.menu.open = true;
+                            sess.menu.status_error = Some(err.clone());
+                            Self::dismiss_race_transition(
+                                &self.on_status,
+                                &mut self.pending_compile_cfg,
+                                &mut self.race_transition,
+                            );
+                            emit_status(&self.on_status, "error", &err);
+                        }
+                    }
+                }
+                WebEvent::CharPacksReady(packs) => {
+                    self.loading_char_packs = false;
+                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        for (name, bytes) in packs {
+                            let _ = sess.mount_pack_bytes(&name, bytes);
+                        }
+                        sess.ensure_menu_preview(gpu);
+                    }
+                    self.ensure_menu_char_packs();
+                    self.ensure_menu_track_previews();
+                }
+                WebEvent::TrackPreviewsReady(items) => {
+                    self.loading_track_previews = false;
+                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        for (folder, bytes) in items {
+                            sess.register_track_preview_bytes(gpu, &folder, &bytes);
+                        }
+                    }
+                    self.ensure_menu_track_previews();
+                }
+                WebEvent::PacksFailed(err) => {
+                    self.loading_packs = false;
+                    self.pending_room_cfg = None;
+                    self.clear_race_transition();
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.open = true;
+                        sess.menu.status_error = Some(err.clone());
+                    }
+                    emit_status(&self.on_status, "error", &err);
+                }
+                WebEvent::ToggleMenu => {
+                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        sess.menu.open = !sess.menu.open;
+                        sess.menu.status_error = None;
+                        if sess.menu.open {
+                            sess.ensure_menu_preview(gpu);
+                        }
+                    }
+                    self.ensure_menu_track_previews();
+                }
+                WebEvent::TouchInput(inp) => {
+                    self.touch_input = inp;
+                }
+                WebEvent::SetPerf { fps, scale } => {
+                    self.fps_mode = fps;
+                    self.pacer.reset();
+                    if self.render_scale != scale {
+                        self.render_scale = scale;
+                        let (rw, rh) = self.raw_size;
+                        self.apply_surface_resize(rw, rh);
+                    }
+                    self.fps_window_frames = 0;
+                    self.fps_window_start = Instant::now();
+                }
+                WebEvent::WsConnected(connected) => {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.server_connected = connected;
+                    }
+                }
+                WebEvent::RoomSnapshot(snap) => {
+                    let back_to_room = snap.phase == NetRoomPhase::Lobby;
+                    if back_to_room {
+                        self.input = InputState::default();
+                    }
+                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        let was_racing = !sess.menu.open && !sess.is_award_podium_open();
+                        let race_had_started = sess.world.player_finished
+                            || matches!(
+                                sess.world.phase,
+                                RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
+                            )
+                            || sess.world.elapsed_race_ms() > 0;
+                        let keep_podium = sess.is_award_podium_open();
+                        sess.menu.apply_room_snapshot(snap);
+                        if back_to_room {
+                            if keep_podium {
+                                // Stay on the 3D Award Podium while room snapshot updates silently!
+                            } else if was_racing && race_had_started {
+                                sess.enter_award_podium(gpu, true);
+                            } else {
+                                sess.mixer.stop_engine();
+                                sess.mixer.stop_drift();
+                                sess.menu.open = true;
+                                sess.menu.race_pause_open = false;
+                                sess.menu.screen = MenuScreen::Room;
+                                sess.menu.modal = RoomModal::None;
+                                sess.menu.race_loaded = false;
+                                sess.sync_bgm_for_stage();
+                            }
+                        }
+                        if sess.menu.open {
+                            sess.ensure_menu_preview(gpu);
+                        }
+                    }
+                    self.ensure_menu_char_packs();
+                    self.ensure_menu_track_previews();
+                }
+                WebEvent::RoomList { rooms } => {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.apply_room_list(rooms);
+                    }
+                }
+                WebEvent::RoomChat { slot, text } => {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.push_chat_bubble(slot, text);
+                    }
+                }
+                WebEvent::RoomError(msg) => {
+                    let not_in_room = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.menu.room_snapshot.is_none());
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.status_error = Some(msg);
+                    }
+                    if not_in_room {
+                        emit_status(&self.on_status, "room_left", "");
+                    }
+                }
+                WebEvent::KickedFromRoom(reason) => {
+                    self.input = InputState::default();
+                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        sess.menu.open = true;
+                        sess.menu.race_pause_open = false;
+                        sess.menu.race_pause_is_mp = false;
+                        sess.menu.screen = MenuScreen::Lobby;
+                        sess.menu.modal = RoomModal::None;
+                        sess.menu.room_snapshot = None;
+                        sess.menu.race_loaded = false;
+                        sess.menu.status_error = Some(reason.to_ascii_uppercase());
+                        sess.sync_bgm_for_stage();
+                        sess.ensure_menu_preview(gpu);
+                    }
+                    emit_status(&self.on_status, "room_left", "");
+                }
+                WebEvent::SessionBlocked(reason) => {
+                    self.session_blocked_reason = Some(reason.clone());
+                    self.input = InputState::default();
+                    if let Some(sess) = &mut self.session {
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        sess.menu.open = true;
+                        sess.menu.race_pause_open = false;
+                        sess.menu.screen = MenuScreen::Lobby;
+                        sess.menu.modal = RoomModal::None;
+                        sess.menu.room_snapshot = None;
+                        sess.menu.server_connected = false;
+                        sess.menu.race_loaded = false;
+                        sess.menu.status_error = Some(reason.to_ascii_uppercase());
+                        sess.sync_bgm_for_stage();
+                    }
+                    emit_status(&self.on_status, "session_blocked", &reason);
+                }
+                WebEvent::ProfileUpdated(prof) => {
+                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        sess.menu.apply_profile(prof);
+                        sess.menu.status_error = None;
+                        sess.menu.status_notice = Some(format!(
+                            "PROFILE SYNCED - {} LUCCI",
+                            sess.menu.lucci
+                        ));
+                        sess.ensure_menu_preview(gpu);
+                    }
+                    self.ensure_menu_char_packs();
+            self.ensure_menu_track_previews();
+                }
+                WebEvent::LeaderboardUpdated(lb) => {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.active_leaderboard = Some(lb);
+                    }
+                }
+            }
+        }
+
+        fn window_event(
+            &mut self,
+            _event_loop: &ActiveEventLoop,
+            _window_id: WindowId,
+            event: WindowEvent,
+        ) {
+            match event {
+                WindowEvent::Resized(new_size) => {
+                    self.apply_surface_resize(new_size.width, new_size.height);
+                }
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                        if let Some(el) = doc.get_element_by_id("kartrider-canvas") {
+                            if let Ok(canvas) = el.dyn_into::<web_sys::HtmlCanvasElement>() {
+                                let dpr = scale_factor.max(1.0);
+                                let rw = (canvas.client_width().max(320) as f64 * dpr).round() as u32;
+                                let rh = (canvas.client_height().max(240) as f64 * dpr).round() as u32;
+                                self.apply_surface_resize(rw, rh);
+                            }
+                        }
+                    }
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.cursor_pos = (position.x, position.y);
+                    let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
+                    let drag_act = if let Some(sess) = &mut self.session {
+                        if sess.is_award_podium_open() {
+                            sess.podium_pointer_move(mx, my);
+                            None
+                        } else if sess.menu.is_pointer_active() {
+                            sess.menu.handle_mouse_move(mx, my);
+                            if self.left_mouse_down {
+                                sess.menu.handle_mouse_drag(mx, my)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(action) = drag_act {
+                        self.execute_menu_action(action);
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    self.left_mouse_down = false;
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.handle_mouse_release();
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    self.left_mouse_down = true;
+                    let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
+                    let mut podium_act = None;
+                    let act = if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        if sess.is_award_podium_open() {
+                            podium_act = sess.podium_pointer_click(mx, my);
+                            None
+                        } else if sess.menu.is_pointer_active() {
+                            let a = sess.menu.handle_mouse_click(mx, my);
+                            if sess.menu.open {
+                                sess.ensure_menu_preview(gpu);
+                            }
+                            a
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(pa) = podium_act {
+                        match pa {
+                            PodiumAction::BackToRoom => {
+                                self.input = InputState::default();
+                                if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                                    sess.exit_award_podium_to_room(gpu);
+                                }
+                            }
+                            PodiumAction::RaceAgain => {
+                                self.execute_menu_action(MenuAction::RaceRetry);
+                            }
+                            PodiumAction::ToggleTable => {
+                                if let Some(sess) = &mut self.session {
+                                    sess.podium_toggle_table();
+                                }
+                            }
+                        }
+                    } else if let Some(action) = act {
+                        self.execute_menu_action(action);
+                    } else {
+                        self.ensure_menu_char_packs();
+                        self.ensure_menu_track_previews();
+                    }
+                }
+                WindowEvent::KeyboardInput {
+                    event:
+                        KeyEvent {
+                            physical_key: PhysicalKey::Code(code),
+                            state,
+                            repeat,
+                            text,
+                            ..
+                        },
+                    ..
+                } => {
+                    let down = state == ElementState::Pressed;
+                    let menu_open = self.session.as_ref().is_some_and(|s| s.menu.open);
+                    if repeat {
+                        let allow_menu_scroll = menu_open
+                            && down
+                            && matches!(
+                                code,
+                                KeyCode::ArrowUp
+                                    | KeyCode::ArrowDown
+                                    | KeyCode::ArrowLeft
+                                    | KeyCode::ArrowRight
+                                    | KeyCode::Backspace
+                            );
+                        if !allow_menu_scroll {
+                            return;
+                        }
+                    }
+                    let podium_open = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.is_award_podium_open());
+                    if podium_open {
+                        if down {
+                            match code {
+                                KeyCode::Escape | KeyCode::Enter | KeyCode::Space => {
+                                    self.input = InputState::default();
+                                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                                        sess.exit_award_podium_to_room(gpu);
+                                    }
+                                }
+                                KeyCode::KeyR => {
+                                    let is_mp = self
+                                        .session
+                                        .as_ref()
+                                        .and_then(|s| s.award_podium.as_ref())
+                                        .is_some_and(|p| p.is_multiplayer);
+                                    if !is_mp {
+                                        self.execute_menu_action(MenuAction::RaceRetry);
+                                    }
+                                }
+                                KeyCode::Tab => {
+                                    if let Some(sess) = &mut self.session {
+                                        sess.podium_toggle_table();
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        return;
+                    }
+                    if down && code == KeyCode::Escape {
+                        if menu_open {
+                            let act = self
+                                .session
+                                .as_mut()
+                                .and_then(|s| s.menu.handle_key_escape());
+                            if let Some(a) = act {
+                                self.execute_menu_action(a);
+                            }
+                        } else if let Some(sess) = &mut self.session {
+                            if sess.menu.race_pause_open {
+                                sess.menu.race_pause_open = false;
+                                sess.menu.race_pause_is_mp = false;
+                            } else if sess.world.phase != RacePhase::Finished {
+                                let is_solo = sess.is_single_player_race();
+                                sess.menu.race_pause_is_mp = !is_solo;
+                                sess.menu.race_pause_open = true;
+                                if is_solo {
+                                    sess.mixer.stop_engine();
+                                    sess.mixer.stop_drift();
+                                    self.input = InputState::default();
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if menu_open && down {
+                        if let Some(sess) = &mut self.session {
+                            if code == KeyCode::Backspace && sess.menu.handle_key_backspace() {
+                                return;
+                            }
+                            if let Some(ref txt) = text {
+                                let mut consumed = false;
+                                for ch in txt.chars() {
+                                    if sess.menu.handle_key_char(ch) {
+                                        consumed = true;
+                                    }
+                                }
+                                if consumed {
+                                    return;
+                                }
+                            }
+                        }
+                        let act = if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                            match code {
+                                KeyCode::ArrowUp => {
+                                    sess.menu.step_row(-1);
+                                    None
+                                }
+                                KeyCode::ArrowDown => {
+                                    sess.menu.step_row(1);
+                                    None
+                                }
+                                KeyCode::ArrowLeft => {
+                                    sess.menu.step_value(-1);
+                                    sess.ensure_menu_preview(gpu);
+                                    None
+                                }
+                                KeyCode::ArrowRight => {
+                                    sess.menu.step_value(1);
+                                    sess.ensure_menu_preview(gpu);
+                                    None
+                                }
+                                KeyCode::Enter => sess.menu.handle_key_enter(),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(action) = act {
+                            self.execute_menu_action(action);
+                        } else {
+                            self.ensure_menu_track_previews();
+                        }
+                        return;
+                    }
+
+                    if down && self.session.as_ref().is_some_and(|s| s.menu.race_pause_open) {
+                        return;
+                    }
+
+                    match code {
+                        KeyCode::ArrowUp => self.input.set_throttle_bit(1, down),
+                        KeyCode::KeyW => self.input.set_throttle_bit(2, down),
+                        KeyCode::ArrowDown => self.input.set_brake_bit(1, down),
+                        KeyCode::KeyS => self.input.set_brake_bit(2, down),
+                        KeyCode::ArrowLeft => self.input.set_left_bit(1, down),
+                        KeyCode::KeyA => self.input.set_left_bit(2, down),
+                        KeyCode::ArrowRight => self.input.set_right_bit(1, down),
+                        KeyCode::KeyD => self.input.set_right_bit(2, down),
+                        KeyCode::ShiftLeft => self.input.set_drift_bit(1, down),
+                        KeyCode::ShiftRight => self.input.set_drift_bit(2, down),
+                        KeyCode::Space => self.input.set_item_bit(1, down),
+                        KeyCode::ControlLeft => self.input.set_item_bit(2, down),
+                        KeyCode::KeyR => self.input.reset = down,
+                        _ => {}
+                    }
+                }
+                WindowEvent::Focused(false) => {
+                    self.input = InputState::default();
+                }
+                WindowEvent::RedrawRequested => {
+                    self.raf_pending = false;
+                    self.step_and_render_frame();
+                }
+                _ => {}
+            }
+        }
+
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            if self.session.is_none() {
+                event_loop.set_control_flow(ControlFlow::Wait);
+                return;
+            }
+            match self.fps_mode {
+                FpsMode::Unlocked => {
+                    event_loop.set_wait_until_strategy(WaitUntilStrategy::Scheduler);
+                    if !self.rendered_this_tick {
+                        self.step_and_render_frame();
+                    }
+                    event_loop.set_control_flow(ControlFlow::wait_duration(
+                        std::time::Duration::from_millis(1),
+                    ));
+                }
+                FpsMode::Auto
+                | FpsMode::AutoPrefer60
+                | FpsMode::LowLat
+                | FpsMode::Vsync
+                | FpsMode::Cap120
+                | FpsMode::Cap60
+                | FpsMode::Cap30 => {
+                    // Compositor `requestAnimationFrame` drives tear-free VSync frames cleanly while
+                    // `step_frame` integrates physics at 500 Hz substeps inside each frame, avoiding
+                    // `ControlFlow::Poll` main-thread contention against WebGPU and keyboard events.
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    self.ensure_raf();
+                }
+            }
+        }
+    }
+}

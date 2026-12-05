@@ -1,0 +1,2111 @@
+//! KartRider core gameplay crate: course checkpoints (`GoCourse`), item slots & hazards
+//! (`GoItem*`), AI spline racers (`GoAiKart` / `GoTrackAiKart`), and race stages (`TimeAttackStage`).
+
+pub mod ai;
+pub mod course;
+pub mod items;
+pub mod kart_catalog;
+pub mod stage;
+
+pub use ai::AiKart;
+pub use course::{
+    BlackPlane, CourseGraph, CourseSection, CourseStepEvents, KartCourseProgress, TrackCatalog,
+    TrackMeta,
+};
+pub use items::{
+    ActiveHazard, AiLevelTier, HazardKind, ItemBehaviorSpec, ItemKind, ItemSlotInventory,
+    ItemTableConfig, RacerItemStatus, RankTier, WorldItemCube,
+};
+pub use kart_catalog::{KartCatalog, KartEntry};
+pub use stage::{
+    GameMode, RaceConfig, RaceEvent, RacePhase, RaceWorld, RacerSummary, RemoteKart,
+    RemoteKartConfig, SPEED_TEAM_POINTS, TeamId, speed_team_points_for_rank,
+};
+
+pub fn crate_ready() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use kr_physics::KartInput;
+    use kr_rho::Vfs;
+
+    use super::*;
+
+    fn data_dir() -> &'static Path {
+        Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data")
+    }
+
+    #[test]
+    fn course_and_ai_complete_village_and_castle_laps() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = TrackCatalog::load(&vfs);
+        assert_eq!(catalog.get("village_R01").unwrap().laps, 2);
+        assert_eq!(catalog.get("castle_I01").unwrap().laps, 3);
+
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::TimeAttack,
+                ai_count: 2,
+                ai_difficulty_pt: 150,
+                skip_countdown: false,
+                ..Default::default()
+            },
+        )
+        .expect("load village_R01");
+
+        assert_eq!(world.phase, RacePhase::Init);
+        assert!(world.course.sections.len() >= 55);
+        assert!(world.course.primary_loop_length > 1000.0);
+
+        let mut saw_countdown = Vec::new();
+        let mut saw_go = false;
+        for _ in 0..375 {
+            world.step(20, KartInput::default(), false, false);
+            for ev in world.drain_events() {
+                match ev {
+                    RaceEvent::CountdownTick(n) => saw_countdown.push(n),
+                    RaceEvent::RaceGo => saw_go = true,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(saw_countdown, vec![3, 2, 1]);
+        assert!(saw_go);
+        assert_eq!(world.phase, RacePhase::Racing);
+
+        for _ in 0..150 {
+            world.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+        }
+        assert!(world.player.speed_kmh > 160.0);
+        assert!(world.player_progress.total_progress > 100.0);
+
+        let mut ai_grounded_ticks = 0usize;
+        let mut ai_total_ticks = 0usize;
+        for _ in 0..12_000 {
+            world.step(20, KartInput::default(), false, false);
+            for a in &world.ai_karts {
+                ai_total_ticks += 1;
+                if a.grounded {
+                    ai_grounded_ticks += 1;
+                }
+            }
+            if world.ai_karts.iter().all(|a| a.finished) {
+                break;
+            }
+        }
+        let grounded_ratio = ai_grounded_ticks as f32 / ai_total_ticks.max(1) as f32;
+        assert!(
+            grounded_ratio > 0.99,
+            "AI karts went off-track on village_R01! grounded_ratio={grounded_ratio:.4}"
+        );
+        assert!(
+            world.ai_karts.iter().all(|a| a.finished),
+            "All AI karts must complete 2 laps on village_R01; progress={:?}",
+            world.ai_karts
+                .iter()
+                .map(|a| (a.progress.lap, a.progress.section_id, a.progress.total_progress))
+                .collect::<Vec<_>>()
+        );
+        eprintln!(
+            "village_R01 AI finish: lap_len={:.1}m finish_ms={:?}",
+            world.course.primary_loop_length,
+            world.ai_karts.iter().map(|a| a.finish_time_ms).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn castle_i01_item_cubes_attacks_and_shields() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "castle_I01".into(),
+                mode: GameMode::ItemIndi,
+                ai_count: 3,
+                ai_difficulty_pt: 120,
+                skip_countdown: true,
+                ..Default::default()
+            },
+        )
+        .expect("load castle_I01");
+
+        assert_eq!(world.cubes.len(), 35);
+        assert!(!world.course.black_planes.is_empty());
+
+        let mut pickups = 0usize;
+        let mut used = 0usize;
+        for step_i in 0..1000 {
+            let fire = step_i % 50 == 49;
+            world.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    ..Default::default()
+                },
+                fire,
+                false,
+            );
+            for ev in world.drain_events() {
+                match ev {
+                    RaceEvent::ItemPickedUp { .. } => pickups += 1,
+                    RaceEvent::ItemUsed { .. } => used += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(pickups > 0, "expected ToItemCube pickups on castle_I01");
+        assert!(used > 0, "expected AI/player item activations");
+
+        world.activate_item(1, ItemKind::Shield);
+        assert!(world.ai_karts[0].status.has_shield(world.now_ms));
+
+        let front_idx = world.racers_order[0];
+        let back_idx = world.racers_order[1];
+        let before_shield = world.racer_summaries()[front_idx]
+            .status
+            .has_shield(world.now_ms);
+        world.activate_item(back_idx, ItemKind::Rocket);
+        let events = world.drain_events();
+        let hit = events.iter().find_map(|e| match e {
+            RaceEvent::ItemHit {
+                item: ItemKind::Rocket,
+                blocked,
+                ..
+            } => Some(*blocked),
+            _ => None,
+        });
+        assert_eq!(hit, Some(before_shield));
+
+        for _ in 0..10_000 {
+            world.step(20, KartInput::default(), false, false);
+            if world.ai_karts.iter().all(|a| a.finished) {
+                break;
+            }
+        }
+        assert!(
+            world.ai_karts.iter().any(|a| a.finished),
+            "expected AI to finish 3 laps on castle_I01"
+        );
+        eprintln!(
+            "castle_I01 verified: cubes={} pickups={pickups} used={used} ai_finish_ms={:?}",
+            world.cubes.len(),
+            world.ai_karts.iter().map(|a| a.finish_time_ms).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn respawn_hazards_and_audio_dispatch_work() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::ItemIndi,
+                ai_count: 1,
+                skip_countdown: false,
+                ..Default::default()
+            },
+        )
+        .expect("load village_R01");
+
+        // Trigger countdown and dispatch into real AudioBank + AudioMixer.
+        let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
+        let mixer = kr_audio::AudioMixer::new();
+        for _ in 0..375 {
+            world.step(20, KartInput::default(), false, false);
+            let evs = world.drain_events();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        }
+        assert_eq!(world.phase, RacePhase::Racing);
+        assert!(mixer.active_voice_count() >= 1);
+
+        // Place an active WaterBomb near AI and verify hazard triggers trap.
+        let target_pos = world.ai_karts[0].pos;
+        world.hazards.push(ActiveHazard {
+            kind: HazardKind::WaterBomb,
+            owner_idx: 0,
+            pos: target_pos,
+            radius: 10.0,
+            activate_at_ms: world.now_ms,
+            expires_at_ms: world.now_ms + 5000,
+            triggered: false,
+        });
+        world.step(20, KartInput::default(), false, false);
+        assert!(world.ai_karts[0].status.is_immobilized(world.now_ms));
+
+        // Drive off and trigger manual reset -> Respawn event + safe road recovery.
+        world.step(20, KartInput::default(), false, true);
+        let evs = world.drain_events();
+        assert!(evs.contains(&RaceEvent::Respawn { racer_idx: 0 }));
+        assert!(world.player.on_ground);
+    }
+
+    #[test]
+    fn kart_catalog_syncs_itemtable_and_json_overrides() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let kcat = KartCatalog::load(&vfs);
+        assert!(
+            kcat.playable().len() >= 100,
+            "expected >100 playable karts from itemTable.xml, got {}",
+            kcat.playable().len()
+        );
+        let c7 = kcat.find("cotton7").expect("cotton7 in catalog");
+        assert_eq!(c7.kart_id, 114);
+        assert_eq!(kcat.find("114").unwrap().folder, "cotton7");
+
+        let mut spec = kr_physics::KartPhysSpec::from_kart_id(c7.kart_id, 3).unwrap();
+        let json = spec.to_pretty_json(&c7.folder);
+        let tbl = kr_physics::KartConfigTable::from_json_str(&json).expect("round-trip JSON");
+        assert!(tbl.resolve(114, "cotton7").is_some());
+
+        let custom = kr_physics::KartConfigTable::from_json_str(
+            r#"{
+                "default": { "mass": 105.0 },
+                "cotton7": { "drift_slip_factor": 0.18, "forward_accel": 2400.0 }
+            }"#,
+        )
+        .expect("parse custom kart config");
+        assert!(custom.apply_for(&mut spec, "cotton7"));
+        assert!((spec.mass - 105.0).abs() < 1e-4);
+        assert!((spec.drift_slip_factor - 0.18).abs() < 1e-4);
+        assert!((spec.forward_accel - 2400.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn all_installed_tracks_load_and_step_without_panic() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let cat = TrackCatalog::load(&vfs);
+        assert!(cat.get("ICE_R01").is_some(), "case-insensitive lookup for ICE_R01");
+        assert!(cat.has_track_assets(&vfs, "ICE_R01"));
+        let mut ok_count = 0usize;
+        let mut missing_1s = Vec::new();
+        let mut load_errs = Vec::new();
+        for id in cat.all_ids() {
+            let meta = cat.get(id).unwrap();
+            let has_1s = vfs.read(&format!("track/{}/track.1s", meta.folder)).is_ok()
+                || vfs.read(&format!("track/{}/track_cn.1s", meta.folder)).is_ok();
+            if !has_1s {
+                missing_1s.push(format!("{id} (folder={})", meta.folder));
+                continue;
+            }
+            let cfg = RaceConfig {
+                track_id: id.to_string(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 3,
+                skip_countdown: true,
+                ..Default::default()
+            };
+            match RaceWorld::from_vfs(&vfs, cfg) {
+                Ok(mut world) => {
+                    let s0 = &world.course.sections[world.course.start_section];
+                    let s0_name = s0.name.clone();
+                    let wp0_pos = s0.waypoints.first().copied().unwrap_or_default();
+                    let wp0_dir = s0.wp_dirs.first().copied().unwrap_or_default();
+                    let spawn_pos = world.player.pos;
+                    let spawn_fwd = world.player.forward;
+                    let ground_z = world
+                        .track
+                        .raycast_track(
+                            spawn_pos + glam::Vec3::Z * 10.0,
+                            glam::Vec3::NEG_Z * 100.0,
+                            false,
+                        )
+                        .map(|h| h.point.z);
+                    let mut hit_wall = false;
+                    for _ in 0..75 {
+                        world.step(
+                            20,
+                            KartInput {
+                                throttle: 1.0,
+                                ..Default::default()
+                            },
+                            false,
+                            false,
+                        );
+                        if world.player.hit_wall_last_step {
+                            hit_wall = true;
+                        }
+                    }
+                    let align = spawn_fwd.truncate().normalize_or_zero().dot(
+                        wp0_dir.truncate().normalize_or_zero(),
+                    );
+                    let ai_ground_ok = world.ai_karts.iter().all(|ai| {
+                        world
+                            .track
+                            .raycast_track(
+                                ai.pos + glam::Vec3::Z * 10.0,
+                                glam::Vec3::NEG_Z * 100.0,
+                                false,
+                            )
+                            .is_some()
+                    });
+                    let forward_disp = (world.player.pos - spawn_pos).dot(spawn_fwd);
+                    let min_prog = if id.contains("_F") { 0.5 } else { 5.0 };
+                    if ground_z.is_none()
+                        || !world.player.on_ground
+                        || !ai_ground_ok
+                        || align < 0.7
+                        || world.player_progress.is_wrong_way
+                        || world.player_progress.wrong_way_since_ms.is_some()
+                        || forward_disp <= 5.0
+                        || world.player_progress.total_progress <= min_prog
+                        || hit_wall
+                    {
+                        load_errs.push(format!(
+                            "{id}: start_sec={s0_name:?} wp0_pos={wp0_pos:?} wp0_dir={wp0_dir:?} spawn_pos={spawn_pos:?} spawn_fwd={spawn_fwd:?} ground_z={ground_z:?} on_ground={} ai_ground_ok={ai_ground_ok} align={align:.3} wrong_way={} fwd_disp={forward_disp:.2} prog={:.2} hit_wall={hit_wall}",
+                            world.player.on_ground,
+                            world.player_progress.is_wrong_way,
+                            world.player_progress.total_progress,
+                        ));
+                    }
+                    ok_count += 1;
+                }
+                Err(e) => load_errs.push(format!("{id}: {e}")),
+            }
+        }
+        eprintln!(
+            "track audit: ok={ok_count}, missing_1s={}, load_errs={}",
+            missing_1s.len(),
+            load_errs.len()
+        );
+        for m in &missing_1s {
+            eprintln!("  missing_1s: {m}");
+        }
+        for e in &load_errs {
+            eprintln!("  LOAD_ERR: {e}");
+        }
+        assert!(ok_count >= 50, "expected many working tracks, got {ok_count}");
+        assert!(load_errs.is_empty(), "some installed tracks failed to load: {load_errs:?}");
+    }
+
+    #[test]
+    fn multiplayer_remote_karts_spawn_distinct_slots_and_collide_mutually() {
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data dir");
+
+        let mut world_a = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 1,
+                skip_countdown: true,
+                local_slot: 0,
+                player_name: "Host".into(),
+                remote_racers: vec![RemoteKartConfig {
+                    slot: 1,
+                    name: "Guest".into(),
+                    team: TeamId::Blue,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("spawn world A");
+
+        let mut world_b = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 1,
+                skip_countdown: true,
+                local_slot: 1,
+                player_name: "Guest".into(),
+                remote_racers: vec![RemoteKartConfig {
+                    slot: 0,
+                    name: "Host".into(),
+                    team: TeamId::Red,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("spawn world B");
+
+        // Slot 0, Slot 1, and AI slot must all start distinct on the grid.
+        assert_eq!(world_a.total_racers(), 3);
+        let init_sep = (world_a.player.pos - world_b.player.pos).length();
+        assert!(
+            init_sep > 1.5 && init_sep < 3.0,
+            "expected grid slot 0 & 1 ~2.0m apart, got {init_sep:.3}"
+        );
+        let ai_pos = world_a.ai_karts[0].pos;
+        assert!(
+            (ai_pos - world_a.player.pos).length() > 1.5
+                && (ai_pos - world_b.player.pos).length() > 1.5,
+            "AI must occupy a third distinct grid slot"
+        );
+
+        // Accelerate cleanly out of the grid then steer Guest (-1 = left) & Host (+0.8 = right) together!
+        let mut saw_bump_a = false;
+        let mut saw_bump_b = false;
+        let mut got_bump_event_a = false;
+        for tick in 0..200 {
+            let (steer_a, steer_b) = if tick < 30 {
+                (-0.2, 0.2)
+            } else {
+                (0.85, -1.0)
+            };
+            world_a.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    steer: steer_a,
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+            world_b.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    steer: steer_b,
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+            let pkt_a = world_a.build_local_kart_packet(false);
+            let pkt_b = world_b.build_local_kart_packet(false);
+            assert!(world_a.apply_remote_kart_packet(1, &pkt_b));
+            assert!(world_b.apply_remote_kart_packet(0, &pkt_a));
+            if world_a.bumped_last_step {
+                saw_bump_a = true;
+            }
+            if world_b.bumped_last_step {
+                saw_bump_b = true;
+            }
+            if world_a
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, RaceEvent::KartBump { .. }))
+            {
+                got_bump_event_a = true;
+            }
+            if saw_bump_a && saw_bump_b && got_bump_event_a {
+                break;
+            }
+        }
+        assert!(saw_bump_a, "expected world A to detect bump with remote peer");
+        assert!(saw_bump_b, "expected world B to detect bump with host");
+        assert!(got_bump_event_a, "expected RaceEvent::KartBump on collision");
+    }
+
+    #[test]
+    fn start_boost_timing_and_finish_inertia_match_binary() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
+        let mixer = kr_audio::AudioMixer::new();
+
+        // 1) Pressing Up on Countdown(1) -> GO triggers `BoostKind::Start` + `StartBoost` audio!
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: false,
+                ..Default::default()
+            },
+        )
+        .expect("spawn village_R01");
+
+        let mut saw_start_boost = false;
+        for _ in 0..380 {
+            let press_up = matches!(world.phase, RacePhase::Countdown(1) | RacePhase::Racing);
+            world.step(
+                20,
+                KartInput {
+                    throttle: if press_up { 1.0 } else { 0.0 },
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+            let evs = world.drain_events();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+            if evs.iter().any(|e| matches!(e, RaceEvent::StartBoost { racer_idx: 0 })) {
+                saw_start_boost = true;
+                assert_eq!(world.player.boost_kind, kr_physics::BoostKind::Start);
+                break;
+            }
+        }
+        assert!(saw_start_boost, "pressing Up during Countdown(1) must trigger StartBoost");
+        assert!(mixer.active_voice_count() >= 1, "boosterStart audio must mix into AudioMixer");
+
+        // 2) Accelerate up to ~200 km/h, then simulate finish-line lock (`FUN_00493450(1)` + `FUN_00676c40`):
+        //    kart MUST decelerate smoothly via `base_drive_drag` inertia down to 0 km/h!
+        for _ in 0..220 {
+            world.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+        }
+        let speed_before = world.player.speed_kmh;
+        assert!(speed_before > 170.0, "expected >170 km/h before finish, got {speed_before:.1}");
+
+        let finish_t = world.elapsed_race_ms();
+        world.player_finished = true;
+        world.player.is_locked = true;
+        world.phase = RacePhase::FinishHold;
+        world.player_finish_ms = Some(finish_t);
+        world.dispatch_audio(
+            &[RaceEvent::RacerFinished {
+                racer_idx: 0,
+                rank: 0,
+                time_ms: finish_t,
+            }],
+            &vfs,
+            &mut bank,
+            &mixer,
+        );
+
+        let mut speed_at_500ms = 0.0f32;
+        for tick in 1..=180 {
+            // Even if user keeps holding gas, finish lock MUST smoothly brake the kart to a stop!
+            world.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+            if tick == 25 {
+                speed_at_500ms = world.player.speed_kmh;
+            }
+        }
+        // Player's displayed race clock MUST remain frozen at exact finish crossing time!
+        assert_eq!(world.player_race_time_ms(), finish_t);
+        assert!(world.elapsed_race_ms() > finish_t + 3000);
+        // Finish fanfare (`game_win`) + `race_over` MUST play once and end cleanly (no repeat loop).
+        mixer.stop_engine();
+        mixer.stop_drift();
+        let mut drain = vec![0.0f32; 48_000 * 2];
+        for _ in 0..12 {
+            mixer.mix_stereo_frames(&mut drain, 48_000);
+        }
+        assert_eq!(
+            mixer.active_voice_count(),
+            0,
+            "finish fanfare/SFX must not loop after playing once"
+        );
+        let speed_after = world.player.speed_kmh;
+        assert!(
+            speed_at_500ms > 60.0 && speed_at_500ms < speed_before - 20.0,
+            "expected gradual inertia glide at +500ms (before={speed_before:.1}, at500={speed_at_500ms:.1})"
+        );
+        assert!(
+            speed_after < 1.0,
+            "expected kart to settle smoothly to 0 km/h after finish, got {speed_after:.2}"
+        );
+    }
+
+    #[test]
+    fn boost_zone_and_jump_zone_audio_cues_play_cleanly() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("open data dir");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "northeu_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 2,
+                kart_id: 114,
+                ai_count: 0,
+                ..Default::default()
+            },
+        )
+        .expect("spawn northeu_R01");
+        let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
+        let mixer = kr_audio::AudioMixer::new();
+        world.prewarm_audio_bank(&vfs, &mut bank);
+
+        let before = mixer.active_voice_count();
+        world.dispatch_audio(
+            &[
+                RaceEvent::BoostZone { racer_idx: 0 },
+                RaceEvent::JumpZone { racer_idx: 0 },
+            ],
+            &vfs,
+            &mut bank,
+            &mixer,
+        );
+        assert!(
+            mixer.active_voice_count() >= before + 2,
+            "boosterZone & boosterJumpZone SFX must both decode and mix into AudioMixer (before={before}, after={})",
+            mixer.active_voice_count()
+        );
+    }
+
+    #[test]
+    fn final_portal_and_branch_tracks_finish_at_exact_finish_line() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("open data dir");
+        let catalog = TrackCatalog::load(&vfs);
+
+        // Helper: drive a simulated kart through actual 3D `CourseGraph::update_kart` portal
+        // intersections along a chosen branch index (`branch_choice`: 0 = main, 1 = alt branch).
+        let drive_track = |track_id: &str, branch_choice: usize| -> (CourseGraph, KartCourseProgress, Option<(usize, String, i32)>) {
+            let (folder, laps) = catalog
+                .get(track_id)
+                .map(|m| (m.folder.clone(), m.laps))
+                .unwrap_or_else(|| (track_id.to_string(), 1));
+            let tpath = format!("track/{folder}/track.1s");
+            let bytes = vfs.read(&tpath).unwrap_or_else(|e| panic!("read {tpath}: {e}"));
+            let root = kr_rho::parse_reobject(&bytes).expect("parse track.1s");
+            let course = CourseGraph::from_track(&root, laps).expect("CourseGraph");
+
+            let mut prog = KartCourseProgress::at_start(&course);
+            let mut cur_sec = course.start_section;
+            let mut prev_pos = course.sections[cur_sec]
+                .waypoints
+                .first()
+                .copied()
+                .unwrap_or(course.sections[cur_sec].portal_center);
+            let mut finish_info = None;
+
+            for step in 0..500usize {
+                let sec = &course.sections[cur_sec];
+                // Step through this section's centerline waypoints, then cross into next section's portal!
+                for (wi, &wp) in sec.waypoints.iter().enumerate() {
+                    let dir = sec.wp_dirs.get(wi).copied().unwrap_or(sec.portal_normal);
+                    let ev = course.update_kart(&mut prog, prev_pos, wp, dir, dir * 30.0, (step as u32) * 100);
+                    prev_pos = wp;
+                    if ev.finished_race {
+                        finish_info = Some((
+                            prog.section_id,
+                            course.sections[prog.section_id].name.clone(),
+                            prog.lap,
+                        ));
+                        return (course, prog, finish_info);
+                    }
+                }
+                if sec.nexts.is_empty() {
+                    break;
+                }
+                let nxt = sec.nexts[branch_choice.min(sec.nexts.len() - 1)];
+                let nsec = &course.sections[nxt];
+                let entry_pt = nsec.portal_center;
+                let fwd = nsec.portal_normal.normalize_or_zero();
+                let before_portal = entry_pt - fwd * 2.0;
+                let after_portal = entry_pt + fwd * 2.0;
+                // Approach portal, then cleanly cross it along its normal.
+                let ev1 = course.update_kart(&mut prog, prev_pos, before_portal, fwd, fwd * 30.0, (step as u32) * 100 + 30);
+                prev_pos = before_portal;
+                if ev1.finished_race {
+                    finish_info = Some((
+                        prog.section_id,
+                        course.sections[prog.section_id].name.clone(),
+                        prog.lap,
+                    ));
+                    return (course, prog, finish_info);
+                }
+                let ev2 = course.update_kart(&mut prog, prev_pos, after_portal, fwd, fwd * 30.0, (step as u32) * 100 + 60);
+                prev_pos = after_portal;
+                if ev2.finished_race {
+                    finish_info = Some((
+                        prog.section_id,
+                        course.sections[prog.section_id].name.clone(),
+                        prog.lap,
+                    ));
+                    return (course, prog, finish_info);
+                }
+                cur_sec = nxt;
+            }
+            (course, prog, finish_info)
+        };
+
+        // 1) `northeu_R01` (太空蜿蜒跑道, 1 lap, `final="end"`): MUST finish right at `"end"`!
+        let (northeu, _prog, fin) = drive_track("northeu_R01", 0);
+        let (fsec, fname, flap) = fin.expect("northeu_R01 MUST finish when crossing final=\"end\"");
+        assert!(
+            fname.eq_ignore_ascii_case("end") && northeu.sections[fsec].is_final_portal,
+            "northeu_R01 should finish at final=\"end\", got sec[{fsec}]={fname:?} is_final={}",
+            northeu.sections[fsec].is_final_portal
+        );
+        assert_eq!(flap, 2);
+        assert!(
+            northeu.primary_loop_length > 1500.0,
+            "northeu_R01 course length should span full track (no bogus RoadObj01 shortcut!), got {:.1}m",
+            northeu.primary_loop_length
+        );
+
+        // 2) `forest_R04` (1 lap, `<branch>` + `final="end"`): BOTH main & alt branch finish at `"end"`!
+        for b in [0usize, 1] {
+            let (forest, _p, fin) = drive_track("forest_R04", b);
+            let (fsec, fname, _) = fin.unwrap_or_else(|| panic!("forest_R04 branch {b} must finish"));
+            assert!(
+                fname.eq_ignore_ascii_case("end") && forest.sections[fsec].is_final_portal,
+                "forest_R04 branch {b} finished at unexpected sec[{fsec}]={fname:?}"
+            );
+        }
+
+        // 3) `mine_R01` (1 lap, `<branch>` + `final="end"`): BOTH main & alt branch finish at `"end"`!
+        for b in [0usize, 1] {
+            let (mine, _p, fin) = drive_track("mine_R01", b);
+            let (fsec, fname, _) = fin.unwrap_or_else(|| panic!("mine_R01 branch {b} must finish"));
+            assert!(
+                fname.eq_ignore_ascii_case("end") && mine.sections[fsec].is_final_portal,
+                "mine_R01 branch {b} finished at unexpected sec[{fsec}]={fname:?}"
+            );
+        }
+
+        // 4) `ice_R01` (2 laps, `final="end"` before ski lift!): Lap 1 MUST NOT finish at `end`;
+        //    Lap 2 MUST finish immediately at `end` (without needing to ride the ski lift again)!
+        let (ice, _p, fin) = drive_track("ice_R01", 0);
+        let (fsec, fname, flap) = fin.expect("ice_R01 must finish on Lap 2 at final=\"end\"");
+        assert!(
+            fname.eq_ignore_ascii_case("end") && ice.sections[fsec].is_final_portal,
+            "ice_R01 should finish at final=\"end\", got sec[{fsec}]={fname:?}"
+        );
+        assert_eq!(flap, 3, "ice_R01 is a 2-lap race so finish lap must be 3");
+
+        // 5) `fairy_R01` (2 laps, `final="start"`) & `village_R02` (multi-branch) & all 1-lap `final` tracks:
+        for tid in ["fairy_R01", "village_R02", "desert_S01", "ice_S01", "village_C001"] {
+            let (c, _p, fin) = drive_track(tid, 0);
+            let (_, _, flap) = fin.unwrap_or_else(|| panic!("{tid} must finish cleanly"));
+            assert_eq!(flap, c.total_laps + 1, "{tid} finish lap mismatch");
+        }
+
+        // 6) Verify EVERY installed track in `track.xml` finishes cleanly along its 3D course graph!
+        let mut tested = 0usize;
+        let mut failed: Vec<String> = Vec::new();
+        for tid in catalog.all_ids() {
+            if !catalog.has_track_assets(&vfs, tid) {
+                continue;
+            }
+            tested += 1;
+            let (c, p, fin) = drive_track(tid, 0);
+            if fin.is_none() {
+                failed.push(format!("{tid}(laps={}, secs={}, ended_sec={}, ended_lap={})", c.total_laps, c.sections.len(), p.section_id, p.lap));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "tracks failed to finish ({}/{tested}): {:?}",
+            failed.len(),
+            failed
+        );
+        eprintln!("verified 3D portal finish line on ALL {tested} installed tracks!");
+    }
+
+    #[test]
+    fn remote_n2o_ping_and_disconnect_sync_in_racer_summaries() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let cfg_a = RaceConfig {
+            track_id: "village_R01".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 3,
+            kart_id: 114,
+            ai_count: 0,
+            skip_countdown: true,
+            local_slot: 0,
+            player_name: "Host".into(),
+            remote_racers: vec![RemoteKartConfig {
+                slot: 1,
+                name: "Guest".into(),
+                team: TeamId::Blue,
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "bazzi".into(),
+            }],
+            ..Default::default()
+        };
+        let cfg_b = RaceConfig {
+            local_slot: 1,
+            player_name: "Guest".into(),
+            remote_racers: vec![RemoteKartConfig {
+                slot: 0,
+                name: "Host".into(),
+                team: TeamId::Red,
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+            }],
+            ..cfg_a.clone()
+        };
+
+        let mut world_a = RaceWorld::from_vfs(&vfs, cfg_a).expect("world_a");
+        let mut world_b = RaceWorld::from_vfs(&vfs, cfg_b).expect("world_b");
+
+        world_a.local_ping_ms = 28;
+        world_a.player.n2o_stock = 2;
+        world_b.local_ping_ms = 145;
+        world_b.player.n2o_stock = 1;
+
+        let pkt_b = world_b.build_local_kart_packet(false);
+        assert!(world_a.apply_remote_kart_packet(1, &pkt_b));
+
+        let sums = world_a.racer_summaries();
+        let host = sums.iter().find(|s| s.is_player).expect("host summary");
+        let guest = sums.iter().find(|s| !s.is_player).expect("guest summary");
+        assert_eq!(host.n2o_charges, 2);
+        assert_eq!(host.ping_ms, 28);
+        assert!(!host.disconnected);
+        assert_eq!(guest.n2o_charges, 1);
+        assert_eq!(guest.ping_ms, 145);
+        assert!(!guest.disconnected);
+
+        // Explicit WebSocket drop marks remote kart disconnected immediately.
+        world_a.mark_remote_disconnected(1, true);
+        let sums_drop = world_a.racer_summaries();
+        let guest_drop = sums_drop.iter().find(|s| !s.is_player).unwrap();
+        assert!(guest_drop.disconnected);
+
+        // Receiving a fresh packet clears the disconnected state and updates ping/N2O.
+        world_b.local_ping_ms = 290;
+        world_b.player.n2o_stock = 2;
+        let pkt_b2 = world_b.build_local_kart_packet(false);
+        assert!(world_a.apply_remote_kart_packet(1, &pkt_b2));
+        let sums_rec = world_a.racer_summaries();
+        let guest_rec = sums_rec.iter().find(|s| !s.is_player).unwrap();
+        assert!(!guest_rec.disconnected);
+        assert_eq!(guest_rec.n2o_charges, 2);
+        assert_eq!(guest_rec.ping_ms, 290);
+
+        // Stepping >5s with no further packets marks a non-finished remote kart disconnected.
+        for _ in 0..270 {
+            world_a.step(20, KartInput::default(), false, false);
+        }
+        let sums_stale = world_a.racer_summaries();
+        let guest_stale = sums_stale.iter().find(|s| !s.is_player).unwrap();
+        assert!(
+            guest_stale.disconnected,
+            "remote kart silent for >5s during active race should be marked disconnected"
+        );
+    }
+
+    #[test]
+    fn reverse_crossing_start_line_never_awards_free_lap() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = TrackCatalog::load(&vfs);
+
+        for tid in ["village_R01", "desert_R01", "forest_R02"] {
+            let meta = catalog.get(tid).expect("track meta");
+            let bytes = vfs
+                .read(&format!("track/{}/track.1s", meta.folder))
+                .expect("read track.1s");
+            let root = kr_rho::parse_reobject(&bytes).expect("parse track");
+            let course = CourseGraph::from_track(&root, meta.laps).expect("CourseGraph");
+
+            let start_sec = &course.sections[course.start_section];
+            let s_center = start_sec.portal_center;
+            let s_norm = start_sec.portal_normal.normalize_or_zero();
+            let before_start = s_center - s_norm * 3.0;
+            let after_start = s_center + s_norm * 3.0;
+
+            // Case A: Directly reverse across start line 5x, then drive forward each time.
+            let mut prog = KartCourseProgress::at_start(&course);
+            let mut pos = after_start;
+            for cycle in 0..5u32 {
+                let ev_back = course.update_kart(&mut prog, pos, before_start, s_norm, -s_norm * 8.0, cycle * 500 + 100);
+                pos = before_start;
+                assert!(!ev_back.finished_race, "{tid}: reversing cannot finish race");
+                assert_eq!(prog.lap, 0, "{tid}: reversing across start on Lap 1 must drop lap to 0");
+                assert!(
+                    prog.total_progress < 0.0,
+                    "{tid}: backing up behind start must yield negative total_progress, got {}",
+                    prog.total_progress
+                );
+
+                let ev_fwd = course.update_kart(&mut prog, pos, after_start, s_norm, s_norm * 8.0, cycle * 500 + 200);
+                pos = after_start;
+                assert_eq!(prog.lap, 1, "{tid}: crossing back forward after reverse must restore lap=1, never 2");
+                assert!(ev_fwd.lap_changed.is_none(), "{tid}: returning to Lap 1 must not emit LapAdvance");
+                assert!(!ev_fwd.finished_race, "{tid}: reverse+forward cannot finish race");
+            }
+
+            // Case B: Drive forward past 2 portals (`has_left_start = true`), reverse all the way back
+            // behind the start line + 1 extra section, then drive forward across the finish line!
+            let mut prog2 = KartCourseProgress::at_start(&course);
+            let mut pos2 = after_start;
+            let s1 = start_sec.nexts[0];
+            let s2 = course.sections[s1].nexts[0];
+            for &nxt in &[s1, s2] {
+                let ns = &course.sections[nxt];
+                let fnm = ns.portal_normal.normalize_or_zero();
+                let b = ns.portal_center - fnm * 2.5;
+                let a = ns.portal_center + fnm * 2.5;
+                course.update_kart(&mut prog2, pos2, b, fnm, fnm * 20.0, 1000);
+                course.update_kart(&mut prog2, b, a, fnm, fnm * 20.0, 1050);
+                pos2 = a;
+            }
+            assert!(prog2.has_left_start, "{tid}: driving 2 sections forward should leave start");
+            assert_eq!(prog2.lap, 1);
+
+            // Reverse back through s2 -> s1 -> start_section -> last_section -> second_to_last!
+            for &sec_back in &[s2, s1, course.start_section] {
+                let bs = &course.sections[sec_back];
+                let fnm = bs.portal_normal.normalize_or_zero();
+                let a = bs.portal_center + fnm * 2.5;
+                let b = bs.portal_center - fnm * 2.5;
+                course.update_kart(&mut prog2, pos2, a, fnm, -fnm * 8.0, 2000);
+                course.update_kart(&mut prog2, a, b, fnm, -fnm * 8.0, 2050);
+                pos2 = b;
+            }
+            assert_eq!(prog2.lap, 0, "{tid}: reversing past start line after driving forward must drop lap to 0");
+
+            // Reverse 1 more section behind finish, then drive forward across finish line!
+            let last_sec_id = prog2.section_id;
+            let last_sec = &course.sections[last_sec_id];
+            let lnm = last_sec.portal_normal.normalize_or_zero();
+            let lb = last_sec.portal_center - lnm * 2.5;
+            let la = last_sec.portal_center + lnm * 2.5;
+            course.update_kart(&mut prog2, pos2, la, lnm, -lnm * 8.0, 2100);
+            course.update_kart(&mut prog2, la, lb, lnm, -lnm * 8.0, 2150);
+            // Now drive forward back across `last_sec` and across `start_section`!
+            course.update_kart(&mut prog2, lb, la, lnm, lnm * 20.0, 2200);
+            let ev_cheat = course.update_kart(&mut prog2, la, after_start, s_norm, s_norm * 20.0, 2250);
+            assert_eq!(prog2.lap, 1, "{tid}: reverse-2-sections + forward across finish must stay Lap 1!");
+            assert!(ev_cheat.lap_changed.is_none());
+            assert!(!ev_cheat.finished_race);
+        }
+
+        // Case C: Real physics driving test in `RaceWorld` on `village_R01`:
+        // Drive forward briefly, reverse across start line, then accelerate across start line!
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        )
+        .expect("RaceWorld village_R01");
+        let fwd_in = KartInput { throttle: 1.0, ..Default::default() };
+        let rev_in = KartInput { brake: 1.0, ..Default::default() };
+        for _ in 0..80 {
+            world.step(20, fwd_in, false, false);
+        }
+        for _ in 0..220 {
+            world.step(20, rev_in, false, false);
+        }
+        for _ in 0..160 {
+            world.step(20, fwd_in, false, false);
+        }
+        assert_eq!(
+            world.player_progress.lap, 1,
+            "real physics reverse+forward over start line must stay on Lap 1"
+        );
+        assert!(world.lap_splits_ms.is_empty(), "must not record fake lap split");
+        assert!(!world.player_finished);
+    }
+
+    #[test]
+    fn cliff_fall_and_desert_broken_bridge_always_auto_recover_onto_safe_road() {
+        use glam::Vec3;
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+
+        // 1) `desert_R01` (沙漠旋转工地) `sec=114` (`断桥` broken bridge):
+        //    Case A: Fall onto `"리셋"` (`SurfaceKind::Reset`) floor under the broken bridge gap!
+        //    Case B: Fall off the SIDE cliff of `断桥` where there is NO Reset plane and `black_planes == 0`!
+        //    Case C: Manual `R` respawn while directly inside the `断桥` VOID/Reset waypoints!
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "desert_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        )
+        .expect("RaceWorld desert_R01");
+
+        // Case A: Drop right onto the `"리셋"` floor at `(734.5, 250.0, 41.5)` (`sec=114`)!
+        world.events.clear();
+        world.player_progress.section_id = 114;
+        world.player_progress.section_progress = 115.0;
+        world.player.pos = Vec3::new(734.5, 250.0, 41.5);
+        world.player.vel = Vec3::new(0.0, 0.0, -5.0);
+        world.player.on_ground = false;
+        let mut respawned = false;
+        for _ in 0..80 {
+            world.step(20, KartInput::default(), false, false);
+            if world.events.iter().any(|e| matches!(e, RaceEvent::Respawn { racer_idx: 0 })) {
+                respawned = true;
+                break;
+            }
+        }
+        assert!(respawned, "falling onto desert_R01 broken-bridge Reset plane MUST auto-recover!");
+        // Step 10 ticks to confirm kart settles solidly on drivable non-Reset road (NOT void or Reset!).
+        for _ in 0..10 {
+            world.step(20, KartInput::default(), false, false);
+        }
+        assert!(
+            world.player.on_ground,
+            "respawned kart on desert_R01 must sit solidly on road, pos={:?}",
+            world.player.pos
+        );
+        assert_ne!(
+            world.player.ground_surface,
+            kr_physics::SurfaceKind::Reset,
+            "respawned kart MUST NOT land back on Reset plane! pos={:?}",
+            world.player.pos
+        );
+        assert!(
+            world.player.pos.z >= 45.0 && world.player.pos.y < 238.0,
+            "respawn on desert_R01 sec=114 should land on the bridge deck BEFORE the broken-bridge gap, got pos={:?}",
+            world.player.pos
+        );
+        assert!(
+            world.player.forward.y > 0.7,
+            "respawn on desert_R01 sec=114 should face forward (+Y) toward bridge, got fwd={:?}",
+            world.player.forward
+        );
+
+        // Case B: Fall off the SIDE of the elevated bridge into void (`x = 780`, NO Reset plane, NO black_plane!)
+        world.events.clear();
+        world.player_progress.section_id = 114;
+        world.player_progress.section_progress = 70.0;
+        world.player.pos = Vec3::new(785.0, 210.0, 46.0);
+        world.player.vel = Vec3::new(8.0, 0.0, -4.0);
+        world.player.on_ground = false;
+        let mut cliff_respawned = false;
+        for _ in 0..120 {
+            world.step(20, KartInput::default(), false, false);
+            if world.events.iter().any(|e| matches!(e, RaceEvent::Respawn { racer_idx: 0 })) {
+                cliff_respawned = true;
+                break;
+            }
+        }
+        assert!(
+            cliff_respawned,
+            "falling off side cliff in desert_R01 (with 0 black_planes!) MUST auto-recover within 2.4s! pos={:?}",
+            world.player.pos
+        );
+        for _ in 0..10 {
+            world.step(20, KartInput::default(), false, false);
+        }
+        assert!(
+            world.player.on_ground && world.player.ground_surface != kr_physics::SurfaceKind::Reset,
+            "cliff auto-recovery must place kart cleanly on drivable road, pos={:?} on_ground={} surf={:?}",
+            world.player.pos,
+            world.player.on_ground,
+            world.player.ground_surface
+        );
+
+        // Case C: Manual respawn while directly on VOID waypoint (`sec=106` end / `sec=114` wp 9)
+        for (sec_id, sec_s) in [(106usize, 9.6f32), (114, 118.0), (114, 136.0)] {
+            world.player_progress.section_id = sec_id;
+            world.player_progress.section_progress = sec_s;
+            world.respawn_player();
+            for _ in 0..10 {
+                world.step(20, KartInput::default(), false, false);
+            }
+            assert!(
+                world.player.on_ground
+                    && world.player.ground_surface != kr_physics::SurfaceKind::Reset
+                    && world.player.up.z >= 0.72,
+                "manual respawn at desert_R01 sec={sec_id} s={sec_s} must settle on safe road, pos={:?} on_ground={} surf={:?}",
+                world.player.pos,
+                world.player.on_ground,
+                world.player.ground_surface
+            );
+        }
+
+        // 2) Verify cliff fall auto-recovery across multiple other cliff/gap tracks!
+        for tid in ["desert_R02", "desert_R04", "mine_R01", "northeu_R01", "forest_R04", "castle_R01"] {
+            let mut w = RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: tid.into(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: 3,
+                    kart_id: 114,
+                    ai_count: 0,
+                    skip_countdown: true,
+                    ..RaceConfig::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("load {tid}: {e}"));
+            let mid_sec = (w.course.sections.len() / 2).min(w.course.sections.len() - 1);
+            w.player_progress.section_id = mid_sec;
+            w.player_progress.section_progress = 0.0;
+            let (wp, dir) = w.course.sample_section_at(mid_sec, 0.0);
+            let right = Vec3::new(dir.y, -dir.x, 0.0).normalize_or_zero();
+            // Push kart 60m sideways off the track and drop it 12m below!
+            w.player.pos = wp + right * 60.0 - Vec3::Z * 12.0;
+            w.player.vel = Vec3::new(0.0, 0.0, -10.0);
+            w.player.on_ground = false;
+            w.events.clear();
+            let mut recovered = false;
+            for _ in 0..120 {
+                w.step(20, KartInput::default(), false, false);
+                if w.events.iter().any(|e| matches!(e, RaceEvent::Respawn { racer_idx: 0 })) {
+                    recovered = true;
+                    break;
+                }
+            }
+            assert!(recovered, "{tid}: falling off cliff MUST auto-recover within 2.4s");
+            for _ in 0..10 {
+                w.step(20, KartInput::default(), false, false);
+            }
+            assert!(
+                w.player.on_ground && w.player.ground_surface != kr_physics::SurfaceKind::Reset,
+                "{tid}: auto-recovery must place kart cleanly on drivable road, pos={:?} on_ground={} surf={:?}",
+                w.player.pos,
+                w.player.on_ground,
+                w.player.ground_surface
+            );
+        }
+
+        // 3) Verify normal driving on `desert_F01` (where waypoints float 9m above road) NEVER false-triggers respawn!
+        let mut wf = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "desert_F01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        )
+        .expect("RaceWorld desert_F01");
+        let fwd = KartInput { throttle: 1.0, ..Default::default() };
+        for _ in 0..120 {
+            wf.step(20, fwd, false, false);
+            assert!(
+                !wf.events.iter().any(|e| matches!(e, RaceEvent::Respawn { racer_idx: 0 })),
+                "normal driving on desert_F01 must NEVER false-trigger auto-respawn!"
+            );
+        }
+    }
+
+    #[test]
+    fn respawn_preserves_banked_nitro_gauge_while_clearing_pending() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        )
+        .expect("RaceWorld village_R01");
+
+        let max_g = world.player.spec.drift_max_gauge;
+        world.player.drift_gauge = max_g * 0.62;
+        world.player.drift_gauge_pending = max_g * 0.25;
+        world.player.drift_charging = true;
+        world.player.n2o_stock = 1;
+
+        world.respawn_player();
+
+        assert!(
+            (world.player.drift_gauge - max_g * 0.62).abs() < 1e-3,
+            "respawn must preserve banked N2O gauge (got {}, expected {})",
+            world.player.drift_gauge,
+            max_g * 0.62
+        );
+        assert_eq!(world.player.n2o_stock, 1, "respawn must preserve banked N2O bottles");
+        assert_eq!(world.player.drift_gauge_pending, 0.0, "respawn clears unbanked pending drift");
+        assert!(!world.player.drift_charging);
+    }
+
+    #[test]
+    fn exact_decompiled_pvp_elastic_bounce_and_rtt_relay() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let cfg_a = RaceConfig {
+            track_id: "village_R01".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 3,
+            kart_id: 114,
+            ai_count: 0,
+            skip_countdown: true,
+            local_slot: 0,
+            player_name: "Host".into(),
+            remote_racers: vec![RemoteKartConfig {
+                slot: 1,
+                name: "Guest".into(),
+                team: TeamId::Blue,
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+            }],
+            ..RaceConfig::default()
+        };
+        let cfg_b = RaceConfig {
+            local_slot: 1,
+            player_name: "Guest".into(),
+            remote_racers: vec![RemoteKartConfig {
+                slot: 0,
+                name: "Host".into(),
+                team: TeamId::Red,
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+            }],
+            ..cfg_a.clone()
+        };
+        let mut world_a = RaceWorld::from_vfs(&vfs, cfg_a).expect("world_a");
+        let mut world_b = RaceWorld::from_vfs(&vfs, cfg_b).expect("world_b");
+
+        // Place Host and Guest side-by-side right next to each other, Host slamming right into Guest
+        // at 10 m/s lateral closing speed! Also arm mini_boost and set banked/pending N2O to verify
+        // `0x67cd00` disarms mini_boost WITHOUT wiping drift_gauge!
+        let base_pos = world_a.player.pos;
+        let right = world_a.player.right;
+        let fwd = world_a.player.forward;
+        world_a.player.pos = base_pos;
+        world_a.player.vel = fwd * 30.0 + right * 10.0;
+        world_a.player.mini_boost_armed = true;
+        world_a.player.drift_gauge = 1200.0;
+        world_a.player.drift_gauge_pending = 450.0;
+
+        world_b.player.pos = base_pos + right * 1.15;
+        world_b.player.vel = fwd * 30.0;
+        let pkt_b = world_b.build_local_kart_packet(false);
+        assert!(world_a.apply_remote_kart_packet(1, &pkt_b));
+        world_a.remote_karts[0].net.update(world_a.now_ms);
+        world_a.remote_karts[0].net.pos = base_pos + right * 1.15;
+        world_a.remote_karts[0].net.target_pos = base_pos + right * 1.15;
+
+        // Step world_a: Host collides with Guest -> exact `e = 0.4` elastic bounce (`dv_a ~ -7.0 m/s`
+        // along `right`, `dv_b ~ +7.0 m/s` along `right`), emits `GameKartBumpPacket`!
+        let guest_pos_before = world_a.remote_karts[0].net.pos;
+        world_a.step(16, KartInput::default(), false, false);
+        assert!(world_a.bumped_last_step, "Host must register PvP bump");
+        let host_lat_after = world_a.player.vel.dot(right);
+        assert!(
+            host_lat_after < 5.0,
+            "Host must bounce strongly away from Guest (expected < 5 m/s, got {host_lat_after:.2})"
+        );
+        assert!(!world_a.player.mini_boost_armed, "0x67cd00 disarms mini_boost_armed");
+        assert_eq!(world_a.player.drift_gauge, 1200.0, "kart bump must preserve banked N2O");
+        assert!(
+            (world_a.remote_karts[0].net.pos - guest_pos_before).dot(right) > 0.05,
+            "Guest must visibly recoil away on frame 0 locally"
+        );
+        let bumps: Vec<_> = world_a.pending_remote_bumps.drain(..).collect();
+        assert_eq!(bumps.len(), 1, "expected 1 outbound GameKartBumpPacket for Guest");
+        let bp = bumps[0];
+        assert_eq!(bp.target_slot, 1);
+        assert!(
+            bp.dv.dot(right) > 4.0,
+            "outbound reaction impulse must push Guest away (+right), got {:.2}",
+            bp.dv.dot(right)
+        );
+
+        // Now simulate asymmetric RTT: Guest receives Host's POST-BOUNCE packet (no local overlap!)
+        // followed by `bp`: Guest MUST still bounce cleanly along `+right`!
+        let pkt_a_post = world_a.build_local_kart_packet(false);
+        assert!(world_b.apply_remote_kart_packet(0, &pkt_a_post));
+        world_b.remote_karts[0].net.update(world_b.now_ms);
+        let guest_lat_before = world_b.player.vel.dot(right);
+        assert!(world_b.apply_remote_kart_bump(0, &bp), "Guest must accept relayed bounce");
+        let guest_lat_after = world_b.player.vel.dot(right);
+        assert!(
+            guest_lat_after - guest_lat_before > 4.0,
+            "Guest must bounce symmetrically from relayed impulse (+{:.2} m/s)",
+            guest_lat_after - guest_lat_before
+        );
+        // Duplicate relayed packet within 120 ms must be ignored (zero double-bounce!).
+        assert!(
+            !world_b.apply_remote_kart_bump(0, &bp),
+            "duplicate bump within dedup window must not double-bounce"
+        );
+    }
+
+    #[test]
+    fn exact_decompiled_pvai_and_ai_vs_ai_bouncing() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 2,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        )
+        .expect("RaceWorld village_R01 with 2 AI");
+
+        // Step a few ticks so both player and AI are rolling on road.
+        for _ in 0..20 {
+            world.step(20, KartInput { throttle: 1.0, ..Default::default() }, false, false);
+        }
+
+        // 1) Player slams AI[0] from the left at 12 m/s lateral speed!
+        let ai_pos = world.ai_karts[0].pos;
+        let ai_right = world.ai_karts[0].rot.x_axis;
+        let ai_fwd = world.ai_karts[0].forward;
+        world.player.pos = ai_pos - ai_right * 1.15;
+        world.player.vel = ai_fwd * world.ai_karts[0].speed + ai_right * 12.0;
+
+        world.step(16, KartInput { throttle: 1.0, ..Default::default() }, false, false);
+        assert!(world.bumped_last_step, "Player vs AI must detect collision");
+        assert!(
+            world.ai_karts[0].bounce_active,
+            "AI must enter GoAiKart::onCollide bounce state"
+        );
+        assert!(
+            world.ai_karts[0].bounce_speed >= 20.0,
+            "Player-vs-AI bounce_speed must be |v_rel|/2 + 20.0, got {:.2}",
+            world.ai_karts[0].bounce_speed
+        );
+        assert!(
+            world.player.vel.dot(ai_right) < 6.0,
+            "Player must rebound away from AI (-right), got {:.2}",
+            world.player.vel.dot(ai_right)
+        );
+        // Step 250 ms further: AI[0] must visibly displace laterally along +ai_right while staying grounded!
+        let lat_at_hit = (world.ai_karts[0].pos - ai_pos).dot(ai_right);
+        for _ in 0..15 {
+            world.step(16, KartInput::default(), false, false);
+        }
+        let lat_after_bounce = (world.ai_karts[0].pos - ai_pos).dot(ai_right);
+        assert!(
+            lat_after_bounce > lat_at_hit + 0.30,
+            "AI must visibly bounce sideways along +right (at_hit={lat_at_hit:.2} -> after={lat_after_bounce:.2})"
+        );
+        assert!(world.ai_karts[0].grounded, "bounced AI must stay cleanly grounded on track road");
+
+        // 2) AI vs AI collision: place AI[1] overlapping AI[0] -> both enter AI-vs-AI bounce (`+15.0`)
+        //    and separate cleanly!
+        world.ai_karts[0].bounce_active = false;
+        world.ai_karts[1].bounce_active = false;
+        let p0 = world.ai_karts[0].pos;
+        let r0 = world.ai_karts[0].rot.x_axis;
+        world.ai_karts[1].pos = p0 + r0 * 0.9;
+        world.ai_karts[1].progress = world.ai_karts[0].progress.clone();
+        // Move player well out of the way so only AI[0] & AI[1] interact.
+        world.player.pos = p0 - world.ai_karts[0].forward * 25.0;
+
+        world.step(16, KartInput::default(), false, false);
+        assert!(
+            world.ai_karts[0].bounce_active && world.ai_karts[1].bounce_active,
+            "AI-vs-AI overlap must trigger bounce on both AI karts"
+        );
+        assert!(
+            world.ai_karts[0].bounce_speed >= 15.0 && world.ai_karts[1].bounce_speed >= 15.0,
+            "AI-vs-AI bounce_speed must be >= 15.0"
+        );
+    }
+
+    #[test]
+    fn ai_racers_drift_charge_and_fire_n2o_and_stay_strictly_on_track() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+
+        for tid in ["village_R01", "forest_R02", "desert_R01", "factory_R01"] {
+            let mut world = RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: tid.into(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: 3,
+                    kart_id: 114,
+                    ai_count: 3,
+                    skip_countdown: true,
+                    ..RaceConfig::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("load {tid}: {e}"));
+
+            let mut saw_drift = false;
+            let mut saw_n2o_bottle = false;
+            let mut saw_n2o_boost = false;
+            let mut saw_mini_boost = false;
+            let mut peak_steer_rad = 0.0f32;
+            let mut peak_slip_rad = 0.0f32;
+            let mut peak_roll_rad = 0.0f32;
+            let mut off_road_steps = 0usize;
+            let mut total_grounded_checks = 0usize;
+            let mut ray_scratch = Vec::with_capacity(32);
+
+            // Simulate 36 seconds (1800 x 20 ms) of full Speed racing across corners & straights.
+            for step in 0..1800 {
+                world.step(20, KartInput::default(), false, false);
+                for ai in &world.ai_karts {
+                    if ai.is_drifting {
+                        saw_drift = true;
+                    }
+                    if ai.n2o_stock > 0 {
+                        saw_n2o_bottle = true;
+                    }
+                    match ai.active_boost_kind(world.now_ms) {
+                        kr_physics::BoostKind::Normal => saw_n2o_boost = true,
+                        kr_physics::BoostKind::Mini => saw_mini_boost = true,
+                        _ => {}
+                    }
+                    peak_steer_rad = peak_steer_rad.max(ai.visual_steer_rad.abs());
+                    peak_slip_rad = peak_slip_rad.max(ai.drift_slip_angle.abs());
+                    peak_roll_rad = peak_roll_rad.max(ai.visual_body_roll_rad.abs());
+
+                    // Every 5th tick (~10 Hz), independently verify every grounded AI kart is
+                    // squarely over flat drivable `road_tris` (never outside walls or on Reset!).
+                    if step % 5 == 0 && ai.grounded {
+                        total_grounded_checks += 1;
+                        let hit = world.track.raycast_road_only_fast(
+                            ai.pos + glam::Vec3::Z * 2.5,
+                            glam::Vec3::NEG_Z * 5.0,
+                            false,
+                            &mut ray_scratch,
+                        );
+                        let valid = hit.is_some_and(|h| {
+                            h.surface != kr_physics::SurfaceKind::Reset
+                                && h.normal.z >= 0.68
+                                && (h.point.z - ai.pos.z).abs() <= 1.2
+                        });
+                        if !valid {
+                            off_road_steps += 1;
+                        }
+                    }
+                }
+            }
+
+            // Confirm leaderboard RacerSummary exposes real AI drift/N2O state too!
+            let sums = world.racer_summaries();
+            assert_eq!(sums.len(), 4);
+
+            assert!(saw_drift, "{tid}: AI must actively drift corners");
+            assert!(saw_n2o_bottle, "{tid}: AI must earn N2O bottles from corner drifting");
+            assert!(saw_n2o_boost, "{tid}: AI must deploy earned Speed-mode N2O boosters");
+            assert!(saw_mini_boost, "{tid}: AI must trigger mini-boosts exiting clean drifts");
+            assert!(
+                peak_steer_rad > 0.22,
+                "{tid}: AI front wheels & driver must visibly steer (peak={peak_steer_rad:.3})"
+            );
+            assert!(
+                peak_slip_rad > 0.25,
+                "{tid}: AI chassis must visibly drift sideways (peak={peak_slip_rad:.3})"
+            );
+            assert!(
+                peak_roll_rad > 0.06,
+                "{tid}: AI chassis must visibly roll into corners/drifts (peak={peak_roll_rad:.3})"
+            );
+            assert!(
+                total_grounded_checks > 100 && off_road_steps == 0,
+                "{tid}: grounded AI left drivable road on {off_road_steps}/{total_grounded_checks} checks!"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_way_matches_decompiled_gocourse_physics_and_hysteresis() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let bytes = vfs
+            .read("track/village_R01/track.1s")
+            .expect("read village_R01/track.1s");
+        let root = kr_rho::parse_reobject(&bytes).expect("parse village_R01");
+        let course = CourseGraph::from_track(&root, 2).expect("CourseGraph");
+
+        // Compute the exact `(prev, next)` macro forward chord for `start_section` (`0x777e7f..0x777ec9`).
+        let s0 = &course.sections[course.start_section];
+        let p_next = course.sections[s0.nexts[0]]
+            .waypoints
+            .first()
+            .copied()
+            .unwrap();
+        let p_prev = course.sections[s0.prevs[0]]
+            .waypoints
+            .last()
+            .copied()
+            .unwrap();
+        let track_dir = (p_next - p_prev).normalize();
+        let right_dir = track_dir.cross(glam::Vec3::Z).normalize();
+        let pos = s0.waypoints[s0.waypoints.len() / 2];
+
+        // 1. Stationary kart facing 180° backward for 8 s -> NEVER wrong-way, NEVER auto-resets!
+        let mut prog = KartCourseProgress::at_start(&course);
+        for step in 0..=80u32 {
+            let ev = course.update_kart(&mut prog, pos, pos, -track_dir, glam::Vec3::ZERO, step * 100);
+            assert!(!prog.is_wrong_way, "stationary backward kart must never trigger WRONG WAY");
+            assert!(prog.wrong_way_since_ms.is_none());
+            assert!(!ev.request_wrong_way_reset);
+        }
+
+        // 2. Slow turn-around facing backward (`|vel| = 2.0 m/s`, `vel_sq = 4.0 < 5.0`) -> NEVER wrong-way!
+        for step in 81..=140u32 {
+            let ev = course.update_kart(&mut prog, pos, pos, -track_dir, -track_dir * 2.0, step * 100);
+            assert!(!prog.is_wrong_way, "slow backward speed (< sqrt(5) m/s) must never trigger WRONG WAY");
+            assert!(!ev.request_wrong_way_reset);
+        }
+
+        // 3. Reversing in reverse gear while facing forward -> NEVER wrong-way!
+        for step in 141..=200u32 {
+            let ev = course.update_kart(&mut prog, pos, pos, track_dir, -track_dir * 12.0, step * 100);
+            assert!(!prog.is_wrong_way, "reversing while facing forward must never trigger WRONG WAY");
+            assert!(!ev.request_wrong_way_reset);
+        }
+
+        // 4. Deep spinout / drift (>120° nose angle) while sliding forward or sideways -> NEVER wrong-way!
+        for (label, vel) in [
+            ("sliding forward", track_dir * 15.0),
+            ("sliding sideways", right_dir * 15.0),
+            ("sliding 115 deg off forward", (-track_dir * 0.42 + right_dir * 0.907).normalize() * 15.0),
+        ] {
+            for step in 0..=40u32 {
+                let ev = course.update_kart(&mut prog, pos, pos, -track_dir, vel, 30_000 + step * 100);
+                assert!(!prog.is_wrong_way, "{label}: must never trigger WRONG WAY");
+                assert!(!ev.request_wrong_way_reset);
+            }
+        }
+
+        // 5. Continuous active backward driving (`dot_fwd <= -0.5`, `|vel|^2 >= 5.0`, `dot_vel <= -0.5`):
+        //    - `0..=1000 ms` -> pending only, NO sign yet (`is_wrong_way == false`).
+        //    - `> 1000 ms` -> `is_wrong_way == true` (`wrong_way_time_ms` set!).
+        //    - Stopping / turning forward immediately clears `is_wrong_way` and saves `last_wrong_way_end_ms`.
+        let mut p2 = KartCourseProgress::at_start(&course);
+        let back_vel = -track_dir * 10.0;
+        let ev0 = course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 10_000);
+        assert!(!p2.is_wrong_way && !ev0.request_wrong_way_reset);
+        assert_eq!(p2.wrong_way_since_ms, Some(10_000));
+
+        // Exactly 1000 ms elapsed -> still NOT active (`cmp ecx, 0x3e8; jbe` -> must be strictly `> 1000`).
+        let ev1 = course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 11_000);
+        assert!(!p2.is_wrong_way && !ev1.request_wrong_way_reset);
+
+        // At 1050 ms elapsed -> confirmed wrong-way activates at `wrong_way_time_ms = 11_050`!
+        let ev2 = course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 11_050);
+        assert!(p2.is_wrong_way, "must activate after >1000 ms active backward driving");
+        assert_eq!(p2.wrong_way_time_ms, Some(11_050));
+        assert!(!ev2.request_wrong_way_reset);
+
+        // Drive backward for 3000 ms of confirmed wrong-way (t=14_050), then pause/stop at t=14_050.
+        let ev3 = course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 14_000);
+        assert!(p2.is_wrong_way && !ev3.request_wrong_way_reset);
+        let ev_stop = course.update_kart(&mut p2, pos, pos, -track_dir, glam::Vec3::ZERO, 14_050);
+        assert!(!p2.is_wrong_way, "stopping must clear WRONG WAY immediately");
+        assert!(!ev_stop.request_wrong_way_reset);
+        assert_eq!(p2.last_wrong_way_end_ms, Some(14_050));
+
+        // 6. Anti-wiggle hysteresis (`0x777fe7..0x778037`):
+        //    Re-enter active backward driving 1000 ms later (< 5000 ms hysteresis window).
+        //    After >1000 ms confirmation (t=16_100), `wrong_way_time_ms` is backdated by the previous
+        //    3000 ms confirmed duration (`14_050 - 11_050`), so `wrong_way_time_ms = 13_100`.
+        //    Therefore auto-reset fires after only ~2000 ms more (t = 18_150 > 13_100 + 5000)!
+        course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 15_050);
+        assert!(!p2.is_wrong_way, "re-entering still waits 1000 ms confirmation");
+        course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 16_100);
+        assert!(p2.is_wrong_way);
+        assert_eq!(p2.wrong_way_time_ms, Some(13_100));
+        let ev_before_reset = course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 18_100);
+        assert!(!ev_before_reset.request_wrong_way_reset);
+        let ev_reset = course.update_kart(&mut p2, pos, pos, -track_dir, back_vel, 18_150);
+        assert!(
+            ev_reset.request_wrong_way_reset,
+            "anti-wiggle backdated timer must trigger auto-reset once cumulative confirmed wrong-way exceeds 5000 ms"
+        );
+
+        // 7. Continuous fresh wrong-way takes > 6000 ms total (1000 ms confirm + 5000 ms reset) before auto-reset!
+        let mut p3 = KartCourseProgress::at_start(&course);
+        let mut first_sign_ms = None;
+        let mut first_reset_ms = None;
+        for step in 0..=450u32 {
+            let t = 50_000 + step * 16;
+            let ev = course.update_kart(&mut p3, pos, pos, -track_dir, back_vel, t);
+            if p3.is_wrong_way && first_sign_ms.is_none() {
+                first_sign_ms = Some(t - 50_000);
+            }
+            if ev.request_wrong_way_reset && first_reset_ms.is_none() {
+                first_reset_ms = Some(t - 50_000);
+            }
+        }
+        assert!(
+            matches!(first_sign_ms, Some(ms) if (1001..=1040).contains(&ms)),
+            "expected banner at ~1008..1024 ms, got {first_sign_ms:?}"
+        );
+        assert!(
+            matches!(first_reset_ms, Some(ms) if (6010..=6080).contains(&ms)),
+            "expected player auto-reset at ~6016..6064 ms (1s confirm + 5s active), got {first_reset_ms:?}"
+        );
+
+        // 8. Real `RaceWorld` check: reversing with Down while facing forward NEVER shows WRONG WAY!
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                laps_override: Some(2),
+                ..Default::default()
+            },
+        )
+        .expect("RaceWorld village_R01");
+        let rev_in = kr_physics::KartInput {
+            brake: 1.0,
+            ..Default::default()
+        };
+        for _ in 0..180 {
+            world.step(16, rev_in, false, false);
+            assert!(
+                !world.player_progress.is_wrong_way,
+                "backing up in reverse gear while facing forward must never trigger WRONG WAY!"
+            );
+        }
+
+        // 9. Multi-branch chord check (`0x777e20..0x777f53`): on a track with a split/fork
+        //    (`village_R01` or `desert_R01`), driving along ANY valid `(prev, next)` chord clears
+        //    wrong-way even if it opposes another branch!
+        for tid in ["village_R01", "desert_R01", "forest_R04"] {
+            let b = vfs.read(&format!("track/{tid}/track.1s")).expect("read track");
+            let r = kr_rho::parse_reobject(&b).expect("parse track");
+            let cg = CourseGraph::from_track(&r, 2).expect("CourseGraph");
+            if let Some(branch_sec) = cg.sections.iter().find(|s| s.nexts.len() >= 2 && !s.prevs.is_empty()) {
+                let bpos = branch_sec.waypoints[branch_sec.waypoints.len() / 2];
+                for &nxt_id in &branch_sec.nexts {
+                    let pn = cg.sections[nxt_id].waypoints.first().copied().unwrap_or(cg.sections[nxt_id].portal_center);
+                    let pp = cg.sections[branch_sec.prevs[0]].waypoints.last().copied().unwrap_or(cg.sections[branch_sec.prevs[0]].portal_center);
+                    let bdir = (pn - pp).normalize_or_zero();
+                    if bdir.length_squared() > 0.5 {
+                        let mut bp = KartCourseProgress::at_start(&cg);
+                        bp.section_id = branch_sec.id;
+                        for step in 0..=80u32 {
+                            cg.update_kart(&mut bp, bpos, bpos, bdir, bdir * 20.0, step * 50);
+                            assert!(
+                                !bp.is_wrong_way,
+                                "{tid} branch sec {}: driving along valid outgoing branch {nxt_id} must not trigger WRONG WAY",
+                                branch_sec.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn speed_team_shared_gauge_upgrades_red_to_blue_team_booster_and_scores_points() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedTeam,
+                speed_type: 3,
+                kart_id: 114,
+                player_team: TeamId::Red,
+                ai_count: 3,
+                skip_countdown: true,
+                laps_override: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("load SpeedTeam");
+
+        // 2v2 Red vs Blue auto-balance check (player Red + 1 Red AI + 2 Blue AI)
+        assert_eq!(world.team_member_count(TeamId::Red), 2);
+        assert_eq!(world.team_member_count(TeamId::Blue), 2);
+
+        // Give Red player & Red teammate Red N2O bottles, then feed team drift gauge to 100%!
+        world.player.push_n2o_bottle(kr_physics::N2oSlotKind::Normal);
+        assert_eq!(world.player.n2o_stock, 1);
+        assert_eq!(world.player.n2o_slots[0], kr_physics::N2oSlotKind::Normal);
+        let red_ai_idx = world
+            .ai_karts
+            .iter()
+            .position(|a| a.team == TeamId::Red)
+            .expect("red AI teammate");
+        world.ai_karts[red_ai_idx].n2o_stock = 1;
+        world.ai_karts[red_ai_idx].n2o_cooldown_until_ms = 5_000;
+
+        // Simulate clean drift commits from Red team feeding `team_gauge_delta` -> crosses 1.0!
+        world.player.team_gauge_delta = world.player.spec.drift_max_gauge * 1.2;
+        world.ai_karts[red_ai_idx].team_gauge_delta = world.player.spec.drift_max_gauge * 1.0;
+        world.step(16, KartInput::default(), false, false);
+
+        let events = world.drain_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RaceEvent::TeamBoosterReady { team: TeamId::Red })),
+            "hitting 100% SpeedTeam shared gauge must emit TeamBoosterReady(Red)"
+        );
+        assert_eq!(
+            world.player.n2o_slots[0],
+            kr_physics::N2oSlotKind::Team,
+            "held Red N2O bottle must upgrade in-place to Blue Team Booster!"
+        );
+        assert_eq!(
+            world.ai_karts[red_ai_idx].n2o_team_stock, 1,
+            "teammate AI's held Red N2O must also upgrade to Blue Team Booster!"
+        );
+        assert!(world.team_booster_flash_ms[TeamId::Red.index()] > 0);
+
+        // Firing the upgraded slot triggers `BoostKind::Team` with longer team booster duration!
+        world.step(16, KartInput { throttle: 1.0, ..Default::default() }, true, false);
+        assert_eq!(world.player.boost_kind, kr_physics::BoostKind::Team);
+        assert!(
+            world.player.boost_timer_ms >= 3500,
+            "Team Booster duration must exceed normal 3000ms (got {}ms)",
+            world.player.boost_timer_ms
+        );
+
+        // Verify authentic [10, 8, 6, 5, ...] SpeedTeam scoring, Retire = 0, Perfect Victory & Tie-Breaker!
+        // Make Red team sweep 1st & 2nd (10 + 8 = 18) vs Blue 3rd & 4th (6 + 5 = 11) -> Perfect Victory!
+        world.phase = RacePhase::Finished;
+        world.player_finished = true;
+        world.player_finish_ms = Some(60_000);
+        world.ai_karts[red_ai_idx].finished = true;
+        world.ai_karts[red_ai_idx].finish_time_ms = Some(61_000);
+        let mut t = 62_000u32;
+        for ai in &mut world.ai_karts {
+            if ai.team == TeamId::Blue {
+                ai.finished = true;
+                ai.finish_time_ms = Some(t);
+                t += 1_000;
+            }
+        }
+        world.step(16, KartInput::default(), false, false);
+        assert_eq!(world.team_scores(), [18, 11]);
+        assert_eq!(world.winning_team(), TeamId::Red);
+        assert!(world.is_perfect_team_victory());
+        assert!(world.player_won_finish());
+
+        // Tie-breaker test: Red = 1st (10) + 4th (5) = 15, Blue = 2nd (8) + 3rd (6) = 14 -> Red wins;
+        // Now Red = 1st (10) + Retire (0) = 10, Blue = 2nd (8) + 4th (0 Retire) -> 10 vs 8 -> Red;
+        // Exact tie: 1st Red (10) + 4th Retire (0) vs Blue 2nd (8) + ... let's set 1st(10) vs 2nd+3rd(8+6=14):
+        world.ai_karts[red_ai_idx].finished = false;
+        world.ai_karts[red_ai_idx].finish_time_ms = None;
+        world.step(16, KartInput::default(), false, false);
+        // Red: 1st(10) + Retire(0) = 10; Blue: 2nd(8) + 3rd(6) = 14 -> Blue wins even though Red finished 1st!
+        assert_eq!(world.team_scores(), [10, 14]);
+        assert_eq!(world.winning_team(), TeamId::Blue);
+        assert!(!world.player_won_finish());
+        assert!(!world.is_perfect_team_victory());
+    }
+
+    #[test]
+    fn item_team_cooperative_rules_protect_teammates_and_shield_entire_team() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::ItemTeam,
+                speed_type: 3,
+                kart_id: 114,
+                player_team: TeamId::Red,
+                ai_count: 3,
+                skip_countdown: true,
+                laps_override: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("load ItemTeam");
+
+        let ai_base = world.ai_base();
+        let red_ai_i = world
+            .ai_karts
+            .iter()
+            .position(|a| a.team == TeamId::Red)
+            .expect("red AI");
+        let blue_ais: Vec<usize> = world
+            .ai_karts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| (a.team == TeamId::Blue).then_some(i))
+            .collect();
+        assert_eq!(blue_ais.len(), 2);
+
+        // 1) Order racers via real finished timestamps so `racers_order` puts 1st = Red AI,
+        //    2nd = Blue AI 0, 3rd = Player (Red), 4th = Blue AI 1 even after `world.step`!
+        world.ai_karts[red_ai_i].finished = true;
+        world.ai_karts[red_ai_i].finish_time_ms = Some(50_000);
+        world.ai_karts[blue_ais[0]].finished = true;
+        world.ai_karts[blue_ais[0]].finish_time_ms = Some(52_000);
+        world.player_finished = true;
+        world.player_finish_ms = Some(54_000);
+        world.ai_karts[blue_ais[1]].finished = true;
+        world.ai_karts[blue_ais[1]].finish_time_ms = Some(56_000);
+        world.step(16, KartInput::default(), false, false);
+        world.drain_events();
+        assert_eq!(world.racers_order[0], ai_base + red_ai_i);
+        assert_eq!(world.racers_order[1], ai_base + blue_ais[0]);
+
+        // 2) Player (Red) uses Angel -> BOTH Player AND Red AI teammate get Angel shield; Blue does NOT!
+        world.activate_item(0, ItemKind::Angel);
+        assert!(world.player_status.angel_until_ms > world.now_ms);
+        assert!(world.ai_karts[red_ai_i].status.angel_until_ms > world.now_ms);
+        assert_eq!(world.ai_karts[blue_ais[0]].status.angel_until_ms, 0);
+
+        // 3) Player (Red) uses UFO -> skips 1st-place Red teammate and targets 2nd-place Blue enemy!
+        world.drain_events();
+        world.activate_item(0, ItemKind::Ufo);
+        let evs = world.drain_events();
+        let ufo_hit = evs
+            .iter()
+            .find_map(|e| match *e {
+                RaceEvent::ItemHit { target_idx, item: ItemKind::Ufo, .. } => Some(target_idx),
+                _ => None,
+            })
+            .expect("UFO must target enemy leader");
+        assert_eq!(
+            ufo_hit,
+            ai_base + blue_ais[0],
+            "UFO in ItemTeam must skip friendly 1st place and hit highest enemy!"
+        );
+
+        // 4) Player (Red) uses Devil -> hits ONLY Blue enemies, never Red teammate!
+        world.activate_item(0, ItemKind::Devil);
+        let dev_hits: Vec<usize> = world
+            .drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                RaceEvent::ItemHit { target_idx, item: ItemKind::Devil, .. } => Some(target_idx),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dev_hits.len(), 2);
+        for t in dev_hits {
+            assert_eq!(world.racer_team(t), TeamId::Blue);
+        }
+
+        // 5) Victory rule: Red AI is 1st -> Red Team wins even though Player is 3rd!
+        assert_eq!(world.winning_team(), TeamId::Red);
+        assert!(world.player_won_finish());
+    }
+
+    #[test]
+    fn ice_r01_tunnels_and_black_plane_occluders_never_false_respawn() {
+        use glam::Vec3;
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let cfg = RaceConfig {
+            track_id: "ice_R01".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 2,
+            kart_id: 114,
+            kart_folder: Some("cotton7".into()),
+            ai_count: 0,
+            skip_countdown: true,
+            ..Default::default()
+        };
+
+        let bytes = vfs.read("track/ice_R01/track.1s").expect("read ice_R01");
+        let root = kr_rho::parse_reobject(&bytes).expect("parse ice_R01");
+        let mut aux_paths: std::collections::HashMap<String, Vec<Vec3>> = Default::default();
+        if let kr_rho::ReObjectKind::TrackContainer { objects, .. } = &root.kind {
+            for o in objects {
+                if let kr_rho::ReObjectKind::ToRoad { name, sections, .. } = &o.kind {
+                    if matches!(name.as_str(), "RoadObj04" | "RoadObj10" | "RoadObj11") {
+                        let pts = sections
+                            .iter()
+                            .filter(|s| !s.vertices.is_empty())
+                            .map(|s| {
+                                let mut c = Vec3::ZERO;
+                                let mut zmin = f32::INFINITY;
+                                for v in &s.vertices {
+                                    c += Vec3::from_array(*v);
+                                    zmin = zmin.min(v[2]);
+                                }
+                                c /= s.vertices.len() as f32;
+                                Vec3::new(c.x, c.y, zmin)
+                            })
+                            .collect();
+                        aux_paths.insert(name.clone(), pts);
+                    }
+                }
+            }
+        }
+
+        // 1) Crossing `ToBlackPlane` occluder walls (`bp04`, `bp05`, `bp01`) MUST NEVER trigger
+        //    `hit_black_plane` (they are `ReScene` visibility occluders in `KartRider.exe` `0x5bc355`).
+        {
+            let world = RaceWorld::from_vfs(&vfs, cfg.clone()).expect("ice_R01 world");
+            assert!(!world.course.black_planes.is_empty());
+            assert!(!world.course.aux_road_points.is_empty());
+            let mut st = KartCourseProgress::at_start(&world.course);
+            st.section_id = 39;
+            // Segment crossing straight through `bp04` & `bp05` on `ice_R01` sec 39
+            let ev = world.course.update_kart(
+                &mut st,
+                Vec3::new(715.0, 815.0, 275.0),
+                Vec3::new(685.0, 775.0, 255.0),
+                Vec3::new(-0.6, -0.8, 0.0),
+                Vec3::new(-30.0, -40.0, -5.0),
+                2000,
+            );
+            assert!(
+                !ev.hit_black_plane,
+                "ToBlackPlane occlusion planes must never trigger respawn!"
+            );
+        }
+
+        // 2) Driving a real kart through ALL THREE ice tunnels (`RoadObj04` middle, `RoadObj11`
+        //    right, and `RoadObj10` left) MUST produce ZERO false respawns and ZERO wrong-way flags,
+        //    and middle/right tunnels land cleanly into `sec 40 -> 41`!
+        for (road_name, expect_sec41) in [("RoadObj04", true), ("RoadObj11", true), ("RoadObj10", false)] {
+            let mut world = RaceWorld::from_vfs(&vfs, cfg.clone()).expect("ice_R01 world");
+            let mut path = aux_paths[road_name].clone();
+            path.push(Vec3::new(970.3, 728.2, 266.6));
+            path.push(Vec3::new(1000.6, 700.7, 266.6));
+            path.push(Vec3::new(1027.9, 676.2, 269.1));
+
+            let p0 = path[0];
+            let p1 = path[1];
+            let fwd = (p1 - p0).truncate().extend(0.0).normalize();
+            let floor_z = world
+                .track
+                .raycast_track(Vec3::new(p0.x, p0.y, p0.z + 3.0), Vec3::NEG_Z * 25.0, false)
+                .or_else(|| {
+                    world
+                        .track
+                        .raycast_track(Vec3::new(p0.x, p0.y, p0.z + 12.0), Vec3::NEG_Z * 25.0, false)
+                })
+                .map(|h| h.point.z)
+                .unwrap_or(p0.z + 1.0);
+            world.player.pos = Vec3::new(p0.x, p0.y, floor_z + 0.45);
+            world.player.forward = fwd;
+            world.player.right = fwd.cross(Vec3::Z).normalize();
+            world.player.up = Vec3::Z;
+            world.player.vel = fwd * 35.0;
+            world.player_progress.section_id = 39;
+            world.player_progress.lap = 1;
+
+            let mut wp_idx = 1usize;
+            for _ in 0..700 {
+                while wp_idx + 1 < path.len()
+                    && (path[wp_idx] - world.player.pos).truncate().length() < 18.0
+                {
+                    wp_idx += 1;
+                }
+                let target = path[wp_idx];
+                let to_t = (target - world.player.pos).truncate().normalize_or(fwd.truncate());
+                let fwd2 = world.player.forward.truncate().normalize_or(fwd.truncate());
+                let cross = fwd2.x * to_t.y - fwd2.y * to_t.x;
+                let steer = (-cross * 2.5).clamp(-1.0, 1.0);
+                let inp = KartInput {
+                    throttle: 1.0,
+                    brake: 0.0,
+                    steer,
+                    drift: false,
+                    trigger_booster: false,
+                    left_down: Some(steer < -0.15),
+                    right_down: Some(steer > 0.15),
+                };
+                world.step(16, inp, false, false);
+                assert!(
+                    !world.player_progress.is_wrong_way,
+                    "ice_R01 {road_name} tunnel must not false-trigger wrong-way at {:?}",
+                    world.player.pos
+                );
+                for ev in world.drain_events() {
+                    assert!(
+                        !matches!(ev, RaceEvent::Respawn { racer_idx: 0 }),
+                        "ice_R01 {road_name} ice tunnel must NOT falsely respawn! pos={:?}",
+                        world.player.pos
+                    );
+                }
+                if world.player_progress.section_id >= 41 {
+                    break;
+                }
+            }
+            if expect_sec41 {
+                assert!(
+                    world.player_progress.section_id >= 41,
+                    "ice_R01 {road_name} tunnel should exit cleanly onto sec 40->41, got sec {}",
+                    world.player_progress.section_id
+                );
+            }
+        }
+    }
+}

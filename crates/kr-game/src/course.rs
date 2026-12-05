@@ -1,0 +1,1394 @@
+//! Track course graph (`GoCourse`), checkpoint portal crossing (`0x779bd0`, `0x779f50`,
+//! `0x77a530`, `0x77a830`), wrong-way detection, black-plane reset triggers, and `track.xml` metadata.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use glam::Vec3;
+use kr_rho::reobject::{ReObject, ReObjectKind, ReXmlNode, ToRoadSection};
+use kr_rho::Vfs;
+
+/// Track entry parsed from `track/common/track.xml` (plus display title from `trackLocale@cn.xml`).
+#[derive(Debug, Clone)]
+pub struct TrackMeta {
+    pub id: String,
+    pub folder: String,
+    pub display_name: String,
+    pub game_type: String,
+    pub laps: i32,
+    pub difficulty: u32,
+    pub lucci: u32,
+}
+
+/// Catalog of shipped tracks parsed from `track/common/track.xml` & `trackLocale@cn.xml`.
+#[derive(Default)]
+pub struct TrackCatalog {
+    by_id: HashMap<String, TrackMeta>,
+    by_lower: HashMap<String, String>,
+}
+
+impl TrackCatalog {
+    pub fn load(vfs: &Vfs) -> Self {
+        let mut names = HashMap::new();
+        if let Ok(bytes) = vfs.read("track/common/trackLocale@cn.xml") {
+            let txt = decode_xml_text(&bytes);
+            for line in txt.lines() {
+                if let (Some(id), Some(name)) = (extract_xml_attr(line, "id"), extract_xml_attr(line, "name")) {
+                    names.insert(id.to_string(), name.to_string());
+                }
+            }
+        }
+        let mut by_id = HashMap::new();
+        let mut by_lower = HashMap::new();
+        if let Ok(bytes) = vfs.read("track/common/track.xml") {
+            let txt = decode_xml_text(&bytes);
+            for line in txt.lines() {
+                let Some(id) = extract_xml_attr(line, "id") else {
+                    continue;
+                };
+                if !line.contains("<track ") {
+                    continue;
+                }
+                let folder = extract_xml_attr(line, "folder").unwrap_or(id).to_string();
+                let game_type = extract_xml_attr(line, "gameType")
+                    .unwrap_or("speed")
+                    .to_string();
+                let laps = extract_xml_attr(line, "laps")
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .unwrap_or(3)
+                    .max(1);
+                let difficulty = extract_xml_attr(line, "difficulty")
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(2);
+                let lucci = extract_xml_attr(line, "lucci")
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(100);
+                let display_name = names.get(id).cloned().unwrap_or_else(|| id.to_string());
+                by_lower.insert(id.to_ascii_lowercase(), id.to_string());
+                by_id.insert(
+                    id.to_string(),
+                    TrackMeta {
+                        id: id.to_string(),
+                        folder,
+                        display_name,
+                        game_type,
+                        laps,
+                        difficulty,
+                        lucci,
+                    },
+                );
+            }
+        }
+        Self { by_id, by_lower }
+    }
+
+    /// Case-insensitive lookup (`ice_R01` or `ICE_R01`).
+    pub fn get(&self, id: &str) -> Option<&TrackMeta> {
+        self.by_id.get(id).or_else(|| {
+            self.by_lower
+                .get(&id.to_ascii_lowercase())
+                .and_then(|canon| self.by_id.get(canon))
+        })
+    }
+
+    /// Returns true when the track's `.1s` geometry (`track.1s` / `track_cn.1s`) is mounted in `vfs`.
+    pub fn has_track_assets(&self, vfs: &Vfs, id: &str) -> bool {
+        let folder = self.get(id).map(|m| m.folder.as_str()).unwrap_or(id);
+        vfs.contains(&format!("track/{folder}/track.1s"))
+            || vfs.contains(&format!("track/{folder}/track_cn.1s"))
+    }
+
+    /// Returns true when `id` either has mounted `.1s` assets OR a matching `track_<folder>.rho`
+    /// archive listed in `aaa.pk` (so progressive WebAssembly builds can list tracks before fetch).
+    pub fn has_track_pack_in_manifest(&self, vfs: &Vfs, id: &str) -> bool {
+        if self.has_track_assets(vfs, id) {
+            return true;
+        }
+        let folder = self.get(id).map(|m| m.folder.as_str()).unwrap_or(id);
+        let expected_file = format!("track_{folder}.rho");
+        let expected_prefix = format!("KartRider/track/{folder}");
+        vfs.manifest().archives.iter().any(|a| {
+            a.file_name.eq_ignore_ascii_case(&expected_file)
+                || a.vfs_prefix.eq_ignore_ascii_case(&expected_prefix)
+        })
+    }
+
+    pub fn all_ids(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = self.by_id.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        ids
+    }
+}
+
+pub fn decode_xml_text(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else if bytes.starts_with(b"\xef\xbb\xbf") {
+        String::from_utf8_lossy(&bytes[3..]).into_owned()
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+pub fn extract_xml_attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    for quote in ['\'', '"'] {
+        let needle = format!("{key}={quote}");
+        if let Some(pos) = line.find(&needle) {
+            let rest = &line[pos + needle.len()..];
+            if let Some(end) = rest.find(quote) {
+                return Some(&rest[..end]);
+            }
+        }
+    }
+    None
+}
+
+/// A single course section built from a `ToRoadSection` (`tris1` entry portal + `vecs2` centerline).
+#[derive(Debug, Clone)]
+pub struct CourseSection {
+    pub id: usize,
+    pub road_name: String,
+    pub raw_index: usize,
+    pub name: String,
+    pub portal_tris: Vec<[Vec3; 3]>,
+    pub portal_normal: Vec3,
+    pub portal_center: Vec3,
+    pub waypoints: Vec<Vec3>,
+    pub wp_dirs: Vec<Vec3>,
+    pub wp_ups: Vec<Vec3>,
+    pub length: f32,
+    pub cumulative_dist: f32,
+    pub nexts: Vec<usize>,
+    pub prevs: Vec<usize>,
+    pub finish_targets: Vec<usize>,
+    /// True when `<road ... final="<this_section_name>"/>` marks this section's entry portal
+    /// as the final-lap finish line (`GoCourse` portal flag `[portal + 0x58] = 1`).
+    pub is_final_portal: bool,
+    pub boost_ai_duration_ms: Option<u32>,
+}
+
+/// Respawn black-plane quad (`ToBlackPlane`).
+#[derive(Debug, Clone)]
+pub struct BlackPlane {
+    pub name: String,
+    pub tris: [[Vec3; 3]; 2],
+}
+
+/// Exact decompiled wrong-way constants from `GoCourse::update` (`0x777e19..0x778086`) and
+/// `Stage::update` (`0x4cdc38..0x4cdca6`, `0x5485f7..0x548665`, `0x61fbb9..0x61fc27`, `0x8046ad..0x80471b`).
+///
+/// - `WRONG_WAY_DOT_THRESHOLD` (`[0x9b0ff8]`): `cos(120°) = -0.5`; both heading AND velocity direction
+///   must point more than 120° away from EVERY `(prev_sec, next_sec)` section chord.
+/// - `WRONG_WAY_MIN_SPEED_SQ` (`[0x9a26d4]`): `5.0` m²/s² (`|vel| >= sqrt(5.0) ≈ 2.236 m/s ≈ 8.05 km/h`);
+///   stationary or slow-turning karts never accumulate wrong-way time.
+/// - `WRONG_WAY_CONFIRM_MS` (`0x777fc2` = `0x3e8`): `1000 ms` of continuous raw wrong-way motion before
+///   the HUD sign & warning chime activate.
+/// - `WRONG_WAY_HYSTERESIS_MS` (`0x777ffe` = `0x1388`): `5000 ms` anti-wiggle memory window; re-entering
+///   confirmed wrong-way within 5 s backdates `wrong_way_time_ms` by the prior confirmed duration.
+/// - `WRONG_WAY_PLAYER_RESET_MS` (`0x4cdc90` = `0x1388`): `5000 ms` of confirmed wrong-way driving
+///   (6.0 s total continuous backward driving) before triggering auto-reset (`0x83a2c0`).
+pub const WRONG_WAY_DOT_THRESHOLD: f32 = -0.5;
+pub const WRONG_WAY_MIN_SPEED_SQ: f32 = 5.0;
+pub const WRONG_WAY_CONFIRM_MS: u32 = 1000;
+pub const WRONG_WAY_HYSTERESIS_MS: u32 = 5000;
+pub const WRONG_WAY_PLAYER_RESET_MS: u32 = 5000;
+
+/// Complete `GoCourse` track representation for lap counting, progress ranking, and AI splines.
+#[derive(Debug, Clone)]
+pub struct CourseGraph {
+    pub sections: Vec<CourseSection>,
+    pub start_section: usize,
+    pub primary_loop_length: f32,
+    pub total_laps: i32,
+    /// `ToBlackPlane` occlusion-culling walls from `track.1s` (fed exclusively into `ReScene+0x27c`
+    /// in `KartRider.exe` at `0x5bc355`/`0x5c4df0` for camera visibility culling; NEVER respawn triggers).
+    pub black_planes: Vec<BlackPlane>,
+    /// Floor-level sample points `(cx, cy, min_z)` of all auxiliary `ToRoad` sections in `track.1s`
+    /// not listed in `<course>` XML (e.g. `ice_R01`'s 3-way ice tunnels `RoadObj02/04/08/10/11`),
+    /// so off-track auto-recovery never falsely respawns karts driving inside valid tunnels/shortcuts.
+    pub aux_road_points: Vec<Vec3>,
+}
+
+impl CourseGraph {
+    /// Build a `CourseGraph` from a parsed `track.1s` root object and lap count (`track.xml`).
+    pub fn from_track(root: &ReObject, total_laps: i32) -> Result<Self, String> {
+        let ReObjectKind::TrackContainer { objects, .. } = &root.kind else {
+            return Err("track root is not a TrackContainer".into());
+        };
+
+        let mut roads: HashMap<String, (u8, Vec<ToRoadSection>)> = HashMap::new();
+        let mut course_xml: Option<&ReXmlNode> = None;
+        let mut black_planes = Vec::new();
+
+        for obj in objects {
+            match &obj.kind {
+                ReObjectKind::ToRoad {
+                    name,
+                    flag,
+                    sections,
+                    ..
+                } => {
+                    // Preserve the populated road if a track has an empty duplicate `ToRoad` with the same name.
+                    let replace = roads
+                        .get(name)
+                        .map(|(_, existing)| sections.len() > existing.len())
+                        .unwrap_or(true);
+                    if replace {
+                        roads.insert(name.clone(), (*flag, sections.clone()));
+                    }
+                }
+                ReObjectKind::TrackObject {
+                    extra_xml: Some(xml),
+                    ..
+                } => {
+                    if course_xml.is_none() {
+                        course_xml = find_rexml(xml, "course");
+                    }
+                }
+                ReObjectKind::ToBlackPlane { name, verts, .. } => {
+                    if verts.len() >= 4 {
+                        let p0 = Vec3::from_array(verts[0]);
+                        let p1 = Vec3::from_array(verts[1]);
+                        let p2 = Vec3::from_array(verts[2]);
+                        let p3 = Vec3::from_array(verts[3]);
+                        black_planes.push(BlackPlane {
+                            name: name.clone(),
+                            tris: [[p0, p1, p2], [p0, p2, p3]],
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut sections: Vec<CourseSection> = Vec::new();
+        let (top_entries, top_exits) = if let Some(cnode) = course_xml {
+            build_course_node(cnode, &roads, &mut sections)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let (top_entries, top_exits) = if sections.is_empty() {
+            // Fallback when a track has no `<course>` XML: pick largest ToRoad with sections.
+            if let Some((rname, (_, secs))) = roads.iter().max_by_key(|(_, (_, v))| v.len()) {
+                let mut ids = Vec::with_capacity(secs.len());
+                for (idx, sec) in secs.iter().enumerate() {
+                    let id = sections.len();
+                    sections.push(build_section(id, rname, idx, sec, false, false));
+                    ids.push(id);
+                }
+                for w in ids.windows(2) {
+                    add_edge(&mut sections, w[0], w[1], false);
+                }
+                if let (Some(&first), Some(&last)) = (ids.first(), ids.last()) {
+                    (vec![first], vec![last])
+                } else {
+                    (Vec::new(), Vec::new())
+                }
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        } else {
+            (top_entries, top_exits)
+        };
+
+        if sections.is_empty() {
+            return Err("course has zero sections".into());
+        }
+
+        // Connect the last section(s) of `<course>` back to the starting section(s) as wrap edges.
+        for &last_id in &top_exits {
+            for &first_id in &top_entries {
+                add_edge(&mut sections, last_id, first_id, true);
+            }
+        }
+
+        // Matching `GoCourse::init` (`0x774e19`): the first section of the primary `<course>`
+        // defines `[course + 0x60]` (the starting grid section), even if other roads have a `"start"` section.
+        let start_section = if course_xml.is_none() {
+            sections
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case("start"))
+                .unwrap_or(0)
+        } else {
+            top_entries
+                .first()
+                .copied()
+                .or_else(|| sections.iter().position(|s| s.name.eq_ignore_ascii_case("start")))
+                .unwrap_or(0)
+        };
+
+        // Compute shortest cumulative distance from start_section via BFS/Dijkstra.
+        let mut dists = vec![f32::INFINITY; sections.len()];
+        dists[start_section] = 0.0;
+        let mut queue = VecDeque::new();
+        queue.push_back(start_section);
+        while let Some(u) = queue.pop_front() {
+            let next_d = dists[u] + sections[u].length;
+            for &v in &sections[u].nexts {
+                if !sections[u].finish_targets.contains(&v) && next_d + 1e-3 < dists[v] {
+                    dists[v] = next_d;
+                    queue.push_back(v);
+                }
+            }
+        }
+        for (i, d) in dists.iter().enumerate() {
+            sections[i].cumulative_dist = if d.is_finite() { *d } else { 0.0 };
+        }
+
+        let total_laps = total_laps.max(1);
+        let mut loop_len = 0.0f32;
+        if total_laps == 1 {
+            // For 1-lap point-to-point tracks with `final="..."` (e.g. `northeu_R01`, `forest_R04`,
+            // `mine_R01`, `desert_S01`), the race length is the distance to the `final` portal.
+            for s in &sections {
+                if s.is_final_portal && s.cumulative_dist > 1.0 {
+                    loop_len = loop_len.max(s.cumulative_dist);
+                }
+            }
+        }
+        if loop_len <= 1.0 {
+            for s in &sections {
+                for &v in &s.finish_targets {
+                    if v == start_section {
+                        loop_len = loop_len.max(s.cumulative_dist + s.length);
+                    }
+                }
+            }
+        }
+        if loop_len <= 1.0 {
+            loop_len = sections
+                .iter()
+                .map(|s| s.cumulative_dist + s.length)
+                .fold(0.0f32, f32::max)
+                .max(100.0);
+        }
+
+        // Collect floor-level portal anchor points for every auxiliary `ToRoad` not referenced by
+        // `<course>` XML (such as `ice_R01`'s 3-way ice tunnels `RoadObj02/04/08/10/11`) so tunnel
+        // and shortcut lanes are recognized as legitimate drivable track corridors.
+        let mut used_roads: HashSet<&str> = HashSet::new();
+        for s in &sections {
+            used_roads.insert(s.road_name.as_str());
+        }
+        let mut aux_road_points: Vec<Vec3> = Vec::new();
+        for (rname, (_, rsecs)) in &roads {
+            if used_roads.contains(rname.as_str()) {
+                continue;
+            }
+            for rs in rsecs {
+                if rs.vertices.is_empty() {
+                    continue;
+                }
+                let mut sum_xy = Vec3::ZERO;
+                let mut min_z = f32::INFINITY;
+                for v in &rs.vertices {
+                    let p = Vec3::from_array(*v);
+                    sum_xy += p;
+                    min_z = min_z.min(p.z);
+                }
+                let inv = 1.0 / rs.vertices.len() as f32;
+                let center = Vec3::new(sum_xy.x * inv, sum_xy.y * inv, min_z);
+                aux_road_points.push(center);
+            }
+            // Also sample midpoints between consecutive auxiliary `ToRoad` sections so long tunnel
+            // segments (>50m between portals) have seamless corridor coverage.
+            let start_idx = aux_road_points.len().saturating_sub(rsecs.len());
+            let count = aux_road_points.len() - start_idx;
+            if count >= 2 {
+                let mut mids = Vec::with_capacity(count - 1);
+                for k in 0..(count - 1) {
+                    mids.push(0.5 * (aux_road_points[start_idx + k] + aux_road_points[start_idx + k + 1]));
+                }
+                aux_road_points.extend(mids);
+            }
+        }
+
+        Ok(Self {
+            sections,
+            start_section,
+            primary_loop_length: loop_len,
+            total_laps,
+            black_planes,
+            aux_road_points,
+        })
+    }
+
+    /// Returns whether crossing forward across edge `from -> to` advances the lap counter.
+    /// Matches `GoCourse::update` (`0x77a69b..0x77a701`):
+    /// 1) Crossing back into `start_section` after leaving the start grid increments lap.
+    /// 2) Crossing a `final="..."` portal (`[portal + 0x58] != 0`) while on the final lap
+    ///    (`lap == total_laps`) increments lap past `total_laps` to finish the race immediately.
+    #[inline]
+    pub fn edge_completes_lap(
+        &self,
+        from: usize,
+        to: usize,
+        lap: i32,
+        has_left_start: bool,
+    ) -> bool {
+        let is_start_wrap = self.sections[from].finish_targets.contains(&to)
+            || (to == self.start_section && from != self.start_section);
+        if is_start_wrap {
+            return has_left_start;
+        }
+        self.sections[to].is_final_portal && lap == self.total_laps
+    }
+
+    /// Test whether movement segment `[prev_pos, cur_pos]` crosses a section's `portal_tris`.
+    /// Matches `FUN_00779bd0`: returns `+1` forward, `-1` backward, `0` if no crossing.
+    pub fn check_portal_crossing(&self, sec_idx: usize, prev_pos: Vec3, cur_pos: Vec3) -> i32 {
+        let Some(sec) = self.sections.get(sec_idx) else {
+            return 0;
+        };
+        let delta = cur_pos - prev_pos;
+        let dlen = delta.length();
+        if dlen < 1e-6 || sec.portal_tris.is_empty() {
+            return 0;
+        }
+        let dir = delta / dlen;
+        for tri in &sec.portal_tris {
+            if segment_intersects_tri_expanded(prev_pos, dir, dlen, *tri, 0.35) {
+                return if delta.dot(sec.portal_normal) >= 0.0 {
+                    1
+                } else {
+                    -1
+                };
+            }
+        }
+        0
+    }
+
+    /// Sample target point and tangent along the course spline `lookahead_m` ahead (`FUN_0077aa50`).
+    pub fn sample_ahead(&self, progress: &KartCourseProgress, lookahead_m: f32) -> (Vec3, Vec3) {
+        let mut sec_idx = progress.section_id.min(self.sections.len() - 1);
+        let mut local_s = progress.section_progress.max(0.0);
+        let mut rem = lookahead_m.max(0.0);
+        for _ in 0..8 {
+            let sec = &self.sections[sec_idx];
+            let left_in_sec = (sec.length - local_s).max(0.0);
+            if rem <= left_in_sec || sec.nexts.is_empty() {
+                local_s = (local_s + rem).min(sec.length);
+                break;
+            }
+            rem -= left_in_sec;
+            sec_idx = sec.nexts[0];
+            local_s = 0.0;
+        }
+        let sec = &self.sections[sec_idx];
+        sample_polyline(&sec.waypoints, &sec.wp_dirs, sec.portal_normal, local_s)
+    }
+
+    /// Sample point and tangent on an explicit `(sec_id, local_s)` cursor.
+    pub fn sample_section_at(&self, sec_id: usize, local_s: f32) -> (Vec3, Vec3) {
+        let sec = &self.sections[sec_id.min(self.sections.len().saturating_sub(1))];
+        let s = local_s.clamp(0.0, sec.length);
+        sample_polyline(&sec.waypoints, &sec.wp_dirs, sec.portal_normal, s)
+    }
+
+    /// Walk backward `dist_m` along the course graph without ever crossing backward across the
+    /// start/finish wrap edge (clamps cleanly at `(start_section, 0.0)`).
+    pub fn step_backward_no_wrap(&self, sec_id: usize, local_s: f32, dist_m: f32) -> (usize, f32) {
+        let mut cur = sec_id.min(self.sections.len().saturating_sub(1));
+        let mut s = local_s.clamp(0.0, self.sections[cur].length);
+        let mut rem = dist_m.max(0.0);
+        for _ in 0..32 {
+            if rem <= s {
+                return (cur, (s - rem).max(0.0));
+            }
+            rem -= s;
+            if cur == self.start_section || self.sections[cur].prevs.is_empty() {
+                return (cur, 0.0);
+            }
+            let prv = self.sections[cur].prevs[0];
+            if self.sections[prv].finish_targets.contains(&cur) {
+                return (cur, 0.0);
+            }
+            cur = prv;
+            s = self.sections[cur].length;
+        }
+        (cur, s.max(0.0))
+    }
+
+    /// Walk forward `dist_m` along the course graph without crossing a finish/final portal
+    /// (so respawn search can never accidentally award a lap or finish the race).
+    pub fn step_forward_no_wrap(&self, sec_id: usize, local_s: f32, dist_m: f32) -> (usize, f32) {
+        let mut cur = sec_id.min(self.sections.len().saturating_sub(1));
+        let mut s = local_s.clamp(0.0, self.sections[cur].length);
+        let mut rem = dist_m.max(0.0);
+        for _ in 0..32 {
+            let left = (self.sections[cur].length - s).max(0.0);
+            if rem <= left || self.sections[cur].nexts.is_empty() {
+                return (cur, (s + rem).min(self.sections[cur].length));
+            }
+            rem -= left;
+            let nxt = self.sections[cur].nexts[0];
+            if self.sections[cur].finish_targets.contains(&nxt)
+                || nxt == self.start_section
+                || self.sections[nxt].is_final_portal
+            {
+                return (cur, self.sections[cur].length);
+            }
+            cur = nxt;
+            s = 0.0;
+        }
+        (cur, s.min(self.sections[cur].length))
+    }
+
+    /// Horizontal XY distance from `pos` to section `sec_id`'s centerline polyline.
+    pub fn min_xy_dist_to_section(&self, sec_id: usize, pos: Vec3) -> f32 {
+        let Some(sec) = self.sections.get(sec_id) else {
+            return f32::INFINITY;
+        };
+        if sec.waypoints.is_empty() {
+            return (pos.truncate() - sec.portal_center.truncate()).length();
+        }
+        let p2 = pos.truncate();
+        if sec.waypoints.len() == 1 {
+            return (p2 - sec.waypoints[0].truncate()).length();
+        }
+        let mut best_sq = f32::INFINITY;
+        for w in sec.waypoints.windows(2) {
+            let a = w[0].truncate();
+            let b = w[1].truncate();
+            let ab = b - a;
+            let len_sq = ab.length_squared();
+            let t = if len_sq > 1e-6 {
+                ((p2 - a).dot(ab) / len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let proj = a + ab * t;
+            best_sq = best_sq.min((p2 - proj).length_squared());
+        }
+        best_sq.sqrt()
+    }
+
+    /// Update monotonic per-lap sector progression (`0b001 -> 0b010 -> 0b100`) while on a valid
+    /// forward lap (`lap >= 1`). Prevents reverse-crossing and finish-line-farming exploits while
+    /// accommodating multi-branch tracks, shortcuts, and `final="end"` ski-lift tracks (e.g. `ice_R01`).
+    fn record_sector_progress(&self, state: &mut KartCourseProgress, dist_along_loop: f32) {
+        if state.lap < 1 || self.primary_loop_length <= 1.0 {
+            return;
+        }
+        if self.sections.len() < 4 {
+            state.lap_sector_mask = 0b111;
+            return;
+        }
+        let frac = (dist_along_loop / self.primary_loop_length).clamp(0.0, 1.05);
+        if (0.08..=0.55).contains(&frac) {
+            state.lap_sector_mask |= 0b001;
+        }
+        if (state.lap_sector_mask & 0b001) != 0 && (0.25..=0.80).contains(&frac) {
+            state.lap_sector_mask |= 0b010;
+        }
+        if (state.lap_sector_mask & 0b010) != 0 && (0.48..=1.05).contains(&frac) {
+            state.lap_sector_mask |= 0b100;
+        }
+    }
+
+    /// Process a forward crossing of edge `from -> to`, enforcing symmetric reverse accounting
+    /// and ordered sector checkpoint completion before advancing into a new lap.
+    fn advance_edge_forward(
+        &self,
+        state: &mut KartCourseProgress,
+        from: usize,
+        to: usize,
+        ev: &mut CourseStepEvents,
+    ) {
+        let from_sec = &self.sections[from];
+        self.record_sector_progress(state, from_sec.cumulative_dist + from_sec.length * 0.5);
+        self.record_sector_progress(state, from_sec.cumulative_dist + from_sec.length);
+
+        let is_start_wrap = self.sections[from].finish_targets.contains(&to)
+            || (to == self.start_section && from != self.start_section);
+        let is_final = self.sections[to].is_final_portal;
+
+        if is_start_wrap {
+            if state.lap < 1 {
+                // Returning forward across the start line after backing up behind it:
+                // restore lap count toward 1 without ever crediting a completed lap.
+                state.lap += 1;
+                if state.lap == 1 {
+                    state.lap_sector_mask = 0;
+                }
+            } else if state.lap < state.highest_lap_reached {
+                // Re-crossing into a lap that was already legitimately reached before reversing.
+                state.lap += 1;
+            } else if state.has_left_start && state.lap_sector_mask == 0b111 {
+                let prev_lap = state.lap;
+                state.lap += 1;
+                state.highest_lap_reached = state.highest_lap_reached.max(state.lap);
+                state.lap_sector_mask = 0;
+                ev.lap_changed = Some((prev_lap, state.lap));
+                if state.lap > self.total_laps {
+                    ev.finished_race = true;
+                }
+            } else {
+                // Crossed start/finish without completing the track circuit: reject lap gain.
+                state.lap_sector_mask = 0;
+            }
+        } else if is_final && state.lap == self.total_laps && state.lap_sector_mask == 0b111 {
+            let prev_lap = state.lap;
+            state.lap += 1;
+            state.highest_lap_reached = state.highest_lap_reached.max(state.lap);
+            state.lap_sector_mask = 0;
+            ev.lap_changed = Some((prev_lap, state.lap));
+            if state.lap > self.total_laps {
+                ev.finished_race = true;
+            }
+        } else if to != self.start_section && state.lap >= 1 {
+            state.has_left_start = true;
+        }
+    }
+
+    /// Exact port of `GoCourse::update` wrong-way vector + speed predicate (`0x777e19..0x777f53`).
+    ///
+    /// Loops over every `(next_sec in cur.nexts, prev_sec in cur.prevs)` pair and tests the
+    /// section-spanning chord `normalize(next_sec.waypoints.first() - prev_sec.waypoints.last())`.
+    /// Returns `true` ONLY when for EVERY `(prev, next)` chord ALL THREE conditions hold:
+    /// 1. `dot(track_dir, kart_forward) <= -0.5` (`[0x9b0ff8]`)
+    /// 2. `kart_vel.length_squared() >= 5.0` (`0x4d8020` vs `[0x9a26d4]`)
+    /// 3. `dot(track_dir, normalize(kart_vel)) <= -0.5` (`[0x9b0ff8]`)
+    ///
+    /// If ANY valid `(prev, next)` chord fails any check (stationary, slow U-turn, reversing while
+    /// facing forward, sliding forward/sideways in a deep drift/spinout, or driving along an
+    /// alternate branch), returns `false` immediately.
+    fn is_raw_wrong_way(&self, section_id: usize, kart_forward: Vec3, kart_vel: Vec3) -> bool {
+        let vel_sq = kart_vel.length_squared();
+        if !vel_sq.is_finite() || vel_sq < WRONG_WAY_MIN_SPEED_SQ {
+            return false;
+        }
+        let fwd = kart_forward.normalize_or_zero();
+        if fwd.length_squared() < 1e-6 {
+            return false;
+        }
+        let vel_dir = kart_vel / vel_sq.sqrt();
+        let sec = &self.sections[section_id];
+
+        let check_chord = |chord: Vec3| -> bool {
+            let dir = chord.normalize_or_zero();
+            if dir.length_squared() < 1e-6 {
+                return false;
+            }
+            dir.dot(fwd) <= WRONG_WAY_DOT_THRESHOLD && dir.dot(vel_dir) <= WRONG_WAY_DOT_THRESHOLD
+        };
+
+        let section_fallback_chord = || -> Vec3 {
+            if let (Some(&first), Some(&last)) = (sec.waypoints.first(), sec.waypoints.last()) {
+                let d = last - first;
+                if d.length_squared() > 1e-6 {
+                    return d;
+                }
+            }
+            sec.portal_normal
+        };
+
+        if sec.nexts.is_empty() || sec.prevs.is_empty() {
+            return check_chord(section_fallback_chord());
+        }
+
+        let cur_entry = sec.waypoints.first().copied().unwrap_or(sec.portal_center);
+        let cur_exit = sec.waypoints.last().copied().unwrap_or(sec.portal_center);
+        let mut checked_any = false;
+        for &next_id in &sec.nexts {
+            // Skip synthetic self-loop / non-contiguous point-to-point wrap edges:
+            // on 1-section flag/arena tracks (`ice_F01`) or open 1-lap point-to-point tracks,
+            // wrapping `top_exits -> top_entries` puts the wrapped neighbor far from this
+            // section's entry/exit (or wraps the section to itself), inverting `p_next - p_prev`.
+            if next_id == section_id {
+                continue;
+            }
+            let next_sec = &self.sections[next_id];
+            let p_next = next_sec
+                .waypoints
+                .first()
+                .copied()
+                .unwrap_or(next_sec.portal_center);
+            if sec.finish_targets.contains(&next_id)
+                && p_next.distance_squared(cur_exit) > 100.0 * 100.0
+            {
+                continue;
+            }
+            for &prev_id in &sec.prevs {
+                if prev_id == section_id {
+                    continue;
+                }
+                let prev_sec = &self.sections[prev_id];
+                let p_prev = prev_sec
+                    .waypoints
+                    .last()
+                    .copied()
+                    .unwrap_or(prev_sec.portal_center);
+                if prev_sec.finish_targets.contains(&section_id)
+                    && p_prev.distance_squared(cur_entry) > 100.0 * 100.0
+                {
+                    continue;
+                }
+                let raw_chord = p_next - p_prev;
+                let chord = if raw_chord.length_squared() > 1e-6 {
+                    raw_chord
+                } else {
+                    section_fallback_chord()
+                };
+                checked_any = true;
+                if !check_chord(chord) {
+                    return false;
+                }
+            }
+        }
+        if !checked_any {
+            return check_chord(section_fallback_chord());
+        }
+        true
+    }
+
+    /// Returns true if `pos` lies within `max_xy` horizontally and `max_dz` vertically of any
+    /// auxiliary `ToRoad` tunnel/shortcut section present in `track.1s` outside `<course>` XML.
+    pub fn is_near_aux_road(&self, pos: Vec3, max_xy: f32, max_dz: f32) -> bool {
+        let max_xy_sq = max_xy * max_xy;
+        for &p in &self.aux_road_points {
+            let dx = pos.x - p.x;
+            let dy = pos.y - p.y;
+            if dx * dx + dy * dy <= max_xy_sq && (pos.z - p.z).abs() <= max_dz {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Update a kart's checkpoint/lap/wrong-way progress (`FUN_00777a90` + `FUN_0077a530` + `FUN_0077a830`).
+    pub fn update_kart(
+        &self,
+        state: &mut KartCourseProgress,
+        prev_pos: Vec3,
+        cur_pos: Vec3,
+        kart_forward: Vec3,
+        kart_vel: Vec3,
+        time_ms: u32,
+    ) -> CourseStepEvents {
+        let mut ev = CourseStepEvents::default();
+
+        // NOTE: `ToBlackPlane` (`self.black_planes`) are vertical `ReScene` occlusion-culling walls
+        // (`KartRider.exe` `0x5bc355`/`0x5c4df0` -> `ReScene+0x27c`), NOT respawn planes — normal
+        // roads across 44 tracks (including `ice_R01`'s ice tunnel & jump) pass straight through them.
+        // Respawn surfaces come exclusively from `SurfaceKind::Reset` (`"리셋"`/`"reset"`/`"retire"`),
+        // wrong-way timeout (`>5s`), and off-track cliff/void recovery in `RaceWorld`.
+
+        // Check forward crossings into `nexts` of current section (matching `GoCourse` `0x77a648..0x77a73f`:
+        // repeat on the same movement segment in case the kart crosses 2+ short adjacent portals in one tick).
+        let mut moved = false;
+        for _ in 0..4 {
+            let cur_id = state.section_id;
+            let mut stepped = false;
+            for &nxt in &self.sections[cur_id].nexts {
+                if self.check_portal_crossing(nxt, prev_pos, cur_pos) > 0 {
+                    self.advance_edge_forward(state, cur_id, nxt, &mut ev);
+                    state.section_id = nxt;
+                    moved = true;
+                    stepped = true;
+                    break;
+                }
+            }
+            if !stepped {
+                break;
+            }
+        }
+
+        // Fallback: if kart skipped 1..=2 short portals (e.g. jump coil or high-speed boost tunnel),
+        // check 2-hop and 3-hop forward portals via zero-allocation stack BFS and evaluate
+        // `advance_edge_forward` on every edge crossed.
+        let cur_id = state.section_id;
+        if !moved && (cur_pos - prev_pos).length_squared() > 1e-10 {
+            let mut bfs: [([usize; 4], usize); 32] = [([0; 4], 0); 32];
+            let mut head = 0usize;
+            let mut tail = 0usize;
+            for &nxt in &self.sections[cur_id].nexts {
+                if tail < bfs.len() {
+                    bfs[tail] = ([cur_id, nxt, 0, 0], 2);
+                    tail += 1;
+                }
+            }
+            'lookahead: while head < tail {
+                let (path, len) = bfs[head];
+                head += 1;
+                let last = path[len - 1];
+                if len >= 3 && self.check_portal_crossing(last, prev_pos, cur_pos) > 0 {
+                    for w in path[..len].windows(2) {
+                        self.advance_edge_forward(state, w[0], w[1], &mut ev);
+                    }
+                    state.section_id = last;
+                    moved = true;
+                    break 'lookahead;
+                }
+                if len < 4 {
+                    for &nxt in &self.sections[last].nexts {
+                        if !path[..len].contains(&nxt) && tail < bfs.len() {
+                            let mut next_path = path;
+                            next_path[len] = nxt;
+                            bfs[tail] = (next_path, len + 1);
+                            tail += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if !moved && !self.sections[cur_id].prevs.is_empty() {
+            let prv_cross = self.check_portal_crossing(cur_id, prev_pos, cur_pos);
+            if prv_cross < 0 {
+                let prv = if self.sections[cur_id].prevs.len() == 1 {
+                    self.sections[cur_id].prevs[0]
+                } else {
+                    *self.sections[cur_id]
+                        .prevs
+                        .iter()
+                        .min_by(|&&a, &&b| {
+                            let pa = self.sections[a].waypoints.last().copied().unwrap_or(cur_pos);
+                            let pb = self.sections[b].waypoints.last().copied().unwrap_or(cur_pos);
+                            pa.distance_squared(cur_pos)
+                                .partial_cmp(&pb.distance_squared(cur_pos))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .unwrap_or(&self.sections[cur_id].prevs[0])
+                };
+                let is_start_wrap = self.sections[prv].finish_targets.contains(&cur_id)
+                    || (cur_id == self.start_section && prv != self.start_section);
+                if is_start_wrap {
+                    // Symmetric decrement even when `lap <= 1` (`1 -> 0 -> -1`) so backing up
+                    // behind the start/finish line and driving forward never awards a free lap.
+                    state.lap -= 1;
+                }
+                state.section_id = prv;
+            }
+        }
+
+        // Compute section_progress along `vecs2` (`FUN_0077a830`).
+        let sec = &self.sections[state.section_id];
+        let sec_s = project_onto_section(sec, cur_pos);
+        state.section_progress = sec_s;
+        self.record_sector_progress(state, sec.cumulative_dist + sec_s);
+        // Signed lap offset ensures backing up behind the start line (`lap = 0`) yields negative
+        // `total_progress` instead of falsely jumping to `+primary_loop_length` (1st place)!
+        state.total_progress =
+            ((state.lap - 1) as f32) * self.primary_loop_length + sec.cumulative_dist + sec_s;
+
+        // Exact decompiled wrong-way state machine (`GoCourse::update` `0x777e19..0x778086` +
+        // `Stage::update` `0x4cdc38..0x4cdca6`):
+        // - Raw predicate requires BOTH heading & velocity direction <= -0.5 against EVERY
+        //   `(prev_sec, next_sec)` chord AND `vel.length_squared() >= 5.0` (`>= 2.236 m/s ≈ 8 km/h`).
+        // - Must persist continuously for `> 1000 ms` (`0x3e8`) before `wrong_way_time_ms` activates.
+        // - Anti-wiggle hysteresis (`0x777fd9..0x778037`): if confirmed wrong-way ended `< 5000 ms`
+        //   ago, backdate `wrong_way_time_ms` by the previous confirmed wrong-way duration.
+        // - Stage auto-resets when `now_ms - wrong_way_time_ms > 5000 ms` (`0x1388`, 6.0 s total).
+        if self.is_raw_wrong_way(state.section_id, kart_forward, kart_vel) {
+            match state.wrong_way_since_ms {
+                None => {
+                    state.wrong_way_since_ms = Some(time_ms);
+                }
+                Some(pending_start) => {
+                    if state.wrong_way_time_ms.is_none()
+                        && time_ms.saturating_sub(pending_start) > WRONG_WAY_CONFIRM_MS
+                    {
+                        let mut confirmed_start = time_ms;
+                        if let (Some(last_end), Some(last_start)) =
+                            (state.last_wrong_way_end_ms, state.last_wrong_way_start_ms)
+                        {
+                            if time_ms.saturating_sub(last_end) < WRONG_WAY_HYSTERESIS_MS {
+                                let prev_dur = last_end.saturating_sub(last_start);
+                                confirmed_start = confirmed_start.saturating_sub(prev_dur);
+                            }
+                        }
+                        state.wrong_way_time_ms = Some(confirmed_start);
+                        state.last_wrong_way_start_ms = Some(confirmed_start);
+                    }
+                }
+            }
+        } else {
+            if state.wrong_way_time_ms.is_some() {
+                state.last_wrong_way_end_ms = Some(time_ms);
+            }
+            state.wrong_way_time_ms = None;
+            state.wrong_way_since_ms = None;
+        }
+
+        state.is_wrong_way = state.wrong_way_time_ms.is_some();
+        if let Some(confirmed_start) = state.wrong_way_time_ms {
+            if time_ms.saturating_sub(confirmed_start) > WRONG_WAY_PLAYER_RESET_MS {
+                ev.request_wrong_way_reset = true;
+            }
+        }
+
+        ev
+    }
+}
+
+/// Per-kart progress state updated every fixed tick by `CourseGraph::update_kart`.
+#[derive(Debug, Clone)]
+pub struct KartCourseProgress {
+    pub section_id: usize,
+    pub section_progress: f32,
+    pub total_progress: f32,
+    pub lap: i32,
+    pub highest_lap_reached: i32,
+    pub lap_sector_mask: u8,
+    pub has_left_start: bool,
+    /// Pending start timestamp when raw wrong-way conditions first held (`KartCourseState + 0x6c`).
+    pub wrong_way_since_ms: Option<u32>,
+    /// Confirmed wrong-way start timestamp returned by `GoCourse::getWrongWayTime` (`+0x60`).
+    /// `Some(t)` means the HUD sign is active; auto-reset fires when `now_ms - t > 5000`.
+    pub wrong_way_time_ms: Option<u32>,
+    /// Saved confirmed start timestamp for the 5000 ms anti-wiggle backdate (`+0x78`).
+    pub last_wrong_way_start_ms: Option<u32>,
+    /// Timestamp when the previous confirmed wrong-way state ended (`+0x84`).
+    pub last_wrong_way_end_ms: Option<u32>,
+    pub is_wrong_way: bool,
+}
+
+impl KartCourseProgress {
+    pub fn at_start(course: &CourseGraph) -> Self {
+        Self {
+            section_id: course.start_section,
+            section_progress: 0.0,
+            total_progress: 0.0,
+            lap: 1,
+            highest_lap_reached: 1,
+            lap_sector_mask: 0,
+            has_left_start: false,
+            wrong_way_since_ms: None,
+            wrong_way_time_ms: None,
+            last_wrong_way_start_ms: None,
+            last_wrong_way_end_ms: None,
+            is_wrong_way: false,
+        }
+    }
+
+    /// Clear all wrong-way timers & hysteresis state (used on kart respawn/reset).
+    pub fn clear_wrong_way(&mut self) {
+        self.wrong_way_since_ms = None;
+        self.wrong_way_time_ms = None;
+        self.last_wrong_way_start_ms = None;
+        self.last_wrong_way_end_ms = None;
+        self.is_wrong_way = false;
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CourseStepEvents {
+    pub lap_changed: Option<(i32, i32)>,
+    pub finished_race: bool,
+    pub hit_black_plane: bool,
+    pub request_wrong_way_reset: bool,
+}
+
+/// Recursively build a `<course>` XML node (ordered sequence of `<road>` and `<branch>` blocks)
+/// matching `GoCourse::parseCourseXml` (`0x778370..0x7795b0`).
+/// Returns `(entry_section_ids, exit_section_ids)` for this sub-course.
+fn build_course_node(
+    node: &ReXmlNode,
+    roads: &HashMap<String, (u8, Vec<ToRoadSection>)>,
+    sections: &mut Vec<CourseSection>,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut first_entries: Vec<usize> = Vec::new();
+    let mut prev_exits: Vec<usize> = Vec::new();
+
+    for ch in &node.children {
+        let (entries, exits) = if ch.name.eq_ignore_ascii_case("road") {
+            build_road_slice(ch, roads, sections)
+        } else if ch.name.eq_ignore_ascii_case("branch") {
+            let mut b_entries = Vec::new();
+            let mut b_exits = Vec::new();
+            for sub in &ch.children {
+                if sub.name.eq_ignore_ascii_case("course") {
+                    let (se, sx) = build_course_node(sub, roads, sections);
+                    b_entries.extend(se);
+                    b_exits.extend(sx);
+                } else if sub.name.eq_ignore_ascii_case("road") {
+                    let (se, sx) = build_road_slice(sub, roads, sections);
+                    b_entries.extend(se);
+                    b_exits.extend(sx);
+                }
+            }
+            (b_entries, b_exits)
+        } else {
+            continue;
+        };
+
+        if entries.is_empty() {
+            continue;
+        }
+        if first_entries.is_empty() {
+            first_entries = entries.clone();
+        }
+        for &pe in &prev_exits {
+            for &ce in &entries {
+                add_edge(sections, pe, ce, false);
+            }
+        }
+        prev_exits = exits;
+    }
+
+    (first_entries, prev_exits)
+}
+
+/// Build a single `<road name="..." start="..." end="..." reverse="..." final="..."/>` slice.
+fn build_road_slice(
+    r: &ReXmlNode,
+    roads: &HashMap<String, (u8, Vec<ToRoadSection>)>,
+    sections: &mut Vec<CourseSection>,
+) -> (Vec<usize>, Vec<usize>) {
+    let rname = rexml_attr(r, "name").unwrap_or("");
+    if rname.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let Some(&(flag, ref raw_secs)) = roads.get(rname) else {
+        return (Vec::new(), Vec::new());
+    };
+    if raw_secs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let s_name = rexml_attr(r, "start").unwrap_or("");
+    let e_name = rexml_attr(r, "end").unwrap_or("");
+    let f_name = rexml_attr(r, "final").unwrap_or("");
+    let rev = rexml_attr(r, "reverse")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+
+    let n = raw_secs.len();
+    let start_i = if s_name.is_empty() {
+        0
+    } else {
+        raw_secs
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(s_name))
+            .unwrap_or(0)
+    };
+    // Exact fallback matching `GoCourse::parseCourseXml` (`0x77869e..0x7786ed`):
+    // if `end` is omitted or absent, closed roads (`flag != 0`) wrap around to `start_i - 1`,
+    // while open roads (`flag == 0`) stop at the last (or first if reversed) section.
+    let end_fallback = if flag != 0 {
+        if rev {
+            (start_i + 1) % n
+        } else {
+            (start_i + n - 1) % n
+        }
+    } else if rev {
+        0
+    } else {
+        n - 1
+    };
+    let end_i = if !e_name.is_empty() {
+        raw_secs
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(e_name))
+            .unwrap_or(end_fallback)
+    } else {
+        end_fallback
+    };
+    let final_i = if !f_name.is_empty() {
+        raw_secs
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(f_name))
+    } else {
+        None
+    };
+
+    let mut ids = Vec::new();
+    let mut cur = start_i;
+    for _ in 0..n {
+        let new_id = sections.len();
+        let is_final = final_i == Some(cur);
+        sections.push(build_section(new_id, rname, cur, &raw_secs[cur], rev, is_final));
+        ids.push(new_id);
+        if cur == end_i {
+            break;
+        }
+        cur = if rev {
+            if cur == 0 { n - 1 } else { cur - 1 }
+        } else {
+            (cur + 1) % n
+        };
+    }
+
+    for w in ids.windows(2) {
+        add_edge(sections, w[0], w[1], false);
+    }
+
+    if let (Some(&first), Some(&last)) = (ids.first(), ids.last()) {
+        (vec![first], vec![last])
+    } else {
+        (Vec::new(), Vec::new())
+    }
+}
+
+fn add_edge(sections: &mut [CourseSection], from: usize, to: usize, is_finish: bool) {
+    if !sections[from].nexts.contains(&to) {
+        sections[from].nexts.push(to);
+    }
+    if !sections[to].prevs.contains(&from) {
+        sections[to].prevs.push(from);
+    }
+    if is_finish && !sections[from].finish_targets.contains(&to) {
+        sections[from].finish_targets.push(to);
+    }
+}
+
+fn build_section(
+    id: usize,
+    road_name: &str,
+    raw_index: usize,
+    sec: &ToRoadSection,
+    reverse: bool,
+    is_final_portal: bool,
+) -> CourseSection {
+    let verts: Vec<Vec3> = sec.vertices.iter().map(|v| Vec3::from_array(*v)).collect();
+    let mut portal_tris = Vec::new();
+    let mut normal_sum = Vec3::ZERO;
+    let mut center_sum = Vec3::ZERO;
+    let mut center_cnt = 0usize;
+
+    for &[i0, i1, i2] in &sec.tris1 {
+        if let (Some(&a), Some(&b), Some(&c)) = (
+            verts.get(i0 as usize),
+            verts.get(i1 as usize),
+            verts.get(i2 as usize),
+        ) {
+            portal_tris.push([a, b, c]);
+            normal_sum += (b - a).cross(c - a);
+            center_sum += a + b + c;
+            center_cnt += 3;
+        }
+    }
+
+    let n_wp = sec.vecs2.len();
+    let indices: Vec<usize> = if reverse {
+        (0..n_wp).rev().collect()
+    } else {
+        (0..n_wp).collect()
+    };
+
+    let waypoints: Vec<Vec3> = indices
+        .iter()
+        .map(|&i| Vec3::from_array(sec.vecs2[i]))
+        .collect();
+    let wp_ups: Vec<Vec3> = indices
+        .iter()
+        .map(|&i| {
+            sec.vecs2_ups
+                .get(i)
+                .copied()
+                .map(Vec3::from_array)
+                .filter(|v| v.length_squared() > 1e-4)
+                .map(|v| v.normalize())
+                .unwrap_or(Vec3::Z)
+        })
+        .collect();
+
+    let mut wp_dirs = Vec::with_capacity(waypoints.len());
+    let mut total_len = 0.0f32;
+    for k in 0..waypoints.len() {
+        let raw_i = indices[k];
+        if k + 1 < waypoints.len() {
+            total_len += (waypoints[k + 1] - waypoints[k]).length();
+        }
+        let authored = sec
+            .vecs2_dirs
+            .get(raw_i)
+            .copied()
+            .map(Vec3::from_array)
+            .map(|v| if reverse { -v } else { v })
+            .filter(|v| v.length_squared() > 1e-4)
+            .map(|v| v.normalize());
+        let d = authored.unwrap_or_else(|| {
+            if k + 1 < waypoints.len() {
+                (waypoints[k + 1] - waypoints[k]).normalize_or_zero()
+            } else if k > 0 {
+                wp_dirs[k - 1]
+            } else {
+                Vec3::Y
+            }
+        });
+        wp_dirs.push(d);
+    }
+
+    let portal_normal = if let Some(first_dir) = wp_dirs.first().copied().filter(|d| d.length_squared() > 0.01) {
+        let mut n = normal_sum.normalize_or_zero();
+        if n.length_squared() < 0.01 {
+            first_dir
+        } else {
+            // Orient portal normal along forward spline tangent (`dot >= 0` -> forward crossing).
+            if n.dot(first_dir) < 0.0 {
+                n = -n;
+            }
+            n
+        }
+    } else {
+        normal_sum.normalize_or_zero()
+    };
+
+    let portal_center = if center_cnt > 0 {
+        center_sum / center_cnt as f32
+    } else {
+        waypoints.first().copied().unwrap_or(Vec3::ZERO)
+    };
+
+    let boost_ai_duration_ms = if let Some(pos) = sec.name.find("boostAI") {
+        sec.name[pos + "boostAI".len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .ok()
+            .or(Some(3000))
+    } else {
+        None
+    };
+
+    CourseSection {
+        id,
+        road_name: road_name.to_string(),
+        raw_index,
+        name: sec.name.clone(),
+        portal_tris,
+        portal_normal,
+        portal_center,
+        waypoints,
+        wp_dirs,
+        wp_ups,
+        length: total_len.max(0.5),
+        cumulative_dist: 0.0,
+        nexts: Vec::new(),
+        prevs: Vec::new(),
+        finish_targets: Vec::new(),
+        is_final_portal,
+        boost_ai_duration_ms,
+    }
+}
+
+fn project_onto_section(sec: &CourseSection, pos: Vec3) -> f32 {
+    if sec.waypoints.is_empty() {
+        return 0.0;
+    }
+    if sec.waypoints.len() == 1 {
+        let d = (pos - sec.waypoints[0]).dot(sec.portal_normal);
+        return d.clamp(0.0, sec.length);
+    }
+    let mut acc = 0.0f32;
+    let mut best_dist_sq = f32::INFINITY;
+    let mut best_s = 0.0f32;
+    for i in 0..sec.waypoints.len() - 1 {
+        let a = sec.waypoints[i];
+        let b = sec.waypoints[i + 1];
+        let ab = b - a;
+        let ab_len_sq = ab.length_squared();
+        let ab_len = ab_len_sq.sqrt();
+        let t = if ab_len_sq > 1e-6 {
+            ((pos - a).dot(ab) / ab_len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let proj = a + ab * t;
+        let d_sq = (pos - proj).length_squared();
+        if d_sq < best_dist_sq {
+            best_dist_sq = d_sq;
+            best_s = acc + ab_len * t;
+        }
+        acc += ab_len;
+    }
+    best_s.clamp(0.0, sec.length)
+}
+
+fn sample_polyline(
+    pts: &[Vec3],
+    dirs: &[Vec3],
+    fallback_dir: Vec3,
+    s: f32,
+) -> (Vec3, Vec3) {
+    if pts.is_empty() {
+        return (Vec3::ZERO, fallback_dir);
+    }
+    if pts.len() == 1 {
+        return (pts[0], dirs.first().copied().unwrap_or(fallback_dir));
+    }
+    let mut acc = 0.0f32;
+    for i in 0..pts.len() - 1 {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let seg = b - a;
+        let seg_len = seg.length();
+        if acc + seg_len >= s || i + 2 == pts.len() {
+            let t = if seg_len > 1e-5 {
+                ((s - acc) / seg_len).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let p = a.lerp(b, t);
+            let d = if seg_len > 1e-5 {
+                seg / seg_len
+            } else {
+                dirs.get(i).copied().unwrap_or(fallback_dir)
+            };
+            return (p, d);
+        }
+        acc += seg_len;
+    }
+    (
+        *pts.last().unwrap(),
+        dirs.last().copied().unwrap_or(fallback_dir),
+    )
+}
+
+fn segment_intersects_tri_expanded(
+    orig: Vec3,
+    dir: Vec3,
+    max_t: f32,
+    tri: [Vec3; 3],
+    margin: f32,
+) -> bool {
+    let center = (tri[0] + tri[1] + tri[2]) / 3.0;
+    let expand = |p: Vec3| center + (p - center) * (1.0 + margin / (p - center).length().max(1.0));
+    let a = expand(tri[0]);
+    let b = expand(tri[1]);
+    let c = expand(tri[2]);
+    let e1 = b - a;
+    let e2 = c - a;
+    let pvec = dir.cross(e2);
+    let det = e1.dot(pvec);
+    if det.abs() < 1e-6 {
+        return false;
+    }
+    let inv_det = 1.0 / det;
+    let tvec = orig - a;
+    let u = tvec.dot(pvec) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let qvec = tvec.cross(e1);
+    let v = dir.dot(qvec) * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return false;
+    }
+    let t = e2.dot(qvec) * inv_det;
+    t >= -0.05 && t <= max_t + 0.05
+}
+
+fn find_rexml<'a>(node: &'a ReXmlNode, name: &str) -> Option<&'a ReXmlNode> {
+    if node.name.eq_ignore_ascii_case(name) {
+        return Some(node);
+    }
+    for c in &node.children {
+        if let Some(hit) = find_rexml(c, name) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn rexml_attr<'a>(node: &'a ReXmlNode, key: &str) -> Option<&'a str> {
+    node.attrs
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.as_str())
+}

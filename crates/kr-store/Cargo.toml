@@ -1,0 +1,8 @@
+[package]
+name = "kr-store"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+flate2 = "1"
+glam = "0.34"

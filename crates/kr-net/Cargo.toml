@@ -1,0 +1,12 @@
+[package]
+name = "kr-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kr-proto = { path = "../kr-proto" }
+kr-physics = { path = "../kr-physics" }
+glam = "0.34"
+
+[dev-dependencies]
+kr-rho = { path = "../kr-rho" }
