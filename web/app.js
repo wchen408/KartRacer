@@ -17,9 +17,9 @@ import init, {
   kr_web_room_sync_stats,
   kr_web_set_msaa,
   kr_web_shop_error,
-} from "./pkg/kr_web.js?v=20261204-obf23";
+} from "./pkg/kr_web.js?v=20261204-obf24";
 
-const BUILD_VERSION = "20261204-obf23";
+const BUILD_VERSION = "20261204-obf24";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -346,11 +346,28 @@ for (const src of RACE_TRANSITION_ARTS) {
   pre.src = src;
 }
 
+// Unique per-tab session claim ID (kept strictly in memory so two tabs in the same browser
+// always have distinct claim IDs and closing a blocked 2nd tab can never drop Tab 1's session).
+const TAB_CLAIM_ID = (() => {
+  const bytes = new Uint8Array(16);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+})();
+
 let wasmReady = false;
 let wasmExports = null;
 let gameRunning = false;
 let wsConnected = false;
 let sessionBlocked = false;
+let sessionBlockedReason = "";
+let ownsSessionClaim = false;
+let leaseRefreshTimer = null;
 let sessionToken = "";
 let activeProfile = null;
 let audioCtx = null;
@@ -671,9 +688,67 @@ async function apiPostJson(path, bodyObj) {
     parsed = JSON.parse(text);
   } catch (_) {}
   if (!resp.ok) {
-    throw new Error(parsed.error || `HTTP ${resp.status}`);
+    const err = new Error(parsed.error || `HTTP ${resp.status}`);
+    err.status = resp.status;
+    err.code = parsed.code || "";
+    err.username = parsed.username || "";
+    throw err;
   }
   return { text, parsed };
+}
+
+function stopLoadingLeaseHeartbeat() {
+  if (leaseRefreshTimer !== null) {
+    clearInterval(leaseRefreshTimer);
+    leaseRefreshTimer = null;
+  }
+}
+
+function showLoginBlocked(reason, usernameHint = "") {
+  const msg = String(
+    reason || "Account is already active in another tab or device. Close the other session first.",
+  );
+  stopLoadingLeaseHeartbeat();
+  sessionBlocked = true;
+  sessionBlockedReason = msg;
+  ownsSessionClaim = false;
+  wsConnected = false;
+  try {
+    if (wasmReady) {
+      kr_web_room_disconnect();
+    }
+  } catch (_) {}
+  setLoginLoading(false);
+  if (ui.loginGate) {
+    ui.loginGate.classList.remove("hidden");
+  }
+  if (ui.loginUsername && !ui.loginUsername.value && usernameHint) {
+    ui.loginUsername.value = usernameHint;
+  }
+  if (ui.loginError) {
+    ui.loginError.textContent = msg;
+    ui.loginError.classList.remove("hidden");
+  }
+}
+
+function startLoadingLeaseHeartbeat() {
+  stopLoadingLeaseHeartbeat();
+  if (!sessionToken || !ownsSessionClaim) {
+    return;
+  }
+  leaseRefreshTimer = setInterval(async () => {
+    if (wsConnected || !ownsSessionClaim || sessionBlocked || !sessionToken) {
+      stopLoadingLeaseHeartbeat();
+      return;
+    }
+    try {
+      await apiPostJson("/api/session/claim", { claimId: TAB_CLAIM_ID });
+    } catch (err) {
+      if (err && (err.status === 409 || err.code === "SESSION_ACTIVE")) {
+        showLoginBlocked(err.message, err.username || activeProfile?.username || "");
+      }
+    }
+  }, 4000);
 }
 
 async function refreshLeaderboard(trackId, speedType) {
@@ -1233,10 +1308,12 @@ function connectRoomWebSocket(initialRoom = "") {
     return;
   }
   const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const claimQ = `claim=${encodeURIComponent(TAB_CLAIM_ID)}`;
   const wsUrl = sessionToken
-    ? `${wsProto}//${window.location.host}/ws?token=${encodeURIComponent(sessionToken)}`
-    : `${wsProto}//${window.location.host}/ws`;
+    ? `${wsProto}//${window.location.host}/ws?token=${encodeURIComponent(sessionToken)}&${claimQ}`
+    : `${wsProto}//${window.location.host}/ws?${claimQ}`;
   sessionBlocked = false;
+  sessionBlockedReason = "";
   try {
     kr_web_room_disconnect();
   } catch (_) {}
@@ -1255,7 +1332,9 @@ function connectRoomWebSocket(initialRoom = "") {
 }
 
 async function performSignOut() {
+  stopLoadingLeaseHeartbeat();
   sendTabByeBeacon();
+  ownsSessionClaim = false;
   try {
     kr_web_room_disconnect();
   } catch (_) {}
@@ -1286,13 +1365,15 @@ async function performSignOut() {
 
 let tabByeSent = false;
 function sendTabByeBeacon() {
-  if (tabByeSent || !sessionToken) {
+  if (tabByeSent || !sessionToken || !ownsSessionClaim) {
     return;
   }
   tabByeSent = true;
   try {
     if (navigator.sendBeacon) {
-      navigator.sendBeacon(`/api/ws/bye?token=${encodeURIComponent(sessionToken)}`);
+      navigator.sendBeacon(
+        `/api/ws/bye?token=${encodeURIComponent(sessionToken)}&claim=${encodeURIComponent(TAB_CLAIM_ID)}`,
+      );
     }
   } catch (_) {}
 }
@@ -1354,6 +1435,11 @@ function handleRustStatus(kind, payload) {
       updateRaceTransitionOverlay(JSON.parse(payload));
     } catch (_) {}
   } else if (kind === "ready") {
+    if (sessionBlocked) {
+      showLoginBlocked(sessionBlockedReason, activeProfile?.username || "");
+      return;
+    }
+    stopLoadingLeaseHeartbeat();
     if (ui.loginGate) {
       ui.loginGate.classList.add("hidden");
     }
@@ -1367,8 +1453,16 @@ function handleRustStatus(kind, payload) {
     }
     focusCanvas();
   } else if (kind === "session_blocked") {
-    sessionBlocked = true;
-    showToast(String(payload || "Account is already active in another session."), true);
+    const reason = String(payload || "Account is already active in another session.");
+    if (ui.loginGate && !ui.loginGate.classList.contains("hidden")) {
+      showLoginBlocked(reason, activeProfile?.username || "");
+    } else {
+      sessionBlocked = true;
+      sessionBlockedReason = reason;
+      ownsSessionClaim = false;
+      stopLoadingLeaseHeartbeat();
+      showToast(reason, true);
+    }
   } else if (kind === "loading") {
     if (ui.loginGate && !ui.loginGate.classList.contains("hidden")) {
       setBootStatus(payload, 98);
@@ -1459,11 +1553,21 @@ function handleRustStatus(kind, payload) {
 function handleRoomSocketEvent(kind, payload) {
   if (kind === "ws_open") {
     wsConnected = true;
+    ownsSessionClaim = true;
+    stopLoadingLeaseHeartbeat();
   } else if (kind === "ws_closed") {
     wsConnected = false;
   } else if (kind === "session_blocked") {
-    sessionBlocked = true;
-    showToast(String(payload || "Account is already active in another session."), true);
+    const reason = String(payload || "Account is already active in another session.");
+    if (ui.loginGate && !ui.loginGate.classList.contains("hidden")) {
+      showLoginBlocked(reason, activeProfile?.username || "");
+    } else {
+      sessionBlocked = true;
+      sessionBlockedReason = reason;
+      ownsSessionClaim = false;
+      stopLoadingLeaseHeartbeat();
+      showToast(reason, true);
+    }
   } else if (kind === "room") {
     try {
       const msg = JSON.parse(payload);
@@ -1483,33 +1587,40 @@ function handleRoomSocketEvent(kind, payload) {
 
 async function bootGameWithProfile(profile) {
   activeProfile = profile;
+  sessionBlocked = false;
+  sessionBlockedReason = "";
+  tabByeSent = false;
   if (ui.loginGate) {
     ui.loginGate.classList.remove("hidden");
+  }
+  if (ui.loginError) {
+    ui.loginError.classList.add("hidden");
   }
   if (ui.loginUsername && !ui.loginUsername.value) {
     ui.loginUsername.value = profile.username || "";
   }
   setLoginLoading(true, `Welcome, ${profile.username}!`, 8);
+  startLoadingLeaseHeartbeat();
 
   try {
-    const wasmBytes = await fetchDecryptedEngineBytes();
-    wasmExports = await init({ module_or_path: wasmBytes });
-    wasmBytes.fill(0);
-    kr_web_bind_host(
-      pumpAudioRing,
-      fetchPacksForWasm,
-      fetchTrackPreviewsForWasm,
-      fetchTrackGhostForWasm,
-    );
-    wasmReady = true;
+    if (!wasmReady) {
+      const wasmBytes = await fetchDecryptedEngineBytes();
+      if (sessionBlocked) return;
+      wasmExports = await init({ module_or_path: wasmBytes });
+      wasmBytes.fill(0);
+      kr_web_bind_host(
+        pumpAudioRing,
+        fetchPacksForWasm,
+        fetchTrackPreviewsForWasm,
+        fetchTrackGhostForWasm,
+      );
+      wasmReady = true;
+    }
+    if (sessionBlocked) return;
     if (!audioMuted) {
       ensureWebAudio();
     }
     kr_web_apply_profile_json(JSON.stringify(profile));
-
-    setBootStatus("Loading tracks & themes...", 16);
-    const pkBytes = await fetchDataBytes("aaa.pk");
-    const vfs = new KrWebVfs(pkBytes);
 
     const params = new URLSearchParams(window.location.search);
     const initialTrack = params.get("track") || "village_R01";
@@ -1520,6 +1631,15 @@ async function bootGameWithProfile(profile) {
     const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
     const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
     const initialAa = (params.get("aa") || "4").trim().toLowerCase();
+
+    // Upgrade the HTTP loading lease into a live WebSocket right away (at 16% on the loading
+    // page, BEFORE downloading `.rho` packs!) so any duplicate session is blocked immediately!
+    connectRoomWebSocket(initialRoom);
+
+    setBootStatus("Loading tracks & themes...", 16);
+    const pkBytes = await fetchDataBytes("aaa.pk");
+    if (sessionBlocked) return;
+    const vfs = new KrWebVfs(pkBytes);
     kr_web_set_msaa(initialAa === "off" || initialAa === "0" || initialAa === "1" ? 1 : 4);
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "cotton7";
@@ -1527,6 +1647,7 @@ async function bootGameWithProfile(profile) {
 
     // Stage 1: Mount slim core packs + player's own equipped character + initial room track.
     const metaPacks = await fetchPacksParallel(["etc.rho", "track_common.rho"], 2);
+    if (sessionBlocked) return;
     for (const p of metaPacks) {
       vfs.mount_pack(p.name, p.data);
     }
@@ -1538,9 +1659,11 @@ async function bootGameWithProfile(profile) {
     if (allNeeded.length > 0) {
       setBootStatus("Loading tracks & themes...", 22);
       const loaded = await fetchPacksParallel(allNeeded, 6, (done, total, name) => {
+        if (sessionBlocked) return;
         const pct = Math.round(22 + (done / total) * 70);
         setBootStatus(friendlyAssetLabel(name), pct);
       });
+      if (sessionBlocked) return;
       for (const item of loaded) {
         vfs.mount_pack(item.name, item.data);
       }
@@ -1567,12 +1690,16 @@ async function bootGameWithProfile(profile) {
         })
       );
     } catch (_) {}
+    if (sessionBlocked) return;
 
     // Fetch initial track leaderboard right away so Track Card shows PB & #1 Record!
     refreshLeaderboard(initialTrack, 3);
 
-    // Connect control/data-plane WebSocket room client straight to this server.
-    connectRoomWebSocket(initialRoom);
+    // Ensure WebSocket is connected (no-op if early WS connection already opened cleanly).
+    if (!wsConnected && !sessionBlocked) {
+      connectRoomWebSocket(initialRoom);
+    }
+    if (sessionBlocked) return;
 
     // Size canvas 1:1 to physical display pixels on both non-Retina (1x) and Retina (2x/3x) displays:
     // `balanced` = up to 2400x1800, `fast` = 1200x900, `crisp` = 2880x2160, `native` = 3840x2880.
@@ -1640,6 +1767,7 @@ async function bootGameWithProfile(profile) {
       watchDpr();
     }
 
+    if (sessionBlocked) return;
     setBootStatus("Entering Boom Hill...", 96);
     gameRunning = true;
     vfs.start_game(
@@ -1655,62 +1783,20 @@ async function bootGameWithProfile(profile) {
       handleRustStatus,
     );
   } catch (err) {
-    setBootStatus("Unable to start game. Please refresh and try again.", 100);
-    console.error(err);
+    stopLoadingLeaseHeartbeat();
+    if (!sessionBlocked) {
+      setBootStatus("Unable to start game. Please refresh and try again.", 100);
+      console.error(err);
+    }
   }
 }
 
 async function initAuthGate() {
-  const params = new URLSearchParams(window.location.search);
-  if (params.get("logout") === "1") {
-    try {
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete("logout");
-      window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
-    } catch (_) {}
-  }
-
-  // 1) Auto-login via `?name=<USER>` query parameter if provided (handy for friend invite links).
-  const urlName = (params.get("name") || "").trim();
-  if (urlName.length >= 2) {
-    try {
-      const { parsed } = await apiPostJson("/api/auth/login", { username: urlName });
-      sessionToken = parsed.token;
-      try {
-        localStorage.setItem(TOKEN_STORAGE_KEY, sessionToken);
-      } catch (_) {}
-      await bootGameWithProfile(parsed.profile);
-      return;
-    } catch (_) {}
-  }
-
-  // 2) Auto-resume existing session token from localStorage (instant zero-click return!).
-  let saved = "";
-  try {
-    saved = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
-  } catch (_) {}
-  if (saved) {
-    sessionToken = saved;
-    try {
-      const resp = await fetch("/api/profile", { headers: authHeaders() });
-      if (resp.ok) {
-        const prof = await resp.json();
-        await bootGameWithProfile(prof);
-        return;
-      }
-    } catch (_) {}
-    sessionToken = "";
-  }
-
-  // 3) Show ultra-thin username (+ optional password) login card — zero `.rho` packs downloaded yet!
-  if (ui.loginGate) {
-    ui.loginGate.classList.remove("hidden");
-  }
-  if (ui.loginUsername) {
-    ui.loginUsername.focus();
-  }
-  if (ui.loginForm) {
+  // Always bind the login form first so even if auto-login or auto-resume is blocked by an
+  // active session on another tab/device, the player can close the other session and click PLAY
+  // (or sign into a different rider account) immediately without refreshing!
+  if (ui.loginForm && !ui.loginForm.dataset.bound) {
+    ui.loginForm.dataset.bound = "1";
     ui.loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       // Capture Chrome/Safari autoplay user-gesture synchronously on login submit before any `await`.
@@ -1727,21 +1813,102 @@ async function initAuthGate() {
       }
       setLoginLoading(true, "Connecting...", 4);
       try {
-        const body = password ? { username, password } : { username };
+        const body = password
+          ? { username, password, claimId: TAB_CLAIM_ID }
+          : { username, claimId: TAB_CLAIM_ID };
         const { parsed } = await apiPostJson("/api/auth/login", body);
         sessionToken = parsed.token;
+        ownsSessionClaim = true;
         try {
           localStorage.setItem(TOKEN_STORAGE_KEY, sessionToken);
         } catch (_) {}
         await bootGameWithProfile(parsed.profile);
       } catch (err) {
-        setLoginLoading(false);
-        if (ui.loginError) {
-          ui.loginError.textContent = String(err.message || err);
-          ui.loginError.classList.remove("hidden");
+        if (err && (err.status === 409 || err.code === "SESSION_ACTIVE")) {
+          showLoginBlocked(err.message, err.username || username);
+        } else {
+          setLoginLoading(false);
+          if (ui.loginError) {
+            ui.loginError.textContent = String(err.message || err);
+            ui.loginError.classList.remove("hidden");
+          }
         }
       }
     });
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("logout") === "1") {
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("logout");
+      window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+    } catch (_) {}
+  }
+
+  // 1) Auto-login via `?name=<USER>` query parameter if provided (handy for friend invite links).
+  const urlName = (params.get("name") || "").trim();
+  if (urlName.length >= 2) {
+    try {
+      const { parsed } = await apiPostJson("/api/auth/login", {
+        username: urlName,
+        claimId: TAB_CLAIM_ID,
+      });
+      sessionToken = parsed.token;
+      ownsSessionClaim = true;
+      try {
+        localStorage.setItem(TOKEN_STORAGE_KEY, sessionToken);
+      } catch (_) {}
+      await bootGameWithProfile(parsed.profile);
+      return;
+    } catch (err) {
+      if (err && (err.status === 409 || err.code === "SESSION_ACTIVE")) {
+        showLoginBlocked(err.message, err.username || urlName);
+        return;
+      }
+    }
+  }
+
+  // 2) Auto-resume existing session token from localStorage (instant zero-click return!).
+  //    Passes `?claim=<TAB_CLAIM_ID>` so opening a 2nd tab in the same browser is blocked right
+  //    here on the login page BEFORE downloading WASM or `.rho` packs!
+  let saved = "";
+  try {
+    saved = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch (_) {}
+  if (saved) {
+    sessionToken = saved;
+    try {
+      const resp = await fetch(`/api/profile?claim=${encodeURIComponent(TAB_CLAIM_ID)}`, {
+        headers: authHeaders(),
+      });
+      if (resp.ok) {
+        const prof = await resp.json();
+        ownsSessionClaim = true;
+        await bootGameWithProfile(prof);
+        return;
+      }
+      if (resp.status === 409) {
+        let parsed = {};
+        try {
+          parsed = await resp.json();
+        } catch (_) {}
+        // Keep `localStorage` intact because Tab 1 still owns that token; clear only this tab's memory!
+        sessionToken = "";
+        showLoginBlocked(parsed.error, parsed.username || "");
+        return;
+      }
+    } catch (_) {}
+    sessionToken = "";
+  }
+
+  // 3) Show ultra-thin username (+ optional password) login card — zero `.rho` packs downloaded yet!
+  if (ui.loginGate) {
+    ui.loginGate.classList.remove("hidden");
+  }
+  if (ui.loginUsername) {
+    ui.loginUsername.focus();
   }
 }
 
@@ -1794,10 +1961,13 @@ window.addEventListener(
 );
 
 function handleTabUnload() {
+  stopLoadingLeaseHeartbeat();
   sendTabByeBeacon();
-  try {
-    kr_web_room_disconnect();
-  } catch (_) {}
+  if (ownsSessionClaim) {
+    try {
+      kr_web_room_disconnect();
+    } catch (_) {}
+  }
 }
 
 window.addEventListener("pagehide", handleTabUnload);
