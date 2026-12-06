@@ -1,0 +1,16 @@
+# Binary game asset packs, 3D resources, audio, and media.
+# Disable Git delta compression on already-compressed `.rho` / `.pk` packs
+# so incremental commits, status checks, and repacks stay fast.
+*.rho binary -delta
+*.krp binary -delta
+*.pk binary -delta
+*.1s binary
+*.bml binary
+*.ogg binary -delta
+*.wav binary
+*.png binary -delta
+*.jpg binary -delta
+*.jpeg binary -delta
+*.ico binary
+*.bin binary
+*.db binary
