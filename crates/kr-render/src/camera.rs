@@ -139,24 +139,27 @@ impl Camera {
         }
     }
 
-    /// WGPU `[0, 1]` Z perspective projection matrix matching D3D LH or RH view space.
+    /// WGPU `[0, 1]` Reverse-Z perspective projection matrix (`near -> 1.0`, `far -> 0.0`)
+    /// matching D3D LH or RH view space. Reverse-Z utilizes the full IEEE-754 float32 exponent
+    /// range of `Depth32Float` at mid/far distances (250x–1000x better precision at 100–600m),
+    /// eliminating rock/cliff shadow Z-fighting on panoramic tracks such as `china_R05` (黄山赛道).
     pub fn proj_matrix(&self, left_handed_world: bool) -> Mat4 {
         let h = 1.0 / (0.5 * self.fovy_rad).tan();
         let w = h / self.aspect;
-        let r = self.far / (self.far - self.near);
+        let k = self.near / (self.far - self.near);
         if left_handed_world {
             Mat4::from_cols(
                 Vec4::new(w, 0.0, 0.0, 0.0),
                 Vec4::new(0.0, h, 0.0, 0.0),
-                Vec4::new(0.0, 0.0, r, 1.0),
-                Vec4::new(0.0, 0.0, -r * self.near, 0.0),
+                Vec4::new(0.0, 0.0, -k, 1.0),
+                Vec4::new(0.0, 0.0, k * self.far, 0.0),
             )
         } else {
             Mat4::from_cols(
                 Vec4::new(w, 0.0, 0.0, 0.0),
                 Vec4::new(0.0, h, 0.0, 0.0),
-                Vec4::new(0.0, 0.0, -r, -1.0),
-                Vec4::new(0.0, 0.0, -r * self.near, 0.0),
+                Vec4::new(0.0, 0.0, k, -1.0),
+                Vec4::new(0.0, 0.0, k * self.far, 0.0),
             )
         }
     }
@@ -186,5 +189,34 @@ mod tests {
         // Vertical drag snaps width to exact 4:3
         let (sw2, sh2) = snap_to_classic_4_3(960, 900, 960, 720);
         assert_eq!((sw2, sh2), (1200, 900));
+    }
+
+    #[test]
+    fn reverse_z_projection_preserves_subcentimeter_depth_at_far_cliffs() {
+        let cam = Camera {
+            eye: Vec3::ZERO,
+            target: Vec3::Y,
+            up: Vec3::Z,
+            fovy_rad: 55.0_f32.to_radians(),
+            aspect: 4.0 / 3.0,
+            near: 0.35,
+            far: 6500.0,
+        };
+        for lh in [false, true] {
+            let vp = cam.view_proj(lh);
+            let ndc_z = |d: f32| {
+                let c = vp * Vec4::new(0.0, d, 0.0, 1.0);
+                c.z / c.w
+            };
+            assert!((ndc_z(cam.near) - 1.0).abs() < 1e-5);
+            assert!(ndc_z(cam.far).abs() < 1e-5);
+            // `china_R05` ShadowCollection@s32 vs Object63@s0: 4mm gap at 172m distance must
+            // remain >100 f32 ULPs apart (under Forward-Z it collapsed to <1 ULP and Z-fought!).
+            let z_shadow = ndc_z(172.043);
+            let z_cliff = ndc_z(172.047);
+            assert!(z_shadow > z_cliff, "closer surface must have larger Reverse-Z");
+            let ulps = z_shadow.to_bits() - z_cliff.to_bits();
+            assert!(ulps >= 150, "expected >=150 f32 ULPs at 172m for 4mm gap, got {ulps}");
+        }
     }
 }

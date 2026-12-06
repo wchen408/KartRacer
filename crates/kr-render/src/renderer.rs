@@ -89,8 +89,8 @@ impl Frustum {
                 norm(r3 - r0), // Right
                 norm(r3 + r1), // Bottom
                 norm(r3 - r1), // Top
-                norm(r2),      // Near (WebGPU [0..1])
-                norm(r3 - r2), // Far
+                norm(r2),      // Far (Reverse-Z WebGPU [0..1]: z >= 0)
+                norm(r3 - r2), // Near (Reverse-Z WebGPU [0..1]: z <= w)
             ],
         }
     }
@@ -130,6 +130,8 @@ struct GpuMesh {
     tex_sort_id: u32,
     z_write: bool,
     depth_prepass: bool,
+    is_decal: bool,
+    sort_bias: f32,
     visible: bool,
     local_center: Vec3,
     center: Vec3,
@@ -482,6 +484,9 @@ pub struct KrGpu {
     pipe_alpha: wgpu::RenderPipeline,
     pipe_alpha_ccw: wgpu::RenderPipeline,
     pipe_alpha_nocull: wgpu::RenderPipeline,
+    pipe_decal_alpha: wgpu::RenderPipeline,
+    pipe_decal_alpha_ccw: wgpu::RenderPipeline,
+    pipe_decal_alpha_nocull: wgpu::RenderPipeline,
     pipe_depth_prepass_cw: wgpu::RenderPipeline,
     pipe_depth_prepass_ccw: wgpu::RenderPipeline,
     pipe_depth_prepass_nocull: wgpu::RenderPipeline,
@@ -712,6 +717,16 @@ impl KrGpu {
             .flags
             .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
 
+        let no_bias = wgpu::DepthBiasState::default();
+        // Reverse-Z (`GreaterEqual`, near=1.0, far=0.0): positive bias pulls projected surface
+        // shadows (`ShadowCollection`, skid marks, kart ground shadows) slightly closer to the
+        // camera, eliminating curved-rock & grazing-angle Z-fighting on both WebGPU and WebGL2.
+        let decal_bias = wgpu::DepthBiasState {
+            constant: 8,
+            slope_scale: 2.0,
+            clamp: 0.0,
+        };
+
         let pipe_opaque_cw = create_mesh_pipeline(
             &device,
             &pipeline_layout,
@@ -723,6 +738,7 @@ impl KrGpu {
             false,
             msaa_samples,
             false,
+            no_bias,
         );
         let pipe_opaque_ccw = create_mesh_pipeline(
             &device,
@@ -735,6 +751,7 @@ impl KrGpu {
             false,
             msaa_samples,
             false,
+            no_bias,
         );
         let pipe_opaque_nocull = create_mesh_pipeline(
             &device,
@@ -747,6 +764,7 @@ impl KrGpu {
             false,
             msaa_samples,
             false,
+            no_bias,
         );
         let pipe_cutout_cw = create_mesh_pipeline(
             &device,
@@ -759,6 +777,7 @@ impl KrGpu {
             false,
             msaa_samples,
             msaa_samples > 1,
+            no_bias,
         );
         let pipe_cutout_ccw = create_mesh_pipeline(
             &device,
@@ -771,6 +790,7 @@ impl KrGpu {
             false,
             msaa_samples,
             msaa_samples > 1,
+            no_bias,
         );
         let pipe_cutout_nocull = create_mesh_pipeline(
             &device,
@@ -783,6 +803,7 @@ impl KrGpu {
             false,
             msaa_samples,
             msaa_samples > 1,
+            no_bias,
         );
         let pipe_alpha = create_mesh_pipeline(
             &device,
@@ -795,6 +816,7 @@ impl KrGpu {
             true,
             msaa_samples,
             false,
+            no_bias,
         );
         let pipe_alpha_ccw = create_mesh_pipeline(
             &device,
@@ -807,6 +829,7 @@ impl KrGpu {
             true,
             msaa_samples,
             false,
+            no_bias,
         );
         let pipe_alpha_nocull = create_mesh_pipeline(
             &device,
@@ -819,6 +842,46 @@ impl KrGpu {
             true,
             msaa_samples,
             false,
+            no_bias,
+        );
+        let pipe_decal_alpha = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            Some(wgpu::Face::Back),
+            false,
+            true,
+            msaa_samples,
+            false,
+            decal_bias,
+        );
+        let pipe_decal_alpha_ccw = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            other_front,
+            Some(wgpu::Face::Back),
+            false,
+            true,
+            msaa_samples,
+            false,
+            decal_bias,
+        );
+        let pipe_decal_alpha_nocull = create_mesh_pipeline(
+            &device,
+            &pipeline_layout,
+            &shader,
+            target_format,
+            front_face,
+            None,
+            false,
+            true,
+            msaa_samples,
+            false,
+            decal_bias,
         );
         let pipe_depth_prepass_cw = create_depth_prepass_pipeline(
             &device,
@@ -862,6 +925,7 @@ impl KrGpu {
             target_format,
             front_face,
             msaa_samples,
+            decal_bias,
         );
         let pipe_outline = create_outline_pipeline(
             &device,
@@ -1004,6 +1068,9 @@ impl KrGpu {
             pipe_alpha,
             pipe_alpha_ccw,
             pipe_alpha_nocull,
+            pipe_decal_alpha,
+            pipe_decal_alpha_ccw,
+            pipe_decal_alpha_nocull,
             pipe_depth_prepass_cw,
             pipe_depth_prepass_ccw,
             pipe_depth_prepass_nocull,
@@ -1685,11 +1752,26 @@ impl KrGpu {
         };
         let no_cull = mat.cull_mode == 1;
         let cull_front = mat.cull_mode == 3;
+        let is_decal = transparent
+            && !mat.depth_prepass
+            && !additive
+            && (mat.is_decal
+                || multiply
+                || batch.name == "fx_skid_marks"
+                || batch.name.to_ascii_lowercase().contains("shadow"));
         let pipe_id = if transparent {
             if multiply {
                 3
             } else if additive {
                 2
+            } else if is_decal {
+                if no_cull {
+                    6
+                } else if cull_front {
+                    7
+                } else {
+                    5
+                }
             } else if no_cull {
                 1
             } else if cull_front {
@@ -1731,6 +1813,8 @@ impl KrGpu {
             tex_sort_id: 0,
             z_write: mat.z_write,
             depth_prepass: mat.depth_prepass,
+            is_decal,
+            sort_bias: mat.sort_bias,
             visible: true,
             local_center: batch.center,
             center: batch.center,
@@ -2187,10 +2271,27 @@ impl KrGpu {
                 alpha_order.push(i);
             }
         }
-        alpha_order.sort_unstable_by(|&a, &b| {
-            let da = scene.transparent[a].center.distance_squared(camera.eye);
-            let db = scene.transparent[b].center.distance_squared(camera.eye);
-            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+        alpha_order.sort_by(|&a, &b| {
+            let ma = &scene.transparent[a];
+            let mb = &scene.transparent[b];
+            // Projected surface decals (`ShadowCollection`, skid marks, ground shadows) always
+            // render first directly onto opaque rock/road surfaces in deterministic state order
+            // so they never pop in front of waterfalls/water/fog or flip order when overlapping.
+            match (ma.is_decal, mb.is_decal) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                (true, true) => (ma.pipe_id, ma.tex_sort_id, a).cmp(&(mb.pipe_id, mb.tex_sort_id, b)),
+                (false, false) => {
+                    // Authentic KartRider `ReVisual +0x180` transparent sort key (`0x8915b5`):
+                    // `-dist + sort_bias` ascending (farther draws first; waterfalls +9000 draw
+                    // before splash drops +9500 and water pools +10000).
+                    let ka = -ma.center.distance(camera.eye) + ma.sort_bias;
+                    let kb = -mb.center.distance(camera.eye) + mb.sort_bias;
+                    ka.partial_cmp(&kb)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.cmp(&b))
+                }
+            }
         });
 
         let msaa_guard = if self.msaa_samples > 1 {
@@ -2223,7 +2324,7 @@ impl KrGpu {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth_view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
@@ -2351,6 +2452,9 @@ impl KrGpu {
             }
             if mesh.pipe_id != last_alpha_pipe {
                 let pipe = match mesh.pipe_id {
+                    7 => &self.pipe_decal_alpha_ccw,
+                    6 => &self.pipe_decal_alpha_nocull,
+                    5 => &self.pipe_decal_alpha,
                     4 => &self.pipe_alpha_ccw,
                     3 => &self.pipe_multiply_nocull,
                     2 => &self.pipe_additive_nocull,
@@ -2832,7 +2936,7 @@ fn create_depth_prepass_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -2858,6 +2962,7 @@ fn create_mesh_pipeline(
     alpha_blend: bool,
     msaa_samples: u32,
     alpha_to_coverage: bool,
+    depth_bias: wgpu::DepthBiasState,
 ) -> wgpu::RenderPipeline {
     let blend = if alpha_blend {
         Some(wgpu::BlendState::ALPHA_BLENDING)
@@ -2905,9 +3010,9 @@ fn create_mesh_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(depth_write),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
-            bias: Default::default(),
+            bias: depth_bias,
         }),
         multisample: wgpu::MultisampleState {
             count: msaa_samples,
@@ -2953,7 +3058,7 @@ fn create_outline_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -3018,7 +3123,7 @@ fn create_additive_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -3039,6 +3144,7 @@ fn create_multiply_pipeline(
     format: wgpu::TextureFormat,
     front_face: wgpu::FrontFace,
     msaa_samples: u32,
+    depth_bias: wgpu::DepthBiasState,
 ) -> wgpu::RenderPipeline {
     let blend = Some(wgpu::BlendState {
         color: wgpu::BlendComponent {
@@ -3083,9 +3189,9 @@ fn create_multiply_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
-            bias: Default::default(),
+            bias: depth_bias,
         }),
         multisample: wgpu::MultisampleState {
             count: msaa_samples,
@@ -3136,7 +3242,7 @@ fn create_toon_hull_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
             bias: Default::default(),
         }),

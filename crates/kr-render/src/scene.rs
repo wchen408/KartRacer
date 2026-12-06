@@ -35,6 +35,13 @@ pub struct MaterialState {
     /// Two-pass depth prepass before alpha-blending so translucent ghost karts & riders only blend
     /// their nearest outer shell once without interior geometry or front faces bleeding through.
     pub depth_prepass: bool,
+    /// Native `ReVisual +0x180` transparent render-queue sort priority (`4000` shadows, `9000`
+    /// waterfalls, `9500` splashes, `10000` water pools per `0x8915b5`).
+    pub sort_bias: f32,
+    /// Projected surface overlay / shadow decal (`ShadowCollection`, skid marks, ground shadows)
+    /// that drapes millimetres above opaque rock/road geometry and requires hardware depth bias
+    /// plus deterministic pre-water draw ordering so it never Z-fights or flips draw order.
+    pub is_decal: bool,
 }
 
 impl Default for MaterialState {
@@ -59,6 +66,8 @@ impl Default for MaterialState {
             paint_blend: false,
             ignore_tex_alpha: false,
             depth_prepass: false,
+            sort_bias: 0.0,
+            is_decal: false,
         }
     }
 }
@@ -172,6 +181,8 @@ impl CompiledScene {
             paint_blend: bool,
             ignore_tex_alpha: bool,
             depth_prepass: bool,
+            is_decal: bool,
+            sort_bias_bits: u32,
             is_sky: bool,
             diffuse_rgba: [u8; 4],
             spatial_cell: Option<(i32, i32)>,
@@ -214,6 +225,12 @@ impl CompiledScene {
                 paint_blend: b.material.paint_blend,
                 ignore_tex_alpha: b.material.ignore_tex_alpha,
                 depth_prepass: b.material.depth_prepass,
+                is_decal: b.material.is_decal,
+                sort_bias_bits: if b.material.sort_bias == 0.0 {
+                    0
+                } else {
+                    b.material.sort_bias.to_bits()
+                },
                 is_sky: b.name.contains("sky"),
                 diffuse_rgba: [
                     (b.material.diffuse_color[0].clamp(0.0, 1.0) * 255.0) as u8,
@@ -311,131 +328,182 @@ pub(crate) struct SceneBuilder {
 }
 
 impl SceneBuilder {
-    fn walk_obj(&mut self, obj: &ReObject, parent_xf: Mat4, inherited: &MaterialState) {
-        match &obj.kind {
-            ReObjectKind::TrackContainer {
-                name,
-                scene,
-                objects,
-            } => {
-                if self.name.is_empty() {
-                    self.name = name.clone();
+    /// Iterative depth-first traversal using an explicit heap stack so deeply nested `.1s`
+    /// hierarchies across all 425 tracks never overflow debug or 1 MB WASM call stacks.
+    fn walk_obj(&mut self, root: &ReObject, base_xf: Mat4, base_inherited: &MaterialState) {
+        use std::rc::Rc;
+        struct Frame<'a> {
+            obj: &'a ReObject,
+            parent_xf: Mat4,
+            inherited: Rc<MaterialState>,
+            billboard: bool,
+        }
+        let mut stack: Vec<Frame<'_>> = Vec::with_capacity(64);
+        stack.push(Frame {
+            obj: root,
+            parent_xf: base_xf,
+            inherited: Rc::new(base_inherited.clone()),
+            billboard: false,
+        });
+        while let Some(Frame {
+            obj,
+            parent_xf,
+            inherited,
+            billboard,
+        }) = stack.pop()
+        {
+            match &obj.kind {
+                ReObjectKind::TrackContainer {
+                    name,
+                    scene,
+                    objects,
+                } => {
+                    if self.name.is_empty() {
+                        self.name = name.clone();
+                    }
+                    for o in objects.iter().rev() {
+                        stack.push(Frame {
+                            obj: o,
+                            parent_xf,
+                            inherited: Rc::clone(&inherited),
+                            billboard: false,
+                        });
+                    }
+                    stack.push(Frame {
+                        obj: scene,
+                        parent_xf,
+                        inherited,
+                        billboard: false,
+                    });
                 }
-                self.walk_obj(scene, parent_xf, inherited);
-                for o in objects {
-                    self.walk_obj(o, parent_xf, inherited);
+                ReObjectKind::ToDummy {
+                    name,
+                    rot_3x3,
+                    trans,
+                    scale,
+                    ..
+                } => {
+                    let xf = parent_xf * local_matrix(*rot_3x3, *trans, *scale);
+                    let (_, _, p) = xf.to_scale_rotation_translation();
+                    self.dummies.push(DummyMarker {
+                        name: name.clone(),
+                        pos: p.to_array(),
+                        rot_3x3: *rot_3x3,
+                        scale: *scale,
+                    });
                 }
-            }
-            ReObjectKind::ToDummy {
-                name,
-                rot_3x3,
-                trans,
-                scale,
-                ..
-            } => {
-                let xf = parent_xf * local_matrix(*rot_3x3, *trans, *scale);
-                let (_, _, p) = xf.to_scale_rotation_translation();
-                self.dummies.push(DummyMarker {
-                    name: name.clone(),
-                    pos: p.to_array(),
-                    rot_3x3: *rot_3x3,
-                    scale: *scale,
-                });
-            }
-            ReObjectKind::ToMovableObject {
-                rot_3x3,
-                trans,
-                scale,
-                node,
-                ..
-            } => {
-                // Most `factory_*`/`castle_*` movable objects bake their initial world placement into
-                // both `ToMovableObject` and its child root `ReNode` (`node.trans == mo.trans`), while
-                // some animated props (`pirate_*`, `castle_I02` trains) keep local coordinates around 0.
-                let child_already_world = movable_root_trans(node)
-                    .is_some_and(|nt| (Vec3::from_array(nt) - Vec3::from_array(*trans)).length_squared() < 1e-2);
-                let xf = if child_already_world {
-                    parent_xf
-                } else {
-                    parent_xf * local_matrix(*rot_3x3, *trans, *scale)
-                };
-                self.walk_obj(node, xf, inherited);
-            }
-            ReObjectKind::Relement(node)
-            | ReObjectKind::ReBillboard(node)
-            | ReObjectKind::ReCharacter(node)
-            | ReObjectKind::RePet2(node) => {
-                let is_billboard = matches!(&obj.kind, ReObjectKind::ReBillboard(_));
-                let (xf, mat) = self.enter_node(node, parent_xf, inherited);
-                if is_billboard && node.children.is_empty() {
-                    // Pure billboard placeholder node (no child geometry) is ignored.
-                } else {
-                    for c in &node.children {
-                        if is_billboard {
-                            self.walk_billboard_child(c, xf, &mat);
-                        } else {
-                            self.walk_obj(c, xf, &mat);
+                ReObjectKind::ToMovableObject {
+                    rot_3x3,
+                    trans,
+                    scale,
+                    node,
+                    ..
+                } => {
+                    // Most `factory_*`/`castle_*` movable objects bake their initial world placement into
+                    // both `ToMovableObject` and its child root `ReNode` (`node.trans == mo.trans`), while
+                    // some animated props (`pirate_*`, `castle_I02` trains) keep local coordinates around 0.
+                    let child_already_world = movable_root_trans(node).is_some_and(|nt| {
+                        (Vec3::from_array(nt) - Vec3::from_array(*trans)).length_squared() < 1e-2
+                    });
+                    let xf = if child_already_world {
+                        parent_xf
+                    } else {
+                        parent_xf * local_matrix(*rot_3x3, *trans, *scale)
+                    };
+                    stack.push(Frame {
+                        obj: node,
+                        parent_xf: xf,
+                        inherited,
+                        billboard: false,
+                    });
+                }
+                ReObjectKind::Relement(node)
+                | ReObjectKind::ReBillboard(node)
+                | ReObjectKind::ReCharacter(node)
+                | ReObjectKind::RePet2(node) => {
+                    let is_billboard = matches!(&obj.kind, ReObjectKind::ReBillboard(_));
+                    let (xf, mat) = self.enter_node(node, parent_xf, &inherited);
+                    if is_billboard && node.children.is_empty() {
+                        // Pure billboard placeholder node (no child geometry) is ignored.
+                    } else {
+                        let mat_rc = Rc::new(mat);
+                        for c in node.children.iter().rev() {
+                            stack.push(Frame {
+                                obj: c,
+                                parent_xf: xf,
+                                inherited: Rc::clone(&mat_rc),
+                                billboard: is_billboard,
+                            });
                         }
                     }
                 }
+                ReObjectKind::ReKart { node, .. } => {
+                    let (xf, mat) = self.enter_node(node, parent_xf, &inherited);
+                    let mat_rc = Rc::new(mat);
+                    for c in node.children.iter().rev() {
+                        stack.push(Frame {
+                            obj: c,
+                            parent_xf: xf,
+                            inherited: Rc::clone(&mat_rc),
+                            billboard: false,
+                        });
+                    }
+                }
+                ReObjectKind::ReTriList { node, mesh } | ReObjectKind::ReTriStrip { node, mesh } => {
+                    let (xf, mat) = self.enter_node(node, parent_xf, &inherited);
+                    if should_render_visual(node) {
+                        self.push_mesh(node, mesh, xf, mat.clone(), billboard);
+                    }
+                    let mat_rc = Rc::new(mat);
+                    for c in node.children.iter().rev() {
+                        stack.push(Frame {
+                            obj: c,
+                            parent_xf: xf,
+                            inherited: Rc::clone(&mat_rc),
+                            billboard,
+                        });
+                    }
+                }
+                ReObjectKind::ReToonRigid { node, data } => {
+                    let (xf, mat) = self.enter_node(node, parent_xf, &inherited);
+                    if should_render_visual(node) {
+                        self.push_toon_rigid(node, data, xf, mat.clone());
+                    }
+                    let mat_rc = Rc::new(mat);
+                    for c in node.children.iter().rev() {
+                        stack.push(Frame {
+                            obj: c,
+                            parent_xf: xf,
+                            inherited: Rc::clone(&mat_rc),
+                            billboard: false,
+                        });
+                    }
+                }
+                ReObjectKind::ReToonSkinned { node, data, .. } => {
+                    let (xf, mat) = self.enter_node(node, parent_xf, &inherited);
+                    if should_render_visual(node) {
+                        self.push_toon_skinned(node, data, xf, mat.clone(), None);
+                    }
+                    let mat_rc = Rc::new(mat);
+                    for c in node.children.iter().rev() {
+                        stack.push(Frame {
+                            obj: c,
+                            parent_xf: xf,
+                            inherited: Rc::clone(&mat_rc),
+                            billboard: false,
+                        });
+                    }
+                }
+                ReObjectKind::ToBlackPlane { .. }
+                | ReObjectKind::TrackObject { .. }
+                | ReObjectKind::ToMesh { .. }
+                | ReObjectKind::ToEventMesh { .. }
+                | ReObjectKind::ToRoad { .. }
+                | ReObjectKind::ToMinimap { .. }
+                | ReObjectKind::ToItemCube { .. }
+                | ReObjectKind::ToLucci { .. } => {}
+                _ => {}
             }
-            ReObjectKind::ReKart { node, .. } => {
-                let (xf, mat) = self.enter_node(node, parent_xf, inherited);
-                for c in &node.children {
-                    self.walk_obj(c, xf, &mat);
-                }
-            }
-            ReObjectKind::ReTriList { node, mesh } | ReObjectKind::ReTriStrip { node, mesh } => {
-                let (xf, mat) = self.enter_node(node, parent_xf, inherited);
-                if should_render_visual(node) {
-                    self.push_mesh(node, mesh, xf, mat.clone(), false);
-                }
-                for c in &node.children {
-                    self.walk_obj(c, xf, &mat);
-                }
-            }
-            ReObjectKind::ReToonRigid { node, data } => {
-                let (xf, mat) = self.enter_node(node, parent_xf, inherited);
-                if should_render_visual(node) {
-                    self.push_toon_rigid(node, data, xf, mat.clone());
-                }
-                for c in &node.children {
-                    self.walk_obj(c, xf, &mat);
-                }
-            }
-            ReObjectKind::ReToonSkinned { node, data, .. } => {
-                let (xf, mat) = self.enter_node(node, parent_xf, inherited);
-                if should_render_visual(node) {
-                    self.push_toon_skinned(node, data, xf, mat.clone(), None);
-                }
-                for c in &node.children {
-                    self.walk_obj(c, xf, &mat);
-                }
-            }
-            ReObjectKind::ToBlackPlane { .. }
-            | ReObjectKind::TrackObject { .. }
-            | ReObjectKind::ToMesh { .. }
-            | ReObjectKind::ToEventMesh { .. }
-            | ReObjectKind::ToRoad { .. }
-            | ReObjectKind::ToMinimap { .. }
-            | ReObjectKind::ToItemCube { .. }
-            | ReObjectKind::ToLucci { .. } => {}
-            _ => {}
-        }
-    }
-
-    fn walk_billboard_child(&mut self, obj: &ReObject, parent_xf: Mat4, inherited: &MaterialState) {
-        match &obj.kind {
-            ReObjectKind::ReTriList { node, mesh } | ReObjectKind::ReTriStrip { node, mesh } => {
-                let (xf, mat) = self.enter_node(node, parent_xf, inherited);
-                if should_render_visual(node) {
-                    self.push_mesh(node, mesh, xf, mat.clone(), true);
-                }
-                for c in &node.children {
-                    self.walk_billboard_child(c, xf, &mat);
-                }
-            }
-            _ => self.walk_obj(obj, parent_xf, inherited),
         }
     }
 
@@ -468,11 +536,37 @@ impl SceneBuilder {
         node: &ReNode,
         mesh: &MeshData,
         xf: Mat4,
-        mat: MaterialState,
+        mut mat: MaterialState,
         billboard_mode: bool,
     ) {
         if mesh.positions.is_empty() || mesh.indices.is_empty() {
             return;
+        }
+        if let Some(vf) = node.visual_flags {
+            let sb = f32::from_bits(vf);
+            if sb.is_finite() && sb.abs() < 1e7 {
+                mat.sort_bias = sb;
+            }
+        }
+        if mat.alpha_blend && !billboard_mode {
+            let additive = mat.dst_blend == 2;
+            let multiply = mat.src_blend == 1 && mat.dst_blend == 3;
+            let name_low = node.name.to_ascii_lowercase();
+            let tex_low = mat
+                .texture_name
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if multiply
+                || name_low.contains("shadow")
+                || (!mat.z_write
+                    && !additive
+                    && ((mat.sort_bias - 4000.0).abs() < 500.0
+                        || tex_low.contains("shadow")
+                        || tex_low.contains("그림자")))
+            {
+                mat.is_decal = true;
+            }
         }
         let uv0 = mesh.uv_sets.first().map(Vec::as_slice).unwrap_or(&[]);
         let mut vertices = Vec::with_capacity(mesh.positions.len());
