@@ -2,7 +2,7 @@
 //!
 //! Designed for fast, zero-copy lazy streaming of additional tracks, themes, and BGMs
 //! ported from newer Tiancity PopKart clients (e.g. P3587) without modifying the base
-//! `KartRider-Native/data` `.rho` archives.
+//! `data/` `.rho` archives.
 //!
 //! Binary layout (all integers little-endian):
 //! - `0..4`: magic `b"KRP1"`

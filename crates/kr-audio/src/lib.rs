@@ -14,8 +14,6 @@ pub fn crate_ready() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use glam::Vec3;
     use kr_rho::Vfs;
 
@@ -23,11 +21,11 @@ mod tests {
 
     #[test]
     fn decodes_shipped_ogg_and_flac_assets_and_mixes() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("mount data dir");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("mount data dir");
         let mut bank = AudioBank::from_vfs(&vfs);
         assert!(bank.asset_count() >= 950, "got {} audio assets", bank.asset_count());
 

@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::Path;
 
 use kr_rho::{Vfs, parse_reobject, reobject::ReObjectError};
 
 fn load_class_names() -> HashMap<u32, String> {
     let mut out = HashMap::new();
-    let reg_path = Path::new("/Users/t/.gemini/antigravity/scratch/kartrider-rs/re_evidence/1s_class_registry.json");
+    let reg_path = kr_rho::workspace_root().join("re_evidence/1s_class_registry.json");
     if let Ok(txt) = fs::read_to_string(reg_path) {
         let mut last_hash: Option<u32> = None;
         for line in txt.lines() {
@@ -41,8 +40,8 @@ fn dump_hex(bytes: &[u8], off: usize, len: usize) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
-    let vfs = Vfs::open_data_dir(data_dir).expect("failed to mount aaa.pk + .rho");
+    let data_dir = kr_rho::default_data_dir();
+    let vfs = Vfs::open_data_dir(&data_dir).expect("failed to mount aaa.pk + .rho");
     let names = load_class_names();
 
     if args.first().map(String::as_str) == Some("--list-all") {

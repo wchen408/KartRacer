@@ -328,11 +328,7 @@ fn parse_args() -> CliArgs {
 }
 
 fn default_data_dir() -> PathBuf {
-    let p = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
-    if p.join("aaa.pk").exists() {
-        return p.to_path_buf();
-    }
-    PathBuf::from("data")
+    kr_rho::default_data_dir()
 }
 
 struct BenchRecorder {

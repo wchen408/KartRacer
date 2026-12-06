@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use glam::Mat4;
@@ -11,8 +11,8 @@ use kr_render::tex::TextureResolver;
 use kr_render::upscale::{UpscaleBatch, VillageTexClass, detect_tile_axes};
 use kr_rho::{Vfs, parse_reobject};
 
-fn data_dir() -> &'static Path {
-    Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data")
+fn data_dir() -> PathBuf {
+    kr_rho::default_data_dir()
 }
 
 #[test]

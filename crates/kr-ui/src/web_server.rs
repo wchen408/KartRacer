@@ -4862,7 +4862,7 @@ mod tests {
 
     #[test]
     fn campaign_license_story_apis_and_stitched_assets() {
-        let data_dir = PathBuf::from("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").is_file() {
             return;
         }
@@ -4974,7 +4974,7 @@ mod tests {
 
     #[test]
     fn websocket_speed_channel_license_gating_enforced_strictly() {
-        let data_dir = PathBuf::from("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }

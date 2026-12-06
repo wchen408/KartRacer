@@ -10,9 +10,7 @@ fn main() {
     let data_dir = env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data")
-        });
+        .unwrap_or_else(kr_rho::default_data_dir);
 
     let t0 = Instant::now();
     let vfs = match Vfs::open_data_dir(&data_dir) {

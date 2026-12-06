@@ -871,11 +871,11 @@ mod tests {
 
     #[test]
     fn resolves_and_decodes_village_and_castle_textures() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let mut resolver = TextureResolver::new(&vfs);
 
         for (stem, tid, th) in [

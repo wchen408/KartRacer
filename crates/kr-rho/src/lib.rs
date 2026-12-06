@@ -14,6 +14,8 @@ pub use reobject::{
 };
 pub use rho::{RhoArchive, RhoDir, RhoError, RhoFileEntry, RhoFileType};
 pub use vfs::{MountedPack, PackArchive, Vfs};
+#[cfg(not(target_arch = "wasm32"))]
+pub use vfs::{default_data_dir, default_test_output_dir, workspace_root};
 
 pub fn crate_ready() -> bool {
     true

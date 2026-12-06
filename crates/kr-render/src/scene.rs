@@ -2597,15 +2597,14 @@ pub(crate) fn movable_root_trans(obj: &ReObject) -> Option<[f32; 3]> {
 mod tests {
     use super::*;
     use kr_rho::{Vfs, parse_reobject};
-    use std::path::Path;
 
     #[test]
     fn compiles_seated_character_and_brutus_z7_animated_parts() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.is_dir() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("open data dir");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("open data dir");
         let seq = parse_reobject(&vfs.read("KartRider/character/common/f00.1s").unwrap()).unwrap();
         for (ch, paint) in [
             ("dao", [0.14, 0.42, 0.94, 1.0]),
@@ -2645,11 +2644,11 @@ mod tests {
 
     #[test]
     fn cotton7_transform_modules_and_dao_bone_hierarchy() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.is_dir() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let dao = parse_reobject(&vfs.read("KartRider/character/dao/model.1s").unwrap()).unwrap();
         let seq = parse_reobject(&vfs.read("KartRider/character/common/f00.1s").unwrap()).unwrap();
         if let ReObjectKind::ReCharacter(root) = &dao.kind {
@@ -2767,11 +2766,11 @@ mod tests {
 
     #[test]
     fn all_installed_track_scenes_compile_and_have_preview_assets() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.is_dir() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let mut folders: Vec<String> = Vec::new();
         for p in vfs.packs() {
             let pref = p.meta.vfs_prefix.trim_end_matches('/');
@@ -2830,11 +2829,11 @@ mod tests {
 
     #[test]
     fn audits_finish_clips_f49_and_f50() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.is_dir() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let dao = parse_reobject(&vfs.read("KartRider/character/dao/model.1s").unwrap()).unwrap();
         let bones = if let ReObjectKind::ReCharacter(root) = &dao.kind {
             root.children

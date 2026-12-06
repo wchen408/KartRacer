@@ -17,7 +17,6 @@ pub fn crate_ready() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Arc;
 
     use kr_game::{GameMode, ItemKind, RaceConfig};
@@ -30,11 +29,11 @@ mod tests {
 
     #[test]
     fn renders_1080p_playable_hud_village_speed_and_castle_item() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
 
         let village_hud = ParsedHud::load_for_mode(&vfs, GameMode::SpeedIndi);
@@ -43,9 +42,8 @@ mod tests {
         assert!(village_hud.widget("minimap").is_some());
         assert!(village_hud.widget("kmh").is_some());
 
-        let out_dir = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c");
-        let fallback_dir = Path::new("/Users/t/.gemini/antigravity/scratch/kartrider-rs/target");
-        let save_dir = if out_dir.exists() { out_dir } else { fallback_dir };
+        let save_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&save_dir);
 
         // 1.0) Intro Camera Pan (`SurroundCameraman`) + Start Grid behind `village_R01` arch!
         let cfg_intro = RaceConfig {
@@ -305,11 +303,11 @@ mod tests {
 
     #[test]
     fn non_village_maps_and_menu_previews_work_cleanly() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
 
         // Launch uppercase `ICE_R01` (previously panicked on Korean UTF-8 `'눈'` tag in `collision.rs`).
@@ -344,8 +342,9 @@ mod tests {
             .expect("ICE_R01 preview card loaded");
         assert!(ice_card.width >= 200, "expected crisp xt_trackCard.png (>=200px wide), got {}x{}", ice_card.width, ice_card.height);
 
-        let preview_out = Path::new("/Users/t/.gemini/antigravity/scratch/kartrider-rs/target/kr_menu_ice_preview.png");
-        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, preview_out);
+        let preview_out = kr_rho::default_test_output_dir().join("kr_menu_ice_preview.png");
+        let _ = std::fs::create_dir_all(preview_out.parent().unwrap());
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &preview_out);
         assert!(preview_out.exists());
 
         // Browsing to another map (`forest_R02`, `desert_R01`) also loads its preview immediately before launch.
@@ -384,16 +383,15 @@ mod tests {
 
     #[test]
     fn renders_1080p_finish_surround_camera_win_and_lose() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
 
-        let out_dir = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c");
-        let fallback_dir = Path::new("/Users/t/.gemini/antigravity/scratch/kartrider-rs/target");
-        let save_dir = if out_dir.exists() { out_dir } else { fallback_dir };
+        let save_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&save_dir);
 
         let cfg = RaceConfig {
             track_id: "village_R01".into(),
@@ -519,15 +517,14 @@ mod tests {
         use super::menu_ui::{MenuScreen, RoomModal};
         use kr_net::room::{RoomListing, RoomMember, RoomPhase as NetRoomPhase, RoomSettings, RoomSnapshot};
 
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
-        let out_dir = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c");
-        let fallback_dir = Path::new("/Users/t/.gemini/antigravity/scratch/kartrider-rs/target");
-        let save_dir = if out_dir.exists() { out_dir } else { fallback_dir };
+        let save_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&save_dir);
 
         let cfg = RaceConfig {
             track_id: "village_R01".into(),
@@ -727,11 +724,11 @@ mod tests {
 
     #[test]
     fn renders_forest_r02_and_factory_r01_without_stripes_or_missing_road() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
         let opts = kr_render::renderer::RenderOptions::default();
 
@@ -799,9 +796,9 @@ mod tests {
                 pitch_black_px * 100 < rgba.len() / 4,
                 "forest_R02 had unexpected black pixels: {pitch_black_px}"
             );
-            let out = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch/verify_forest_R02.png");
+            let out = kr_rho::default_test_output_dir().join("verify_forest_R02.png");
             let _ = std::fs::create_dir_all(out.parent().unwrap());
-            gpu.capture_png(&gpu_scene, &cam, &opts, 960, 720, out);
+            gpu.capture_png(&gpu_scene, &cam, &opts, 960, 720, &out);
         }
 
         // 2. factory_R01 ("未完成第五区"): ToMovableObject("mo_road01") must sit at its world road gap
@@ -834,18 +831,19 @@ mod tests {
             };
             let rgba = gpu.capture_rgba(&gpu_scene, &cam, &opts, 640, 480);
             assert!(rgba.chunks_exact(4).all(|p| p[3] == 255));
-            let out = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch/verify_factory_R01.png");
-            gpu.capture_png(&gpu_scene, &cam, &opts, 960, 720, out);
+            let out = kr_rho::default_test_output_dir().join("verify_factory_R01.png");
+            let _ = std::fs::create_dir_all(out.parent().unwrap());
+            gpu.capture_png(&gpu_scene, &cam, &opts, 960, 720, &out);
         }
     }
 
     #[test]
     fn solo_esc_popup_renders_and_gates_multiplayer() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
         let cfg = RaceConfig {
             track_id: "china_R01".into(),
@@ -870,9 +868,9 @@ mod tests {
             "1P race timer should pause while Esc MENU popup is open"
         );
 
-        let out = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch/verify_race_esc_popup.png");
+        let out = kr_rho::default_test_output_dir().join("verify_race_esc_popup.png");
         let _ = std::fs::create_dir_all(out.parent().unwrap());
-        session.capture_png(&gpu, 1440, 1080, out);
+        session.capture_png(&gpu, 1440, 1080, &out);
         assert!(out.exists());
 
         // Multiplayer race (remote_racers non-empty) must NOT count as single-player.
@@ -893,11 +891,11 @@ mod tests {
 
     #[test]
     fn lobby_room_uses_multi_bgm_while_village_and_other_tracks_use_theme_bgm() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
         let cfg = RaceConfig {
             track_id: "village_R01".into(),
@@ -956,11 +954,11 @@ mod tests {
 
     #[test]
     fn render_hud_n2o_and_latency_bars_all_tiers() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
         let cfg = RaceConfig {
             track_id: "village_R01".into(),
@@ -1041,22 +1039,22 @@ mod tests {
             r.ping_ms = ping;
             r.disconnected = dropped;
         }
-        let out = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch/kr_hud_n2o_latency_1080p.png");
+        let out = kr_rho::default_test_output_dir().join("kr_hud_n2o_latency_1080p.png");
         let _ = std::fs::create_dir_all(out.parent().unwrap());
-        session.capture_png(&gpu, 1440, 1080, out);
+        session.capture_png(&gpu, 1440, 1080, &out);
         assert!(out.exists(), "HUD N2O + latency bar verification PNG must be written");
     }
 
     #[test]
     fn award_podium_renders_authentic_solo_and_team_pedestals_with_winning_karts_and_scoreboard() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("mount data"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("mount data"));
         let gpu = KrGpu::new_headless();
-        let scratch = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch");
-        let _ = std::fs::create_dir_all(scratch);
+        let scratch = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&scratch);
 
         // 1) Solo SpeedIndi -> Finish -> 3D Award Pedestal (`award_indi.1s` 1/2/3 + top 3 karts + full scoreboard)
         let solo_cfg = RaceConfig {
@@ -1251,14 +1249,14 @@ mod tests {
         assert_eq!(booster_style_for("cotton6", &[]), BoosterStyle::Standard);
         assert_eq!(booster_style_for("zero5", &[]), BoosterStyle::Standard);
 
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("vfs"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
         let gpu = KrGpu::new_headless();
-        let save_dir = Path::new("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c");
-        let _ = std::fs::create_dir_all(save_dir);
+        let save_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&save_dir);
 
         // 1) 摇篮车 SR (`couple2`, id=264, `BoosterType="heart"`) spraying glossy 3D pink hearts on N2O!
         let mut cfg = RaceConfig {
@@ -1358,15 +1356,14 @@ mod tests {
 
     #[test]
     fn renders_dnf_retire_banner_and_podium_1080p() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Arc::new(Vfs::open_data_dir(data_dir).expect("open VFS"));
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("open VFS"));
         let gpu = KrGpu::new_headless();
-        let save_dir = Path::new(
-            "/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c",
-        );
+        let save_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&save_dir);
 
         let cfg = RaceConfig {
             track_id: "village_R01".into(),

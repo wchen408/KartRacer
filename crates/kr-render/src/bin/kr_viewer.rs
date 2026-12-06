@@ -1,6 +1,6 @@
 //! KartRider 1080p track + kart renderer CLI (offscreen capture & interactive Metal viewer).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use glam::Mat4;
 use kr_render::camera::{Camera, RENDER_HEIGHT, RENDER_WIDTH};
@@ -59,8 +59,8 @@ fn load_track_bundle(
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
-    let vfs = Vfs::open_data_dir(data_dir).expect("mount data dir");
+    let data_dir = kr_rho::default_data_dir();
+    let vfs = Vfs::open_data_dir(&data_dir).expect("mount data dir");
 
     if args.first().map(String::as_str) == Some("--diag") {
         use kr_rho::reobject::ReObjectKind;
@@ -282,11 +282,11 @@ fn main() {
     }
 
     if args.first().map(String::as_str) == Some("--capture-1080p") {
-        let out_dir = PathBuf::from(
-            args.get(1)
-                .map(String::as_str)
-                .unwrap_or("/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c"),
-        );
+        let out_dir = args
+            .get(1)
+            .map(PathBuf::from)
+            .unwrap_or_else(kr_rho::default_test_output_dir);
+        let _ = std::fs::create_dir_all(&out_dir);
         let gpu = KrGpu::new_headless();
         let mut opts = RenderOptions::default();
 

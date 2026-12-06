@@ -9,11 +9,12 @@ import subprocess
 import threading
 import time
 
-WINE = "/Users/t/.gemini/antigravity/scratch/kartrider-wine/Wine-Crossover-23.7.1-1/Contents/Resources/wine/bin/wine"
-WINESERVER = os.path.join(os.path.dirname(WINE), "wineserver")
-WINEPREFIX = "/Users/t/Library/Application Support/KartRider/prefix"
-GAME_DIR = "/Users/t/.gemini/antigravity/scratch/KartRider-Native"
-RUST_BIN = "/Users/t/.gemini/antigravity/scratch/kartrider-rs/target/release/kr-launcher"
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+WINE = os.environ.get("KR_WINE", "wine")
+WINESERVER = os.environ.get("KR_WINESERVER", os.path.join(os.path.dirname(WINE), "wineserver") if os.path.dirname(WINE) else "wineserver")
+WINEPREFIX = os.environ.get("WINEPREFIX", os.path.expanduser("~/Library/Application Support/KartRider/prefix"))
+GAME_DIR = os.environ.get("KR_GAME_DIR", ROOT_DIR)
+RUST_BIN = os.environ.get("KR_LAUNCHER_BIN", os.path.join(ROOT_DIR, "target", "release", "kr-launcher"))
 
 BLOCK_KEYS = [0x14b307c8, 0x8cbf12ac, 0x240397c1, 0xf3bd29c0]
 

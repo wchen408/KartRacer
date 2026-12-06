@@ -50,6 +50,84 @@ pub struct MountedPack {
     pub archive: PackArchive,
 }
 
+/// Returns the KartRider workspace root directory (containing `Cargo.toml` and `data/`).
+///
+/// Resolution order:
+/// 1. Current working directory if it contains `data/aaa.pk`
+/// 2. Ancestors of the running executable (`target/release/kartrider` -> `<repo>`)
+/// 3. Compile-time workspace root (`<CARGO_MANIFEST_DIR>/../..` of `kr-rho`)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn workspace_root() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("data").join("aaa.pk").is_file() {
+            return cwd;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().skip(1) {
+            if anc.join("data").join("aaa.pk").is_file() {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Resolves the KartRider `data/` directory containing `aaa.pk` and `.rho` packs.
+///
+/// Resolution order:
+/// 1. `KR_DATA_DIR` environment variable (if set and contains `aaa.pk`)
+/// 2. `./data` relative to the current working directory
+/// 3. `<ancestor>/data` walking up from the running executable
+/// 4. `<workspace_root>/data` (compile-time repo root)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_data_dir() -> PathBuf {
+    if let Ok(env_dir) = std::env::var("KR_DATA_DIR") {
+        let p = PathBuf::from(env_dir);
+        if p.join("aaa.pk").is_file() {
+            return p;
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let p = cwd.join("data");
+        if p.join("aaa.pk").is_file() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().skip(1) {
+            let p = anc.join("data");
+            if p.join("aaa.pk").is_file() {
+                return p;
+            }
+        }
+    }
+    let compile_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("data"))
+        .unwrap_or_else(|| PathBuf::from("data"));
+    if compile_root.join("aaa.pk").is_file() {
+        return compile_root;
+    }
+    PathBuf::from("data")
+}
+
+/// Resolves a writable directory for test render captures and verification artifacts.
+/// Uses `KR_TEST_OUT_DIR` if set, otherwise `<workspace_root>/target/test-artifacts`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_test_output_dir() -> PathBuf {
+    let dir = std::env::var("KR_TEST_OUT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| workspace_root().join("target").join("test-artifacts"));
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 /// Locates an optional sibling P3587 expansion directory (`<data_dir>/../data_p3587` or `<data_dir>`)
 /// containing `extra.pk`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -379,11 +457,11 @@ mod tests {
 
     #[test]
     fn mounts_shipped_data_and_reads_assets() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("open_data_dir failed");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("open_data_dir failed");
         assert!(vfs.packs().len() >= 407);
         assert!(vfs.total_files() >= 26636);
 
@@ -397,7 +475,7 @@ mod tests {
             .expect("missing castle_S01 track.1s");
         assert!(castle.starts_with(&[0xaa, 0x47, 0x98, 0x05]));
 
-        if extra_data_dir_for(data_dir).is_some() {
+        if extra_data_dir_for(&data_dir).is_some() {
             for extra_id in ["fengshen_R01", "maple_R01", "world_R01", "abyss_R01", "camelot_R01"] {
                 let bytes = vfs
                     .read(&format!("track/{extra_id}/track.1s"))

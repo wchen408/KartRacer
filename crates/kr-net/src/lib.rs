@@ -31,7 +31,6 @@ pub fn crate_ready() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
 
     use glam::{Quat, Vec3};
     use kr_physics::{GoPlayKart, KartInput, KartPhysSpec, TrackCollisionWorld};
@@ -145,11 +144,11 @@ mod tests {
         assert_eq!(clock.rtt_ms, 24);
         assert!((clock.offset_ms - 125).abs() <= 2);
 
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let root = parse_reobject(&vfs.read("track/village_R01/track.1s").expect("track"))
             .expect("parse track");
         let track = TrackCollisionWorld::from_track(&root);
