@@ -109,26 +109,35 @@ pub fn glove_rank_label(en_label: &str, zh: bool) -> String {
     }
 }
 
-/// Localized Character display name for Lobby, Room & Character Store.
+/// Localized Character display name for Lobby, Room & Character Store (official 世纪天成 CN names).
 pub fn char_display_name(folder: &str, zh: bool) -> String {
     let low = folder.to_ascii_lowercase();
     match low.as_str() {
         "dao" => tr(zh, "皮蛋", "DAO").into(),
         "bazzi" => tr(zh, "宝宝", "BAZZI").into(),
         "dizni" => tr(zh, "黑妞", "DIZNI").into(),
-        "marid" => tr(zh, "琪琪", "MARID").into(),
-        "mos" => tr(zh, "小乖", "MOS").into(),
+        "marid" => tr(zh, "蓝蓝", "MARID").into(),
+        "mos" => tr(zh, "小强", "MOS").into(),
         "ethi" => tr(zh, "葱头", "ETHI").into(),
-        "uni" => tr(zh, "小强", "UNI").into(),
+        "uni" => tr(zh, "小乖", "UNI").into(),
         "kephi" => tr(zh, "胖墩", "KEPHI").into(),
         "kaphae" => tr(zh, "卡帕", "KAPHAE").into(),
         "lodumani" => tr(zh, "海盗船长", "LODUMANI").into(),
-        "brodi" => tr(zh, "布罗帝", "BRODI").into(),
+        "brodi" => tr(zh, "神秘工头", "BRODI").into(),
         "neo" => tr(zh, "尼欧", "NEO").into(),
-        "taki" => tr(zh, "塔奇", "TAKI").into(),
-        "mobi" => tr(zh, "奇奇", "MOBI").into(),
+        "taki" => tr(zh, "奇奇", "TAKI").into(),
+        "mobi" => tr(zh, "阿菲", "MOBI").into(),
+        "erini" => tr(zh, "妮妮", "ERINI").into(),
         "tiera" => tr(zh, "蒂雅", "TIERA").into(),
-        "santa" => tr(zh, "圣诞老人", "SANTA").into(),
+        "drmad" => tr(zh, "R博士", "DR. R").into(),
+        "revaski" => tr(zh, "Q博士", "DR. Q").into(),
+        "devilkim" => tr(zh, "蓝魔", "DEVIL KIM").into(),
+        "tutu" => tr(zh, "图图", "TUTU").into(),
+        "kwanwoo" => tr(zh, "关羽", "GUAN YU").into(),
+        "ward" => tr(zh, "华德", "WARD").into(),
+        "sonogong" => tr(zh, "小悟空", "WUKONG").into(),
+        "wonwon" => tr(zh, "雯雯", "WONWON").into(),
+        "santa" | "summersanta" => tr(zh, "圣诞老人", "SANTA").into(),
         _ => folder.to_ascii_uppercase(),
     }
 }
@@ -153,8 +162,19 @@ pub fn char_store_desc(folder: &str, zh: bool) -> &'static str {
     }
 }
 
-/// Localized Kart display name for Garage, Store & Lobby Rider Card.
+/// Localized Kart display name by exact `kart_id` + VFS `folder` (official CN PopKart names).
+pub fn kart_display_name_for_id(kart_id: i16, folder: &str, zh: bool) -> String {
+    if let Some(name) = crate::kart_names::lookup_kart_name_by_id(kart_id, zh) {
+        return name.to_string();
+    }
+    kart_display_name(folder, zh)
+}
+
+/// Localized Kart display name by VFS `folder` for Garage, Store, Room & Lobby Rider Card.
 pub fn kart_display_name(folder: &str, zh: bool) -> String {
+    if let Some(name) = crate::kart_names::lookup_kart_name_by_folder(folder, zh) {
+        return name.to_string();
+    }
     if !zh {
         return folder.replace('_', " ").to_ascii_uppercase();
     }
@@ -170,33 +190,32 @@ pub fn kart_display_name(folder: &str, zh: bool) -> String {
     let series: &[(&str, &str)] = &[
         ("practice", "练习车"),
         ("cotton", "棉花糖"),
-        ("burst", "爆裂"),
+        ("burst", "爆烈"),
         ("solid", "合金"),
         ("marathon", "马拉松"),
         ("saber", "尖锋"),
         ("plasma", "等离子"),
-        ("brutus", "布鲁托斯"),
-        ("loveme", "摇篮"),
-        ("lovelove", "甜心车"),
-        ("couple", "情侣车"),
-        ("storm", "暴风"),
-        ("wind", "疾风"),
-        ("boxster", "敞篷跑车"),
-        ("spider", "蜘蛛车"),
-        ("panda", "熊猫车"),
-        ("rudolf", "驯鹿车"),
-        ("tiger", "猛虎车"),
-        ("dragon", "神龙车"),
-        ("pirate", "海盗船"),
-        ("police", "警车"),
-        ("tank", "坦克车"),
-        ("ufo", "飞碟车"),
-        ("knight", "骑士车"),
-        ("monster", "怪兽车"),
-        ("angel", "天使车"),
-        ("devil", "恶魔车"),
-        ("gold", "黄金车"),
-        ("mini", "迷你车"),
+        ("brutus", "陆战舰"),
+        ("loveme", "甜蜜情侣车"),
+        ("lovelove", "花篮车"),
+        ("couple", "甜蜜情侣车"),
+        ("storm", "威龙"),
+        ("vise", "疾风"),
+        ("zeno", "飓风"),
+        ("slrpro", "黑骑士"),
+        ("paragon", "游侠"),
+        ("monster", "魔怪"),
+        ("boxter", "雷霆"),
+        ("guardian", "捍卫者"),
+        ("justice", "正义"),
+        ("panda", "熊猫"),
+        ("rudolf", "红鼻驯鹿车"),
+        ("horus", "太阳神"),
+        ("blackbat", "黑蝙蝠"),
+        ("blackshark", "黑鲨"),
+        ("pot", "无敌马桶车"),
+        ("skuna", "海盗船"),
+        ("flubber", "胶鞋车"),
     ];
     for &(prefix, cn) in series {
         if let Some(rest) = low.strip_prefix(prefix) {
@@ -230,11 +249,44 @@ pub fn kart_store_desc(folder: &str, grade: u8, zh: bool) -> &'static str {
     if low.starts_with("plasma") {
         return tr(zh, "高效集气的等离子竞速车", "Rapid plasma nitro charge");
     }
-    if low.starts_with("loveme") {
-        return tr(zh, "限定爱心喷射特效道具车", "Special heart-spray nitro");
+    if low.starts_with("slrpro") {
+        return tr(zh, "暗黑流线顶级极速黑骑士", "Elite dark-knight speedster");
+    }
+    if low.starts_with("paragon") {
+        return tr(zh, "弯道与极速兼备的游侠神车", "Legendary cornering speed");
+    }
+    if low.starts_with("zeno") {
+        return tr(zh, "凌厉气动操控的飓风竞速车", "Agile aerodynamic hurricane");
+    }
+    if low.starts_with("monster") {
+        return tr(zh, "狂暴弯道爆发力的魔怪战车", "Ferocious drift acceleration");
+    }
+    if low.starts_with("panda") {
+        return tr(zh, "国宝萌系熊猫专属加速道具车", "Iconic panda booster kart");
+    }
+    if low.starts_with("storm") {
+        return tr(zh, "威猛霸气的威龙系列战车", "Fierce Storm Dragon chassis");
+    }
+    if low.starts_with("boxter") {
+        return tr(zh, "凌厉疾驰的雷霆系列跑车", "Lightning-fast Boxster racer");
+    }
+    if low.starts_with("guardian") || low.starts_with("justice") {
+        return tr(zh, "守护赛道的正义铁甲战车", "Armored track defender");
+    }
+    if low.starts_with("horus") {
+        return tr(zh, "黄金文明太阳神尊贵道具车", "Golden Sun God defender");
+    }
+    if low.starts_with("blackbat") {
+        return tr(zh, "暗夜出击的黑蝙蝠特战车", "Stealthy night-bat attacker");
+    }
+    if low.starts_with("bike") {
+        return tr(zh, "灵活切弯的高速竞速摩托", "Nimble high-speed racing bike");
+    }
+    if low.starts_with("loveme") || low.starts_with("couple") {
+        return tr(zh, "限定爱心喷射特效情侣车", "Special heart-spray nitro");
     }
     if low.starts_with("brutus") {
-        return tr(zh, "霸气强攻型 Z7 竞速战车", "Aggressive Z7 powerhouse");
+        return tr(zh, "霸气强攻型陆战舰 Z7 战车", "Aggressive Brutus Z7 dreadnought");
     }
     if low.contains("z7") || grade >= 7 {
         return tr(zh, "Z7 世代高阶变形氮气赛车", "Z7 transforming boost");
@@ -290,5 +342,52 @@ pub fn shadow_mode_label(mode_idx: u8, zh: bool) -> &'static str {
         0 => tr(zh, "影子:个人最佳", "GHOST:PB"),
         1 => tr(zh, "影子:全服第一", "GHOST:#1"),
         _ => tr(zh, "影子:关闭", "GHOST:OFF"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cjk_font::cjk_slot;
+    use crate::kart_names::KART_NAMES_BY_ID;
+
+    #[test]
+    fn iconic_chinese_kart_names_match_popkart_cn() {
+        assert_eq!(kart_display_name("cotton7", true), "棉花糖 SRX-9");
+        assert_eq!(kart_display_name("panda1", true), "熊猫 G3");
+        assert_eq!(kart_display_name("slrPro2", true), "黑骑士 SR");
+        assert_eq!(kart_display_name("zeno1", true), "飓风 SR");
+        assert_eq!(kart_display_name("paragon1", true), "游侠 SR");
+        assert_eq!(kart_display_name("monster5", true), "魔怪 SR");
+        assert_eq!(kart_display_name("saber6", true), "尖锋 SR");
+        assert_eq!(kart_display_name("Brutus_Z7", true), "陆战舰 Z7");
+        assert_eq!(kart_display_name("STORM_Z7", true), "威龙 Z7");
+        assert_eq!(kart_display_name("horus2", true), "太阳神 Z7");
+        assert_eq!(kart_display_name("blackBat1", true), "黑蝙蝠 Z7");
+        assert_eq!(kart_display_name("flubber2", true), "胶鞋车 SR");
+        assert_eq!(kart_display_name_for_id(33, "pot1", true), "马桶车");
+        assert_eq!(kart_display_name_for_id(130, "pot1", true), "无敌马桶车 R4");
+        assert_eq!(kart_display_name("cotton7", false), "Cotton SRX-9");
+        assert_eq!(kart_display_name("slrPro2", false), "Black Knight SR");
+        assert_eq!(kart_display_name("zeno1", false), "Hurricane SR");
+        assert_eq!(char_display_name("marid", true), "蓝蓝");
+        assert_eq!(char_display_name("mos", true), "小强");
+        assert_eq!(char_display_name("uni", true), "小乖");
+    }
+
+    #[test]
+    fn all_414_kart_names_have_complete_cjk_atlas_coverage() {
+        let mut missing = Vec::new();
+        for &(id, cn, _) in KART_NAMES_BY_ID {
+            for ch in cn.chars() {
+                if !ch.is_ascii() && cjk_slot(ch).is_none() {
+                    missing.push((id, cn, ch));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Missing CJK glyphs in kart_ui_cjk_clean.png: {missing:?}"
+        );
     }
 }

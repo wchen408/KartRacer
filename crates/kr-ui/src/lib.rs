@@ -1,6 +1,7 @@
 pub mod bml_hud;
 pub mod cjk_font;
 pub mod hd_hud;
+pub mod kart_names;
 pub mod menu_ui;
 pub mod overlay_builder;
 pub mod stage_flow;

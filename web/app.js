@@ -22,10 +22,10 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261205-obf30";
-import { initCampaignUi } from "./campaign.js?v=20261205-obf30";
+} from "./pkg/kr_web.js?v=20261206-obf31";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf31";
 
-const BUILD_VERSION = "20261205-obf30";
+const BUILD_VERSION = "20261206-obf31";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
