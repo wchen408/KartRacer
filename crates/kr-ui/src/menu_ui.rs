@@ -18,7 +18,8 @@ use crate::hd_hud::{
 };
 use crate::overlay_builder::UiTextures;
 use crate::ui_i18n::{
-    char_display_name, char_store_desc, glove_rank_label, kart_display_name, kart_store_desc,
+    char_display_name, char_store_desc, glove_rank_label, kart_display_name,
+    kart_display_name_for_id, kart_store_desc,
     license_short_label, theme_tab_label, tr, track_display_label,
 };
 
@@ -3195,7 +3196,7 @@ fn build_lobby_screen(
     let loadout_line = format!(
         "{}  |  {}",
         trunc_str(&char_display_name(&my_char, zh), 9),
-        trunc_str(&kart_display_name(&my_kart, zh), 10)
+        trunc_str(&kart_display_name(&my_kart, zh), 12)
     );
     draw_hd_text_center(
         q,
@@ -5045,7 +5046,7 @@ fn build_kart_picker_modal(
             [0.0, 0.0, 1.0, 1.0],
             tint,
         ));
-        let kname = kart_display_name(&k.folder, zh);
+        let kname = kart_display_name_for_id(k.kart_id, &k.folder, zh);
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
