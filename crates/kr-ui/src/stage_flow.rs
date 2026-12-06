@@ -484,6 +484,9 @@ pub struct KartRiderSession {
     pub _audio_out: Option<AudioOutput>,
     active_bgm: ActiveBgmState,
     active_bgm_path: Option<String>,
+    /// When `true` (e.g. Campaign/Story/License overlay open or mission pack download in progress),
+    /// `sync_bgm_for_stage()` is strictly suppressed so Lobby/Track BGM can NEVER overlap external BGM!
+    pub bgm_suppressed: bool,
     prev_item_pressed: bool,
     prev_reset_pressed: bool,
     last_brake_input: f32,
@@ -755,6 +758,7 @@ impl KartRiderSession {
             _audio_out,
             active_bgm: ActiveBgmState::None,
             active_bgm_path: None,
+            bgm_suppressed: false,
             prev_item_pressed: false,
             prev_reset_pressed: false,
             last_brake_input: 0.0,
@@ -825,6 +829,18 @@ impl KartRiderSession {
         self.active_bgm_path = None;
     }
 
+    /// Authoritatively suppresses or resumes stage BGM playback so Campaign overlays & transitions
+    /// can NEVER overlap with Lobby or Race BGM.
+    pub fn set_bgm_suppressed(&mut self, suppressed: bool) {
+        self.bgm_suppressed = suppressed;
+        if suppressed {
+            self.mixer.stop_bgm();
+            self.reset_bgm_state();
+        } else {
+            self.sync_bgm_for_stage();
+        }
+    }
+
     /// Resolves the dedicated soundtrack for a race track (e.g. `village_R01` -> `village_01.ogg`,
     /// `village_R02` -> `village_02.ogg`, `castle_I01` -> `castle_01.ogg`, etc.).
     pub fn resolve_track_bgm_path(&self, track_id: &str) -> Option<String> {
@@ -857,6 +873,9 @@ impl KartRiderSession {
     ///   (e.g. `sound/bgm/village/village_01.ogg`), without interrupting `game_win`/`game_lose`
     ///   finish fanfares once the player crosses the finish line.
     pub fn sync_bgm_for_stage(&mut self) {
+        if self.bgm_suppressed {
+            return;
+        }
         if self.menu.open {
             if self.active_bgm == ActiveBgmState::LobbyRoom {
                 return;

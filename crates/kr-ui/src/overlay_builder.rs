@@ -1461,20 +1461,24 @@ pub fn build_race_hud_quads_with_summaries(
     }
 
     // 6) Active item status / Countdown / Wrong Way / Finish center banners
+    let zh = crate::ui_i18n::hud_lang_zh();
     let mut mode_tag = StackStr::<96>::new();
-    let mode_label = match world.config.mode {
-        GameMode::TimeAttack => "TIME ATTACK",
-        GameMode::SpeedIndi => "SPEED SOLO",
-        GameMode::ItemIndi => "ITEM SOLO",
-        GameMode::SpeedTeam => "SPEED TEAM",
-        GameMode::ItemTeam => "ITEM TEAM",
-    };
-    for ch in world.config.track_id.chars() {
-        let _ = mode_tag.write_char(ch.to_ascii_uppercase());
+    let mode_label = crate::ui_i18n::mode_label(world.config.mode, zh);
+    if zh {
+        let track_disp = crate::ui_i18n::track_display_label(&world.config.track_id, "", true);
+        let _ = write!(mode_tag, "{} | {} | 赛车 #{}", track_disp, mode_label, world.config.kart_id);
+    } else {
+        for ch in world.config.track_id.chars() {
+            let _ = mode_tag.write_char(ch.to_ascii_uppercase());
+        }
+        let _ = write!(mode_tag, " | {} | KART #{}", mode_label, world.config.kart_id);
     }
-    let _ = write!(mode_tag, " | {} | KART #{}", mode_label, world.config.kart_id);
     let mode_str = mode_tag.as_str();
-    let hint = "WASD/ARROWS DRIVE | SHIFT DRIFT | SPACE BOOST/ITEM | R RESET | ESC MENU";
+    let hint = if zh {
+        "方向键驾驶 | SHIFT 漂移 | CTRL/SPACE 道具加速 | R 复位 | ESC 菜单"
+    } else {
+        "WASD/ARROWS DRIVE | SHIFT DRIFT | SPACE BOOST/ITEM | R RESET | ESC MENU"
+    };
     let bar_s = (vh / 1080.0).clamp(0.72, 1.35);
     let bar_h = 34.0 * bar_s;
     let bar_font = 18.5 * bar_s;

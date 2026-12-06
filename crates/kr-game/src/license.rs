@@ -541,7 +541,7 @@ impl LicenseCatalog {
                 // Parse authentic briefing descriptions & slides from `stage/challengeReady/{code}/descript.bml`.
                 let (mut desc1_cn, desc2_cn, minimap_file, slide_files) =
                     parse_challenge_ready(vfs, &code);
-                if desc1_cn.is_empty() {
+                if desc1_cn.is_empty() || desc1_cn.chars().all(|c| c == '?' || c.is_whitespace()) {
                     desc1_cn = fallback_exam_desc_cn(&code, time_limit_ms);
                 }
 
@@ -934,7 +934,7 @@ fn parse_challenge_tips(vfs: &Vfs, scene_name: &str) -> Vec<LicenseTipSlide> {
                 }
                 "Text" | "Msg" => {
                     if let Some(val) = ch.attr("value").or_else(|| ch.attr("string")) {
-                        cur_text = polish_cn_text(&val.replace('|', "\n"));
+                        cur_text = normalize_tip_cn(&val.replace('|', "\n"));
                     }
                 }
                 "Enter" => {
@@ -1078,4 +1078,32 @@ pub fn polish_cn_text(raw: &str) -> String {
         }
     }
     out
+}
+
+/// Replaces the 6 untranslated Korean lines left inside KartRider CN's `scene_*@cn.bml`
+/// (`0x17` Practice Kart Upgrade & `0x26` Flag Mode) with clean Simplified Chinese.
+fn normalize_tip_cn(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let has_hangul = trimmed.chars().any(|c| ('\u{AC00}'..='\u{D7AF}').contains(&c));
+    if has_hangul {
+        if trimmed.contains("연습카트가 느리게") {
+            return "觉得练习用卡丁车速度不够快的话，就来试试这个挑战吧！".into();
+        }
+        if trimmed.contains("방해하는 NPC") {
+            return "击败赛道途中阻挡前进的对手，全力冲向终点吧！".into();
+        }
+        if trimmed.contains("놀라운 선물이") {
+            return "赛道终点正有丰厚的惊喜奖励在等着你哦！".into();
+        }
+        if trimmed.contains("플래그전") {
+            return "跑跑卡丁车的全新乐趣！夺旗赛！！\n夺旗赛不是以冲线名次，而是以夺取赛道上的旗帜来决定胜负的模式。".into();
+        }
+        if trimmed.contains("로두마니가 플래그를") {
+            return "看到赛道中央拿着旗帜的海盗船长了吗？\n使用导弹攻击海盗船长，就能让他掉落旗帜。\n驾驶赛车经过旗帜即可将其拾取！".into();
+        }
+        if trimmed.contains("포인트 지점으로") {
+            return "拿到旗帜后，赶紧驶向赛道的得分点赢取积分吧！得分点有非常醒目的红蓝光柱标记哦！".into();
+        }
+    }
+    polish_cn_text(raw)
 }

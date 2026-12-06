@@ -1,8 +1,10 @@
 pub mod bml_hud;
+pub mod cjk_font;
 pub mod hd_hud;
 pub mod menu_ui;
 pub mod overlay_builder;
 pub mod stage_flow;
+pub mod ui_i18n;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod campaign_api;
 #[cfg(not(target_arch = "wasm32"))]

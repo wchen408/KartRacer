@@ -560,6 +560,7 @@ mod wasm_app {
         static FETCH_PREVIEWS_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static FETCH_GHOST_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static INITIAL_PROFILE: RefCell<Option<kr_store::PlayerProfile>> = const { RefCell::new(None) };
+        static INITIAL_LANG_ZH: Cell<bool> = const { Cell::new(true) };
         static SESSION_BLOCKED_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
         static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(4) };
         static LAST_RAF_TS_MS: Cell<f64> = const { Cell::new(0.0) };
@@ -1483,6 +1484,16 @@ mod wasm_app {
     }
 
     #[wasm_bindgen]
+    pub fn kr_web_audio_bgm_active() -> bool {
+        ACTIVE_MIXER.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|m| m.is_bgm_playing())
+                .unwrap_or(false)
+        })
+    }
+
+    #[wasm_bindgen]
     pub fn kr_web_toggle_menu() {
         WEB_PROXY.with(|cell| {
             if let Some(proxy) = cell.borrow().as_ref() {
@@ -2091,6 +2102,18 @@ mod wasm_app {
         });
     }
 
+    #[wasm_bindgen]
+    pub fn kr_web_set_lang(lang: &str) {
+        let zh = !lang.trim().eq_ignore_ascii_case("en");
+        INITIAL_LANG_ZH.with(|c| c.set(zh));
+        kr_ui::ui_i18n::set_hud_lang_zh(zh);
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::SetLang(zh));
+            }
+        });
+    }
+
     struct ReadyBundle {
         gpu: KrGpu,
         surface: wgpu::Surface<'static>,
@@ -2141,6 +2164,7 @@ mod wasm_app {
         StartMission(kr_game::MissionConfig),
         ReturnToLobby,
         SetCampaignOverlayOpen(bool),
+        SetLang(bool),
     }
 
     struct RaceTransitionState {
@@ -2523,13 +2547,11 @@ mod wasm_app {
                         sess.menu.screen = MenuScreen::Room;
                     }
                     MenuAction::OpenStoryMode => {
-                        sess.mixer.stop_bgm();
-                        sess.reset_bgm_state();
+                        sess.set_bgm_suppressed(true);
                         emit_open_campaign = Some("{\"mode\":\"story\"}");
                     }
                     MenuAction::OpenLicenseExam => {
-                        sess.mixer.stop_bgm();
-                        sess.reset_bgm_state();
+                        sess.set_bgm_suppressed(true);
                         emit_open_campaign = Some("{\"mode\":\"license\"}");
                     }
                     MenuAction::UpdateSettings(settings) => {
@@ -2772,8 +2794,12 @@ mod wasm_app {
                             !audio_enabled || sfx_muted,
                         );
                         audio_state_json = Some(format!(
-                            "{{\"enabled\":{},\"master\":{m:.3}}}",
-                            if audio_enabled { "true" } else { "false" }
+                            "{{\"enabled\":{},\"master\":{m:.3},\"bgm\":{:.3},\"sfx\":{:.3},\"bgmMuted\":{},\"sfxMuted\":{}}}",
+                            if audio_enabled { "true" } else { "false" },
+                            bgm_pct as f32 / 100.0,
+                            sfx_pct as f32 / 100.0,
+                            if !audio_enabled || bgm_muted { "true" } else { "false" },
+                            if !audio_enabled || sfx_muted { "true" } else { "false" }
                         ));
                     }
                 }
@@ -3011,6 +3037,7 @@ mod wasm_app {
                                 sess.menu.race_loaded = true;
                                 sess.menu.status_error = None;
                                 sess.world.hold_for_network_sync();
+                                sess.bgm_suppressed = false;
                                 sess.sync_bgm_for_stage();
                                 if let Some(scfg) = &self.surface_cfg {
                                     gpu.ensure_blur_target(scfg.width, scfg.height);
@@ -3021,6 +3048,9 @@ mod wasm_app {
                             Err(err) => {
                                 sess.menu.open = true;
                                 sess.menu.status_error = Some(err.clone());
+                                if !self.campaign_overlay_open {
+                                    sess.set_bgm_suppressed(false);
+                                }
                                 compile_err = Some(err);
                             }
                         }
@@ -3191,6 +3221,8 @@ mod wasm_app {
             });
             sess.menu.open = false;
             sess.menu.status_error = None;
+            sess.mixer.stop_bgm();
+            sess.reset_bgm_state();
             sess.world.hold_for_network_sync();
 
             let shadow_target = if cfg.mission.is_none()
@@ -3680,6 +3712,17 @@ mod wasm_app {
                             ready.session.menu.apply_profile(prof);
                         }
                     });
+                    ready.session.menu.lang_zh = INITIAL_LANG_ZH.with(|c| c.get());
+                    let init_audio = format!(
+                        "{{\"enabled\":{},\"master\":{:.3},\"bgm\":{:.3},\"sfx\":{:.3},\"bgmMuted\":{},\"sfxMuted\":{}}}",
+                        if ready.session.menu.audio_enabled { "true" } else { "false" },
+                        ready.session.menu.master_volume,
+                        ready.session.menu.bgm_volume,
+                        ready.session.menu.sfx_volume,
+                        if ready.session.menu.bgm_muted { "true" } else { "false" },
+                        if ready.session.menu.sfx_muted { "true" } else { "false" },
+                    );
+                    emit_status(&self.on_status, "audio_state", &init_audio);
                     if let Some(blocked) = SESSION_BLOCKED_REASON.with(|c| c.borrow().clone()) {
                         self.session_blocked_reason = Some(blocked.clone());
                         ready.session.menu.open = true;
@@ -3780,6 +3823,7 @@ mod wasm_app {
                             if self.race_transition.is_some() {
                                 sess.world.hold_for_network_sync();
                             }
+                            sess.bgm_suppressed = false;
                             sess.sync_bgm_for_stage();
                             if let Some(scfg) = &self.surface_cfg {
                                 gpu.ensure_blur_target(scfg.width, scfg.height);
@@ -3792,6 +3836,9 @@ mod wasm_app {
                         Err(err) => {
                             sess.menu.open = true;
                             sess.menu.status_error = Some(err.clone());
+                            if !self.campaign_overlay_open {
+                                sess.set_bgm_suppressed(false);
+                            }
                             Self::dismiss_race_transition(
                                 &self.on_status,
                                 &mut self.pending_compile_cfg,
@@ -3828,6 +3875,9 @@ mod wasm_app {
                     if let Some(sess) = &mut self.session {
                         sess.menu.open = true;
                         sess.menu.status_error = Some(err.clone());
+                        if !self.campaign_overlay_open {
+                            sess.set_bgm_suppressed(false);
+                        }
                     }
                     emit_status(&self.on_status, "error", &err);
                 }
@@ -3963,14 +4013,15 @@ mod wasm_app {
                     if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                         sess.menu.apply_profile(prof);
                         sess.menu.status_error = None;
-                        sess.menu.status_notice = Some(format!(
-                            "PROFILE SYNCED - {} LUCCI",
-                            sess.menu.lucci
-                        ));
+                        sess.menu.status_notice = Some(if sess.menu.lang_zh {
+                            format!("档案已同步 · {} 金币", sess.menu.lucci)
+                        } else {
+                            format!("PROFILE SYNCED - {} LUCCI", sess.menu.lucci)
+                        });
                         sess.ensure_menu_preview(gpu);
                     }
                     self.ensure_menu_char_packs();
-            self.ensure_menu_track_previews();
+                    self.ensure_menu_track_previews();
                 }
                 WebEvent::LeaderboardUpdated(lb) => {
                     if let Some(sess) = &mut self.session {
@@ -3987,8 +4038,9 @@ mod wasm_app {
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
                         sess.mixer.stop_booster();
-                        sess.mixer.stop_bgm();
-                        sess.reset_bgm_state();
+                        // Keep BGM strictly suppressed during pack fetch / compile so Lobby BGM
+                        // NEVER bleeds in before the mission track starts!
+                        sess.set_bgm_suppressed(true);
                         sess.race_config_from_mission(mcfg)
                     });
                     if let Some(cfg) = launch_cfg {
@@ -4008,13 +4060,17 @@ mod wasm_app {
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
                         sess.mixer.stop_booster();
+                        sess.mixer.stop_bgm();
+                        sess.reset_bgm_state();
                         sess.menu.open = true;
                         sess.menu.race_pause_open = false;
                         sess.menu.race_pause_is_mp = false;
                         sess.menu.screen = MenuScreen::Lobby;
                         sess.menu.modal = RoomModal::None;
                         sess.menu.race_loaded = false;
-                        sess.sync_bgm_for_stage();
+                        // Only resumes Lobby BGM when `campaign_overlay_open == false` (returns to
+                        // Lobby); stays silent when returning to Story/License Hub!
+                        sess.set_bgm_suppressed(self.campaign_overlay_open);
                         sess.ensure_menu_preview(gpu);
                     }
                     emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
@@ -4024,13 +4080,20 @@ mod wasm_app {
                     if open {
                         self.input = InputState::default();
                         if let Some(sess) = &mut self.session {
-                            sess.mixer.stop_bgm();
-                            sess.reset_bgm_state();
+                            sess.set_bgm_suppressed(true);
                         }
                     } else if let Some(sess) = &mut self.session {
-                        if sess.menu.open {
-                            sess.sync_bgm_for_stage();
+                        let race_launching = self.race_transition.is_some()
+                            || self.pending_compile_cfg.is_some()
+                            || self.loading_packs;
+                        if sess.menu.open && !race_launching {
+                            sess.set_bgm_suppressed(false);
                         }
+                    }
+                }
+                WebEvent::SetLang(zh) => {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.lang_zh = zh;
                     }
                 }
             }
