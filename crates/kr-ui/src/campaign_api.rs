@@ -66,6 +66,7 @@ pub fn try_handle_campaign_route<W: Write>(
     vfs: Option<&Arc<Vfs>>,
     store: &Arc<dyn PlayerStore>,
     campaign: &CampaignCache,
+    mut on_profile_updated: impl FnMut(&str, u32, u8, bool),
 ) -> io::Result<bool> {
     // 1. GET /api/license/catalog
     if path == "/api/license/catalog" && method_is_get_or_head {
@@ -105,6 +106,36 @@ pub fn try_handle_campaign_route<W: Write>(
             write_err_json(writer, 404, "Not Found", "unknown license exam", keep_alive)?;
             return Ok(true);
         };
+        let profile = match store.resolve_session(tok) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                write_err_json(writer, 401, "Unauthorized", "unauthorized", keep_alive)?;
+                return Ok(true);
+            }
+            Err(e) => {
+                write_err_json(writer, 500, "Internal Server Error", &e, keep_alive)?;
+                return Ok(true);
+            }
+        };
+        if !profile.unlock_all {
+            let passed_ids: Vec<String> = store
+                .list_license_progress(tok)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.passed)
+                .map(|r| r.exam_id)
+                .collect();
+            if !campaign.license.is_unlocked(exam, &passed_ids) {
+                write_err_json(
+                    writer,
+                    403,
+                    "Forbidden",
+                    "prerequisite license exam not yet passed",
+                    keep_alive,
+                )?;
+                return Ok(true);
+            }
+        }
         let passed = json_bool(&body_str, "passed").unwrap_or(false);
         let time_ms = json_i64(&body_str, "timeMs").unwrap_or(0).max(0) as u32;
         match store.record_license_result(
@@ -118,6 +149,12 @@ pub fn try_handle_campaign_route<W: Write>(
             exam.reward_kart_id,
         ) {
             Ok(resp) => {
+                on_profile_updated(
+                    &resp.profile.username,
+                    resp.profile.rp,
+                    resp.profile.license_level,
+                    resp.profile.unlock_all,
+                );
                 let json = resp.to_json(&exam.pass_msg_cn);
                 write_json_resp(writer, 200, "OK", &json, keep_alive, false)?;
             }
@@ -228,6 +265,12 @@ pub fn try_handle_campaign_route<W: Write>(
             st.reward_rp,
         ) {
             Ok(resp) => {
+                on_profile_updated(
+                    &resp.profile.username,
+                    resp.profile.rp,
+                    resp.profile.license_level,
+                    resp.profile.unlock_all,
+                );
                 write_json_resp(writer, 200, "OK", &resp.to_json(), keep_alive, false)?;
             }
             Err(e) => {

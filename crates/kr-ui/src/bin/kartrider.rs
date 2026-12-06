@@ -1156,6 +1156,11 @@ impl App {
                     ws.send_cmd(&RoomCmd::LeaveRoom);
                 }
                 sess.menu.room_snapshot = None;
+                sess.menu.speed_type = kr_net::room::clamp_speed_channel_for_license(
+                    sess.menu.speed_type,
+                    sess.menu.local_license_level(),
+                    sess.menu.local_unlock_all(),
+                );
                 sess.menu.screen = MenuScreen::Room;
             }
             MenuAction::OpenStoryMode => {

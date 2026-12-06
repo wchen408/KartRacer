@@ -14,7 +14,10 @@ pub use packets::{
 };
 pub use room::{
     MAX_ROOM_SLOTS, RoomCmd, RoomMember, RoomPhase, RoomServerMsg, RoomSettings, RoomSnapshot,
-    SERVER_SENDER_SLOT, normalize_room_code, pack_relay_frame, unpack_relay_frame,
+    SERVER_SENDER_SLOT, SPEED_CHANNEL_L1, SPEED_CHANNEL_L2, SPEED_CHANNEL_ROOKIE, SPEED_CHANNELS,
+    can_enter_speed_channel, canonical_speed_type, clamp_speed_channel_for_license,
+    default_speed_channel_for_license, normalize_room_code, pack_relay_frame,
+    required_license_for_speed_channel, unpack_relay_frame,
 };
 pub use sync::{
     ClockSync, GoNetKart, NET_MAX_CATCHUP_MS, NET_STALE_TIMEOUT_MS, NET_SUBSTEP_MS,

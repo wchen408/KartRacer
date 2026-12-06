@@ -7,7 +7,12 @@
 use std::cell::RefCell;
 
 use kr_game::{GameMode, KartCatalog, KartEntry, RaceConfig, TeamId, TrackCatalog, TrackMeta};
-use kr_net::room::{RoomListing, RoomPhase as NetRoomPhase, RoomSettings, RoomSnapshot};
+use kr_net::room::{
+    RoomListing, RoomPhase as NetRoomPhase, RoomSettings, RoomSnapshot, SPEED_CHANNEL_L1,
+    SPEED_CHANNEL_L2, SPEED_CHANNEL_ROOKIE, SPEED_CHANNELS, can_enter_speed_channel,
+    canonical_speed_type, clamp_speed_channel_for_license, default_speed_channel_for_license,
+    required_license_for_speed_channel,
+};
 use kr_proto::protocol::RiderState;
 use kr_render::overlay::UiQuad;
 use kr_rho::Vfs;
@@ -68,6 +73,7 @@ pub enum RoomModal {
     TrackPicker,
     KartPicker,
     CharPicker,
+    ChannelPicker,
     JoinCode,
     EditName,
 }
@@ -172,6 +178,7 @@ enum MenuHitAction {
     OpenTrackPicker,
     OpenKartPicker,
     OpenCharPicker,
+    OpenChannelPicker,
     OpenEditName,
     CycleMode,
     ToggleTeam,
@@ -195,6 +202,7 @@ enum MenuHitAction {
     PickTrack(String),
     PickKart(usize),
     PickChar(usize),
+    PickSpeedChannel(u8),
     PrevPage,
     NextPage,
     ConfirmTextModal,
@@ -403,7 +411,7 @@ impl MenuState {
             track_idx: 0,
             mode_idx: 0,
             player_team: TeamId::Red,
-            speed_type: 3,
+            speed_type: SPEED_CHANNEL_ROOKIE,
             ai_count: 0,
             ai_slots: [false; 7],
             karts,
@@ -459,6 +467,7 @@ impl MenuState {
     }
 
     pub fn apply_profile(&mut self, profile: kr_store::PlayerProfile) {
+        let first_profile = self.profile.is_none();
         self.rider_name = profile.username.clone();
         self.lucci = profile.lucci;
         self.rp = profile.rp;
@@ -470,7 +479,108 @@ impl MenuState {
         if !profile.equipped_char.is_empty() {
             self.select_char_name(&profile.equipped_char);
         }
+        let lic = profile.license_level;
+        let unlock_all = profile.unlock_all;
         self.profile = Some(profile);
+        if self.room_snapshot.is_none() {
+            self.speed_type = if first_profile {
+                default_speed_channel_for_license(lic, unlock_all)
+            } else {
+                clamp_speed_channel_for_license(self.speed_type, lic, unlock_all)
+            };
+        }
+    }
+
+    pub fn local_license_level(&self) -> u8 {
+        self.profile.as_ref().map(|p| p.license_level).unwrap_or(0)
+    }
+
+    pub fn local_unlock_all(&self) -> bool {
+        self.profile.as_ref().map(|p| p.unlock_all).unwrap_or(false)
+    }
+
+    pub fn can_enter_speed_channel(&self, speed_type: u8) -> bool {
+        can_enter_speed_channel(self.local_license_level(), self.local_unlock_all(), speed_type)
+    }
+
+    pub fn default_speed_channel(&self) -> u8 {
+        default_speed_channel_for_license(self.local_license_level(), self.local_unlock_all())
+    }
+
+    pub fn room_unlicensed_members_for_channel(&self, speed_type: u8) -> Vec<String> {
+        let Some(ref snap) = self.room_snapshot else {
+            return Vec::new();
+        };
+        let req = required_license_for_speed_channel(speed_type);
+        if req == 0 {
+            return Vec::new();
+        }
+        snap.members
+            .iter()
+            .filter_map(|m| {
+                let allowed = if m.slot == snap.you_slot {
+                    self.can_enter_speed_channel(speed_type)
+                } else {
+                    m.license_level >= req
+                };
+                (!allowed).then(|| m.name.clone())
+            })
+            .collect()
+    }
+
+    pub fn channel_blocked_reason(&self, speed_type: u8, for_join: bool) -> Option<String> {
+        let canon = canonical_speed_type(speed_type);
+        let req = required_license_for_speed_channel(canon);
+        if req == 0 {
+            return None;
+        }
+        let zh = self.lang_zh;
+        if !self.can_enter_speed_channel(canon) {
+            return Some(match (canon, for_join) {
+                (SPEED_CHANNEL_L2, true) => tr(
+                    zh,
+                    "进入 L2 高速频道要求 L2 驾照，请考取驾照后加入",
+                    "L2 LICENSE REQUIRED TO JOIN L2 FAST CHANNEL - PASS EXAMS FIRST",
+                )
+                .to_string(),
+                (SPEED_CHANNEL_L2, false) => tr(
+                    zh,
+                    "切换至 L2 高速频道要求 L2 驾照，请考取驾照",
+                    "L2 LICENSE REQUIRED TO SWITCH TO L2 FAST CHANNEL",
+                )
+                .to_string(),
+                (_, true) => tr(
+                    zh,
+                    "进入 L1 极速频道要求 L1 驾照，请考取驾照后加入",
+                    "L1 LICENSE REQUIRED TO JOIN L1 PRO CHANNEL - PASS EXAMS FIRST",
+                )
+                .to_string(),
+                (_, false) => tr(
+                    zh,
+                    "切换至 L1 极速频道要求 L1 驾照，请考取驾照",
+                    "L1 LICENSE REQUIRED TO SWITCH TO L1 PRO CHANNEL",
+                )
+                .to_string(),
+            });
+        }
+        if !for_join && !self.room_unlicensed_members_for_channel(canon).is_empty() {
+            return Some(if canon == SPEED_CHANNEL_L2 {
+                tr(
+                    zh,
+                    "房间内玩家未达 L2 驾照要求，不可切换至 L2 高速",
+                    "ROOM MEMBER(S) LACK L2 LICENSE FOR L2 FAST CHANNEL",
+                )
+                .to_string()
+            } else {
+                tr(
+                    zh,
+                    "房间内玩家未达 L1 驾照要求，不可切换至 L1 极速",
+                    "ROOM MEMBER(S) LACK L1 LICENSE FOR L1 PRO CHANNEL",
+                )
+                .to_string()
+            });
+        }
+        None
     }
 
     pub fn owns_kart(&self, kart_id: i16) -> bool {
@@ -705,10 +815,19 @@ impl MenuState {
     }
 
     pub fn to_race_config(&self) -> RaceConfig {
+        let effective_speed = if self.room_snapshot.is_some() {
+            canonical_speed_type(self.speed_type)
+        } else {
+            clamp_speed_channel_for_license(
+                self.speed_type,
+                self.local_license_level(),
+                self.local_unlock_all(),
+            )
+        };
         RaceConfig {
             track_id: self.current_track_id().to_string(),
             mode: self.current_mode(),
-            speed_type: self.speed_type,
+            speed_type: effective_speed,
             kart_id: self.current_kart_id(),
             kart_folder: Some(self.current_kart_dir().to_string()),
             kart_override: None,
@@ -870,7 +989,19 @@ impl MenuState {
                     (self.mode_idx as isize + delta).rem_euclid(MODES.len() as isize) as usize;
             }
             2 => {
-                self.speed_type = ((self.speed_type as isize + delta).rem_euclid(6)) as u8;
+                let allowed: Vec<u8> = SPEED_CHANNELS
+                    .into_iter()
+                    .filter(|&ch| self.channel_blocked_reason(ch, false).is_none())
+                    .collect();
+                if allowed.len() <= 1 {
+                    self.speed_type = allowed.first().copied().unwrap_or(SPEED_CHANNEL_ROOKIE);
+                    self.status_error = self.channel_blocked_reason(SPEED_CHANNEL_L2, false);
+                } else {
+                    let cur = canonical_speed_type(self.speed_type);
+                    let pos = allowed.iter().position(|&c| c == cur).unwrap_or(0);
+                    let next_pos = (pos as isize + delta).rem_euclid(allowed.len() as isize) as usize;
+                    self.speed_type = allowed[next_pos];
+                }
             }
             3 => {
                 if !self.karts.is_empty() {
@@ -1091,7 +1222,10 @@ impl MenuState {
     pub fn handle_key_enter(&mut self) -> Option<MenuAction> {
         match self.modal {
             RoomModal::JoinCode | RoomModal::EditName => self.dispatch_hit(MenuHitAction::ConfirmTextModal),
-            RoomModal::TrackPicker | RoomModal::KartPicker | RoomModal::CharPicker => {
+            RoomModal::TrackPicker
+            | RoomModal::KartPicker
+            | RoomModal::CharPicker
+            | RoomModal::ChannelPicker => {
                 self.modal = RoomModal::None;
                 None
             }
@@ -1246,6 +1380,12 @@ impl MenuState {
             }
             MenuHitAction::QuickSolo => {
                 self.modal = RoomModal::None;
+                self.room_snapshot = None;
+                self.speed_type = clamp_speed_channel_for_license(
+                    self.speed_type,
+                    self.local_license_level(),
+                    self.local_unlock_all(),
+                );
                 self.screen = MenuScreen::Room;
                 Some(MenuAction::QuickSolo)
             }
@@ -1270,6 +1410,16 @@ impl MenuState {
                 Some(MenuAction::SignOut)
             }
             MenuHitAction::JoinListedRoom(code) => {
+                if let Some(room) = self
+                    .lobby_rooms
+                    .iter()
+                    .find(|r| r.room_code.eq_ignore_ascii_case(&code))
+                {
+                    if let Some(reason) = self.channel_blocked_reason(room.speed_type, true) {
+                        self.status_error = Some(reason);
+                        return None;
+                    }
+                }
                 self.modal = RoomModal::None;
                 Some(MenuAction::JoinRoom(code))
             }
@@ -1320,6 +1470,22 @@ impl MenuState {
             MenuHitAction::OpenCharPicker => {
                 self.audio_popup_open = false;
                 self.modal = RoomModal::CharPicker;
+                None
+            }
+            MenuHitAction::OpenChannelPicker => {
+                if !self.is_room_owner() {
+                    self.status_error = Some(
+                        tr(
+                            self.lang_zh,
+                            "仅房主可以切换频道",
+                            "ONLY ROOM OWNER CAN CHANGE CHANNEL",
+                        )
+                        .into(),
+                    );
+                    return None;
+                }
+                self.audio_popup_open = false;
+                self.modal = RoomModal::ChannelPicker;
                 None
             }
             MenuHitAction::OpenEditName => {
@@ -1479,6 +1645,27 @@ impl MenuState {
                     ready: None,
                     team: None,
                 })
+            }
+            MenuHitAction::PickSpeedChannel(speed_type) => {
+                if !self.is_room_owner() {
+                    self.status_error = Some(
+                        tr(
+                            self.lang_zh,
+                            "仅房主可以切换频道",
+                            "ONLY ROOM OWNER CAN CHANGE CHANNEL",
+                        )
+                        .into(),
+                    );
+                    return None;
+                }
+                let canon = canonical_speed_type(speed_type);
+                if let Some(reason) = self.channel_blocked_reason(canon, false) {
+                    self.status_error = Some(reason);
+                    return None;
+                }
+                self.speed_type = canon;
+                self.modal = RoomModal::None;
+                Some(MenuAction::UpdateSettings(self.room_settings()))
             }
             MenuHitAction::PrevPage => {
                 match self.modal {
@@ -1746,11 +1933,10 @@ fn char_sig_color(char_name: &str) -> [f32; 4] {
 }
 
 fn speed_label(speed_type: u8, zh: bool) -> &'static str {
-    match speed_type {
-        0 | 1 => tr(zh, "初级频道", "S1 ROOKIE"),
-        2 => tr(zh, "L1 极速", "S3 PRO"),
-        3 | 4 => tr(zh, "L2 高速", "S2 FAST"),
-        _ => tr(zh, "L1 极速", "S3 PRO"),
+    match canonical_speed_type(speed_type) {
+        SPEED_CHANNEL_ROOKIE => tr(zh, "初级频道", "S1 ROOKIE"),
+        SPEED_CHANNEL_L2 => tr(zh, "L2 高速", "L2 FAST"),
+        _ => tr(zh, "L1 极速", "L1 PRO"),
     }
 }
 
@@ -1913,6 +2099,9 @@ pub fn build_menu_quads(
             }
             RoomModal::KartPicker => build_kart_picker_modal(&mut q, &mut hits, menu, tex, &vp),
             RoomModal::CharPicker => build_char_picker_modal(&mut q, &mut hits, menu, tex, &vp),
+            RoomModal::ChannelPicker => {
+                build_channel_picker_modal(&mut q, &mut hits, menu, tex, &vp)
+            }
             RoomModal::JoinCode | RoomModal::EditName => {
                 build_text_input_modal(&mut q, &mut hits, menu, tex, &vp)
             }
@@ -2925,9 +3114,16 @@ fn build_lobby_screen(
 
             if let Some(room) = menu.lobby_rooms.get(i).cloned() {
                 let is_item = room.mode.to_ascii_lowercase().contains("item");
+                let can_enter_ch = menu.can_enter_speed_channel(room.speed_type);
                 let action = MenuHitAction::JoinListedRoom(room.room_code.clone());
                 let hovered = menu.hover_action.as_ref() == Some(&action);
-                let tint = if hovered {
+                let tint = if !can_enter_ch {
+                    if hovered {
+                        [0.92, 0.90, 0.94, 0.96]
+                    } else {
+                        [0.86, 0.88, 0.94, 0.92]
+                    }
+                } else if hovered {
                     [1.06, 1.07, 1.09, 1.0]
                 } else {
                     [1.0, 1.0, 1.0, 1.0]
@@ -2954,7 +3150,9 @@ fn build_lobby_screen(
                         sy + 1.5,
                         slot_w - 3.0,
                         slot_h - 3.0,
-                        if is_item {
+                        if !can_enter_ch {
+                            [0.96, 0.36, 0.28, 0.92]
+                        } else if is_item {
                             [1.0, 0.72, 0.16, 0.92]
                         } else {
                             [0.18, 0.72, 1.0, 0.92]
@@ -3006,7 +3204,7 @@ fn build_lobby_screen(
                 // Clean crisp dark-navy metadata on pure snow-white card body
                 let bot_line = format!(
                     "{} | {} | {}/{}",
-                    trunc_str(&room.owner_name.to_ascii_uppercase(), 10),
+                    trunc_str(&room.owner_name.to_ascii_uppercase(), if can_enter_ch { 10 } else { 7 }),
                     speed_label(room.speed_type, zh),
                     room.player_count,
                     room.max_players
@@ -3016,10 +3214,44 @@ fn build_lobby_screen(
                     tex.hd.ui_font_clean,
                     vp.x(sx + 14.0),
                     vp.y(sy + 50.0),
-                    vp.l(11.0),
+                    vp.l(if can_enter_ch { 11.0 } else { 10.0 }),
                     &bot_line,
-                    [0.09, 0.17, 0.34, 1.0],
+                    if can_enter_ch {
+                        [0.09, 0.17, 0.34, 1.0]
+                    } else {
+                        [0.34, 0.38, 0.48, 1.0]
+                    },
                 );
+                if !can_enter_ch {
+                    let req_badge = if canonical_speed_type(room.speed_type) == SPEED_CHANNEL_L2 {
+                        tr(zh, "限 L2 驾照", "NEED L2")
+                    } else {
+                        tr(zh, "限 L1 驾照", "NEED L1")
+                    };
+                    let bw = (measure_hd_text_for(tex.hd.ui_font, 8.6, req_badge) + 12.0).max(52.0);
+                    let bx = sx + slot_w - bw - 10.0;
+                    let by = sy + 47.0;
+                    draw_nine_slice(
+                        q,
+                        tex.hd.pill_red,
+                        vp.x(bx),
+                        vp.y(by),
+                        vp.l(bw),
+                        vp.l(18.0),
+                        vp.l(7.0),
+                        vp.l(7.0),
+                        [1.0, 1.0, 1.0, 0.96],
+                    );
+                    draw_hd_text_center(
+                        q,
+                        tex.hd.ui_font,
+                        vp.x(bx + bw * 0.5),
+                        vp.y(by + 3.6),
+                        vp.l(8.6),
+                        req_badge,
+                        [1.0, 1.0, 1.0, 1.0],
+                    );
+                }
                 hits.push(UiHitBox {
                     rect: vp.rect(sx, sy, slot_w, slot_h),
                     action,
@@ -3418,7 +3650,9 @@ fn build_room_screen(
     let tag_fh = 9.5;
     let code_w = measure_hd_text_for(tex.hd.ui_font, code_fh, &code_title);
     let mode_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, mode_txt) + 18.0).max(66.0);
-    let speed_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, speed_txt) + 16.0).max(52.0);
+    let speed_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, speed_txt)
+        + if is_owner { 26.0 } else { 16.0 })
+        .max(if is_owner { 64.0 } else { 52.0 });
     let cluster_w = code_w + 10.0 + mode_w + 6.0 + speed_w;
     let cluster_x = (388.0 - cluster_w * 0.5).max(54.0);
 
@@ -3453,26 +3687,54 @@ fn build_room_screen(
         [1.0, 1.0, 1.0, 1.0],
     );
     let speed_x = mode_x + mode_w + 6.0;
+    let speed_rect = vp.rect(speed_x, 16.5, speed_w, 21.0);
+    let speed_hovered = menu.modal == RoomModal::None
+        && menu.hover_action.as_ref() == Some(&MenuHitAction::OpenChannelPicker);
     draw_nine_slice(
         q,
         tex.hd.pill_amber_tag,
-        vp.x(speed_x),
-        vp.y(16.5),
-        vp.l(speed_w),
-        vp.l(21.0),
+        speed_rect[0],
+        speed_rect[1],
+        speed_rect[2],
+        speed_rect[3],
         vp.l(9.0),
         vp.l(8.0),
-        [1.0, 1.0, 1.0, 1.0],
+        if speed_hovered {
+            [1.14, 1.14, 1.14, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        },
     );
+    if speed_hovered {
+        draw_hover_highlight_frame(q, vp, speed_x, 16.5, speed_w, 21.0, [1.0, 0.94, 0.56, 0.95]);
+    }
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
-        vp.x(speed_x + speed_w * 0.5),
+        vp.x(speed_x + (speed_w - if is_owner { 9.0 } else { 0.0 }) * 0.5),
         vp.y(20.6),
         vp.l(tag_fh),
         speed_txt,
         [1.0, 1.0, 1.0, 1.0],
     );
+    if is_owner {
+        // Crisp downward dropdown chevron indicating clickable speed channel selector
+        let cx = speed_x + speed_w - 11.0;
+        let cy = 24.8;
+        for (row, w) in [(0.0, 6.0), (1.3, 4.0), (2.6, 2.0)] {
+            q.push(UiQuad::rect(
+                vp.x(cx - w * 0.5),
+                vp.y(cy + row),
+                vp.l(w),
+                vp.l(1.3),
+                [1.0, 0.98, 0.88, 0.96],
+            ));
+        }
+    }
+    hits.push(UiHitBox {
+        rect: speed_rect,
+        action: MenuHitAction::OpenChannelPicker,
+    });
 
     draw_header_currency_chips(q, menu, tex, vp);
 
@@ -5539,6 +5801,317 @@ fn build_char_picker_modal(
     );
 }
 
+fn build_channel_picker_modal(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let zh = menu.lang_zh;
+    let mx = 152.0;
+    let my = 112.0;
+    let mw = 496.0;
+    let mh = 344.0;
+    hits.push(UiHitBox {
+        rect: vp.rect(mx, my, mw, mh),
+        action: MenuHitAction::ConsumeModal,
+    });
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(mx),
+        vp.y(my),
+        vp.l(mw),
+        vp.l(mh),
+        vp.l(18.0),
+        vp.l(18.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(mx + 14.0),
+        vp.y(my + 12.0),
+        vp.l(mw - 28.0),
+        vp.l(28.0),
+        vp.l(14.0),
+        vp.l(10.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(mx + mw * 0.5),
+        vp.y(my + 19.0),
+        vp.l(13.5),
+        tr(zh, "选择速度频道", "SELECT SPEED CHANNEL"),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    let lic_lvl = menu.local_license_level();
+    let lic_banner = format!(
+        "{}: {}",
+        tr(zh, "当前驾照", "CURRENT LICENSE"),
+        license_short_label(lic_lvl, zh)
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(mx + mw * 0.5),
+        vp.y(my + 49.0),
+        vp.l(11.0),
+        &lic_banner,
+        [0.10, 0.22, 0.44, 1.0],
+    );
+
+    let cur_ch = canonical_speed_type(
+        menu.room_snapshot
+            .as_ref()
+            .map(|s| s.settings.speed_type)
+            .unwrap_or(menu.speed_type),
+    );
+    let rows: [(u8, &str, &str, &str); 3] = [
+        (
+            SPEED_CHANNEL_ROOKIE,
+            tr(zh, "初级频道", "S1 ROOKIE"),
+            tr(zh, "所有车手均可进入 · 标准初级速度", "OPEN TO ALL RIDERS - ROOKIE SPEED"),
+            tr(zh, "无驾照", "OPEN"),
+        ),
+        (
+            SPEED_CHANNEL_L2,
+            tr(zh, "L2 高速", "L2 FAST"),
+            tr(zh, "要求 L2 驾照 · 经典高速竞速", "REQUIRES L2 LICENSE - CLASSIC FAST SPEED"),
+            tr(zh, "限 L2 驾照", "L2 LICENSE"),
+        ),
+        (
+            SPEED_CHANNEL_L1,
+            tr(zh, "L1 极速", "L1 PRO"),
+            tr(zh, "要求 L1 驾照 · 顶级极速竞速", "REQUIRES L1 LICENSE - TOP PRO SPEED"),
+            tr(zh, "限 L1 驾照", "L1 LICENSE"),
+        ),
+    ];
+
+    let card_x = mx + 20.0;
+    let card_w = mw - 40.0;
+    let card_h = 68.0;
+    for (idx, (ch, title, desc, req_tag)) in rows.into_iter().enumerate() {
+        let cy = my + 70.0 + idx as f32 * (card_h + 10.0);
+        let is_active = cur_ch == ch;
+        let self_ok = menu.can_enter_speed_channel(ch);
+        let members_ok = menu.room_unlicensed_members_for_channel(ch).is_empty();
+        let can_select = self_ok && members_ok;
+        let pick_action = MenuHitAction::PickSpeedChannel(ch);
+        let hovered = menu.hover_action.as_ref() == Some(&pick_action);
+
+        let card_tint = if is_active {
+            [0.92, 0.99, 0.96, 1.0]
+        } else if !can_select {
+            [0.92, 0.93, 0.96, 0.92]
+        } else if hovered {
+            [1.04, 1.06, 1.08, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        draw_nine_slice(
+            q,
+            tex.hd.panel_well_light,
+            vp.x(card_x),
+            vp.y(cy),
+            vp.l(card_w),
+            vp.l(card_h),
+            vp.l(12.0),
+            vp.l(12.0),
+            card_tint,
+        );
+        if is_active {
+            draw_hover_highlight_frame(q, vp, card_x, cy, card_w, card_h, [0.16, 0.80, 0.46, 0.95]);
+        } else if hovered && can_select {
+            draw_hover_highlight_frame(q, vp, card_x, cy, card_w, card_h, [0.20, 0.72, 1.0, 0.95]);
+        }
+
+        // Left accent pill tag showing speed tier
+        let tier_pill = match ch {
+            SPEED_CHANNEL_ROOKIE => tex.hd.pill_cyan,
+            SPEED_CHANNEL_L2 => tex.hd.pill_amber_tag,
+            _ => tex.hd.pill_red,
+        };
+        draw_nine_slice(
+            q,
+            tier_pill,
+            vp.x(card_x + 12.0),
+            vp.y(cy + 14.0),
+            vp.l(76.0),
+            vp.l(22.0),
+            vp.l(9.0),
+            vp.l(8.0),
+            if can_select {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                [0.82, 0.82, 0.86, 0.90]
+            },
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(card_x + 50.0),
+            vp.y(cy + 18.8),
+            vp.l(10.0),
+            title,
+            [1.0, 1.0, 1.0, 1.0],
+        );
+
+        let sub_text = if self_ok && !members_ok {
+            tr(zh, "房间内玩家未达要求", "ROOM MEMBER LACKS LICENSE")
+        } else {
+            desc
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(card_x + 14.0),
+            vp.y(cy + 43.0),
+            vp.l(10.0),
+            sub_text,
+            if can_select {
+                [0.10, 0.20, 0.38, 1.0]
+            } else {
+                [0.44, 0.24, 0.24, 1.0]
+            },
+        );
+
+        // Requirement chip beside channel name
+        if ch != SPEED_CHANNEL_ROOKIE {
+            let rx = card_x + 96.0;
+            draw_hd_text(
+                q,
+                tex.hd.ui_font,
+                vp.x(rx),
+                vp.y(cy + 18.5),
+                vp.l(9.8),
+                req_tag,
+                if self_ok {
+                    [0.10, 0.52, 0.30, 1.0]
+                } else {
+                    [0.76, 0.16, 0.18, 1.0]
+                },
+            );
+        }
+
+        // Right action / status button
+        let btn_w = 104.0;
+        let btn_h = 28.0;
+        let btn_x = card_x + card_w - btn_w - 12.0;
+        let btn_y = cy + (card_h - btn_h) * 0.5;
+        if is_active {
+            draw_nine_slice(
+                q,
+                tex.hd.pill_emerald,
+                vp.x(btn_x),
+                vp.y(btn_y),
+                vp.l(btn_w),
+                vp.l(btn_h),
+                vp.l(10.0),
+                vp.l(9.0),
+                [1.0, 1.0, 1.0, 1.0],
+            );
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(btn_x + btn_w * 0.5),
+                vp.y(btn_y + 7.2),
+                vp.l(10.5),
+                tr(zh, "当前频道", "ACTIVE"),
+                [1.0, 1.0, 1.0, 1.0],
+            );
+        } else if can_select {
+            draw_pill_button(
+                q,
+                hits,
+                menu,
+                tex,
+                vp,
+                btn_x,
+                btn_y,
+                btn_w,
+                btn_h,
+                tex.hd.pill_blue,
+                tr(zh, "点击切换", "SELECT"),
+                10.5,
+                None,
+                pick_action.clone(),
+            );
+            hits.push(UiHitBox {
+                rect: vp.rect(card_x, cy, card_w - btn_w - 14.0, card_h),
+                action: pick_action,
+            });
+        } else if !self_ok {
+            draw_pill_button(
+                q,
+                hits,
+                menu,
+                tex,
+                vp,
+                btn_x,
+                btn_y,
+                btn_w,
+                btn_h,
+                tex.hd.pill_gold,
+                tr(zh, "考取驾照", "LICENSE"),
+                10.5,
+                Some(tex.hd.icon_key),
+                MenuHitAction::OpenLicenseExam,
+            );
+            hits.push(UiHitBox {
+                rect: vp.rect(card_x, cy, card_w - btn_w - 14.0, card_h),
+                action: pick_action,
+            });
+        } else {
+            draw_nine_slice(
+                q,
+                tex.hd.pill_silver,
+                vp.x(btn_x),
+                vp.y(btn_y),
+                vp.l(btn_w),
+                vp.l(btn_h),
+                vp.l(10.0),
+                vp.l(9.0),
+                [0.92, 0.92, 0.94, 0.95],
+            );
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(btn_x + btn_w * 0.5),
+                vp.y(btn_y + 7.2),
+                vp.l(10.0),
+                tr(zh, "未达要求", "LOCKED"),
+                [0.32, 0.36, 0.44, 1.0],
+            );
+            hits.push(UiHitBox {
+                rect: vp.rect(card_x, cy, card_w, card_h),
+                action: pick_action,
+            });
+        }
+    }
+
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + (mw - 120.0) * 0.5,
+        my + mh - 42.0,
+        120.0,
+        30.0,
+        tex.hd.pill_silver,
+        tr(zh, "关闭", "CLOSE"),
+        11.5,
+        None,
+        MenuHitAction::CloseModal,
+    );
+}
+
 fn build_text_input_modal(
     q: &mut Vec<UiQuad>,
     hits: &mut Vec<UiHitBox>,
@@ -5941,6 +6514,7 @@ mod tests {
                     slot: 0,
                     name: "HOST".to_string(),
                     rp: 0,
+                    license_level: 0,
                     team: 0,
                     kart_id: 1,
                     kart_folder: "cottonSR".to_string(),
@@ -5955,6 +6529,7 @@ mod tests {
                     slot: 1,
                     name: "GUEST".to_string(),
                     rp: 0,
+                    license_level: 0,
                     team: 1,
                     kart_id: 1,
                     kart_folder: "cottonSR".to_string(),
@@ -6018,5 +6593,148 @@ mod tests {
                 assert!(q.iter().any(|quad| quad.tex == blue_pill_id && quad.y < vp.y(120.0)));
             }
         }
+    }
+
+    #[test]
+    fn speed_channel_picker_and_license_gating_block_unlicensed_l2_l1() {
+        let catalog = TrackCatalog::default();
+        let karts = KartCatalog::default();
+        let mut menu = MenuState::from_catalog(&catalog, &karts, None);
+        assert_eq!(menu.speed_type, SPEED_CHANNEL_ROOKIE);
+
+        let make_profile = |license_level: u8| kr_store::PlayerProfile {
+            id: 1,
+            username: "UnlicensedRider".into(),
+            has_password: false,
+            lucci: 0,
+            rp: 0,
+            license_level,
+            license_exams_cleared: 0,
+            story_steps_cleared: 0,
+            equipped_kart_id: 114,
+            equipped_kart_folder: "cotton7".into(),
+            equipped_char: "dao".into(),
+            owned_karts: vec![114],
+            owned_chars: vec!["dao".into()],
+            unlock_all: false,
+            records: Vec::new(),
+        };
+
+        // 1) Brand-new unlicensed rider (`license_level = 0`): blocked from joining L2/L1 rooms & switching to L2/L1.
+        menu.apply_profile(make_profile(0));
+        assert_eq!(menu.speed_type, SPEED_CHANNEL_ROOKIE);
+        menu.lobby_rooms = vec![
+            RoomListing {
+                room_code: "KR1001".into(),
+                owner_name: "L2Pro".into(),
+                track_id: "village_R01".into(),
+                mode: "speedindi".into(),
+                speed_type: SPEED_CHANNEL_L2,
+                player_count: 1,
+                max_players: 8,
+                phase: NetRoomPhase::Lobby,
+            },
+            RoomListing {
+                room_code: "KR1002".into(),
+                owner_name: "RookieHost".into(),
+                track_id: "village_R01".into(),
+                mode: "speedindi".into(),
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                player_count: 1,
+                max_players: 8,
+                phase: NetRoomPhase::Lobby,
+            },
+        ];
+        assert_eq!(menu.dispatch_hit(MenuHitAction::JoinListedRoom("KR1001".into())), None);
+        assert!(menu.status_error.as_deref().is_some_and(|e| e.contains("L2")));
+        assert_eq!(
+            menu.dispatch_hit(MenuHitAction::JoinListedRoom("KR1002".into())),
+            Some(MenuAction::JoinRoom("KR1002".into()))
+        );
+
+        // Open channel picker modal in solo room -> selecting L2 or L1 is blocked!
+        assert_eq!(menu.dispatch_hit(MenuHitAction::OpenChannelPicker), None);
+        assert_eq!(menu.modal, RoomModal::ChannelPicker);
+        assert_eq!(menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L2)), None);
+        assert_eq!(menu.speed_type, SPEED_CHANNEL_ROOKIE);
+        assert!(menu.status_error.as_deref().is_some_and(|e| e.contains("L2")));
+        assert_eq!(menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L1)), None);
+        assert_eq!(menu.speed_type, SPEED_CHANNEL_ROOKIE);
+        assert!(menu.status_error.as_deref().is_some_and(|e| e.contains("L1")));
+
+        // 2) After earning L2 License (`license_level = 4`): can select L2, still blocked from L1!
+        menu.apply_profile(make_profile(4));
+        assert!(matches!(
+            menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L2)),
+            Some(MenuAction::UpdateSettings(ref s)) if s.speed_type == SPEED_CHANNEL_L2
+        ));
+        assert_eq!(menu.speed_type, SPEED_CHANNEL_L2);
+        assert_eq!(menu.modal, RoomModal::None);
+        assert_eq!(menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L1)), None);
+        assert!(menu.status_error.as_deref().is_some_and(|e| e.contains("L1")));
+
+        // 3) If an unlicensed guest is in the L2 owner's Rookie room, owner CANNOT upgrade room to L2!
+        menu.room_snapshot = Some(RoomSnapshot {
+            room_code: "KR2001".into(),
+            you_slot: 0,
+            owner_slot: 0,
+            phase: NetRoomPhase::Lobby,
+            race_id: 0,
+            server_now_ms: 0,
+            server_race_start_ms: 0,
+            server_now_us: 0,
+            server_race_start_us: 0,
+            finish_countdown_end_us: 0,
+            winner_slot: None,
+            settings: RoomSettings {
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                ..RoomSettings::default()
+            },
+            members: vec![
+                kr_net::room::RoomMember {
+                    slot: 0,
+                    name: "UnlicensedRider".into(),
+                    rp: 0,
+                    license_level: 4,
+                    team: 0,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                    ready: true,
+                    loaded: false,
+                    is_owner: true,
+                    finished: false,
+                    finish_time_ms: None,
+                },
+                kr_net::room::RoomMember {
+                    slot: 1,
+                    name: "NewbieGuest".into(),
+                    rp: 0,
+                    license_level: 0,
+                    team: 1,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                    ready: false,
+                    loaded: false,
+                    is_owner: false,
+                    finished: false,
+                    finish_time_ms: None,
+                },
+            ],
+            notice: None,
+        });
+        menu.speed_type = SPEED_CHANNEL_ROOKIE;
+        assert_eq!(menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L2)), None);
+        assert!(menu.status_error.as_deref().is_some_and(|e| e.contains("L2")));
+
+        // 4) After earning L1 License (`license_level = 5`) in solo room: L1 Pro unlocks!
+        menu.room_snapshot = None;
+        menu.apply_profile(make_profile(5));
+        assert!(matches!(
+            menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L1)),
+            Some(MenuAction::UpdateSettings(ref s)) if s.speed_type == SPEED_CHANNEL_L1
+        ));
+        assert_eq!(menu.speed_type, SPEED_CHANNEL_L1);
     }
 }

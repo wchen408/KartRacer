@@ -37,13 +37,12 @@ pub fn mode_label(mode: GameMode, zh: bool) -> &'static str {
     }
 }
 
-/// Localized speed class chip label (`0=Rookie`, `1=L3`, `2=L2/Fast`, `3=L1/Pro`).
+/// Localized speed class chip label matching `Launcher.exe` (`0|1=Rookie`, `3|4=L2 Fast`, `2|5=L1 Pro`).
 pub fn speed_label(speed_type: u8, zh: bool) -> &'static str {
     match speed_type {
-        0 => tr(zh, "初级频道", "S0 ROOKIE"),
-        1 => tr(zh, "L3 频道", "S1 L3"),
-        2 => tr(zh, "L2 高速", "S2 FAST"),
-        _ => tr(zh, "L1 极速", "S3 PRO"),
+        0 | 1 => tr(zh, "初级频道", "S1 ROOKIE"),
+        3 | 4 => tr(zh, "L2 高速", "L2 FAST"),
+        _ => tr(zh, "L1 极速", "L1 PRO"),
     }
 }
 
