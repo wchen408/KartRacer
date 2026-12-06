@@ -68,6 +68,9 @@ pub struct InputState {
     /// Latched rising edge for `Ctrl`/`Space` so fast `<16 ms` taps are never dropped between frames.
     #[doc(hidden)]
     pub item_press_pending: bool,
+    /// Latched falling edge for `Ctrl`/`Space` so quick hold-and-release missile shots never drop.
+    #[doc(hidden)]
+    pub item_release_pending: bool,
     /// Chronological DirectInput-style discrete event FIFO replayed in exact order by `GoPlayKart`.
     #[doc(hidden)]
     pub key_events: [KartKeyEvent; MAX_KEY_EVENTS],
@@ -93,6 +96,7 @@ impl Default for InputState {
             drift_mask: 0,
             item_mask: 0,
             item_press_pending: false,
+            item_release_pending: false,
             key_events: [KartKeyEvent {
                 key: KartKey::Accel,
                 down: false,
@@ -121,6 +125,7 @@ impl InputState {
     pub fn clear_events(&mut self) {
         self.key_event_len = 0;
         self.item_press_pending = false;
+        self.item_release_pending = false;
     }
 
     #[inline]
@@ -188,6 +193,8 @@ impl InputState {
         self.item_or_boost = self.item_mask != 0;
         if self.item_or_boost && !was_down {
             self.item_press_pending = true;
+        } else if !self.item_or_boost && was_down {
+            self.item_release_pending = true;
         }
     }
 
@@ -443,6 +450,17 @@ pub struct KartRiderSession {
     pub ai_rigs: Vec<KartVisualRig>,
     pub ghost_rig: Option<KartVisualRig>,
     pub cube_groups: Vec<usize>,
+    /// Authentic 3D `ToLucci` gold coins (`item/lucci/item00.1s`, spinning at 4s period per `0x596350`).
+    pub lucci_groups: Vec<usize>,
+    /// Pool of 3D in-flight Rocket/WaterFly projectiles (`item/rocket/item01.1s`).
+    pub missile_groups: Vec<usize>,
+    /// Pool of 3D WaterBomb / TimeBomb spheres (`item/waterBomb/item00.1s`).
+    pub waterbomb_groups: Vec<usize>,
+    /// 3D Red Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
+    pub flag_group: Option<usize>,
+    pub flag_zone_group: Option<usize>,
+    /// Per-AI native target dummy 3D model group + Z lift (`stage/challengeItem/{target2,target,iron,scaver,brodi}.1s`).
+    pub target_dummy_groups: Vec<Option<(usize, f32)>>,
     pub kart_z_lifts: Vec<f32>,
     skid_mark_group: Option<usize>,
     skid_quads: VecDeque<SkidQuad>,
@@ -724,6 +742,12 @@ impl KartRiderSession {
             ai_rigs: Vec::new(),
             ghost_rig: None,
             cube_groups: Vec::new(),
+            lucci_groups: Vec::new(),
+            missile_groups: Vec::new(),
+            waterbomb_groups: Vec::new(),
+            flag_group: None,
+            flag_zone_group: None,
+            target_dummy_groups: Vec::new(),
             kart_z_lifts: Vec::new(),
             skid_mark_group: None,
             skid_quads: VecDeque::with_capacity(MAX_SKID_QUADS),
@@ -2164,6 +2188,93 @@ impl KartRiderSession {
         }
         let cube_groups: Vec<usize> = (cube_start..owned_scenes.len()).collect();
 
+        // Authentic 3D Track Lucci Gold Coins (`ToLucci` -> `item/lucci/item00.1s`, `0x596350`)!
+        let lucci_start = owned_scenes.len();
+        if !self.world.luccis.is_empty() {
+            let coin_template = load_vfs_1s_prop(&self.vfs, "item/lucci/item00.1s")
+                .map(|(sc, _)| sc)
+                .unwrap_or_else(build_fallback_coin_scene);
+            let coin_dirs = vec![
+                "KartRider/item/lucci".to_string(),
+                "item/lucci".to_string(),
+            ];
+            for _ in 0..self.world.luccis.len() {
+                owned_scenes.push((coin_template.clone(), None, None, coin_dirs.clone()));
+            }
+        }
+        let lucci_groups: Vec<usize> = (lucci_start..owned_scenes.len()).collect();
+
+        // Pool of 4 in-flight 3D Rocket / WaterFly projectiles (`item/rocket/item01.1s`)
+        // and 6 3D WaterBomb spheres (`item/waterBomb/item00.1s`).
+        let missile_start = owned_scenes.len();
+        if cfg.mode.is_item_mode() {
+            if let Some((rocket_sc, _)) = load_vfs_1s_prop(&self.vfs, "item/rocket/item01.1s") {
+                let r_dirs = vec![
+                    "KartRider/item/rocket".to_string(),
+                    "item/rocket".to_string(),
+                ];
+                for _ in 0..4 {
+                    owned_scenes.push((rocket_sc.clone(), None, None, r_dirs.clone()));
+                }
+            }
+        }
+        let missile_groups: Vec<usize> = (missile_start..owned_scenes.len()).collect();
+
+        let wb_start = owned_scenes.len();
+        if cfg.mode.is_item_mode() {
+            if let Some((wb_sc, _)) = load_vfs_1s_prop(&self.vfs, "item/waterBomb/item00.1s") {
+                let wb_dirs = vec![
+                    "KartRider/item/waterBomb".to_string(),
+                    "item/waterBomb".to_string(),
+                ];
+                for _ in 0..6 {
+                    owned_scenes.push((wb_sc.clone(), None, None, wb_dirs.clone()));
+                }
+            }
+        }
+        let waterbomb_groups: Vec<usize> = (wb_start..owned_scenes.len()).collect();
+
+        // Authentic 3D Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
+        let mut flag_group = None;
+        let mut flag_zone_group = None;
+        if self.world.flag_state.is_some() {
+            let flag_dirs = vec![
+                "KartRider/item/teamFlag".to_string(),
+                "item/teamFlag".to_string(),
+            ];
+            if let Some((f_sc, _)) = load_vfs_1s_prop(&self.vfs, "item/teamFlag/RedFlag.1s") {
+                flag_group = Some(owned_scenes.len());
+                owned_scenes.push((f_sc, None, None, flag_dirs.clone()));
+            }
+            if let Some((z_sc, _)) = load_vfs_1s_prop(&self.vfs, "item/teamFlag/zoneFlag.1s") {
+                flag_zone_group = Some(owned_scenes.len());
+                owned_scenes.push((z_sc, None, None, flag_dirs));
+            }
+        }
+
+        // Authentic native 3D target dummies (`stage/challengeItem/{target2,target,iron,scaver,brodi}.1s`)
+        // for stationary Driver License item exam targets (`0x04`, `0x11`, `0x14`, `0x16`, `0x17`, `0x31`)!
+        let mut target_dummy_groups: Vec<Option<(usize, f32)>> =
+            Vec::with_capacity(self.world.ai_karts.len());
+        let target_dirs = vec![
+            "KartRider/stage/challengeItem".to_string(),
+            "stage/challengeItem".to_string(),
+            "KartRider/stage/challengeFlag".to_string(),
+        ];
+        for ai in &self.world.ai_karts {
+            if let Some(ref stem) = ai.target_model_name {
+                let vfs_path = format!("stage/challengeItem/{stem}.1s");
+                if let Some((sc, min_z)) = load_vfs_1s_prop(&self.vfs, &vfs_path) {
+                    let grp = owned_scenes.len();
+                    let z_lift = (-min_z).clamp(-0.5, 2.5);
+                    owned_scenes.push((sc, None, None, target_dirs.clone()));
+                    target_dummy_groups.push(Some((grp, z_lift)));
+                    continue;
+                }
+            }
+            target_dummy_groups.push(None);
+        }
+
         // Pre-upload authentic shipped 3D Award Pedestal (`award_indi.1s` / `award_team.1s`)
         // and dual celebration confetti sprite pools (`별알파.png` stars + `세모알파.png` triangles
         // matching `ob_award_efect_a.1s`) — kept invisible during the race (zero GPU draw cost)
@@ -2292,6 +2403,25 @@ impl KartRiderSession {
         self.ghost_rig = ghost_rig;
         self.ghost_anim = OpponentAnimState::new(None);
         self.cube_groups = cube_groups;
+        self.lucci_groups = lucci_groups;
+        self.missile_groups = missile_groups;
+        self.waterbomb_groups = waterbomb_groups;
+        self.flag_group = flag_group;
+        self.flag_zone_group = flag_zone_group;
+        for &mgrp in &self.missile_groups {
+            self.gpu_scene.set_group_visible(mgrp, false);
+        }
+        for &wgrp in &self.waterbomb_groups {
+            self.gpu_scene.set_group_visible(wgrp, false);
+        }
+        for (i, td) in target_dummy_groups.iter().enumerate() {
+            if td.is_some() {
+                if let Some(rig) = self.ai_rigs.get(i) {
+                    set_rig_visible(&mut self.gpu_scene, rig, false);
+                }
+            }
+        }
+        self.target_dummy_groups = target_dummy_groups;
         self.skid_mark_group = Some(skid_mark_group);
         self.skid_quads.clear();
         self.skid_uploaded_nonempty = false;
@@ -2430,12 +2560,16 @@ impl KartRiderSession {
             return;
         }
         if self.menu.race_pause_open && self.is_single_player_race() {
+            self.mixer.stop_aim_loop();
             return;
         }
         let clamped_ms = sim_dt_ms.min(50);
         if clamped_ms > 0 {
             let item_edge =
                 input_state.item_press_pending || (input_state.item_or_boost && !self.prev_item_pressed);
+            let item_release = input_state.item_release_pending
+                || (!input_state.item_or_boost && self.prev_item_pressed);
+            let item_held = input_state.item_or_boost;
             let reset_edge = input_state.reset && !self.prev_reset_pressed;
             self.prev_item_pressed = input_state.item_or_boost;
             self.prev_reset_pressed = input_state.reset;
@@ -2452,11 +2586,13 @@ impl KartRiderSession {
             let mut first = true;
             self.events_scratch.clear();
             if pre_ms > 0 {
-                self.world.step_with_events(
+                self.world.step_with_events_and_hold(
                     pre_ms,
                     kart_input,
                     key_events,
                     item_edge,
+                    item_held,
+                    item_release,
                     reset_edge,
                 );
                 first = false;
@@ -2465,11 +2601,13 @@ impl KartRiderSession {
                 }
             }
             self.snapshot_prev_render_poses();
-            self.world.step_with_events(
+            self.world.step_with_events_and_hold(
                 final_step,
                 kart_input,
                 if first { key_events } else { &[] },
                 first && item_edge,
+                item_held,
+                first && item_release,
                 first && reset_edge,
             );
             if !self.world.events.is_empty() {
@@ -2489,11 +2627,15 @@ impl KartRiderSession {
             || self.award_podium.is_some()
             || (self.menu.race_pause_open && self.is_single_player_race())
         {
+            self.mixer.stop_aim_loop();
             return;
         }
         let clamped_ms = dt_ms.clamp(1, 50);
         let item_edge =
             input_state.item_press_pending || (input_state.item_or_boost && !self.prev_item_pressed);
+        let item_release = input_state.item_release_pending
+            || (!input_state.item_or_boost && self.prev_item_pressed);
+        let item_held = input_state.item_or_boost;
         let reset_edge = input_state.reset && !self.prev_reset_pressed;
         self.prev_item_pressed = input_state.item_or_boost;
         self.prev_reset_pressed = input_state.reset;
@@ -2502,11 +2644,13 @@ impl KartRiderSession {
         self.last_brake_input = kart_input.brake;
 
         self.events_scratch.clear();
-        self.world.step_with_events(
+        self.world.step_with_events_and_hold(
             clamped_ms,
             kart_input,
             key_events,
             item_edge,
+            item_held,
+            item_release,
             reset_edge,
         );
         if !self.world.events.is_empty() {
@@ -2565,6 +2709,12 @@ impl KartRiderSession {
             ref mut ai_anim,
             ref mut ghost_anim,
             ref cube_groups,
+            ref lucci_groups,
+            ref missile_groups,
+            ref waterbomb_groups,
+            flag_group,
+            flag_zone_group,
+            ref target_dummy_groups,
             ref mut camera,
             ref mut cam_initialized,
             ref mut cam_ever_airborne,
@@ -3017,6 +3167,22 @@ impl KartRiderSession {
         }
         let ai_base = world.ai_base();
         for (i, ai) in world.ai_karts.iter().enumerate() {
+            // Native 3D stationary target dummy (`target2.1s`, `target.1s`, `iron.1s`, `scaver.1s`, `brodi.1s`)
+            if let Some(Some((tgrp, tz_lift))) = target_dummy_groups.get(i) {
+                if let Some(rig) = ai_rigs.get(i) {
+                    set_rig_visible(gpu_scene, rig, false);
+                }
+                let visible = !ai.target_hit_done;
+                gpu_scene.set_group_visible(*tgrp, visible);
+                if visible {
+                    let fwd = ai.forward.normalize_or(Vec3::Y);
+                    let yaw = (-fwd.x).atan2(fwd.y) + std::f32::consts::PI;
+                    let m = Mat4::from_translation(ai.pos + Vec3::Z * *tz_lift)
+                        * Mat4::from_rotation_z(yaw);
+                    gpu_scene.set_group_transform(queue, *tgrp, m);
+                }
+                continue;
+            }
             if let (Some(rig), Some(anim)) = (ai_rigs.get(i), ai_anim.get_mut(i)) {
                 let up = ai.rot.z_axis.normalize_or(Vec3::Z);
                 let curr = KartRenderPose {
@@ -3133,6 +3299,75 @@ impl KartRiderSession {
                     let m = Mat4::from_translation(cube.pos + Vec3::Z * bob) * rot;
                     gpu_scene.set_group_transform(queue, grp, m);
                 }
+            }
+        }
+
+        // 3b) Authentic Spinning 3D `ToLucci` Gold Coins (`item/lucci/item00.1s`, 4s spin period per `0x596350`)
+        let lucci_spin = ((now_ms % 4000) as f32 / 4000.0) * std::f32::consts::TAU;
+        for (i, &grp) in lucci_groups.iter().enumerate() {
+            if let Some(coin) = world.luccis.get(i) {
+                let active = !coin.collected;
+                gpu_scene.set_group_visible(grp, active);
+                if active && coin.pos.distance_squared(p_pose.pos) <= 220.0 * 220.0 {
+                    let bob = 1.15 + 0.18 * (t_sec * 2.4 + i as f32 * 0.5).sin();
+                    let m = Mat4::from_translation(coin.pos + Vec3::Z * bob)
+                        * Mat4::from_rotation_z(lucci_spin + i as f32 * 0.35);
+                    gpu_scene.set_group_transform(queue, grp, m);
+                }
+            }
+        }
+
+        // 3c) Live 3D Parabolic Homing Missiles (`item/rocket/item01.1s`, `0x65d3c0`)
+        for (i, &grp) in missile_groups.iter().enumerate() {
+            if let Some(mis) = world.active_missiles.get(i) {
+                gpu_scene.set_group_visible(grp, true);
+                let dir = mis.dir.normalize_or(Vec3::Y);
+                let yaw = (-dir.x).atan2(dir.y);
+                let pitch = dir.z.clamp(-0.95, 0.95).asin();
+                let m = Mat4::from_translation(mis.pos)
+                    * Mat4::from_rotation_z(yaw)
+                    * Mat4::from_rotation_x(pitch);
+                gpu_scene.set_group_transform(queue, grp, m);
+            } else {
+                gpu_scene.set_group_visible(grp, false);
+            }
+        }
+
+        // 3d) Live 3D WaterBomb / TimeBomb Spheres (`item/waterBomb/item00.1s`)
+        let mut wb_slot = 0usize;
+        for h in &world.hazards {
+            if matches!(h.kind, kr_game::HazardKind::WaterBomb | kr_game::HazardKind::TimeBomb)
+                && wb_slot < waterbomb_groups.len()
+            {
+                let grp = waterbomb_groups[wb_slot];
+                gpu_scene.set_group_visible(grp, true);
+                let pulse = 1.0 + 0.14 * (t_sec * 8.0).sin();
+                let m = Mat4::from_translation(h.pos + Vec3::Z * 1.4)
+                    * Mat4::from_scale(Vec3::splat(pulse));
+                gpu_scene.set_group_transform(queue, grp, m);
+                wb_slot += 1;
+            }
+        }
+        for &grp in &waterbomb_groups[wb_slot..] {
+            gpu_scene.set_group_visible(grp, false);
+        }
+
+        // 3e) 3D Flag & Scoring Zone Beacon (`0x26` `village_C113`, `item/teamFlag/{RedFlag,zoneFlag}.1s`)
+        if let Some(ref fs) = world.flag_state {
+            if let Some(fgrp) = flag_group {
+                let show_flag = !fs.delivered;
+                gpu_scene.set_group_visible(fgrp, show_flag);
+                if show_flag {
+                    let m = Mat4::from_translation(fs.pos + Vec3::Z * 0.4)
+                        * Mat4::from_rotation_z(t_sec * 1.8);
+                    gpu_scene.set_group_transform(queue, fgrp, m);
+                }
+            }
+            if let Some(zgrp) = flag_zone_group {
+                gpu_scene.set_group_visible(zgrp, true);
+                let m = Mat4::from_translation(fs.portal_pos)
+                    * Mat4::from_rotation_z(t_sec * 0.8);
+                gpu_scene.set_group_transform(queue, zgrp, m);
             }
         }
 
@@ -4641,6 +4876,25 @@ impl KartRiderSession {
         for &cgrp in &self.cube_groups {
             self.gpu_scene.set_group_visible(cgrp, false);
         }
+        for &lgrp in &self.lucci_groups {
+            self.gpu_scene.set_group_visible(lgrp, false);
+        }
+        for &mgrp in &self.missile_groups {
+            self.gpu_scene.set_group_visible(mgrp, false);
+        }
+        for &wgrp in &self.waterbomb_groups {
+            self.gpu_scene.set_group_visible(wgrp, false);
+        }
+        if let Some(grp) = self.flag_group {
+            self.gpu_scene.set_group_visible(grp, false);
+        }
+        if let Some(grp) = self.flag_zone_group {
+            self.gpu_scene.set_group_visible(grp, false);
+        }
+        for td in self.target_dummy_groups.iter().flatten() {
+            self.gpu_scene.set_group_visible(td.0, false);
+        }
+        self.mixer.stop_aim_loop();
         if let Some(grp) = self.skid_mark_group {
             self.gpu_scene.set_group_visible(grp, false);
         }
@@ -6256,6 +6510,96 @@ fn build_item_cube_scene() -> CompiledScene {
         dummies: Vec::new(),
         bounds_min: Vec3::splat(-h),
         bounds_max: Vec3::splat(h),
+        fog: None,
+    }
+}
+
+/// Loads any shipped `.1s` prop (Lucci coin, homing Rocket, WaterBomb, Flag, Target Dummy) from VFS.
+fn load_vfs_1s_prop(vfs: &Vfs, path: &str) -> Option<(CompiledScene, f32)> {
+    let bytes = vfs.read(path).ok()?;
+    let obj = parse_reobject(&bytes).ok()?;
+    let mut scene = compile_scene(&obj, Mat4::IDENTITY);
+    if scene.batches.is_empty() {
+        return None;
+    }
+    let min_z = scene.bounds_min.z;
+    scene.merge_static_batches();
+    Some((scene, min_z))
+}
+
+/// Fallback shimmering golden coin mesh if `item/lucci/item00.1s` is absent from a trimmed VFS.
+fn build_fallback_coin_scene() -> CompiledScene {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let r = 0.85f32;
+    let half_t = 0.16f32;
+    let segs = 16usize;
+    let gold = [1.0, 0.84, 0.15, 1.0];
+    let rim = [0.92, 0.66, 0.08, 1.0];
+    for side in [-1.0f32, 1.0f32] {
+        let center_idx = vertices.len() as u32;
+        let n = [0.0, side, 0.0];
+        vertices.push(MeshVertex {
+            pos: [0.0, side * half_t, 0.0],
+            normal: n,
+            uv: [0.5, 0.5],
+            color: gold,
+        });
+        for s in 0..segs {
+            let a = (s as f32 / segs as f32) * std::f32::consts::TAU;
+            vertices.push(MeshVertex {
+                pos: [a.cos() * r, side * half_t, a.sin() * r],
+                normal: n,
+                uv: [0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()],
+                color: gold,
+            });
+        }
+        for s in 0..segs {
+            let i0 = center_idx + 1 + s as u32;
+            let i1 = center_idx + 1 + ((s + 1) % segs) as u32;
+            if side > 0.0 {
+                indices.extend_from_slice(&[center_idx, i0, i1]);
+            } else {
+                indices.extend_from_slice(&[center_idx, i1, i0]);
+            }
+        }
+    }
+    for s in 0..segs {
+        let a0 = (s as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = ((s + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let base = vertices.len() as u32;
+        let n = [((a0 + a1) * 0.5).cos(), 0.0, ((a0 + a1) * 0.5).sin()];
+        for &(x, y, z) in &[
+            (a0.cos() * r, -half_t, a0.sin() * r),
+            (a1.cos() * r, -half_t, a1.sin() * r),
+            (a1.cos() * r, half_t, a1.sin() * r),
+            (a0.cos() * r, half_t, a0.sin() * r),
+        ] {
+            vertices.push(MeshVertex {
+                pos: [x, y, z],
+                normal: n,
+                uv: [0.0, 0.0],
+                color: rim,
+            });
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    CompiledScene {
+        name: "lucci_coin_fallback".to_string(),
+        batches: vec![DrawBatch {
+            name: "lucci_coin_fallback".to_string(),
+            vertices,
+            indices,
+            hull_indices: Vec::new(),
+            material: MaterialState::default(),
+            billboard_mode: false,
+            is_toon: true,
+            center: Vec3::ZERO,
+        }],
+        toon_outlines: Vec::new(),
+        dummies: Vec::new(),
+        bounds_min: Vec3::new(-r, -half_t, -r),
+        bounds_max: Vec3::new(r, half_t, r),
         fog: None,
     }
 }

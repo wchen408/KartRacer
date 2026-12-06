@@ -16,8 +16,9 @@ pub use course::{
     TrackMeta,
 };
 pub use items::{
-    ActiveHazard, AiLevelTier, HazardKind, ItemBehaviorSpec, ItemKind, ItemSlotInventory,
-    ItemTableConfig, RacerItemStatus, RankTier, WorldItemCube,
+    ActiveHazard, ActiveMagnetPull, ActiveMissile, AiLevelTier, AimItemState, FlagState,
+    HazardKind, ItemBehaviorSpec, ItemKind, ItemSlotInventory, ItemTableConfig, RacerItemStatus,
+    RankTier, WorldItemCube, WorldLucciCoin,
 };
 pub use kart_catalog::{KartCatalog, KartEntry};
 pub use license::{
@@ -3134,5 +3135,341 @@ mod tests {
             "Canceling and re-triggering N2O within 32ms must succeed with zero artificial 300ms cooldown!"
         );
         assert_eq!(w.player.n2o_stock, 0);
+    }
+
+    #[test]
+    fn license_rocket_hold_ctrl_crosshair_lock_misfire_and_sfx() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = LicenseCatalog::load(&vfs);
+        let ex04 = catalog.get("0x04").expect("0x04 missile exam");
+        let mcfg = ex04.to_mission_config();
+        assert_eq!(mcfg.special_drill, "rocket_target");
+        assert_eq!(mcfg.itemslot0.as_deref(), Some("rocket"));
+
+        let mut w = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: mcfg.track_id.clone(),
+                mode: GameMode::ItemIndi,
+                speed_type: mcfg.speed_type,
+                kart_id: 0,
+                skip_countdown: true,
+                mission: Some(mcfg),
+                ..Default::default()
+            },
+        )
+        .expect("spawn 0x04");
+
+        // Stationary native target2.1s dummy must be spawned at target0!
+        assert_eq!(w.ai_karts.len(), 1);
+        assert!(w.ai_karts[0].is_stationary_target);
+        assert_eq!(w.ai_karts[0].target_model_name.as_deref(), Some("target2"));
+        assert_eq!(w.player_inventory.slots[0], Some(ItemKind::Rocket));
+
+        // Verify ALL authentic Rocket, Magnet, Lucci & SlotChanger SFX assets decode cleanly!
+        let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
+        let mixer = kr_audio::AudioMixer::new();
+        for cue in [
+            "sound/fx/item/rocket/aiming",
+            "sound/fx/item/rocket/inrange",
+            "sound/fx/item/rocket/ontarget",
+            "sound/fx/item/rocket/misfire",
+            "sound/fx/item/rocket/shooting",
+            "sound/fx/item/rocket/exploding",
+            "sound/fx/item/rocket/shield",
+            "sound/fx/item/magnet/aiming",
+            "sound/fx/item/magnet/inrange",
+            "sound/fx/item/magnet/ontarget",
+            "sound/fx/item/magnet/misfire",
+            "sound/fx/item/magnet/using",
+            "sound/fx/item/lucci/eaten",
+            "sound/fx/etc/slot_changer",
+        ] {
+            let clip = bank
+                .load(&vfs, cue)
+                .unwrap_or_else(|e| panic!("failed to decode authentic SFX {cue}: {e}"));
+            assert!(clip.frame_count() > 0, "empty clip {cue}");
+        }
+
+        let orient_player = |w: &mut RaceWorld, pos: glam::Vec3, dir: glam::Vec3| {
+            let fwd = glam::Vec3::new(dir.x, dir.y, 0.0).normalize_or(glam::Vec3::Y);
+            let up = glam::Vec3::Z;
+            let right = fwd.cross(up).normalize_or(glam::Vec3::X);
+            let pose = kr_physics::StartPose {
+                name: "aim".into(),
+                pos,
+                rot: glam::Mat3::from_cols(-right, -fwd, up),
+                right,
+                forward: fwd,
+                up,
+            };
+            w.player.spawn_at(&pose, Some(&w.track));
+        };
+
+        // 1) Point player AWAY from target0: holding Ctrl enters Aim(0), releasing misfires & restores Rocket!
+        let target_pos = w.ai_karts[0].pos;
+        let ppos = w.player.pos;
+        let away_dir = (ppos - target_pos).normalize_or(glam::Vec3::X);
+        orient_player(&mut w, ppos, away_dir);
+        w.step_with_events_and_hold(16, KartInput::default(), &[], true, true, false, false);
+        let aim0 = w.player_aim.expect("holding Ctrl with Rocket must open crosshair Aim mode");
+        assert_eq!(aim0.item, ItemKind::Rocket);
+        assert_eq!(aim0.lock_state, 0, "facing away must stay green state=0");
+        let evs1 = w.drain_events();
+        assert!(evs1.iter().any(|e| matches!(e, RaceEvent::ItemAimStart { item: ItemKind::Rocket })));
+        w.dispatch_audio(&evs1, &vfs, &mut bank, &mixer);
+        assert!(!mixer.is_aim_loop_playing(), "state=0 must not loop inrange/ontarget");
+
+        // Release Ctrl while unlocked -> Misfire + infinite retry restores Rocket!
+        w.step_with_events_and_hold(16, KartInput::default(), &[], false, false, true, false);
+        assert!(w.player_aim.is_none());
+        let evs2 = w.drain_events();
+        assert!(evs2.iter().any(|e| matches!(e, RaceEvent::ItemMisfire { item: ItemKind::Rocket })));
+        assert_eq!(w.player_inventory.slots[0], Some(ItemKind::Rocket), "0x04 misfire must restore Rocket!");
+        assert_eq!(w.mission.as_ref().unwrap().outcome, MissionOutcome::Active);
+
+        // 2) Aim directly at target0 & hold Ctrl -> RED OnTarget lock (state == 2) + loops `ontarget.ogg`!
+        let ppos2 = w.player.pos;
+        let to_target = (target_pos - ppos2).normalize();
+        orient_player(&mut w, ppos2, to_target);
+        w.step_with_events_and_hold(16, KartInput::default(), &[], true, true, false, false);
+        let aim2 = w.player_aim.expect("aiming at target0");
+        assert_eq!(aim2.lock_state, 2, "direct aim must reach RED OnTarget lock_state=2");
+        assert!(aim2.score_d < 0.5);
+        assert_eq!(aim2.target_idx, Some(1));
+        let evs3 = w.drain_events();
+        w.dispatch_audio(&evs3, &vfs, &mut bank, &mixer);
+        assert!(mixer.is_aim_loop_playing(), "OnTarget lock must loop ontarget.ogg!");
+
+        // 3) Release Ctrl while RED locked -> stops lock loop, launches 1500ms homing Rocket, hits & PASSES!
+        w.step_with_events_and_hold(16, KartInput::default(), &[], false, false, true, false);
+        assert!(w.player_aim.is_none());
+        assert_eq!(w.active_missiles.len(), 1, "releasing Ctrl while locked must launch 3D homing missile");
+        let evs4 = w.drain_events();
+        assert!(evs4.iter().any(|e| matches!(e, RaceEvent::ItemUsed { racer_idx: 0, item: ItemKind::Rocket })));
+        w.dispatch_audio(&evs4, &vfs, &mut bank, &mixer);
+        assert!(!mixer.is_aim_loop_playing(), "releasing Ctrl must stop ontarget.ogg loop!");
+
+        // Step 1600ms for missile parabolic flight to impact target0!
+        let mut saw_hit = false;
+        let mut saw_passed = false;
+        for _ in 0..90 {
+            w.step_with_events_and_hold(20, KartInput::default(), &[], false, false, false, false);
+            for ev in w.drain_events() {
+                if matches!(ev, RaceEvent::ItemHit { attacker_idx: 0, target_idx: 1, item: ItemKind::Rocket, blocked: false }) {
+                    saw_hit = true;
+                }
+                if matches!(ev, RaceEvent::MissionPassed { .. }) {
+                    saw_passed = true;
+                }
+            }
+        }
+        assert!(saw_hit, "parabolic homing Rocket must impact target0");
+        assert!(saw_passed, "hitting target0 must immediately pass 0x04 Missile Practice");
+        assert_eq!(w.mission.as_ref().unwrap().outcome, MissionOutcome::Passed);
+    }
+
+    #[test]
+    fn license_lucci_coins_spawn_collect_and_strict_pass_fail() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = LicenseCatalog::load(&vfs);
+        let ex05 = catalog.get("0x05").expect("0x05 Novice loop coins");
+        let mcfg = ex05.to_mission_config();
+        assert_eq!(mcfg.track_id, "village_C101");
+        assert_eq!(mcfg.special_drill, "lucci_coins");
+
+        // A) Finishing with 0 coins collected MUST FAIL!
+        let mut w_fail = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: mcfg.track_id.clone(),
+                mode: GameMode::TimeAttack,
+                speed_type: mcfg.speed_type,
+                kart_id: 0,
+                skip_countdown: true,
+                mission: Some(mcfg.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("spawn village_C101 fail case");
+        assert_eq!(w_fail.luccis.len(), 50, "village_C101 must parse all 50 ToLucci coins");
+        assert_eq!(w_fail.cubes.len(), 0, "ToLucci coins must NOT pollute WorldItemCube");
+        assert_eq!(w_fail.mission.as_ref().unwrap().coins_total, 50);
+        assert_eq!(w_fail.mission.as_ref().unwrap().coins_required, 20);
+        w_fail.player_finished = true;
+        w_fail.player_finish_ms = Some(25_000);
+        w_fail.step(20, KartInput::default(), false, false);
+        assert!(
+            matches!(w_fail.mission.as_ref().unwrap().outcome, MissionOutcome::Failed(_)),
+            "0x05 MUST FAIL when finishing with 0 coins collected! got {:?}",
+            w_fail.mission.as_ref().unwrap().outcome
+        );
+
+        // B) Driving through >= 20 coins emits CoinCollected events and PASSES at finish line!
+        let mut w_pass = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: mcfg.track_id.clone(),
+                mode: GameMode::TimeAttack,
+                speed_type: mcfg.speed_type,
+                kart_id: 0,
+                skip_countdown: true,
+                mission: Some(mcfg),
+                ..Default::default()
+            },
+        )
+        .expect("spawn village_C101 pass case");
+        let mut coin_events = 0usize;
+        for i in 0..22 {
+            let cpos = w_pass.luccis[i].pos;
+            w_pass.player.pos = cpos;
+            w_pass.step(20, KartInput::default(), false, false);
+            for ev in w_pass.drain_events() {
+                if matches!(ev, RaceEvent::CoinCollected { .. }) {
+                    coin_events += 1;
+                }
+            }
+        }
+        assert!(coin_events >= 20, "expected >=20 CoinCollected events, got {coin_events}");
+        assert!(w_pass.mission.as_ref().unwrap().coins_collected >= 20);
+        w_pass.player_finished = true;
+        w_pass.player_finish_ms = Some(38_000);
+        w_pass.step(20, KartInput::default(), false, false);
+        assert_eq!(
+            w_pass.mission.as_ref().unwrap().outcome,
+            MissionOutcome::Passed,
+            "0x05 must PASS after collecting >=20 coins and finishing in time"
+        );
+    }
+
+    #[test]
+    fn license_all_item_and_skill_exam_pass_fail_rules() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = LicenseCatalog::load(&vfs);
+
+        let spawn_exam = |id: &str| -> RaceWorld {
+            let ex = catalog.get(id).unwrap_or_else(|| panic!("missing exam {id}"));
+            let mcfg = ex.to_mission_config();
+            let mode = match mcfg.game_type.as_str() {
+                "item" => {
+                    if mcfg.special_drill == "team_item" {
+                        GameMode::ItemTeam
+                    } else {
+                        GameMode::ItemIndi
+                    }
+                }
+                "speed" => GameMode::SpeedIndi,
+                _ => GameMode::TimeAttack,
+            };
+            RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: mcfg.track_id.clone(),
+                    mode,
+                    speed_type: mcfg.speed_type,
+                    kart_id: 0,
+                    skip_countdown: true,
+                    mission: Some(mcfg),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("spawn {id}: {e}"))
+        };
+
+        // 0x01: must eat an item cube (0 cubes -> FAIL!)
+        let mut w01 = spawn_exam("0x01");
+        w01.player_finished = true;
+        w01.step(20, KartInput::default(), false, false);
+        assert!(matches!(w01.mission.as_ref().unwrap().outcome, MissionOutcome::Failed(_)));
+
+        // 0x02: must use preloaded Booster (unused -> FAIL!)
+        let mut w02 = spawn_exam("0x02");
+        assert_eq!(w02.player_inventory.slots[0], Some(ItemKind::Booster));
+        w02.player_finished = true;
+        w02.step(20, KartInput::default(), false, false);
+        assert!(matches!(w02.mission.as_ref().unwrap().outcome, MissionOutcome::Failed(_)));
+
+        // 0x12: Shield Practice launches real WaterFly + MUST block with Shield!
+        let mut w12_fail = spawn_exam("0x12");
+        w12_fail.player_finished = true;
+        w12_fail.step(20, KartInput::default(), false, false);
+        assert!(matches!(w12_fail.mission.as_ref().unwrap().outcome, MissionOutcome::Failed(_)));
+
+        let mut w12_pass = spawn_exam("0x12");
+        for _ in 0..85 {
+            w12_pass.step(20, KartInput::default(), false, false);
+        }
+        assert!(w12_pass.player_incoming_alert_active(), "0x12 must trigger incoming WaterFly alert");
+        // Activate Shield while WaterFly is incoming!
+        w12_pass.step_with_events_and_hold(20, KartInput::default(), &[], true, true, false, false);
+        for _ in 0..100 {
+            w12_pass.step(20, KartInput::default(), false, false);
+        }
+        assert!(w12_pass.mission.as_ref().unwrap().shield_blocked, "0x12 Shield must block WaterFly!");
+        w12_pass.player_finished = true;
+        w12_pass.step(20, KartInput::default(), false, false);
+        assert_eq!(w12_pass.mission.as_ref().unwrap().outcome, MissionOutcome::Passed);
+
+        // 0x14: Magnet Practice has stationary iron block & requires hold-Ctrl Magnet lock!
+        let mut w14 = spawn_exam("0x14");
+        assert_eq!(w14.ai_karts.len(), 1);
+        assert!(w14.ai_karts[0].is_iron_target);
+        assert_eq!(w14.ai_karts[0].target_model_name.as_deref(), Some("iron"));
+        let to_iron = (w14.ai_karts[0].pos - w14.player.pos).normalize();
+        let fwd_iron = glam::Vec3::new(to_iron.x, to_iron.y, 0.0).normalize_or(glam::Vec3::Y);
+        let right_iron = fwd_iron.cross(glam::Vec3::Z).normalize_or(glam::Vec3::X);
+        let pose14 = kr_physics::StartPose {
+            name: "aim_iron".into(),
+            pos: w14.player.pos,
+            rot: glam::Mat3::from_cols(-right_iron, -fwd_iron, glam::Vec3::Z),
+            right: right_iron,
+            forward: fwd_iron,
+            up: glam::Vec3::Z,
+        };
+        w14.player.spawn_at(&pose14, Some(&w14.track));
+        w14.step_with_events_and_hold(20, KartInput::default(), &[], true, true, false, false);
+        assert_eq!(w14.player_aim.expect("magnet aim").lock_state, 2);
+        w14.step_with_events_and_hold(20, KartInput::default(), &[], false, false, true, false);
+        assert_eq!(w14.active_magnets.len(), 1);
+        w14.player_finished = true;
+        w14.step(20, KartInput::default(), false, false);
+        assert_eq!(w14.mission.as_ref().unwrap().outcome, MissionOutcome::Passed);
+
+        // 0x16: Slot Changer MUST have authentic `timeBomb` + `magnet` slots and require Alt swap!
+        let mut w16 = spawn_exam("0x16");
+        assert_eq!(w16.player_inventory.slots, [Some(ItemKind::TimeBomb), Some(ItemKind::Magnet)]);
+        assert!(w16.swap_player_item_slots());
+        assert_eq!(w16.player_inventory.slots, [Some(ItemKind::Magnet), Some(ItemKind::TimeBomb)]);
+        assert!(w16.mission.as_ref().unwrap().slot_swapped);
+
+        // 0x17: 2 targets (`scaver` & `brodi`)
+        let w17 = spawn_exam("0x17");
+        assert_eq!(w17.mission.as_ref().unwrap().config.target_hits_needed, 2);
+        assert_eq!(w17.ai_karts.len(), 2);
+
+        // 0x22: Drift Practice MUST require drift-earned Booster (0 boost -> FAIL!)
+        let mut w22 = spawn_exam("0x22");
+        w22.player_finished = true;
+        w22.step(20, KartInput::default(), false, false);
+        assert!(matches!(w22.mission.as_ref().unwrap().outcome, MissionOutcome::Failed(_)));
+
+        // 0x31: Consecutive Rocket Attack spawns 5 targets + 1 iron block, cube item_type==5 drops Magnet!
+        let mut w31 = spawn_exam("0x31");
+        assert_eq!(w31.mission.as_ref().unwrap().config.target_hits_needed, 5);
+        assert_eq!(w31.ai_karts.len(), 6);
+        assert!(w31.ai_karts[5].is_iron_target);
+        let mag_cube = w31.cubes.iter().find(|c| c.item_type == 5).expect("ic05 magnet cube").pos;
+        w31.player.pos = mag_cube;
+        w31.step(20, KartInput::default(), false, false);
+        assert_eq!(w31.player_inventory.slots[0], Some(ItemKind::Magnet));
     }
 }

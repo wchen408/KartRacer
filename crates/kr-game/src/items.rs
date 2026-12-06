@@ -87,6 +87,12 @@ impl ItemKind {
             Self::TimeBomb => "timeBomb",
         }
     }
+
+    /// True for targeted items (`Rocket` & `Magnet`) that require holding `Ctrl` to aim with
+    /// the 3-stage rotating crosshair (`crosshaira/b/c.png`) and releasing while locked on!
+    pub fn requires_hold_aim(self) -> bool {
+        matches!(self, Self::Rocket | Self::Magnet)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,6 +414,90 @@ impl WorldItemCube {
     pub fn is_active(&self, time_ms: u32) -> bool {
         time_ms >= self.respawn_at_ms
     }
+}
+
+/// Collectible 3D track Lucci coin spawned from `ToLucci` (`HASH_TO_LUCCI = 0x0a8e_02b3`,
+/// e.g. the 50 loop coins on `village_C101` for Novice Driver License exam `0x05`).
+#[derive(Debug, Clone)]
+pub struct WorldLucciCoin {
+    pub name: String,
+    pub pos: Vec3,
+    pub coin_id: u32,
+    pub collected: bool,
+}
+
+impl WorldLucciCoin {
+    pub fn collect_from_track(root: &ReObject) -> Vec<Self> {
+        let mut coins = Vec::new();
+        let ReObjectKind::TrackContainer { objects, .. } = &root.kind else {
+            return coins;
+        };
+        for o in objects {
+            if let ReObjectKind::ToLucci {
+                name,
+                trans,
+                coin_id,
+                ..
+            } = &o.kind
+            {
+                coins.push(Self {
+                    name: name.clone(),
+                    pos: Vec3::from_array(*trans),
+                    coin_id: *coin_id,
+                    collected: false,
+                });
+            }
+        }
+        coins
+    }
+}
+
+/// Active hold-Ctrl aiming state for `Rocket` (`GoItemRocket`, `0x65aba0`/`0x65d3c0`) and
+/// `Magnet` (`GoItemMagnet`, `0x65fc00`/`0x660550`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AimItemState {
+    pub item: ItemKind,
+    /// `0` = Aim (`crosshaira`, green), `1` = InRange (`crosshairb`, yellow), `2` = OnTarget (`crosshairc`, red).
+    pub lock_state: u8,
+    /// Normalized lateral offset `|lat| / (fwd * 0.0333 + 10.0)` (`< 0.5` locked, `< 1.0` in range).
+    pub score_d: f32,
+    /// Currently targeted racer/dummy index when `lock_state >= 1`.
+    pub target_idx: Option<usize>,
+    pub started_at_ms: u32,
+    /// True on `0x04` Novice Missile Practice where misfires return the Rocket for infinite retries.
+    pub infinite_retry: bool,
+}
+
+/// Live homing parabolic projectile (`Rocket` 1500 ms per `0x65d3c0`, or `WaterFly` 1800 ms).
+#[derive(Debug, Clone)]
+pub struct ActiveMissile {
+    pub kind: ItemKind,
+    pub caster_idx: usize,
+    pub target_idx: usize,
+    pub start_pos: Vec3,
+    pub pos: Vec3,
+    pub prev_pos: Vec3,
+    pub dir: Vec3,
+    pub started_at_ms: u32,
+    pub duration_ms: u32,
+}
+
+/// Active magnetic pull tether (`GoItemMagnet`, 3000 ms, 4000N force per `0x660550`).
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveMagnetPull {
+    pub caster_idx: usize,
+    pub target_idx: usize,
+    pub until_ms: u32,
+}
+
+/// Flag state for `ChallengeFlagStage` (`0x26` Flag Practice on `village_C113`).
+#[derive(Debug, Clone)]
+pub struct FlagState {
+    /// `Some(racer_idx)` while carried by Lodumani or the player; `None` while lying on the ground.
+    pub holder_idx: Option<usize>,
+    pub pos: Vec3,
+    pub portal_pos: Vec3,
+    pub delivered: bool,
 }
 
 /// 2-slot KartRider item inventory (`GoItemSlot`).

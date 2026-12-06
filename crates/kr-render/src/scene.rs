@@ -418,7 +418,8 @@ impl SceneBuilder {
             | ReObjectKind::ToEventMesh { .. }
             | ReObjectKind::ToRoad { .. }
             | ReObjectKind::ToMinimap { .. }
-            | ReObjectKind::ToItemCube { .. } => {}
+            | ReObjectKind::ToItemCube { .. }
+            | ReObjectKind::ToLucci { .. } => {}
             _ => {}
         }
     }

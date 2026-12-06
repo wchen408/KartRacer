@@ -145,6 +145,10 @@ struct MixerState {
     booster_key: u8,
     booster_gen: u32,
     booster_target_gain: f32,
+    /// State-driven looping lock-on cue for Rocket/Magnet (`inrange.ogg` / `ontarget.ogg`)
+    /// matching `GoItemRocket::update` (`0x65d3c0`) & `GoItemMagnet::update` (`0x660550`).
+    aim_loop: Option<Voice>,
+    aim_loop_key: u8,
     sfx: Vec<Voice>,
 }
 
@@ -177,6 +181,8 @@ impl AudioMixer {
                 booster_key: 0,
                 booster_gen: 0,
                 booster_target_gain: 0.0,
+                aim_loop: None,
+                aim_loop_key: 0,
                 sfx: Vec::new(),
             })),
         }
@@ -343,6 +349,52 @@ impl AudioMixer {
             g.booster_gen = 0;
             g.booster_target_gain = 0.0;
         }
+    }
+
+    /// Synchronize the looping target-lock cue (`inrange.ogg` / `ontarget.ogg`) for Rocket/Magnet
+    /// aiming (`0x65d3c0` / `0x660550`): `active_key == 0` stops the loop immediately.
+    pub fn sync_aim_loop(&self, active_key: u8, clip: Option<Arc<AudioClip>>, gain: f32) {
+        if let Ok(mut g) = self.state.lock() {
+            let Some(clip) = clip.filter(|_| active_key != 0) else {
+                g.aim_loop = None;
+                g.aim_loop_key = 0;
+                return;
+            };
+            let clamped = gain.clamp(0.0, 2.0);
+            if g.aim_loop_key == active_key {
+                if let Some(v) = g.aim_loop.as_mut() {
+                    v.gain = clamped;
+                    return;
+                }
+            }
+            g.aim_loop_key = active_key;
+            g.aim_loop = Some(Voice {
+                clip,
+                frame_pos: 0.0,
+                pitch: 1.0,
+                gain: clamped,
+                pan: 0.0,
+                looping: true,
+                start_at_us: None,
+                tag: 0,
+            });
+        }
+    }
+
+    /// Immediately stop any active Rocket/Magnet lock-on loop.
+    pub fn stop_aim_loop(&self) {
+        if let Ok(mut g) = self.state.lock() {
+            g.aim_loop = None;
+            g.aim_loop_key = 0;
+        }
+    }
+
+    /// Returns true if the Rocket/Magnet lock-on loop is currently active.
+    pub fn is_aim_loop_playing(&self) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .is_some_and(|g| g.aim_loop.is_some() && g.aim_loop_key != 0)
     }
 
     /// Returns true if the tracked booster channel currently has an audible active voice.
@@ -609,6 +661,9 @@ impl AudioMixer {
             if !keep {
                 g.booster = None;
             }
+        }
+        if let Some(aim) = g.aim_loop.as_mut() {
+            step_voice(aim, sfx_scale, out_stereo);
         }
         g.sfx.retain_mut(|v| step_voice(v, sfx_scale, out_stereo));
 

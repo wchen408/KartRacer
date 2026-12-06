@@ -400,7 +400,20 @@ pub struct ActiveMission {
     pub target_hits: u8,
     pub items_picked_up: u8,
     pub items_used: u8,
+    pub booster_used: bool,
+    pub drift_boost_used: bool,
+    pub slot_swapped: bool,
+    pub magnet_hits: u8,
     pub shield_blocked: bool,
+    pub coins_collected: u16,
+    pub coins_total: u16,
+    pub coins_required: u16,
+    pub flag_picked_up: bool,
+    pub flag_delivered: bool,
+    pub aim_active: bool,
+    pub aim_item_name: &'static str,
+    pub aim_lock_state: u8,
+    pub incoming_alert: bool,
     pub drift_time_ms: u32,
     pub checkpoint_idx: usize,
     pub checkpoint_thresholds_m: Vec<f32>,
@@ -417,6 +430,14 @@ pub struct ActiveMission {
 
 impl ActiveMission {
     pub fn new(config: MissionConfig, total_race_distance_m: f32) -> Self {
+        Self::new_with_coins(config, total_race_distance_m, 0)
+    }
+
+    pub fn new_with_coins(
+        config: MissionConfig,
+        total_race_distance_m: f32,
+        coins_total: u16,
+    ) -> Self {
         let initial_rem = if config.time_limit_ms > 0 {
             Some(config.time_limit_ms)
         } else {
@@ -431,6 +452,13 @@ impl ActiveMission {
                 checkpoint_thresholds_m.push(span * frac);
             }
         }
+        let coins_required = if config.special_drill == "lucci_coins" && coins_total > 0 {
+            // Require collecting at least 20 of the 50 loop coins on `village_C101` (`0x05`)
+            // (proportional if a custom track has fewer coins) so finishing with 0 coins fails!
+            (coins_total * 2 / 5).max(1).min(coins_total)
+        } else {
+            0
+        };
         Self {
             config,
             outcome: MissionOutcome::Active,
@@ -442,7 +470,20 @@ impl ActiveMission {
             target_hits: 0,
             items_picked_up: 0,
             items_used: 0,
+            booster_used: false,
+            drift_boost_used: false,
+            slot_swapped: false,
+            magnet_hits: 0,
             shield_blocked: false,
+            coins_collected: 0,
+            coins_total,
+            coins_required,
+            flag_picked_up: false,
+            flag_delivered: false,
+            aim_active: false,
+            aim_item_name: "",
+            aim_lock_state: 0,
+            incoming_alert: false,
             drift_time_ms: 0,
             checkpoint_idx: 0,
             checkpoint_thresholds_m,
@@ -515,6 +556,24 @@ impl ActiveMission {
             self.config.max_collisions,
             self.target_hits,
             self.config.target_hits_needed
+        );
+        let _ = write!(
+            s,
+            "\"coinsCollected\":{},\"coinsTotal\":{},\"coinsRequired\":{},\"specialDrill\":\"{}\",\"itemsPickedUp\":{},\"itemsUsed\":{},\"shieldBlocked\":{},\"slotSwapped\":{},\"driftBoostUsed\":{},\"flagPickedUp\":{},\"aimActive\":{},\"aimItem\":\"{}\",\"aimLockState\":{},\"incomingAlert\":{},",
+            self.coins_collected,
+            self.coins_total,
+            self.coins_required,
+            escape_json(&self.config.special_drill),
+            self.items_picked_up,
+            self.items_used,
+            self.shield_blocked,
+            self.slot_swapped,
+            self.drift_boost_used,
+            self.flag_picked_up,
+            self.aim_active,
+            self.aim_item_name,
+            self.aim_lock_state,
+            self.incoming_alert
         );
         let _ = write!(
             s,

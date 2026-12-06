@@ -23,6 +23,12 @@ pub struct AiKart {
     pub name: String,
     pub char_name: String,
     pub is_stationary_target: bool,
+    /// Optional native target 3D model stem under `stage/challengeItem/{stem}.1s` (`target2`, `target`, `iron`, `scaver`, `brodi`).
+    pub target_model_name: Option<String>,
+    /// True for magnetic iron blocks (`iron` dummy on `0x14`, `0x16`, `0x31`) targeted by Magnet rather than Rocket.
+    pub is_iron_target: bool,
+    /// True once a stationary mission target has been knocked out by a hit (prevents re-locking onto destroyed dummies).
+    pub target_hit_done: bool,
     pub team: TeamId,
     pub pos: Vec3,
     pub prev_pos: Vec3,
@@ -177,6 +183,9 @@ impl AiKart {
             name: name.into(),
             char_name: String::new(),
             is_stationary_target: false,
+            target_model_name: None,
+            is_iron_target: false,
+            target_hit_done: false,
             team: TeamId::Red,
             pos: start.pos,
             prev_pos: start.pos,

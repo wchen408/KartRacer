@@ -71,6 +71,11 @@ pub struct UiTextures {
     pub nitro_icon: Option<UiTexMeta>,
     pub hd: HdHudAssets,
     pub item_icons: HashMap<ItemKind, UiTexMeta>,
+    /// Authentic KartRider 3-stage rotating Rocket/Magnet targeting crosshairs (`0x65d3c0`):
+    /// `crosshaira.png` (green Aim), `crosshairb.png` (yellow InRange), `crosshairc.png` (red OnTarget / Alert).
+    pub crosshair_a: Option<UiTexMeta>,
+    pub crosshair_b: Option<UiTexMeta>,
+    pub crosshair_c: Option<UiTexMeta>,
     pub minimap: Option<UiTexMeta>,
     pub minimap_folder: String,
     pub thumbs: HashMap<String, UiTexMeta>,
@@ -152,6 +157,15 @@ impl UiTextures {
                 item_icons.insert(kind, meta);
             }
         }
+        let crosshair_a = ov
+            .load_vfs_texture_hd4x(dev, q, vfs, "KartRider/item/rocket/crosshaira.png")
+            .or_else(|| ov.load_vfs_texture(dev, q, vfs, "item/rocket/crosshaira.png"));
+        let crosshair_b = ov
+            .load_vfs_texture_hd4x(dev, q, vfs, "KartRider/item/rocket/crosshairb.png")
+            .or_else(|| ov.load_vfs_texture(dev, q, vfs, "item/rocket/crosshairb.png"));
+        let crosshair_c = ov
+            .load_vfs_texture_hd4x(dev, q, vfs, "KartRider/item/rocket/crosshairc.png")
+            .or_else(|| ov.load_vfs_texture(dev, q, vfs, "item/rocket/crosshairc.png"));
 
         // Wire Retina vector SDF chrome & left-rail icons directly from `HdHudAssets`
         // (eliminates blurry 2004 low-res PNG stretches & saves decode/upscale time on WASM!).
@@ -200,6 +214,9 @@ impl UiTextures {
             nitro_icon,
             hd,
             item_icons,
+            crosshair_a,
+            crosshair_b,
+            crosshair_c,
             minimap: None,
             minimap_folder: String::new(),
             thumbs: HashMap::new(),
@@ -1693,6 +1710,107 @@ pub fn build_race_hud_quads_with_summaries(
             "WRONG WAY!",
             [1.0, 0.24 + 0.16 * pulse, 0.18, alpha],
         );
+    }
+
+    // Authentic Hold-Ctrl Rocket & Magnet 3-stage rotating targeting crosshair (`0x65d3c0` / `0x660550`):
+    // Centered at native 800×600 `(400, 200)` (`vw*0.5, vh*0.333`), spinning at `50 deg/s` (`(now_ms/20)%360`).
+    let cx = vw * 0.5;
+    let cy = vh * (200.0 / 600.0);
+    let ch_scale = vh / 600.0;
+    let angle_rad = (((world.now_ms / 20) % 360) as f32).to_radians();
+    if let Some(aim) = world.player_aim {
+        let (ch_tex, size_v) = match aim.lock_state {
+            0 => (tex.crosshair_a, 256.0f32),
+            1 => {
+                let t = ((aim.score_d - 0.1) / 0.9).clamp(0.0, 1.0);
+                (tex.crosshair_b, t * 128.0 + 128.0)
+            }
+            _ => {
+                let pulse = ((world.now_ms % 200) as f32 * 64.0) / 200.0 + 64.0;
+                (tex.crosshair_c, pulse)
+            }
+        };
+        if let Some(ct) = ch_tex {
+            let sz = size_v * ch_scale;
+            let half = sz * 0.5;
+            q.push(UiQuad::sprite_rotated(
+                ct.id,
+                cx - half,
+                cy - half,
+                sz,
+                sz,
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 0.96],
+                [cx, cy],
+                angle_rad,
+            ));
+        }
+        // Subtle crisp status label cleanly above the crosshair so it never overlaps the rider's head!
+        let (lbl, lcol) = match aim.lock_state {
+            2 => ("LOCKED - RELEASE CTRL!", [1.0, 0.28, 0.22, 1.0]),
+            1 => ("IN RANGE...", [1.0, 0.85, 0.22, 0.96]),
+            _ => ("AIMING - HOLD CTRL", [0.46, 1.0, 0.52, 0.92]),
+        };
+        let th = 19.0 * scale;
+        let tw = measure_hd_text_for(tex.hd.ui_font, th, lbl);
+        let ly = (cy - 122.0 * ch_scale).max(46.0 * scale);
+        draw_hd_text(q, tex.hd.ui_font, cx - tw * 0.5 + 1.5, ly + 1.5, th, lbl, [0.0, 0.0, 0.0, 0.85]);
+        draw_hd_text(q, tex.hd.ui_font, cx - tw * 0.5, ly, th, lbl, lcol);
+    } else if world.player_incoming_alert_active() && !player_sum.finished {
+        // Exact `0x65d3c0` `case 3` (`Alert`): pulsing red warning crosshair `192..256 px` in 800×600!
+        if let Some(ct) = tex.crosshair_c {
+            let size_v = ((world.now_ms % 200) as f32 * 64.0) / 200.0 + 192.0;
+            let sz = size_v * ch_scale;
+            let half = sz * 0.5;
+            q.push(UiQuad::sprite_rotated(
+                ct.id,
+                cx - half,
+                cy - half,
+                sz,
+                sz,
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 0.92],
+                [cx, cy],
+                angle_rad,
+            ));
+        }
+    }
+
+    // Native HUD Lucci Coin progress pill when track contains collectible `ToLucci` coins (`0x05` `village_C101`).
+    // Placed cleanly at top-left under the rank strip so it never collides with `.mission-hud` at top-center!
+    if !world.luccis.is_empty() && !player_sum.finished {
+        let collected = world.luccis.iter().filter(|c| c.collected).count();
+        let total = world.luccis.len();
+        let req = world
+            .mission
+            .as_ref()
+            .map(|m| m.coins_required as usize)
+            .unwrap_or(0);
+        let mut cbuf = StackStr::<48>::new();
+        if req > 0 {
+            let _ = write!(cbuf, "COINS {collected}/{total} (GOAL {req})");
+        } else {
+            let _ = write!(cbuf, "COINS {collected}/{total}");
+        }
+        let th = 20.0 * scale;
+        let tw = measure_hd_text_for(tex.hd.ui_font, th, cbuf.as_str());
+        let px = 24.0 * scale;
+        let py = 118.0 * scale;
+        let pw = tw + 28.0 * scale;
+        let ph = th + 12.0 * scale;
+        let met = req > 0 && collected >= req;
+        let bg = if met {
+            [0.08, 0.34, 0.16, 0.88]
+        } else {
+            [0.10, 0.12, 0.22, 0.84]
+        };
+        let fg = if met {
+            [0.52, 1.0, 0.62, 1.0]
+        } else {
+            [1.0, 0.86, 0.24, 1.0]
+        };
+        q.push(UiQuad::rect(px, py, pw, ph, bg));
+        draw_hd_text(q, tex.hd.ui_font, px + 14.0 * scale, py + 6.0 * scale, th, cbuf.as_str(), fg);
     }
 }
 
