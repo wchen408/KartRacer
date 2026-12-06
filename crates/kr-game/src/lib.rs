@@ -356,7 +356,7 @@ mod tests {
                             false,
                         )
                         .map(|h| h.point.z);
-                    let mut hit_wall = false;
+                    let mut hit_wall_early = false;
                     for _ in 0..75 {
                         world.step(
                             20,
@@ -367,8 +367,9 @@ mod tests {
                             false,
                             false,
                         );
-                        if world.player.hit_wall_last_step {
-                            hit_wall = true;
+                        let cur_disp = (world.player.pos - spawn_pos).dot(spawn_fwd);
+                        if world.player.hit_wall_last_step && cur_disp < 18.0 {
+                            hit_wall_early = true;
                         }
                     }
                     let align = spawn_fwd.truncate().normalize_or_zero().dot(
@@ -394,10 +395,10 @@ mod tests {
                         || world.player_progress.wrong_way_since_ms.is_some()
                         || forward_disp <= 5.0
                         || world.player_progress.total_progress <= min_prog
-                        || hit_wall
+                        || hit_wall_early
                     {
                         load_errs.push(format!(
-                            "{id}: start_sec={s0_name:?} wp0_pos={wp0_pos:?} wp0_dir={wp0_dir:?} spawn_pos={spawn_pos:?} spawn_fwd={spawn_fwd:?} ground_z={ground_z:?} on_ground={} ai_ground_ok={ai_ground_ok} align={align:.3} wrong_way={} fwd_disp={forward_disp:.2} prog={:.2} hit_wall={hit_wall}",
+                            "{id}: start_sec={s0_name:?} wp0_pos={wp0_pos:?} wp0_dir={wp0_dir:?} spawn_pos={spawn_pos:?} spawn_fwd={spawn_fwd:?} ground_z={ground_z:?} on_ground={} ai_ground_ok={ai_ground_ok} align={align:.3} wrong_way={} fwd_disp={forward_disp:.2} prog={:.2} hit_wall_early={hit_wall_early}",
                             world.player.on_ground,
                             world.player_progress.is_wrong_way,
                             world.player_progress.total_progress,

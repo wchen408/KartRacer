@@ -71,10 +71,32 @@ pub fn theme_tab_label(theme: &str, zh: bool) -> &'static str {
         "DESERT" => tr(zh, "沙漠", "DESERT"),
         "NORTHEU" => tr(zh, "太空", "NORTHEU"),
         "TOMB" => tr(zh, "墓地", "TOMB"),
-        "CHINA" => tr(zh, "中国", "CHINA"),
+        "CHINA" => tr(zh, "华夏", "CHINA"),
         "MINE" => tr(zh, "矿山", "MINE"),
         "PIRATE" => tr(zh, "海盗", "PIRATE"),
         "FACTORY" => tr(zh, "工厂", "FACTORY"),
+        "MOONHILL" => tr(zh, "月光", "MOONHILL"),
+        "GOLD" => tr(zh, "黄金", "GOLD"),
+        "FAIRY" => tr(zh, "童话", "FAIRY"),
+        "NYMPH" => tr(zh, "精灵", "NYMPH"),
+        "BEACH" => tr(zh, "海滨", "BEACH"),
+        "WKC" => tr(zh, "WKC", "WKC"),
+        "WORLD" => tr(zh, "世界", "WORLD"),
+        "JURASSIC" => tr(zh, "侏罗纪", "JURASSIC"),
+        "NEMO" => tr(zh, "积木", "NEMO"),
+        "SWORD" => tr(zh, "刀剑", "SWORD"),
+        "ABYSS" => tr(zh, "深海", "ABYSS"),
+        "GOD" => tr(zh, "神国", "MYTH"),
+        "OLYMPOS" => tr(zh, "奥林匹斯", "OLYMPUS"),
+        "CAMELOT" => tr(zh, "亚瑟", "CAMELOT"),
+        "FENGSHEN" => tr(zh, "封神", "FENGSHEN"),
+        "MAPLE" => tr(zh, "冒险岛", "MAPLE"),
+        "MABI" => tr(zh, "洛奇", "MABI"),
+        "BRODI" => tr(zh, "布罗帝", "BRODI"),
+        "MECHANIC" => tr(zh, "机械", "MECH"),
+        "STEAM" => tr(zh, "蒸汽", "STEAM"),
+        "TRANSFORMER" => tr(zh, "变形金刚", "TRANSFORM"),
+        "PARK" => tr(zh, "游乐园", "PARK"),
         _ => tr(zh, "其他", "OTHER"),
     }
 }
@@ -325,7 +347,25 @@ pub fn track_display_label(track_id: &str, cn_name: &str, zh: bool) -> String {
                 "gold" => "黄金",
                 "castle" => "城堡",
                 "fairy" => "童话",
+                "nymph" => "精灵",
                 "beach" => "海滨",
+                "wkc" => "WKC",
+                "world" => "世界",
+                "jurassic" => "侏罗纪",
+                "nemo" => "积木",
+                "sword" => "刀剑",
+                "abyss" => "深海",
+                "god" => "神之国度",
+                "olympos" => "奥林匹斯",
+                "camelot" => "亚瑟传说",
+                "fengshen" => "封神传说",
+                "maple" => "冒险岛",
+                "mabi" => "洛奇",
+                "brodi" => "布罗帝",
+                "mechanic" => "机械战场",
+                "steam" => "蒸汽朋克",
+                "transformer" => "变形金刚",
+                "park" => "游乐园",
                 _ => "",
             };
             if !theme.is_empty() {
@@ -388,6 +428,39 @@ mod tests {
         assert!(
             missing.is_empty(),
             "Missing CJK glyphs in kart_ui_cjk_clean.png: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn all_shipped_and_p3587_tracks_and_themes_have_complete_cjk_atlas_coverage() {
+        for &theme in crate::menu_ui::TRACK_THEMES.iter() {
+            let lbl = theme_tab_label(theme, true);
+            for ch in lbl.chars() {
+                assert!(
+                    ch.is_ascii() || cjk_slot(ch).is_some(),
+                    "Missing CJK glyph '{ch}' in theme tab {theme} ({lbl})"
+                );
+            }
+        }
+        let data_dir = std::path::Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(data_dir).expect("open_data_dir");
+        let cat = kr_game::TrackCatalog::load(&vfs);
+        let mut missing = Vec::new();
+        for id in cat.all_ids() {
+            if let Some(meta) = cat.get(id) {
+                for ch in meta.display_name.chars() {
+                    if !ch.is_ascii() && cjk_slot(ch).is_none() {
+                        missing.push((id.to_string(), meta.display_name.clone(), ch));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Missing CJK glyphs across track catalog: {missing:?}"
         );
     }
 }

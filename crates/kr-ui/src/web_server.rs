@@ -1696,11 +1696,34 @@ fn resolve_request_path(raw_target: &str, roots: &ResolvedRoots) -> Option<PathB
         joined.push("index.html");
     }
 
-    let canon = fs::canonicalize(&joined).ok()?;
-    if !canon.starts_with(base_root) || !canon.is_file() {
-        return None;
+    if let Ok(canon) = fs::canonicalize(&joined) {
+        if canon.starts_with(base_root) && canon.is_file() {
+            return Some(canon);
+        }
     }
-    Some(canon)
+    // Fallback for `/data/*` expansion packs (`extra.pk`, `*.krp`) stored in sibling `data_p3587/`.
+    if base_root == &roots.data_root {
+        if let Some(extra_dir) = kr_rho::vfs::extra_data_dir_for(&roots.data_root) {
+            if let Ok(extra_root) = fs::canonicalize(&extra_dir) {
+                let mut extra_joined = extra_root.clone();
+                for seg in rel.split('/') {
+                    if seg.is_empty() || seg == "." {
+                        continue;
+                    }
+                    if seg == ".." {
+                        return None;
+                    }
+                    extra_joined.push(seg);
+                }
+                if let Ok(canon) = fs::canonicalize(&extra_joined) {
+                    if canon.starts_with(&extra_root) && canon.is_file() {
+                        return Some(canon);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn percent_decode(input: &str) -> Option<String> {

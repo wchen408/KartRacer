@@ -429,7 +429,9 @@ mod wasm_app {
     use kr_render::renderer::KrGpu;
     use kr_rho::Vfs;
     use kr_ui::menu_ui::{MenuAction, MenuScreen, RoomModal};
-    use kr_ui::stage_flow::{InputState, KartRiderSession, PodiumAction, infer_theme};
+    use kr_ui::stage_flow::{
+        InputState, KartRiderSession, PodiumAction, missing_packs_for_track_in_vfs,
+    };
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -1081,33 +1083,21 @@ mod wasm_app {
                 .map_err(|_| JsValue::from_str("Failed to load game data"))
         }
 
+        pub fn merge_extra_manifest(&mut self, bytes: &[u8]) -> Result<usize, JsValue> {
+            self.vfs
+                .merge_extra_manifest(bytes)
+                .map_err(|_| JsValue::from_str("Failed to parse expansion manifest"))
+        }
+
         pub fn has_pack(&self, file_name: &str) -> bool {
             self.vfs.has_pack(file_name)
         }
 
         pub fn missing_packs_for_track(&self, track_id: &str) -> js_sys::Array {
             let catalog = TrackCatalog::load(&self.vfs);
-            let folder = catalog
-                .get(track_id)
-                .map(|m| m.folder.as_str())
-                .unwrap_or(track_id);
-            let theme = infer_theme(folder);
-            let track_prefix = format!("KartRider/track/{folder}");
             let arr = js_sys::Array::new();
-            let mut seen = Vec::<String>::new();
-            for arch in &self.vfs.manifest().archives {
-                let f = &arch.file_name;
-                let matches_track = arch.vfs_prefix.eq_ignore_ascii_case(&track_prefix)
-                    || f.eq_ignore_ascii_case(&format!("track_{folder}.rho"));
-                let matches_theme = f.eq_ignore_ascii_case(&format!("theme_{theme}.rho"));
-                let matches_bgm = f.eq_ignore_ascii_case(&format!("sound_bgm_{theme}.rho"));
-                if (matches_track || matches_theme || matches_bgm)
-                    && !self.vfs.has_pack(f)
-                    && !seen.iter().any(|x| x.eq_ignore_ascii_case(f))
-                {
-                    seen.push(f.clone());
-                    arr.push(&JsValue::from_str(f));
-                }
+            for f in missing_packs_for_track_in_vfs(&self.vfs, &catalog, track_id) {
+                arr.push(&JsValue::from_str(&f));
             }
             arr
         }
@@ -1120,6 +1110,8 @@ mod wasm_app {
                 track_cat.get(id).is_some_and(|m| {
                     !m.game_type.eq_ignore_ascii_case("flag")
                         && !m.game_type.eq_ignore_ascii_case("bigBonus")
+                        && !m.game_type.eq_ignore_ascii_case("bigTrack")
+                        && !m.game_type.eq_ignore_ascii_case("death")
                 })
             };
             let mut seen_folders = std::collections::HashSet::<String>::new();

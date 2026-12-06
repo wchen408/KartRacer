@@ -17,6 +17,10 @@ pub struct TrackMeta {
     pub laps: i32,
     pub difficulty: u32,
     pub lucci: u32,
+    /// Additional texture theme packs referenced by `texTheme='a|b'` in modern PopKart `track.xml`.
+    pub tex_themes: Vec<String>,
+    /// Optional explicit BGM theme subfolder (`bgmTheme='mabi_2'` / `'maple_2'`).
+    pub bgm_theme: Option<String>,
 }
 
 /// Catalog of shipped tracks parsed from `track/common/track.xml` & `trackLocale@cn.xml`.
@@ -62,6 +66,17 @@ impl TrackCatalog {
                 let lucci = extract_xml_attr(line, "lucci")
                     .and_then(|s| s.trim().parse::<u32>().ok())
                     .unwrap_or(100);
+                let tex_themes: Vec<String> = extract_xml_attr(line, "texTheme")
+                    .map(|raw| {
+                        raw.split('|')
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let bgm_theme = extract_xml_attr(line, "bgmTheme")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
                 let display_name = names.get(id).cloned().unwrap_or_else(|| id.to_string());
                 by_lower.insert(id.to_ascii_lowercase(), id.to_string());
                 by_id.insert(
@@ -74,6 +89,8 @@ impl TrackCatalog {
                         laps,
                         difficulty,
                         lucci,
+                        tex_themes,
+                        bgm_theme,
                     },
                 );
             }
@@ -97,17 +114,19 @@ impl TrackCatalog {
             || vfs.contains(&format!("track/{folder}/track_cn.1s"))
     }
 
-    /// Returns true when `id` either has mounted `.1s` assets OR a matching `track_<folder>.rho`
-    /// archive listed in `aaa.pk` (so progressive WebAssembly builds can list tracks before fetch).
+    /// Returns true when `id` either has mounted `.1s` assets OR a matching `track_<folder>.rho`/`.krp`
+    /// archive listed in `aaa.pk` / `extra.pk` (so progressive WebAssembly builds can list tracks before fetch).
     pub fn has_track_pack_in_manifest(&self, vfs: &Vfs, id: &str) -> bool {
         if self.has_track_assets(vfs, id) {
             return true;
         }
         let folder = self.get(id).map(|m| m.folder.as_str()).unwrap_or(id);
-        let expected_file = format!("track_{folder}.rho");
+        let expected_rho = format!("track_{folder}.rho");
+        let expected_krp = format!("track_{folder}.krp");
         let expected_prefix = format!("KartRider/track/{folder}");
         vfs.manifest().archives.iter().any(|a| {
-            a.file_name.eq_ignore_ascii_case(&expected_file)
+            a.file_name.eq_ignore_ascii_case(&expected_rho)
+                || a.file_name.eq_ignore_ascii_case(&expected_krp)
                 || a.vfs_prefix.eq_ignore_ascii_case(&expected_prefix)
         })
     }

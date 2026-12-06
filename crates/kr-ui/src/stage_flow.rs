@@ -842,15 +842,16 @@ impl KartRiderSession {
     }
 
     /// Resolves the dedicated soundtrack for a race track (e.g. `village_R01` -> `village_01.ogg`,
-    /// `village_R02` -> `village_02.ogg`, `castle_I01` -> `castle_01.ogg`, etc.).
+    /// `maple_R03` with `bgmTheme='maple_2'` -> `sound/bgm/maple_2/...`, etc.).
     pub fn resolve_track_bgm_path(&self, track_id: &str) -> Option<String> {
-        let folder = self
-            .catalog
-            .get(track_id)
-            .map(|m| m.folder.as_str())
-            .unwrap_or(track_id);
+        let meta = self.catalog.get(track_id);
+        let folder = meta.map(|m| m.folder.as_str()).unwrap_or(track_id);
         let theme = infer_theme(folder);
-        let bgms = self.bank.bgm_tracks_for_theme(&theme);
+        let bgms = meta
+            .and_then(|m| m.bgm_theme.as_deref())
+            .map(|bt| self.bank.bgm_tracks_for_theme(bt))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| self.bank.bgm_tracks_for_theme(&theme));
         if bgms.is_empty() {
             return None;
         }
@@ -942,30 +943,9 @@ impl KartRiderSession {
         Ok(mounted)
     }
 
-    /// Returns manifest `.rho` filenames needed for `track_id` that are not yet mounted in `vfs`.
+    /// Returns manifest `.rho`/`.krp` filenames needed for `track_id` that are not yet mounted in `vfs`.
     pub fn missing_packs_for_track(&self, track_id: &str) -> Vec<String> {
-        let folder = self
-            .catalog
-            .get(track_id)
-            .map(|m| m.folder.as_str())
-            .unwrap_or(track_id);
-        let theme = infer_theme(folder);
-        let track_prefix = format!("KartRider/track/{folder}");
-        let mut needed = Vec::new();
-        for arch in &self.vfs.manifest().archives {
-            let f = &arch.file_name;
-            let matches_track = arch.vfs_prefix.eq_ignore_ascii_case(&track_prefix)
-                || f.eq_ignore_ascii_case(&format!("track_{folder}.rho"));
-            let matches_theme = f.eq_ignore_ascii_case(&format!("theme_{theme}.rho"));
-            let matches_bgm = f.eq_ignore_ascii_case(&format!("sound_bgm_{theme}.rho"));
-            if (matches_track || matches_theme || matches_bgm)
-                && !self.vfs.has_pack(f)
-                && !needed.iter().any(|x: &String| x.eq_ignore_ascii_case(f))
-            {
-                needed.push(f.clone());
-            }
-        }
-        needed
+        missing_packs_for_track_in_vfs(&self.vfs, &self.catalog, track_id)
     }
 
     /// Returns manifest `.rho` filenames needed for `cfg` (track, theme, BGM, and all seated
@@ -1623,11 +1603,25 @@ impl KartRiderSession {
         let ai_palette = build_ai_kart_palette(&all_kart_dirs, &player_dir);
         let ai_chars = ["bazzi", "dizni", "marid", "mos", "ethi", "uni", "kaphae"];
 
+        let track_tex_dirs: Vec<String> = meta
+            .as_ref()
+            .map(|m| {
+                m.tex_themes
+                    .iter()
+                    .map(|t| format!("KartRider/theme/{t}/texture"))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut owned_scenes: Vec<(CompiledScene, Option<String>, Option<String>, Vec<String>)> =
             Vec::new();
         let sky_group = if let Some(sky) = sky_scene {
             let idx = owned_scenes.len();
-            owned_scenes.push((sky, Some(folder.clone()), Some(theme.clone()), vec![]));
+            owned_scenes.push((
+                sky,
+                Some(folder.clone()),
+                Some(theme.clone()),
+                track_tex_dirs.clone(),
+            ));
             Some(idx)
         } else {
             None
@@ -1637,7 +1631,7 @@ impl KartRiderSession {
             track_scene,
             Some(folder.clone()),
             Some(theme.clone()),
-            vec![],
+            track_tex_dirs,
         ));
         let static_world_groups = owned_scenes.len();
 
@@ -5368,6 +5362,80 @@ pub fn infer_theme(track_folder: &str) -> String {
         .next()
         .unwrap_or("village")
         .to_ascii_lowercase()
+}
+
+/// Shared pack resolver for both native `KartRiderSession` and progressive WebAssembly (`KrWebVfs`):
+/// returns every unmounted `.rho` / `.krp` pack required to render & score `track_id`, including:
+/// - `track_<folder>.rho` / `.krp`
+/// - primary `theme_<theme>.rho` / `.krp` + delta `theme_<theme>_p3587.krp`
+/// - every cross-referenced `texTheme` pack (`theme_<extra>.rho` / `.krp` / `_p3587.krp`)
+/// - `theme_common_p3587.krp` when loading a P3587 expansion track
+/// - `sound_bgm_<theme>.rho` / `.krp` (honoring `bgmTheme` when specified in `track.xml`)
+pub fn missing_packs_for_track_in_vfs(
+    vfs: &Vfs,
+    catalog: &TrackCatalog,
+    track_id: &str,
+) -> Vec<String> {
+    let meta = catalog.get(track_id);
+    let folder = meta.map(|m| m.folder.as_str()).unwrap_or(track_id);
+    let primary_theme = infer_theme(folder);
+    let track_prefix = format!("KartRider/track/{folder}");
+
+    let mut themes = vec![primary_theme.clone()];
+    if let Some(m) = meta {
+        for extra in &m.tex_themes {
+            let tl = extra.to_ascii_lowercase();
+            if !themes.iter().any(|t| t == &tl) {
+                themes.push(tl);
+            }
+        }
+    }
+
+    let mut bgm_themes = vec![primary_theme.clone()];
+    if let Some(bt) = meta.and_then(|m| m.bgm_theme.as_deref()) {
+        let base = bt
+            .trim_end_matches("_2")
+            .trim_end_matches('2')
+            .to_ascii_lowercase();
+        if !base.is_empty() && !bgm_themes.iter().any(|t| t == &base) {
+            bgm_themes.push(base);
+        }
+        let exact = bt.to_ascii_lowercase();
+        if !bgm_themes.iter().any(|t| t == &exact) {
+            bgm_themes.push(exact);
+        }
+    }
+
+    // Check whether this track itself comes from a P3587 `.krp` pack so classic tracks never
+    // download unnecessary delta packs unless they explicitly need them.
+    let is_p3587_track = vfs.manifest().archives.iter().any(|a| {
+        a.file_name
+            .eq_ignore_ascii_case(&format!("track_{folder}.krp"))
+    });
+
+    let mut needed = Vec::new();
+    for arch in &vfs.manifest().archives {
+        let f = &arch.file_name;
+        let matches_track = arch.vfs_prefix.eq_ignore_ascii_case(&track_prefix)
+            || f.eq_ignore_ascii_case(&format!("track_{folder}.rho"))
+            || f.eq_ignore_ascii_case(&format!("track_{folder}.krp"));
+        let matches_theme = themes.iter().any(|th| {
+            f.eq_ignore_ascii_case(&format!("theme_{th}.rho"))
+                || f.eq_ignore_ascii_case(&format!("theme_{th}.krp"))
+                || (is_p3587_track && f.eq_ignore_ascii_case(&format!("theme_{th}_p3587.krp")))
+        }) || (is_p3587_track && f.eq_ignore_ascii_case("theme_common_p3587.krp"));
+        let matches_bgm = bgm_themes.iter().any(|bt| {
+            f.eq_ignore_ascii_case(&format!("sound_bgm_{bt}.rho"))
+                || f.eq_ignore_ascii_case(&format!("sound_bgm_{bt}.krp"))
+        });
+        if (matches_track || matches_theme || matches_bgm)
+            && !vfs.has_pack(f)
+            && !needed.iter().any(|x: &String| x.eq_ignore_ascii_case(f))
+        {
+            needed.push(f.clone());
+        }
+    }
+    needed
 }
 
 /// Builds ground contact shadow quad beneath a kart using shipped `shadow.png` with authentic

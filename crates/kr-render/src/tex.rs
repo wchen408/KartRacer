@@ -36,14 +36,17 @@ impl<'a> TextureResolver<'a> {
                         .and_then(|s| s.to_str())
                         .unwrap_or(&entry.name)
                         .to_ascii_lowercase();
-                    by_stem.entry(stem).or_default().push(full.clone());
+                    by_stem.entry(stem.clone()).or_default().push(full.clone());
+                    for suffix in ["@zz", "@cn"] {
+                        if let Some(base) = stem.strip_suffix(suffix) {
+                            by_stem
+                                .entry(base.to_string())
+                                .or_default()
+                                .push(full.clone());
+                        }
+                    }
                     let bare = entry.name.to_ascii_lowercase();
-                    if bare != Path::new(&entry.name)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                    {
+                    if bare != stem {
                         by_stem.entry(bare).or_default().push(full);
                     }
                 }
@@ -171,21 +174,29 @@ impl<'a> TextureResolver<'a> {
             let dir = dir.trim_end_matches('/');
             for ext in &exts {
                 candidates.push(format!("{dir}/{stem}.{ext}"));
+                candidates.push(format!("{dir}/{stem}@cn.{ext}"));
+                candidates.push(format!("{dir}/{stem}@zz.{ext}"));
             }
         }
         if let Some(tid) = track_id {
             for ext in &exts {
                 candidates.push(format!("KartRider/track/{tid}/{stem}.{ext}"));
+                candidates.push(format!("KartRider/track/{tid}/{stem}@cn.{ext}"));
+                candidates.push(format!("KartRider/track/{tid}/{stem}@zz.{ext}"));
             }
         }
         if let Some(th) = theme {
             for ext in &exts {
                 candidates.push(format!("KartRider/zeta/cn/ppl/ingame/default/{th}/{stem}.{ext}"));
                 candidates.push(format!("KartRider/theme/{th}/texture/{stem}.{ext}"));
+                candidates.push(format!("KartRider/theme/{th}/texture/{stem}@cn.{ext}"));
+                candidates.push(format!("KartRider/theme/{th}/texture/{stem}@zz.{ext}"));
             }
         }
         for ext in &exts {
             candidates.push(format!("KartRider/theme/common/texture/{stem}.{ext}"));
+            candidates.push(format!("KartRider/theme/common/texture/{stem}@cn.{ext}"));
+            candidates.push(format!("KartRider/theme/common/texture/{stem}@zz.{ext}"));
         }
 
         for cand in candidates {
