@@ -161,8 +161,8 @@ fn vs_outline(v: VsIn) -> @builtin(position) vec4<f32> {
     let half_w = mix(0.0019, 0.0011, clamp((dist - 4.5) / 26.0, 0.0, 1.0));
     clip_p.x = clip_p.x + perp_ndc.x * v.uv.x * half_w * clip_p.w;
     clip_p.y = clip_p.y + perp_ndc.y * v.uv.x * half_w * clip_p.w;
-    // Slight clip-space Z bias toward camera per `0x8a5970` so panel lines stay razor-sharp.
-    clip_p.z = max(0.0, clip_p.z - 0.00048 * clip_p.w);
+    // Slight Reverse-Z clip-space bias toward camera (`+` toward `1.0`) per `0x8a5970` so panel lines stay razor-sharp.
+    clip_p.z = min(clip_p.w, clip_p.z + 0.00048 * clip_p.w);
     return clip_p;
 }
 
