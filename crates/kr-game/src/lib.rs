@@ -3083,4 +3083,57 @@ mod tests {
             "practiceblack2 must apply +80.0 DriftEscapeForce from param.bml"
         );
     }
+
+    #[test]
+    fn same_frame_mini_cancel_into_n2o_and_zero_cooldown_in_stage() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut w = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".to_string(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..Default::default()
+            },
+        )
+        .expect("spawn village_R01 for boost-chain test");
+
+        // Prime two N2O bottles and an active `小喷` (`BoostKind::Mini`) while holding gas.
+        let gas = KartInput { throttle: 1.0, ..Default::default() };
+        w.player.n2o_stock = 2;
+        w.player.mini_boost_active_s = 0.40;
+        w.player.trigger_boost(0, kr_physics::BoostKind::Mini);
+        w.step_with_events(16, gas, &[], false, false);
+        assert_eq!(w.player.boost_kind, kr_physics::BoostKind::Mini);
+
+        // 1) Same-frame `断小喷接气` (`Up up -> Up down` + `Ctrl` item_trigger = true):
+        //    `stage.rs` must NOT pre-reject based on stale `is_boosting()` before key replay!
+        let cancel_ev = [
+            kr_physics::KartKeyEvent { key: kr_physics::KartKey::Accel, down: false },
+            kr_physics::KartKeyEvent { key: kr_physics::KartKey::Accel, down: true },
+        ];
+        w.step_with_events(16, gas, &cancel_ev, true, false);
+        assert_eq!(
+            w.player.boost_kind,
+            kr_physics::BoostKind::Normal,
+            "Same-frame `断小喷接气` through RaceWorld::step_with_events must cancel Mini and immediately ignite Normal N2O!"
+        );
+        assert_eq!(w.player.n2o_stock, 1);
+
+        // 2) Immediate `<300ms` cancel & re-trigger (`0x591204` has zero 300ms cooldown):
+        w.step_with_events(16, gas, &[], false, false); // only 16ms later!
+        w.step_with_events(16, gas, &cancel_ev, true, false);
+        assert_eq!(
+            w.player.boost_kind,
+            kr_physics::BoostKind::Normal,
+            "Canceling and re-triggering N2O within 32ms must succeed with zero artificial 300ms cooldown!"
+        );
+        assert_eq!(w.player.n2o_stock, 0);
+    }
 }

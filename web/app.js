@@ -24,10 +24,10 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf38";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf38";
+} from "./pkg/kr_web.js?v=20261206-obf39";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf39";
 
-const BUILD_VERSION = "20261206-obf38";
+const BUILD_VERSION = "20261206-obf39";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -2366,7 +2366,17 @@ window.addEventListener(
           e.code === "ArrowDown" ||
           e.code === "ArrowLeft" ||
           e.code === "ArrowRight" ||
-          e.code === "Space")
+          e.code === "Space" ||
+          e.code === "Tab" ||
+          e.code === "AltLeft" ||
+          e.code === "AltRight" ||
+          (e.ctrlKey &&
+            (e.code === "KeyA" ||
+              e.code === "KeyS" ||
+              e.code === "KeyD" ||
+              e.code === "KeyR" ||
+              e.code === "KeyF" ||
+              e.code === "KeyZ")))
       ) {
         e.preventDefault();
       }

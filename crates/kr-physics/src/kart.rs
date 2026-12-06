@@ -294,6 +294,13 @@ pub struct GoPlayKart {
     pub n2o_slots: [N2oSlotKind; 3],
     pub boost_kind: BoostKind,
     pub boost_timer_ms: u32,
+    /// SR/Z7/HT/X9 booster transformation progress (`0.0 = Closed`, `0..1 = Opening/Closing`,
+    /// `1.0 = Transformed (KartModel +0x2b8 == 2)`). Exact `0x676cc3` / `0x721c47` / `0x8b4e00`:
+    /// while opening, thrust is `1.50x`; once `>= 1.0`, thrust shifts to `spec.trans_accel_factor`
+    /// (`变身二段加速`) for `Normal`, `Team`, and `Animal` boosters!
+    pub transform_progress: f32,
+    /// Transform opening/closing duration in ms (matches `kart/*/f01.1s`, default `666.0` ms).
+    pub transform_duration_ms: f32,
     /// Monotonically incremented whenever a new non-`None` boost begins (`FUN_0067ea60`),
     /// allowing `GoPlayKart::updateSound` (`0x006802c0`) to distinguish fresh boost activations
     /// from an ongoing boost without fire-and-forget SFX leaks.
@@ -332,6 +339,11 @@ pub struct GoPlayKart {
     prev_right_pressed: bool,
     prev_steer_sign: i8,
     prev_active_drift_cmd: bool,
+    /// One-substep rising edge of Forward/Accel (`this + 0x4b0`, set in `0x67e753`, cleared in `0x67c844`).
+    /// Drives Dirt/Slip auto-mini-boost (`0x6776c9`) and Ice mini-boost traction align (`0x67c741`).
+    accel_just_pressed: bool,
+    /// Simulation timestamp of the last active drift substep (`this + 0x45c`) for bike grip roll (`0x6784d2`).
+    last_drift_sim_ms: u64,
     force_accum: Vec3,
     torque_accum: Vec3,
     external_force: Vec3,
@@ -432,6 +444,8 @@ impl GoPlayKart {
             n2o_slots: [N2oSlotKind::Empty; 3],
             boost_kind: BoostKind::None,
             boost_timer_ms: 0,
+            transform_progress: 0.0,
+            transform_duration_ms: 666.0,
             boost_generation: 0,
             hit_wall_last_step: false,
             wall_impact_speed: 0.0,
@@ -456,6 +470,8 @@ impl GoPlayKart {
             prev_right_pressed: false,
             prev_steer_sign: 0,
             prev_active_drift_cmd: false,
+            accel_just_pressed: false,
+            last_drift_sim_ms: 0,
             force_accum: Vec3::ZERO,
             torque_accum: Vec3::ZERO,
             external_force: Vec3::ZERO,
@@ -542,6 +558,9 @@ impl GoPlayKart {
         self.team_gauge_delta = 0.0;
         self.boost_kind = BoostKind::None;
         self.boost_timer_ms = 0;
+        self.transform_progress = 0.0;
+        self.accel_just_pressed = false;
+        self.last_drift_sim_ms = 0;
         self.is_locked = false;
         self.prev_throttle_pressed = false;
         self.prev_drift_pressed = false;
@@ -712,6 +731,79 @@ impl GoPlayKart {
         !self.is_locked && throttle > 0.0 && !self.is_boosting()
     }
 
+    /// Evaluates whether N2O / Item Booster activation will be legal AFTER replaying same-frame
+    /// discrete key events (e.g. `Accel(false) -> Accel(true) + Ctrl` for `断小喷接气` / `断气接气`).
+    #[inline]
+    pub fn can_activate_n2o_after_events(
+        &self,
+        final_throttle: f32,
+        events: &[KartKeyEvent],
+    ) -> bool {
+        if self.is_locked || final_throttle <= 0.0 {
+            return false;
+        }
+        let mut boosting = self.is_boosting();
+        let mut sticky = self.boost_kind.is_sticky();
+        let mut mini_win = self.mini_boost_window_s > 0.0;
+        let mut prev_accel = self.prev_throttle_pressed;
+        for &ev in events {
+            if ev.key == KartKey::Accel && ev.down != prev_accel {
+                prev_accel = ev.down;
+                if ev.down {
+                    if mini_win {
+                        mini_win = false;
+                        boosting = true;
+                        sticky = false;
+                    }
+                } else if boosting && !sticky {
+                    boosting = false;
+                }
+            }
+        }
+        !boosting
+    }
+
+    /// Returns true when a transform-booster kart (`use_transform_booster == true`) has completed
+    /// its opening animation (`KartModel +0x2b8 == 2`) and is delivering Stage-2 `trans_accel_factor`.
+    #[inline]
+    pub fn is_transformed(&self) -> bool {
+        self.spec.use_transform_booster && self.transform_progress >= 1.0
+    }
+
+    /// Exact `0x676cc3..0x676f0a` & `0x67a216..0x67a3a0` engine thrust multiplier:
+    /// - Transform karts (`use_transform_booster`) on `Normal`, `Team` (`蓝气`), or `Animal` boost:
+    ///   Stage 1 (`Opening`, `transform_progress < 1.0`) uses `1.50x` (`+0x9d0`);
+    ///   Stage 2 (`Transformed`, `transform_progress >= 1.0`) shifts up to `trans_accel_factor` (`变身二段加速`)!
+    /// - Non-transform karts use `normal_booster_factor` / `team_booster_factor` (`1.50x`).
+    /// - `Mini` (`小喷`) uses `1.50x` (`+0x9d0`).
+    #[inline]
+    pub fn current_boost_accel_mul(&self) -> f32 {
+        match self.boost_kind {
+            BoostKind::Normal | BoostKind::Team | BoostKind::Animal => {
+                if self.spec.use_transform_booster {
+                    if self.transform_progress >= 1.0 {
+                        self.spec.trans_accel_factor
+                    } else {
+                        1.50
+                    }
+                } else {
+                    match self.boost_kind {
+                        BoostKind::Team => self.spec.team_booster_factor,
+                        _ => self.spec.normal_booster_factor,
+                    }
+                }
+            }
+            BoostKind::Mini => 1.50, // Exact `0x674ace`: `this + 0x9d0 = 0x3fc00000` (1.50)
+            BoostKind::Start => 1.0, // already uses `start_forward_accel` (`>= 1.55x` launch surge)
+            BoostKind::BoostPad
+            | BoostKind::JumpPad
+            | BoostKind::DirectionalJump
+            | BoostKind::MovingZone
+            | BoostKind::TwistJump
+            | BoostKind::None => 1.0,
+        }
+    }
+
     /// Returns whether any booster (`Normal`, `Team`, `Mini`, `Start`, `BoostPad`, `JumpPad`, `DirectionalJump`, `MovingZone`, `TwistJump`, `Animal`) is active.
     #[inline]
     pub fn is_boosting(&self) -> bool {
@@ -750,11 +842,15 @@ impl GoPlayKart {
 
     fn apply_accel_key(&mut self, down: bool) {
         if down {
+            // Exact `0x67e753`: mark single-substep Accel rising edge (`this + 0x4b0 = 1`)
+            // for Dirt/Slip auto-mini-boost (`0x6776c9`) and Ice traction alignment (`0x67c741`).
+            self.accel_just_pressed = true;
             if self.mini_boost_window_s > 0.0 {
                 // Authentic KartRider `小喷` (tap Up/W inside the 0.5s post-drift window, `0x67e75d`)!
+                // Exact `0x67e78a`: `trigger_boost(0, 3)` — `mini_boost_active_s = 0.5` is the sole timer.
                 self.mini_boost_window_s = 0.0;
                 self.mini_boost_active_s = 0.5;
-                self.trigger_boost(500, BoostKind::Mini);
+                self.trigger_boost(0, BoostKind::Mini);
                 self.mini_boost_triggered_last_step = true;
             }
         } else {
@@ -1064,16 +1160,19 @@ impl GoPlayKart {
 
         let mut remaining = clamped_ms;
         if !events.is_empty() && !self.is_locked {
-            // Replay events in exact chronological order. If a steer arrow is pressed AND released
-            // within the same frame (`点拉` rapid counter-steer tap), execute half the remaining
-            // substeps before applying the release so the pulse delivers real steering torque!
+            // Replay events in exact chronological order. If a steer arrow (`点拉` / `톡톡이`) or
+            // `Shift` (`点漂` / brief `拖漂` tap) is pressed AND released within the same frame,
+            // execute half the remaining substeps before applying the release so the pulse delivers
+            // real steering/drift physics instead of collapsing to zero substeps!
             let mut left_pressed_this_frame = false;
             let mut right_pressed_this_frame = false;
+            let mut shift_pressed_this_frame = false;
             for &ev in events {
-                let is_same_frame_steer_tap_release = !ev.down
+                let is_same_frame_tap_release = !ev.down
                     && ((ev.key == KartKey::Left && left_pressed_this_frame)
-                        || (ev.key == KartKey::Right && right_pressed_this_frame));
-                if is_same_frame_steer_tap_release && remaining > MAX_SUBSTEP_MS {
+                        || (ev.key == KartKey::Right && right_pressed_this_frame)
+                        || (ev.key == KartKey::Shift && shift_pressed_this_frame));
+                if is_same_frame_tap_release && remaining > MAX_SUBSTEP_MS {
                     let pulse_ms = ((remaining / 2) / MAX_SUBSTEP_MS).max(1) * MAX_SUBSTEP_MS;
                     let mut run = pulse_ms.min(remaining);
                     remaining -= run;
@@ -1085,10 +1184,11 @@ impl GoPlayKart {
                     }
                 }
                 if ev.down {
-                    if ev.key == KartKey::Left {
-                        left_pressed_this_frame = true;
-                    } else if ev.key == KartKey::Right {
-                        right_pressed_this_frame = true;
+                    match ev.key {
+                        KartKey::Left => left_pressed_this_frame = true,
+                        KartKey::Right => right_pressed_this_frame = true,
+                        KartKey::Shift => shift_pressed_this_frame = true,
+                        _ => {}
                     }
                 }
                 self.apply_key_event(ev, &mut live_input);
@@ -1262,6 +1362,19 @@ impl GoPlayKart {
             // Partial-wheel slope/seam cushion (`0x67c4e0`).
             self.apply_partial_wheel_slope_assist(track, dt);
 
+            // Exact `0x67c741..0x67c80b`: On Ice (`SurfaceState::Slip`), firing `小喷` (`accel_just_pressed`
+            // with `mini_boost_active_s > 0.0`) aligns velocity 50/50 onto `drive_dir` for crisp ice recovery!
+            if self.surface_state == SurfaceState::Slip
+                && self.accel_just_pressed
+                && self.mini_boost_active_s > 0.0
+            {
+                let drive_dir = (self.forward
+                    - self.contact_normal_sum * self.forward.dot(self.contact_normal_sum))
+                .normalize_or(self.forward);
+                let spd = self.vel.length();
+                self.vel = self.vel * 0.5 + drive_dir * (spd * 0.5);
+            }
+
             // Position & orientation update + upright guard (`0x67c730`).
             self.pos += self.vel * dt;
             self.integrate_orientation(dt);
@@ -1269,6 +1382,8 @@ impl GoPlayKart {
             // Exact `0x67cb00` rail position & basis-relative orientation integration.
             self.integrate_rail_motion(dt);
         }
+        // Exact `0x67c844`: clear single-substep Accel rising edge (`this + 0x4b0 = 0`).
+        self.accel_just_pressed = false;
         self.update_axes_and_local_vel();
 
         // Exact `in_ECX[0x4e]` tire skid-mark latch (`0x675330:1645-1652`).
@@ -1295,6 +1410,24 @@ impl GoPlayKart {
                     self.trigger_boost(0, BoostKind::None);
                 }
             }
+        }
+        // Exact `0x721c47` + `0x8b4540..0x8b4e9e` booster transformation state machine:
+        // opens over `f01.1s` (`transform_duration_ms`) for `Normal | Team | Animal` boosters and
+        // smoothly mirrors closing->opening when chaining N2O (`连气`) so Stage-2 engages immediately!
+        if self.spec.use_transform_booster {
+            let step = (dt * 1000.0) / self.transform_duration_ms.max(150.0);
+            let wants_transform = self.is_boosting()
+                && matches!(
+                    self.boost_kind,
+                    BoostKind::Normal | BoostKind::Team | BoostKind::Animal
+                );
+            if wants_transform {
+                self.transform_progress = (self.transform_progress + step).min(1.0);
+            } else {
+                self.transform_progress = (self.transform_progress - step).max(0.0);
+            }
+        } else {
+            self.transform_progress = 0.0;
         }
     }
 
@@ -1500,28 +1633,9 @@ impl GoPlayKart {
                 self.spec.forward_accel
             };
 
-            // Exact `0x4936d0`: only Normal/Team/Mini/Animal/Start multiply engine thrust;
-            // track-zone boosters (`BoostPad`, `JumpPad`, `DirectionalJump`, `MovingZone`, `TwistJump`)
-            // apply their direct force/velocity in `apply_surface_zone_effects` (`0x678fd0`/`0x6791c0`/`0x679400`).
-            let boost_mul = match self.boost_kind {
-                BoostKind::Normal => {
-                    if self.spec.use_transform_booster {
-                        self.spec.trans_accel_factor
-                    } else {
-                        self.spec.normal_booster_factor
-                    }
-                }
-                BoostKind::Animal => self.spec.normal_booster_factor,
-                BoostKind::Team => self.spec.team_booster_factor,
-                BoostKind::Mini => 1.50, // Exact `0x674ace`: `this + 0x9d0 = 0x3fc00000` (1.50)
-                BoostKind::Start => 1.0, // already uses `start_forward_accel` (`>= 1.55x` launch surge)
-                BoostKind::BoostPad
-                | BoostKind::JumpPad
-                | BoostKind::DirectionalJump
-                | BoostKind::MovingZone
-                | BoostKind::TwistJump
-                | BoostKind::None => 1.0,
-            };
+            // Exact `0x676cc3..0x676f0a` & `0x4936d0`: Normal/Team/Animal/Mini multiply engine thrust
+            // (with SR/Z7 2-stage transform kick `1.50x -> trans_accel_factor` once `transform_progress >= 1.0`).
+            let boost_mul = self.current_boost_accel_mul();
 
             self.force_accum += drive_dir * (base_accel * input.throttle * boost_mul);
 
@@ -1536,12 +1650,9 @@ impl GoPlayKart {
             }
             self.brake_hold_s = 0.0;
         } else {
-            if self.v_fwd < 0.5 && self.v_fwd >= -0.5 {
-                self.brake_hold_s += dt;
-            }
-            // Exact `FUN_00676c40` lines 51-85: when `is_locked` (`0x142 != 0`, e.g. after crossing
-            // the finish line), automatically engage strong coast-braking inertia (`base_drive_drag`)
-            // and snap smoothly to rest once `v_fwd` settles below `0.5 m/s` (never reversing!).
+            // Exact `FUN_00676c40` lines 51-85 (`0x677069..0x67739c`): when `is_locked` (`0x142 != 0`),
+            // engage strong coast-braking inertia (`base_drive_drag`) and snap smoothly to rest.
+            // Mid-drift S/Down tap (`停滞漂移`) uses `reverse_base_drag` when `v_unit · drive_dir <= 0.8`.
             if input.brake > 0.0 || self.is_locked {
                 let mut coast_brake = true;
                 if self.v_fwd < 0.5 {
@@ -1573,6 +1684,9 @@ impl GoPlayKart {
                     };
                     self.force_accum -= v_unit * drag;
                 }
+            } else if self.v_fwd < 0.5 && self.v_fwd >= -0.5 {
+                // Exact `0x67734f`: ONLY when neither gas nor brake is held near rest!
+                self.brake_hold_s += dt;
             }
         }
     }
@@ -1656,6 +1770,22 @@ impl GoPlayKart {
             slip_v /= damp;
         }
 
+        // Exact `0x6776c9..0x67778a`: On Dirt or Ice (`surface_state != Asphalt`), tapping Forward
+        // (`accel_just_pressed`) while sliding (`|slip_v| > 0.6` from `0x680c50` surface table)
+        // fires an instant recovery `小喷` and briefly treats surface grip as Asphalt for this substep!
+        let mut eff_surface = self.surface_state;
+        if eff_surface != SurfaceState::Asphalt
+            && self.accel_just_pressed
+            && slip_v.abs() > 0.6
+            && self.mini_boost_active_s <= 0.0
+        {
+            eff_surface = SurfaceState::Asphalt;
+            self.mini_boost_window_s = 0.0;
+            self.mini_boost_active_s = 0.5;
+            self.trigger_boost(0, BoostKind::Mini);
+            self.mini_boost_triggered_last_step = true;
+        }
+
         // `0x67778b..0x67780d`: Detect continued sideways slide after releasing Shift (`0x6e8`).
         // Keeps `drift_slip_factor` & `drift_escape_force` engaged until the driver counter-steers
         // (`拉车头`) below the slip threshold!
@@ -1710,9 +1840,11 @@ impl GoPlayKart {
             || self.dirt_release_grace_s > 0.0
         {
             // Active drift / post-Shift glide (`0x677a62..0x6781d3`).
-            let (fg, rg, slip_k, steer_cmd) = if self.surface_state == SurfaceState::Dirt {
+            self.last_drift_sim_ms = self.sim_time_ms;
+            let (fg, rg, slip_k, steer_cmd) = if eff_surface == SurfaceState::Dirt {
                 // `0x677ae8..0x677e45`: Dirt ramps `drift_grip_blend (0x6a4)` & `drift_rear_slip (0x6a8)`
-                // instead of constant additives, then scales both axles by `drift_slip_factor * blend`.
+                // instead of constant additives, scales `force_accum *= (1 - drift_rear_slip)` while
+                // drifting (`0x677bb2`), then scales both axles by `drift_slip_factor * blend`.
                 if self.is_drifting {
                     let v_ratio = (planar_speed / 120.0).powi(2).min(1.0);
                     self.drift_grip_blend = ((1.0 - self.drift_grip_blend)
@@ -1721,6 +1853,7 @@ impl GoPlayKart {
                         + self.drift_grip_blend)
                         .min(1.0);
                     self.drift_rear_slip += (1.0 - self.drift_rear_slip) * (0.005 * sub_scale);
+                    self.force_accum *= (1.0 - self.drift_rear_slip).max(0.0);
                     (
                         self.spec.front_grip.max(0.5),
                         (self.spec.rear_grip - self.drift_rear_slip).max(0.5),
@@ -1743,7 +1876,7 @@ impl GoPlayKart {
             } else if self.is_drifting {
                 // Holding Shift (`0x677ea4..0x677fdf` + `0x680c50` surface table):
                 // Front wheel uses unattenuated `raw_steer` (10 deg full lock) & `Slip` subtracts 2.0 grip.
-                let surf_add = if self.surface_state == SurfaceState::Slip {
+                let surf_add = if eff_surface == SurfaceState::Slip {
                     -2.0
                 } else {
                     0.0
@@ -1788,7 +1921,7 @@ impl GoPlayKart {
             } else if self.drift_lean_accum < 0.0 {
                 self.drift_lean_accum = (self.drift_lean_accum + 0.002 * sub_scale).min(0.0);
             }
-            let (eff_steer, grip_mul) = match self.surface_state {
+            let (eff_steer, grip_mul) = match eff_surface {
                 SurfaceState::Asphalt => (self.steer_angle, 1.0),
                 SurfaceState::Dirt => {
                     let ratio = planar_speed / 340.0;
@@ -1806,7 +1939,16 @@ impl GoPlayKart {
                 * self.spec.front_grip
                 * grip_mul;
             f_lat_rear = (-slip_v + slip_yaw_r) * f_g * self.spec.rear_grip * grip_mul;
-            roll_torque = -(f_lat_front + f_lat_rear) * self.spec.steer_lean_factor;
+            // Exact `0x6784af..0x678520`: bikes (`use_drift_slip`) counter-lean `-4.0x` after 700ms out of drift.
+            roll_torque = if self.spec.use_drift_slip {
+                if self.sim_time_ms.saturating_sub(self.last_drift_sim_ms) > 700 {
+                    -(f_lat_front + f_lat_rear) * self.spec.steer_lean_factor * -4.0
+                } else {
+                    0.0
+                }
+            } else {
+                -(f_lat_front + f_lat_rear) * self.spec.steer_lean_factor
+            };
 
             // Clean drift completion commits pending N2O gauge!
             if self.drift_charging {
@@ -2152,19 +2294,7 @@ impl GoPlayKart {
         // 3) `0x67a1c5..0x67a48f`: Optional throttle/brake/boost modulation during straight rail ride.
         if self.rail_state == RailState::RidingStraight && !self.is_locked {
             if input.throttle > 0.0 {
-                let boost_mul = match self.boost_kind {
-                    BoostKind::Normal => {
-                        if self.spec.use_transform_booster {
-                            self.spec.trans_accel_factor
-                        } else {
-                            self.spec.normal_booster_factor
-                        }
-                    }
-                    BoostKind::Animal => self.spec.normal_booster_factor,
-                    BoostKind::Team => self.spec.team_booster_factor,
-                    BoostKind::Mini => 1.50,
-                    _ => 1.0,
-                };
+                let boost_mul = self.current_boost_accel_mul();
                 self.force_accum += dir
                     * (self.spec.forward_accel
                         * self.rail_spec.accel_factor
