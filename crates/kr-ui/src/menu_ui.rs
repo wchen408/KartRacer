@@ -240,6 +240,8 @@ pub struct MenuState {
     pub modal: RoomModal,
     pub cursor: usize,
     pub track_ids: Vec<String>,
+    /// Parallel to `track_ids`: `true` when the track's `gameType` is `"item"`, `false` for `"speed"`.
+    track_is_item: Vec<bool>,
     pub track_idx: usize,
     pub mode_idx: usize,
     pub player_team: TeamId,
@@ -317,72 +319,18 @@ impl MenuState {
         rider: Option<&RiderState>,
         vfs: Option<&Vfs>,
     ) -> Self {
-        let has_track = |id: &str| {
-            vfs.is_none_or(|v| {
-                if cfg!(target_arch = "wasm32") {
-                    catalog.has_track_pack_in_manifest(v, id)
-                } else {
-                    catalog.has_track_assets(v, id)
-                }
-            })
-        };
-        let is_race_track = |id: &str| {
-            catalog.get(id).is_some_and(|m| {
-                !m.game_type.eq_ignore_ascii_case("flag")
-                    && !m.game_type.eq_ignore_ascii_case("bigBonus")
-                    && !m.game_type.eq_ignore_ascii_case("bigTrack")
-                    && !m.game_type.eq_ignore_ascii_case("death")
-            })
-        };
-        let mut seen_folders: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut preferred: Vec<String> = Vec::new();
-        for id in [
-            "village_R01",
-            "northeu_R01",
-            "castle_I01",
-            "castle_R01",
-            "forest_R02",
-            "ice_R01",
-            "desert_R01",
-            "china_I04",
-            "tomb_R01",
-        ] {
-            if let Some(meta) = catalog.get(id) {
-                let folder_key = meta.folder.to_ascii_lowercase();
-                if is_race_track(id) && has_track(id) && seen_folders.insert(folder_key) {
-                    preferred.push(id.to_string());
-                }
-            }
-        }
-        // Prefer canonical IDs (`id == folder`) over alias IDs (`village_A01` -> `village_R01`, etc.)
-        // and exclude non-race Flag/BigBonus arena maps so every Track Picker card is a unique,
-        // drivable racing circuit with its own distinct preview artwork.
-        let mut remaining: Vec<(&str, bool)> = catalog
-            .all_ids()
-            .into_iter()
-            .map(|id| {
-                let is_canonical = catalog
-                    .get(id)
-                    .is_some_and(|m| m.folder.eq_ignore_ascii_case(id));
-                (id, is_canonical)
-            })
-            .collect();
-        remaining.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
-        });
-        for (id, _) in remaining {
-            let folder_key = catalog
-                .get(id)
-                .map(|m| m.folder.to_ascii_lowercase())
-                .unwrap_or_else(|| id.to_ascii_lowercase());
-            if is_race_track(id) && has_track(id) && seen_folders.insert(folder_key) {
-                preferred.push(id.to_string());
-            }
-        }
+        let mut preferred = catalog.picker_track_ids(vfs, cfg!(target_arch = "wasm32"));
         if preferred.is_empty() {
             preferred.push("village_R01".to_string());
         }
+        let track_is_item: Vec<bool> = preferred
+            .iter()
+            .map(|id| {
+                catalog
+                    .get(id)
+                    .is_some_and(|m| m.game_type.eq_ignore_ascii_case("item"))
+            })
+            .collect();
 
         let karts = kart_catalog.playable().to_vec();
         let kart_idx = karts
@@ -415,6 +363,7 @@ impl MenuState {
             modal: RoomModal::None,
             cursor: 0,
             track_ids: preferred,
+            track_is_item,
             track_idx: 0,
             mode_idx: 0,
             player_team: TeamId::Red,
@@ -854,16 +803,111 @@ impl MenuState {
         }
     }
 
+    #[inline]
+    pub fn is_track_item(&self, idx: usize) -> bool {
+        self.track_is_item.get(idx).copied().unwrap_or(false)
+    }
+
+    /// Number of selectable tracks matching the current room mode (`Speed`/`TimeAttack` vs `Item`).
+    pub fn mode_track_count(&self) -> usize {
+        let want_item = self.current_mode().is_item_mode();
+        let n = self
+            .track_ids
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| self.is_track_item(i) == want_item)
+            .count();
+        if n > 0 { n } else { self.track_ids.len() }
+    }
+
+    /// Theme filter tabs available for the current room mode (`"ALL"` plus every theme in
+    /// `TRACK_THEMES` that has at least one track matching Speed vs Item mode).
+    pub fn active_track_themes(&self) -> Vec<&'static str> {
+        let want_item = self.current_mode().is_item_mode();
+        let has_mode_tracks = self
+            .track_ids
+            .iter()
+            .enumerate()
+            .any(|(i, _)| self.is_track_item(i) == want_item);
+        let mut out = vec![TRACK_THEMES[0]];
+        for &theme in TRACK_THEMES.iter().skip(1) {
+            let prefix = format!("{}_", theme.to_ascii_lowercase());
+            let any = self.track_ids.iter().enumerate().any(|(i, id)| {
+                (!has_mode_tracks || self.is_track_item(i) == want_item)
+                    && id.to_ascii_lowercase().starts_with(&prefix)
+            });
+            if any {
+                out.push(theme);
+            }
+        }
+        out
+    }
+
+    /// Ensures the active track matches the current room mode (`Speed` vs `Item`), preferring the
+    /// same theme first (e.g. `china_R01` <-> `china_I01`, `village_R01` <-> `village_I01`).
+    pub fn ensure_track_matches_mode(&mut self) {
+        let want_item = self.current_mode().is_item_mode();
+        if self.is_track_item(self.track_idx) == want_item {
+            return;
+        }
+        let cur_prefix = self
+            .current_track_id()
+            .split('_')
+            .next()
+            .map(|p| format!("{}_", p.to_ascii_lowercase()));
+        if let Some(pref) = cur_prefix {
+            if let Some(pos) = self.track_ids.iter().enumerate().position(|(i, id)| {
+                self.is_track_item(i) == want_item && id.to_ascii_lowercase().starts_with(&pref)
+            }) {
+                self.track_idx = pos;
+                self.track_theme_idx = 0;
+                self.track_theme_page = 0;
+                self.track_page = 0;
+                return;
+            }
+        }
+        if let Some(pos) = self
+            .track_ids
+            .iter()
+            .enumerate()
+            .position(|(i, _)| self.is_track_item(i) == want_item)
+        {
+            self.track_idx = pos;
+            self.track_theme_idx = 0;
+            self.track_theme_page = 0;
+            self.track_page = 0;
+        }
+    }
+
     pub fn filtered_track_ids(&self) -> Vec<&str> {
-        let theme = TRACK_THEMES[self.track_theme_idx % TRACK_THEMES.len()];
+        let want_item = self.current_mode().is_item_mode();
+        let has_mode_tracks = self
+            .track_ids
+            .iter()
+            .enumerate()
+            .any(|(i, _)| self.is_track_item(i) == want_item);
+        let themes = self.active_track_themes();
+        let theme = themes
+            .get(self.track_theme_idx)
+            .copied()
+            .unwrap_or(TRACK_THEMES[0]);
         if theme == "ALL" {
-            self.track_ids.iter().map(String::as_str).collect()
+            self.track_ids
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| !has_mode_tracks || self.is_track_item(i) == want_item)
+                .map(|(_, id)| id.as_str())
+                .collect()
         } else {
             let prefix = format!("{}_", theme.to_ascii_lowercase());
             self.track_ids
                 .iter()
-                .map(String::as_str)
-                .filter(|id| id.to_ascii_lowercase().starts_with(&prefix))
+                .enumerate()
+                .filter(|&(i, id)| {
+                    (!has_mode_tracks || self.is_track_item(i) == want_item)
+                        && id.to_ascii_lowercase().starts_with(&prefix)
+                })
+                .map(|(_, id)| id.as_str())
                 .collect()
         }
     }
@@ -987,7 +1031,19 @@ impl MenuState {
         }
         match self.cursor {
             0 => {
-                if !self.track_ids.is_empty() {
+                let want_item = self.current_mode().is_item_mode();
+                let indices: Vec<usize> = self
+                    .track_ids
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| self.is_track_item(i) == want_item)
+                    .map(|(i, _)| i)
+                    .collect();
+                if !indices.is_empty() {
+                    let cur_pos = indices.iter().position(|&i| i == self.track_idx).unwrap_or(0);
+                    let next_pos = (cur_pos as isize + delta).rem_euclid(indices.len() as isize) as usize;
+                    self.track_idx = indices[next_pos];
+                } else if !self.track_ids.is_empty() {
                     self.track_idx = (self.track_idx as isize + delta)
                         .rem_euclid(self.track_ids.len() as isize)
                         as usize;
@@ -996,6 +1052,7 @@ impl MenuState {
             1 => {
                 self.mode_idx =
                     (self.mode_idx as isize + delta).rem_euclid(MODES.len() as isize) as usize;
+                self.ensure_track_matches_mode();
             }
             2 => {
                 let allowed: Vec<u8> = SPEED_CHANNELS
@@ -1513,6 +1570,11 @@ impl MenuState {
                     return None;
                 }
                 self.screen = MenuScreen::Room;
+                let themes_len = self.active_track_themes().len().max(1);
+                if self.track_theme_idx >= themes_len {
+                    self.track_theme_idx = 0;
+                    self.track_theme_page = 0;
+                }
                 self.track_page = 0;
                 self.audio_popup_open = false;
                 self.modal = RoomModal::TrackPicker;
@@ -1556,6 +1618,7 @@ impl MenuState {
                     return None;
                 }
                 self.mode_idx = (self.mode_idx + 1) % MODES.len();
+                self.ensure_track_matches_mode();
                 // Entering SpeedTeam / ItemTeam in a solo room with 0 bots auto-fills a 2v2 grid!
                 let remote_len = self
                     .room_snapshot
@@ -1652,17 +1715,20 @@ impl MenuState {
             }
             MenuHitAction::ConsumeModal => None,
             MenuHitAction::SelectTheme(idx) => {
-                self.track_theme_idx = idx % TRACK_THEMES.len();
+                let themes_len = self.active_track_themes().len().max(1);
+                self.track_theme_idx = idx % themes_len;
                 self.track_page = 0;
                 None
             }
             MenuHitAction::PrevThemePage => {
-                let theme_pages = (TRACK_THEMES.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE;
+                let themes_len = self.active_track_themes().len();
+                let theme_pages = ((themes_len.saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE).max(1);
                 self.track_theme_page = (self.track_theme_page + theme_pages - 1) % theme_pages;
                 None
             }
             MenuHitAction::NextThemePage => {
-                let theme_pages = (TRACK_THEMES.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE;
+                let themes_len = self.active_track_themes().len();
+                let theme_pages = ((themes_len.saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE).max(1);
                 self.track_theme_page = (self.track_theme_page + 1) % theme_pages;
                 None
             }
@@ -4483,12 +4549,11 @@ fn build_room_screen(
             [1.0, 1.0, 1.0, 1.0]
         },
     ));
-    let meta: Option<&TrackMeta> = catalog.get(menu.current_track_id());
-    let track_folder = meta
-        .map(|m| m.folder.as_str())
-        .unwrap_or(menu.current_track_id());
+    let cur_tid = menu.current_track_id();
+    let meta: Option<&TrackMeta> = catalog.get(cur_tid);
+    let track_folder = meta.map(|m| m.folder.as_str()).unwrap_or(cur_tid);
     let track_label = track_display_label(
-        track_folder,
+        cur_tid,
         meta.map(|m| m.display_name.as_str()).unwrap_or(""),
         zh,
     );
@@ -4497,17 +4562,25 @@ fn build_room_screen(
     let stars = "*".repeat(diff as usize);
     let track_hdr = format!(
         "{}  |  {}{} {}",
-        trunc_str(&track_label, 12),
+        track_label,
         laps,
         tr(zh, "圈", "L"),
         stars
     );
+    let hdr_base = 13.0f32;
+    let hdr_w = measure_hd_text_for(tex.hd.ui_font, vp.l(hdr_base), &track_hdr);
+    let hdr_max = vp.l(tw - 14.0);
+    let hdr_sz = if hdr_w > hdr_max && hdr_w > 1.0 {
+        (hdr_base * (hdr_max / hdr_w)).max(9.0)
+    } else {
+        hdr_base
+    };
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
         vp.x(tx + tw * 0.5),
-        vp.y(ty + 14.0),
-        vp.l(13.0),
+        vp.y(ty + 14.0 + (hdr_base - hdr_sz) * 0.35),
+        vp.l(hdr_sz),
         &track_hdr,
         [1.0, 1.0, 1.0, 1.0],
     );
@@ -4515,7 +4588,11 @@ fn build_room_screen(
     let map_py = ty + 40.0;
     let map_pw = tw - 16.0; // 283.0
     let map_ph = th - 48.0; // 177.0
-    if let Some(&thumb) = tex.thumbs.get(&track_folder.to_ascii_lowercase()) {
+    if let Some(&thumb) = tex
+        .thumbs
+        .get(&cur_tid.to_ascii_lowercase())
+        .or_else(|| tex.thumbs.get(&track_folder.to_ascii_lowercase()))
+    {
         q.push(UiQuad::rect(
             vp.x(map_px),
             vp.y(map_py),
@@ -5148,19 +5225,33 @@ fn build_track_picker_modal(
         [1.0, 1.0, 1.0, 1.0],
     );
     let zh = menu.lang_zh;
-    let theme_pages = (TRACK_THEMES.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE;
-    let cur_theme_page = menu.track_theme_page % theme_pages.max(1);
+    let active_themes = menu.active_track_themes();
+    let theme_pages =
+        ((active_themes.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE).max(1);
+    let cur_theme_page = menu.track_theme_page % theme_pages;
+    let mode_count = menu.mode_track_count();
+    let is_item_mode = menu.current_mode().is_item_mode();
     let title_str = if zh {
         format!(
-            "选择赛道 ({}) · 主题 {}/{}",
-            menu.track_ids.len(),
+            "{} ({}) · 主题 {}/{}",
+            if is_item_mode {
+                "选择道具赛道"
+            } else {
+                "选择竞速赛道"
+            },
+            mode_count,
             cur_theme_page + 1,
             theme_pages
         )
     } else {
         format!(
-            "SELECT TRACK ({}) · THEME {}/{}",
-            menu.track_ids.len(),
+            "{} ({}) · THEME {}/{}",
+            if is_item_mode {
+                "SELECT ITEM TRACK"
+            } else {
+                "SELECT SPEED TRACK"
+            },
+            mode_count,
             cur_theme_page + 1,
             theme_pages
         )
@@ -5177,7 +5268,7 @@ fn build_track_picker_modal(
 
     // Paged Theme filter tabs (2 clean rows of 6 slots):
     // - Slot 0: ALWAYS pinned "全部 / ALL"
-    // - Slots 1..=10: 10 theme pills for `cur_theme_page` (covers all 33 themes across 4 pages!)
+    // - Slots 1..=10: 10 theme pills for `cur_theme_page` (dynamically scoped to current mode!)
     // - Slot 11: compact `<` / `>` theme-page arrows
     {
         let bx = mx + 16.0;
@@ -5198,7 +5289,7 @@ fn build_track_picker_modal(
             } else {
                 tex.hd.pill_silver
             },
-            theme_tab_label(TRACK_THEMES[0], zh),
+            theme_tab_label(active_themes[0], zh),
             10.0,
             None,
             MenuHitAction::SelectTheme(0),
@@ -5207,7 +5298,7 @@ fn build_track_picker_modal(
     let theme_start = 1 + cur_theme_page * THEMES_PER_PAGE;
     for slot_off in 0..THEMES_PER_PAGE {
         let ti = theme_start + slot_off;
-        if ti >= TRACK_THEMES.len() {
+        if ti >= active_themes.len() {
             break;
         }
         let slot = slot_off + 1;
@@ -5231,7 +5322,7 @@ fn build_track_picker_modal(
             } else {
                 tex.hd.pill_silver
             },
-            theme_tab_label(TRACK_THEMES[ti], zh),
+            theme_tab_label(active_themes[ti], zh),
             10.0,
             None,
             MenuHitAction::SelectTheme(ti),
@@ -5322,7 +5413,11 @@ fn build_track_picker_modal(
         }
         let meta = catalog.get(tid);
         let folder = meta.map(|m| m.folder.as_str()).unwrap_or(tid.as_str());
-        if let Some(&thumb) = tex.thumbs.get(&folder.to_ascii_lowercase()) {
+        if let Some(&thumb) = tex
+            .thumbs
+            .get(&tid.to_ascii_lowercase())
+            .or_else(|| tex.thumbs.get(&folder.to_ascii_lowercase()))
+        {
             let tar = (thumb.width.max(1) as f32) / (thumb.height.max(1) as f32);
             let (dw, dh) = if (thumb_box_w / thumb_box_h) > tar {
                 (thumb_box_h * tar, thumb_box_h)
@@ -5341,25 +5436,52 @@ fn build_track_picker_modal(
         }
         let laps = meta.map(|m| m.laps).unwrap_or(2);
         let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
+        // Sleek top-right laps + difficulty badge so the entire bottom strip belongs to the full track name
+        let badge = format!("{}{} {}", laps, tr(zh, "圈", "L"), "*".repeat(diff as usize));
+        let badge_sz = 8.6f32;
+        let badge_tw_px = measure_hd_text_for(tex.hd.ui_font, vp.l(badge_sz), &badge);
+        let badge_w = (badge_tw_px / vp.s.max(1e-4) + 10.0).min(cw - 14.0);
+        let badge_h = 14.5f32;
+        let badge_x = cx + cw - badge_w - 6.0;
+        let badge_y = cy + 6.0;
+        q.push(UiQuad::rect(
+            vp.x(badge_x),
+            vp.y(badge_y),
+            vp.l(badge_w),
+            vp.l(badge_h),
+            [0.03, 0.08, 0.18, 0.82],
+        ));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(badge_x + badge_w * 0.5),
+            vp.y(badge_y + 2.8),
+            vp.l(badge_sz),
+            &badge,
+            [1.0, 0.90, 0.44, 1.0],
+        );
+
+        // Full, untruncated track name with smooth dynamic fit across the 170px card footer
         let tname = track_display_label(
             tid,
             meta.map(|m| m.display_name.as_str()).unwrap_or(""),
             zh,
         );
-        let lbl = format!(
-            "{} {}{} {}",
-            trunc_str(&tname, if zh { 9 } else { 12 }),
-            laps,
-            tr(zh, "圈", "L"),
-            "*".repeat(diff as usize)
-        );
+        let base_sz = if zh { 10.6 } else { 10.0 };
+        let raw_w = measure_hd_text_for(tex.hd.ui_font, vp.l(base_sz), &tname);
+        let max_w = vp.l(cw - 10.0);
+        let fit_sz = if raw_w > max_w && raw_w > 1.0 {
+            (base_sz * (max_w / raw_w)).max(7.6)
+        } else {
+            base_sz
+        };
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
             vp.x(cx + cw * 0.5),
-            vp.y(cy + 102.5),
-            vp.l(10.2),
-            &lbl,
+            vp.y(cy + 102.2 + (base_sz - fit_sz) * 0.35),
+            vp.l(fit_sz),
+            &tname,
             if is_cur {
                 [1.0, 0.94, 0.44, 1.0]
             } else {
