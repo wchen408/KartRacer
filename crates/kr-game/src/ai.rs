@@ -654,7 +654,14 @@ impl AiKart {
         }
 
         let base_pace = self.target_speed * self.pace_factor;
-        let mut desired = if self.boost_until_ms > now_ms {
+        let on_rail_sec = course
+            .sections
+            .get(self.progress.section_id)
+            .is_some_and(|s| s.is_rail());
+        let mut desired = if on_rail_sec {
+            // Exact `GoAiKart::drive` (`0x50fcd0`): `2.0x` rail speed multiplier (~280..315 km/h).
+            (base_pace * 1.85).clamp(74.0, 88.0)
+        } else if self.boost_until_ms > now_ms {
             base_pace * self.boost_mul * (0.86 + 0.14 * corner_align)
         } else {
             base_pace * corner_scale

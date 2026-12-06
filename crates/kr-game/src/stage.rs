@@ -5,7 +5,7 @@ use glam::{Mat3, Quat, Vec3};
 use kr_net::{GameKartBumpPacket, GameKartPacket, GoNetKart};
 use kr_physics::{
     BoostKind, GoPlayKart, KartInput, KartKey, KartKeyEvent, KartPhysOverride, KartPhysSpec,
-    N2oSlotKind, StartPose, SurfaceKind, TrackCollisionWorld,
+    N2oSlotKind, RailState, StartPose, SurfaceKind, TrackCollisionWorld,
 };
 use kr_rho::{ReObject, Vfs};
 
@@ -1275,8 +1275,26 @@ impl RaceWorld {
 
         self.player_prev_pos = self.player.pos;
         if sim_player_physics {
-            self.player
-                .update_with_events(step_ms, input, &ev_buf[..ev_len], &self.track);
+            // If the kart is already inside a `name2="rail"` section on a `<road rail="...">` floor
+            // (e.g. respawned or placed directly onto the belt), arm rail latch immediately.
+            if self.player.rail_state == RailState::None
+                && matches!(self.player.ground_surface, SurfaceKind::Rail(_))
+                && self
+                    .course
+                    .sections
+                    .get(self.player_progress.section_id)
+                    .is_some_and(|s| s.is_rail())
+            {
+                self.player.enter_rail();
+            }
+            let rail_sampler = self.course.rail_sampler(self.player_progress.section_id);
+            self.player.update_with_events_and_rail(
+                step_ms,
+                input,
+                &ev_buf[..ev_len],
+                &self.track,
+                &rail_sampler,
+            );
             if self.player.n2o_activated_last_step {
                 self.player_n2o_cooldown_ms = self.now_ms + 300;
                 self.events.push(RaceEvent::ItemUsed {
@@ -1287,7 +1305,7 @@ impl RaceWorld {
             if self.player.mini_boost_triggered_last_step {
                 self.events.push(RaceEvent::MiniBoost { racer_idx: 0 });
             }
-            if self.player.boost_zone_triggered_last_step {
+            if self.player.boost_zone_triggered_last_step || self.player.rail_latched_last_step {
                 self.events.push(RaceEvent::BoostZone { racer_idx: 0 });
             }
             if self.player.jump_zone_triggered_last_step {
@@ -1318,6 +1336,13 @@ impl RaceWorld {
                 self.player.vel,
                 self.now_ms,
             );
+            // Exact `0x82ec75` / `0x82eca0`: `rail:out:next` exits rail, `rail:in:next` arms rail latch!
+            if ce.exited_rail && self.player.is_on_rail() {
+                self.player.exit_rail(true, RailState::ExitCooldown6);
+            }
+            if ce.entered_rail {
+                self.player.enter_rail();
+            }
             if self.player_progress.is_wrong_way != self.prev_wrong_way && !self.player_finished {
                 self.prev_wrong_way = self.player_progress.is_wrong_way;
                 if !self.prev_wrong_way {
@@ -1380,9 +1405,12 @@ impl RaceWorld {
         let mut trigger_auto_respawn = ce.hit_black_plane
             || (!wrong_way_off && ce.request_wrong_way_reset)
             || hit_reset_surface
-            || fell_below_world;
+            || fell_below_world
+            || self.player.rail_reset_requested;
 
-                if !trigger_auto_respawn {
+                if self.player.is_on_rail() {
+                    self.off_track_fall_ms = 0;
+                } else if !trigger_auto_respawn {
                     let cor_z = self.corridor_min_road_z(self.player_progress.section_id);
                     let falling_below_corridor = !self.player.on_ground
                         && self.player.pos.z < cor_z - 8.5
@@ -3357,11 +3385,13 @@ impl RaceWorld {
         // Continuous looping drift tire screech (`sound/fx/kart/drift.ogg`) matching
         // `GoPlayKart::updateSound` (`0x006803bd..0x00680461` + `0x8fcd10` stopSound).
         if let Ok(drift_clip) = bank.load(vfs, "sound/fx/kart/drift") {
-            let drift_active = self.player.on_ground
+            let drift_active = (self.player.on_ground || self.player.is_on_rail())
                 && !self.player_finished
                 && self.phase == RacePhase::Racing
                 && !self.player_status.is_immobilized(self.now_ms)
-                && (self.player.is_drifting || self.player.is_sliding_visually)
+                && (self.player.is_drifting
+                    || self.player.is_sliding_visually
+                    || self.player.is_rail_drifting())
                 && self.player.speed_kmh > 32.0;
             let slip_norm = (self.player.drift_slip_ratio / 0.85).clamp(0.25, 1.0);
             let speed_norm = (self.player.speed_kmh / 180.0).clamp(0.4, 1.15);
@@ -3408,6 +3438,11 @@ impl RaceWorld {
                 )),
                 BoostKind::None => None,
             }
+        } else if self.player.is_on_rail()
+            && !self.player_finished
+            && matches!(self.phase, RacePhase::Racing | RacePhase::FinishHold)
+        {
+            Some((7, "boosterZone", "sound/fx/kart/engine_common/boosterZone", 0.85))
         } else {
             None
         };

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::Vec3;
+use kr_physics::{RailSample, RailSplineSampler};
 use kr_rho::reobject::{ReObject, ReObjectKind, ReXmlNode, ToRoadSection};
 use kr_rho::Vfs;
 
@@ -173,6 +174,8 @@ pub struct CourseSection {
     pub raw_index: usize,
     pub reversed: bool,
     pub name: String,
+    /// Native `ToRoadSection.name2` (`[section + 0x30]` in `GoCourse`), e.g. `"rail"`, `"norain"`, `"warpnext"`.
+    pub zone_tag: String,
     pub portal_tris: Vec<[Vec3; 3]>,
     pub portal_normal: Vec3,
     pub portal_center: Vec3,
@@ -188,6 +191,21 @@ pub struct CourseSection {
     /// as the final-lap finish line (`GoCourse` portal flag `[portal + 0x58] = 1`).
     pub is_final_portal: bool,
     pub boost_ai_duration_ms: Option<u32>,
+}
+
+impl CourseSection {
+    /// Returns true when `ToRoadSection.name2` marks this section as a high-speed transport rail
+    /// (`"rail"`, `"rail, norain"`, or Nexon's `"raiil"` typo).
+    #[inline]
+    pub fn is_rail(&self) -> bool {
+        if self.zone_tag.is_empty() {
+            return false;
+        }
+        self.zone_tag.split(',').any(|tok| {
+            let t = tok.trim();
+            t.eq_ignore_ascii_case("rail") || t.eq_ignore_ascii_case("raiil")
+        })
+    }
 }
 
 /// Respawn black-plane quad (`ToBlackPlane`).
@@ -681,6 +699,126 @@ impl CourseGraph {
         sample_polyline(&sec.waypoints, &sec.wp_dirs, sec.portal_normal, local_s)
     }
 
+    /// Creates a lightweight zero-allocation `RailSplineSampler` anchored at `section_id`.
+    #[inline]
+    pub fn rail_sampler(&self, section_id: usize) -> CourseRailSampler<'_> {
+        CourseRailSampler {
+            course: self,
+            anchor_section: section_id.min(self.sections.len().saturating_sub(1)),
+        }
+    }
+
+    /// Projects `kart_pos` onto the continuous chain of rail/neighbor sections around `anchor_sec`
+    /// and walks `lookahead_m` forward (`GoCourse::sample`, `0x77aa50`), returning `(pos, dir, up, is_rail)`.
+    pub fn sample_rail_from(
+        &self,
+        anchor_sec: usize,
+        kart_pos: Vec3,
+        lookahead_m: f32,
+    ) -> Option<RailSample> {
+        if self.sections.is_empty() {
+            return None;
+        }
+        let start = anchor_sec.min(self.sections.len() - 1);
+        // Gather small local window: immediate prevs + anchor + forward chain (up to 10 sections)
+        // so high-speed 350 km/h movement across multiple consecutive rail sections within one frame
+        // always projects onto the exact closest section without waiting for the next frame's portal update.
+        let mut candidates = [0usize; 16];
+        let mut n_cand = 0usize;
+        let mut push_unique = |id: usize| {
+            if n_cand < candidates.len() && !candidates[..n_cand].contains(&id) {
+                candidates[n_cand] = id;
+                n_cand += 1;
+            }
+        };
+        push_unique(start);
+        for &p in &self.sections[start].prevs {
+            push_unique(p);
+        }
+        // BFS forward along nexts (preferring rail branches first) up to depth 8.
+        let mut cur = start;
+        for _ in 0..8 {
+            let nexts = &self.sections[cur].nexts;
+            if nexts.is_empty() {
+                break;
+            }
+            let mut next_primary = nexts[0];
+            for &nx in nexts {
+                push_unique(nx);
+                if self.sections[nx].is_rail() && !self.sections[next_primary].is_rail() {
+                    next_primary = nx;
+                }
+            }
+            cur = next_primary;
+        }
+
+        // Project `kart_pos` onto each candidate section; prefer closest 3D point (with slight tie-break
+        // favoring `is_rail()` sections when at an exact shared boundary vertex).
+        let mut best_sec = start;
+        let mut best_s = 0.0f32;
+        let mut best_score = f32::INFINITY;
+        for &cid in &candidates[..n_cand] {
+            let sec = &self.sections[cid];
+            let s = project_onto_section(sec, kart_pos);
+            let (proj, _, _) = sample_polyline_full(
+                &sec.waypoints,
+                &sec.wp_dirs,
+                &sec.wp_ups,
+                sec.portal_normal,
+                s,
+            );
+            let mut score = (kart_pos - proj).length_squared();
+            if sec.is_rail() {
+                score *= 0.96;
+            }
+            if score < best_score {
+                best_score = score;
+                best_sec = cid;
+                best_s = s;
+            }
+        }
+
+        // Walk `lookahead_m` forward along the course graph (`0x77aa50`).
+        let mut sec_idx = best_sec;
+        let mut local_s = best_s.max(0.0);
+        let mut rem = lookahead_m.max(0.0);
+        for _ in 0..10 {
+            let sec = &self.sections[sec_idx];
+            let left_in_sec = (sec.length - local_s).max(0.0);
+            if rem <= left_in_sec || sec.nexts.is_empty() {
+                local_s = (local_s + rem).min(sec.length);
+                break;
+            }
+            rem -= left_in_sec;
+            // If currently on a rail and one of the outgoing branches continues the rail, follow it.
+            let next_id = if sec.is_rail() {
+                sec.nexts
+                    .iter()
+                    .copied()
+                    .find(|&nx| self.sections[nx].is_rail())
+                    .unwrap_or(sec.nexts[0])
+            } else {
+                sec.nexts[0]
+            };
+            sec_idx = next_id;
+            local_s = 0.0;
+        }
+        let sec = &self.sections[sec_idx];
+        let (pos, dir, up) = sample_polyline_full(
+            &sec.waypoints,
+            &sec.wp_dirs,
+            &sec.wp_ups,
+            sec.portal_normal,
+            local_s,
+        );
+        Some(RailSample {
+            pos,
+            dir,
+            up,
+            is_rail: sec.is_rail(),
+        })
+    }
+
     /// Sample point and tangent on an explicit `(sec_id, local_s)` cursor.
     pub fn sample_section_at(&self, sec_id: usize, local_s: f32) -> (Vec3, Vec3) {
         let sec = &self.sections[sec_id.min(self.sections.len().saturating_sub(1))];
@@ -799,6 +937,14 @@ impl CourseGraph {
         ev: &mut CourseStepEvents,
     ) {
         let from_sec = &self.sections[from];
+        let from_rail = from_sec.is_rail();
+        let to_rail = self.sections[to].is_rail();
+        if from_rail && !to_rail {
+            ev.exited_rail = true;
+        }
+        if !from_rail && to_rail {
+            ev.entered_rail = true;
+        }
         self.record_sector_progress(state, from_sec.cumulative_dist + from_sec.length * 0.5);
         self.record_sector_progress(state, from_sec.cumulative_dist + from_sec.length);
 
@@ -1063,6 +1209,9 @@ impl CourseGraph {
                     // behind the start/finish line and driving forward never awards a free lap.
                     state.lap -= 1;
                 }
+                if self.sections[cur_id].is_rail() && !self.sections[prv].is_rail() {
+                    ev.exited_rail = true;
+                }
                 state.section_id = prv;
             }
         }
@@ -1183,6 +1332,23 @@ pub struct CourseStepEvents {
     pub finished_race: bool,
     pub hit_black_plane: bool,
     pub request_wrong_way_reset: bool,
+    /// Fired on `rail:in:next` (`0x77a286` -> `0x82eca0` -> `0x67f420`) when entering a `name2="rail"` section.
+    pub entered_rail: bool,
+    /// Fired on `rail:out:next` (`0x77a1ca` -> `0x82ec75` -> `0x67f520`) when leaving a `name2="rail"` section.
+    pub exited_rail: bool,
+}
+
+/// Zero-allocation `RailSplineSampler` backed by a `CourseGraph` anchored at a kart's current section.
+pub struct CourseRailSampler<'a> {
+    pub course: &'a CourseGraph,
+    pub anchor_section: usize,
+}
+
+impl RailSplineSampler for CourseRailSampler<'_> {
+    fn sample_rail(&self, kart_pos: Vec3, lookahead_m: f32) -> Option<RailSample> {
+        self.course
+            .sample_rail_from(self.anchor_section, kart_pos, lookahead_m)
+    }
 }
 
 /// Recursively build a `<course>` XML node (ordered sequence of `<road>` and `<branch>` blocks)
@@ -1456,6 +1622,7 @@ fn build_section(
         raw_index,
         reversed: reverse,
         name: sec.name.clone(),
+        zone_tag: sec.name2.trim().to_string(),
         portal_tris,
         portal_normal,
         portal_center,
@@ -1503,6 +1670,52 @@ fn project_onto_section(sec: &CourseSection, pos: Vec3) -> f32 {
         acc += ab_len;
     }
     best_s.clamp(0.0, sec.length)
+}
+
+fn sample_polyline_full(
+    pts: &[Vec3],
+    dirs: &[Vec3],
+    ups: &[Vec3],
+    fallback_dir: Vec3,
+    s: f32,
+) -> (Vec3, Vec3, Vec3) {
+    if pts.is_empty() {
+        return (Vec3::ZERO, fallback_dir, Vec3::Z);
+    }
+    if pts.len() == 1 {
+        let d = dirs.first().copied().unwrap_or(fallback_dir);
+        let u = ups.first().copied().unwrap_or(Vec3::Z);
+        return (pts[0], d, u);
+    }
+    let mut acc = 0.0f32;
+    for i in 0..pts.len() - 1 {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let seg = b - a;
+        let seg_len = seg.length();
+        if acc + seg_len >= s || i + 2 == pts.len() {
+            let t = if seg_len > 1e-5 {
+                ((s - acc) / seg_len).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let p = a.lerp(b, t);
+            let d = if seg_len > 1e-5 {
+                seg / seg_len
+            } else {
+                dirs.get(i).copied().unwrap_or(fallback_dir)
+            };
+            let u0 = ups.get(i).copied().unwrap_or(Vec3::Z);
+            let u1 = ups.get(i + 1).copied().unwrap_or(u0);
+            let u = u0.lerp(u1, t).normalize_or(Vec3::Z);
+            return (p, d, u);
+        }
+        acc += seg_len;
+    }
+    let last_p = *pts.last().unwrap_or(&Vec3::ZERO);
+    let last_d = dirs.last().copied().unwrap_or(fallback_dir);
+    let last_u = ups.last().copied().unwrap_or(Vec3::Z);
+    (last_p, last_d, last_u)
 }
 
 fn sample_polyline(
