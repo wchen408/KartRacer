@@ -241,12 +241,13 @@ impl LicenseExamSpec {
             "time".to_string()
         };
 
-        // Configure authentic rivals / target dummies for specific exams.
+        // Configure authentic rivals / target dummies matching `ChallengeItemStage::onEnter`
+        // (`0x738600`) & `ChallengeFlagStage` (`0x7b3190`).
         match self.code.as_str() {
             "04" => {
-                // 0x04 Missile Practice on village_C005 (`target0`).
+                // 0x04 Missile Practice on village_C005 (`target0`, native `target2.1s`).
                 rivals.push(MissionRivalSpec {
-                    name: "靶标机器人".into(),
+                    name: "海盗机器人".into(),
                     char_name: "bazzi".into(),
                     kart_id: 0,
                     difficulty_pt: 0,
@@ -257,9 +258,9 @@ impl LicenseExamSpec {
                 });
             }
             "11" => {
-                // 0x11 Water Bomb Practice on village_C108 (`target0`).
+                // 0x11 Water Bomb Practice on village_C108 (`target0`, native `target.1s`).
                 rivals.push(MissionRivalSpec {
-                    name: "水炸弹靶标".into(),
+                    name: "海盗机器人".into(),
                     char_name: "bazzi".into(),
                     kart_id: 0,
                     difficulty_pt: 0,
@@ -270,63 +271,87 @@ impl LicenseExamSpec {
                 });
             }
             "14" | "16" => {
-                // 0x14 Magnet / 0x16 Slot Changer on village_C107 (`target0`).
+                // 0x14 Magnet / 0x16 Slot Changer on village_C107: stationary `iron` magnet block at `target0` (`0x738600`)!
                 rivals.push(MissionRivalSpec {
-                    name: "磁铁靶车".into(),
+                    name: "磁铁铁块".into(),
                     char_name: "mos".into(),
-                    kart_id: 1,
-                    difficulty_pt: 25,
+                    kart_id: 0,
+                    difficulty_pt: 0,
                     team: TeamId::Blue,
                     start_lead_m: 55.0,
-                    is_target_dummy: false,
+                    is_target_dummy: true,
                     dummy_name: Some("target0".into()),
                 });
             }
             "17" => {
-                // 0x17 Factory Practice Kart Upgrade (`target_scaver`, `target_brodi`).
+                // 0x17 Factory Practice Kart Upgrade (`target_scaver` + `target_brodi`, both must be hit per `0x78b430`!).
                 rivals.push(MissionRivalSpec {
                     name: "布罗帝机械卫兵".into(),
                     char_name: "brodi".into(),
-                    kart_id: 10,
-                    difficulty_pt: 60,
+                    kart_id: 0,
+                    difficulty_pt: 0,
                     team: TeamId::Blue,
                     start_lead_m: 45.0,
-                    is_target_dummy: false,
+                    is_target_dummy: true,
                     dummy_name: Some("target_scaver".into()),
                 });
                 rivals.push(MissionRivalSpec {
                     name: "布罗帝".into(),
                     char_name: "brodi".into(),
-                    kart_id: 20,
-                    difficulty_pt: 75,
+                    kart_id: 0,
+                    difficulty_pt: 0,
                     team: TeamId::Blue,
                     start_lead_m: 95.0,
-                    is_target_dummy: false,
+                    is_target_dummy: true,
                     dummy_name: Some("target_brodi".into()),
                 });
             }
-            "31" => {
-                // 0x31 Consecutive Rocket Attack on village_L04_02 (`target0..target4`).
-                for i in 0..3u8 {
-                    rivals.push(MissionRivalSpec {
-                        name: format!("移动靶车 #{}", i + 1),
-                        char_name: if i % 2 == 0 { "bazzi" } else { "ethi" }.into(),
-                        kart_id: 1,
-                        difficulty_pt: 32 + (i as u32) * 8,
-                        team: TeamId::Blue,
-                        start_lead_m: 50.0 + (i as f32) * 55.0,
-                        is_target_dummy: false,
-                        dummy_name: Some(format!("target{i}")),
-                    });
-                }
-            }
-            "33" => {
-                // 0x33 Chase Captain Lodumani on village_C110.
+            "26" => {
+                // 0x26 Flag Practice on village_C113: Captain Lodumani holds the flag at `target0` (`0x7b3190`)!
                 rivals.push(MissionRivalSpec {
                     name: "海盗船长".into(),
                     char_name: "lodumani".into(),
                     kart_id: 20,
-                    difficulty_pt: 95,
+                    difficulty_pt: 0,
+                    team: TeamId::Blue,
+                    start_lead_m: 40.0,
+                    is_target_dummy: true,
+                    dummy_name: Some("target0".into()),
+                });
+            }
+            "31" => {
+                // 0x31 Consecutive Rocket Attack on village_L04_02 (`0x738600`):
+                // ALL 5 stationary targets (`target0..target4`) + stationary `iron` magnet block!
+                for i in 0..5u8 {
+                    rivals.push(MissionRivalSpec {
+                        name: format!("海盗机器人 #{}", i + 1),
+                        char_name: "lodumani".into(),
+                        kart_id: 0,
+                        difficulty_pt: 0,
+                        team: TeamId::Blue,
+                        start_lead_m: 50.0 + (i as f32) * 55.0,
+                        is_target_dummy: true,
+                        dummy_name: Some(format!("target{i}")),
+                    });
+                }
+                rivals.push(MissionRivalSpec {
+                    name: "磁铁铁块".into(),
+                    char_name: "mos".into(),
+                    kart_id: 0,
+                    difficulty_pt: 0,
+                    team: TeamId::Blue,
+                    start_lead_m: 320.0,
+                    is_target_dummy: true,
+                    dummy_name: Some("iron".into()),
+                });
+            }
+            "33" => {
+                // 0x33 Chase Captain Lodumani on village_C110 (`0x738600`: 1 rival at 52 m/s).
+                rivals.push(MissionRivalSpec {
+                    name: "海盗船长".into(),
+                    char_name: "lodumani".into(),
+                    kart_id: 20,
+                    difficulty_pt: 105,
                     team: TeamId::Blue,
                     start_lead_m: 55.0,
                     is_target_dummy: false,
@@ -334,30 +359,40 @@ impl LicenseExamSpec {
                 });
             }
             "34" => {
-                // 0x34 L2 Team Item EMP Practice on village_L04_05.
+                // 0x34 L2 Team Item Practice on village_L04_05 (`0x738600`: 1 Red teammate + 2 Blue enemies).
                 rivals.push(MissionRivalSpec {
                     name: "皮蛋队友".into(),
                     char_name: "dizni".into(),
                     kart_id: 8,
-                    difficulty_pt: 80,
+                    difficulty_pt: 95,
                     team: TeamId::Red,
                     start_lead_m: 15.0,
                     is_target_dummy: false,
                     dummy_name: None,
                 });
                 rivals.push(MissionRivalSpec {
-                    name: "海盗手下".into(),
+                    name: "海盗手下 A".into(),
                     char_name: "bazzi".into(),
                     kart_id: 10,
-                    difficulty_pt: 82,
+                    difficulty_pt: 100,
                     team: TeamId::Blue,
-                    start_lead_m: 40.0,
+                    start_lead_m: 36.0,
+                    is_target_dummy: false,
+                    dummy_name: None,
+                });
+                rivals.push(MissionRivalSpec {
+                    name: "海盗手下 B".into(),
+                    char_name: "lodumani".into(),
+                    kart_id: 10,
+                    difficulty_pt: 102,
+                    team: TeamId::Blue,
+                    start_lead_m: 44.0,
                     is_target_dummy: false,
                     dummy_name: None,
                 });
             }
             "42" => {
-                // 0x42 L1 Team Item Practice on village_C116 (ally Dizni + rivals).
+                // 0x42 L1 Team Item Practice on village_C116 (ally Dizni + 2 Blue rivals).
                 rivals.push(MissionRivalSpec {
                     name: "黑妞".into(),
                     char_name: "dizni".into(),
@@ -378,11 +413,24 @@ impl LicenseExamSpec {
                     is_target_dummy: false,
                     dummy_name: None,
                 });
+                rivals.push(MissionRivalSpec {
+                    name: "海盗大副".into(),
+                    char_name: "bazzi".into(),
+                    kart_id: 25,
+                    difficulty_pt: 114,
+                    team: TeamId::Blue,
+                    start_lead_m: 30.0,
+                    is_target_dummy: false,
+                    dummy_name: None,
+                });
             }
             _ => {}
         }
 
         if self.code == "25" || self.code == "35" || self.code == "45" || self.code == "46" {
+            game_type = "speed".to_string();
+        }
+        if self.code == "22" || self.code == "24" || self.code == "30" || self.code == "32" {
             game_type = "speed".to_string();
         }
 
@@ -401,13 +449,8 @@ impl LicenseExamSpec {
             "顺利驾驶赛车冲过终点线".into()
         };
 
-        // Note: For 0x16 Slot Changer, preload a TimeBomb in slot0 and Booster in slot1 so
-        // the player can experience swapping slots (`Tab`/`Shift`) or using their boost!
-        let itemslot1 = if self.code == "16" {
-            Some("booster".into())
-        } else {
-            self.itemslot1.clone()
-        };
+        // Authentic `challenge.xml` `itemslot1` (on `0x16` Slot Changer, slot0=`timeBomb`, slot1=`magnet`!).
+        let itemslot1 = self.itemslot1.clone();
 
         MissionConfig {
             source_kind: "license".into(),
@@ -1049,17 +1092,19 @@ fn classify_license_exam(
         "01" => (MissionKind::ItemSkill, "item_pickup".into(), 0),
         "02" => (MissionKind::ItemSkill, "booster_use".into(), 0),
         "04" => (MissionKind::ItemSkill, "rocket_target".into(), 1),
+        "05" => (MissionKind::ItemSkill, "lucci_coins".into(), 0),
         "11" => (MissionKind::ItemSkill, "waterbomb_target".into(), 1),
         "12" => (MissionKind::ItemSkill, "shield_block".into(), 0),
-        "14" => (MissionKind::ItemSkill, "magnet_boost".into(), 0),
-        "16" => (MissionKind::ItemSkill, "slot_changer".into(), 0),
-        "17" => (MissionKind::ItemSkill, "factory_boss".into(), 1),
+        "14" => (MissionKind::ItemSkill, "magnet_boost".into(), 1),
+        "16" => (MissionKind::ItemSkill, "slot_changer".into(), 1),
+        "17" => (MissionKind::ItemSkill, "factory_boss".into(), 2),
         "21" | "41" => (MissionKind::ItemSkill, "devil_run".into(), 0),
-        "22" | "24" | "32" => (MissionKind::TimeAttack, "drift_practice".into(), 0),
+        "22" => (MissionKind::TimeAttack, "drift_boost_req".into(), 0),
+        "24" | "32" => (MissionKind::TimeAttack, "drift_practice".into(), 0),
         "23" => (MissionKind::ItemSkill, "waterbomb_escape".into(), 0),
-        "26" => (MissionKind::ItemSkill, "flag_run".into(), 0),
-        "31" => (MissionKind::ItemSkill, "rocket_combo".into(), 2),
-        "33" => (MissionKind::ItemSkill, "chase_boss".into(), 1),
+        "26" => (MissionKind::ItemSkill, "flag_run".into(), 1),
+        "31" => (MissionKind::ItemSkill, "rocket_combo".into(), 5),
+        "33" => (MissionKind::RivalDuel, "chase_boss".into(), 0),
         "34" | "42" => (MissionKind::ItemSkill, "team_item".into(), 0),
         _ if time_limit_ms == 0 => (MissionKind::DrivePractice, String::new(), 0),
         _ if has_slot0 || has_cube_override => (MissionKind::ItemSkill, String::new(), 0),

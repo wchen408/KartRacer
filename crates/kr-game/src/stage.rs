@@ -12,8 +12,9 @@ use kr_rho::{ReObject, Vfs};
 use crate::ai::AiKart;
 use crate::course::{CourseGraph, KartCourseProgress, TrackCatalog};
 use crate::items::{
-    ActiveHazard, AiLevelTier, HazardKind, ItemKind, ItemSlotInventory, ItemTableConfig,
-    RacerItemStatus, RankTier, WorldItemCube, load_ai_levels,
+    ActiveHazard, ActiveMagnetPull, ActiveMissile, AiLevelTier, AimItemState, FlagState,
+    HazardKind, ItemKind, ItemSlotInventory, ItemTableConfig, RacerItemStatus, RankTier,
+    WorldItemCube, WorldLucciCoin, load_ai_levels,
 };
 use crate::mission::{ActiveMission, MissionConfig, MissionKind, MissionOutcome};
 
@@ -141,6 +142,25 @@ pub enum RaceEvent {
         target_idx: usize,
         item: ItemKind,
         blocked: bool,
+    },
+    /// Player began holding `Ctrl` to aim a targeted item (`Rocket` / `Magnet`, `0x65aba0` / `0x65fc00`).
+    ItemAimStart {
+        item: ItemKind,
+    },
+    /// Player released `Ctrl` without red `OnTarget` lock-on (`0x65ace0` / `0x65fcb0`, plays `misfire.ogg`).
+    ItemMisfire {
+        item: ItemKind,
+    },
+    /// Player swapped item slots 0 and 1 via `Alt`/`Tab` (`0x5238e0`, plays `slot_changer.flac`).
+    ItemSlotSwapped,
+    /// Player collected a 3D `ToLucci` track coin (`0x5960b0`, plays `lucci/eaten.ogg`).
+    CoinCollected {
+        count: u16,
+        total: u16,
+    },
+    /// Incoming targeted attack warning (`Alert` pulsing red crosshair + `waterFly/firing.ogg`).
+    IncomingWarning {
+        item: ItemKind,
     },
     MiniBoost {
         racer_idx: usize,
@@ -386,7 +406,21 @@ pub struct RaceWorld {
     last_safe_record_ms: u32,
     pub item_tables: ItemTableConfig,
     pub cubes: Vec<WorldItemCube>,
+    pub luccis: Vec<WorldLucciCoin>,
     pub hazards: Vec<ActiveHazard>,
+    /// Active hold-Ctrl Rocket / Magnet aiming state (`0x65d3c0` / `0x660550`).
+    pub player_aim: Option<AimItemState>,
+    /// Live 3D homing projectiles (`Rocket` 1500 ms parabolic arc, `WaterFly` 1800 ms).
+    pub active_missiles: Vec<ActiveMissile>,
+    /// Live magnetic pull tethers (`Magnet` 3000 ms, 4000N force per `0x660550`).
+    pub active_magnets: Vec<ActiveMagnetPull>,
+    /// Active Flag Practice state (`0x26`, `village_C113`).
+    pub flag_state: Option<FlagState>,
+    /// Timestamp until which the incoming red `Alert` crosshair flashes on player HUD.
+    pub player_incoming_alert_until_ms: u32,
+    prev_item_held: bool,
+    /// Road section `zone_tag` (`name2`) events already triggered during this run.
+    triggered_road_zones: Vec<String>,
 
     pub player: GoPlayKart,
     pub player_progress: KartCourseProgress,
@@ -547,6 +581,7 @@ impl RaceWorld {
         let track = TrackCollisionWorld::from_track(root);
         let course = CourseGraph::from_track(root, total_laps)?;
         let cubes = WorldItemCube::collect_from_track(root);
+        let luccis = WorldLucciCoin::collect_from_track(root);
 
         // Matching `GoCourse::init` (`0x774e62..0x774fa7`): use the primary course section's
         // starting waypoint (`wp0.pos - 0.5 * fwd`, `wp0.dir`, `Z`) instead of `ToDummy "start"`,
@@ -657,6 +692,29 @@ impl RaceWorld {
                 ai.char_name = mr.char_name.clone();
                 ai.team = mr.team;
                 ai.is_stationary_target = mr.is_target_dummy;
+                if mr.is_target_dummy {
+                    let mid = config
+                        .mission
+                        .as_ref()
+                        .map(|m| m.mission_id.as_str())
+                        .unwrap_or("");
+                    let dn = mr.dummy_name.as_deref().unwrap_or("");
+                    if dn.eq_ignore_ascii_case("iron")
+                        || ((mid.eq_ignore_ascii_case("0x14") || mid.eq_ignore_ascii_case("0x16"))
+                            && dn.eq_ignore_ascii_case("target0"))
+                    {
+                        ai.is_iron_target = true;
+                        ai.target_model_name = Some("iron".into());
+                    } else if dn.eq_ignore_ascii_case("target_scaver") {
+                        ai.target_model_name = Some("scaver".into());
+                    } else if dn.eq_ignore_ascii_case("target_brodi") {
+                        ai.target_model_name = Some("brodi".into());
+                    } else if mid.eq_ignore_ascii_case("0x04") {
+                        ai.target_model_name = Some("target2".into());
+                    } else if !mid.eq_ignore_ascii_case("0x26") {
+                        ai.target_model_name = Some("target".into());
+                    }
+                }
                 let dummy_pos = mr.dummy_name.as_deref().and_then(|dn| {
                     course
                         .dummy_targets
@@ -700,6 +758,8 @@ impl RaceWorld {
         }
 
         let mut player_inventory = ItemSlotInventory::new();
+        let lucci_count = luccis.len() as u16;
+        let mut flag_state = None;
         let active_mission = config.mission.clone().map(|mcfg| {
             if let Some(i0) = mcfg.parsed_itemslot0() {
                 player_inventory.push_item(i0);
@@ -707,8 +767,29 @@ impl RaceWorld {
             if let Some(i1) = mcfg.parsed_itemslot1() {
                 player_inventory.push_item(i1);
             }
+            if mcfg.special_drill == "flag_run" {
+                let target_pos = course
+                    .dummy_targets
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("target0"))
+                    .map(|(_, p)| *p)
+                    .or_else(|| ai_karts.first().map(|a| a.pos))
+                    .unwrap_or(start_pose.pos + start_pose.forward * 40.0);
+                let portal_pos = course
+                    .dummy_targets
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("portal0"))
+                    .map(|(_, p)| *p)
+                    .unwrap_or(start_pose.pos);
+                flag_state = Some(FlagState {
+                    holder_idx: if ai_karts.is_empty() { None } else { Some(ai_base) },
+                    pos: target_pos,
+                    portal_pos,
+                    delivered: false,
+                });
+            }
             let total_dist = course.primary_loop_length * (total_laps.max(1) as f32);
-            ActiveMission::new(mcfg, total_dist)
+            ActiveMission::new_with_coins(mcfg, total_dist, lucci_count)
         });
 
         let phase = if config.skip_countdown {
@@ -751,7 +832,15 @@ impl RaceWorld {
             last_safe_record_ms: 0,
             item_tables,
             cubes,
+            luccis,
             hazards: Vec::new(),
+            player_aim: None,
+            active_missiles: Vec::new(),
+            active_magnets: Vec::new(),
+            flag_state,
+            player_incoming_alert_until_ms: 0,
+            prev_item_held: false,
+            triggered_road_zones: Vec::new(),
             player_prev_pos: player.pos,
             player,
             player_progress: prog,
@@ -1083,6 +1172,30 @@ impl RaceWorld {
         self.sync_countdown_to_server_remaining_us(remaining_ms as i64 * 1000);
     }
 
+    /// Swaps item slot 0 and slot 1 (`Alt` / `Tab`), emitting `ItemSlotSwapped` (`slot_changer.flac`)
+    /// and marking `slot_swapped = true` for Driver License exam `0x16` (`0x5238e0`).
+    pub fn swap_player_item_slots(&mut self) -> bool {
+        if self.player_inventory.slots[0].is_some() && self.player_inventory.slots[1].is_some() {
+            self.player_inventory.swap_slots();
+            if let Some(m) = self.mission.as_mut() {
+                m.slot_swapped = true;
+            }
+            self.events.push(RaceEvent::ItemSlotSwapped);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// True while an incoming Rocket / WaterFly targets the local player (renders red `Alert` crosshair).
+    pub fn player_incoming_alert_active(&self) -> bool {
+        self.now_ms < self.player_incoming_alert_until_ms
+            || self
+                .active_missiles
+                .iter()
+                .any(|m| m.target_idx == 0 && self.now_ms < m.started_at_ms.saturating_add(m.duration_ms))
+    }
+
     pub fn step(
         &mut self,
         dt_ms: u32,
@@ -1098,11 +1211,39 @@ impl RaceWorld {
     pub fn step_with_events(
         &mut self,
         dt_ms: u32,
-        mut input: KartInput,
+        input: KartInput,
         key_events: &[KartKeyEvent],
         item_trigger: bool,
         reset_trigger: bool,
     ) {
+        let item_released = self.prev_item_held && !item_trigger;
+        self.step_with_events_and_hold(
+            dt_ms,
+            input,
+            key_events,
+            item_trigger,
+            item_trigger,
+            item_released,
+            reset_trigger,
+        );
+    }
+
+    /// Full simulation step receiving continuous `item_held` (`Ctrl` held down), rising edge
+    /// `item_pressed`, and falling edge `item_released` so targeted items (`Rocket` & `Magnet`)
+    /// execute authentic KartRider hold-to-aim crosshair lock-on & release-to-fire (`0x65d3c0`/`0x660550`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_events_and_hold(
+        &mut self,
+        dt_ms: u32,
+        mut input: KartInput,
+        key_events: &[KartKeyEvent],
+        item_pressed: bool,
+        item_held: bool,
+        item_released: bool,
+        reset_trigger: bool,
+    ) {
+        self.prev_item_held = item_held;
+        let item_trigger = item_pressed;
         let step_ms = dt_ms.max(1);
         let tick_events_start = self.events.len();
         self.now_ms = self.now_ms.saturating_add(step_ms);
@@ -1270,29 +1411,40 @@ impl RaceWorld {
             self.respawn_player();
         }
 
-        if can_move && item_trigger && !self.player_finished && !player_immobilized {
+        if can_move && !self.player_finished {
             if self.config.mode.is_item_mode() {
-                // Exact `0x621cc0` Item-mode Booster guard: evaluate AFTER any same-frame `Accel(false)`
-                // boost-cancel event so rapid `断小喷接气` / `断气接气` (`Up up -> Up down -> Ctrl`) works!
-                let can_use_front = match self.player_inventory.slots[0] {
-                    Some(ItemKind::Booster) => self
-                        .player
-                        .can_activate_n2o_after_events(input.throttle, &ev_buf[..ev_len]),
-                    Some(_) => true,
-                    None => false,
-                };
-                if can_use_front {
-                    if let Some(kind) = self.player_inventory.consume_front() {
-                        self.activate_item(0, kind);
+                // Step hold-Ctrl aiming for Rocket & Magnet (`0x65aba0`/`0x65ace0`/`0x65fc00`/`0x65fcb0`).
+                let started_or_active_aim = self.step_player_aim(
+                    !player_immobilized,
+                    item_trigger,
+                    item_held,
+                    item_released,
+                );
+                if !started_or_active_aim && item_trigger && !player_immobilized {
+                    // Exact `0x621cc0` Item-mode Booster guard: evaluate AFTER any same-frame `Accel(false)`
+                    // boost-cancel event so rapid `断小喷接气` / `断气接气` (`Up up -> Up down -> Ctrl`) works!
+                    let can_use_front = match self.player_inventory.slots[0] {
+                        Some(ItemKind::Booster) => self
+                            .player
+                            .can_activate_n2o_after_events(input.throttle, &ev_buf[..ev_len]),
+                        Some(k) if !k.requires_hold_aim() => true,
+                        _ => false,
+                    };
+                    if can_use_front {
+                        if let Some(kind) = self.player_inventory.consume_front() {
+                            self.activate_item(0, kind);
+                        }
                     }
                 }
-            } else if self.player.n2o_stock > 0 {
+            } else if item_trigger && !player_immobilized && self.player.n2o_stock > 0 {
                 // Exact `SpeedGameStage` (`0x591204`) / `SpeedTeamGameStage` (`0x8057e3`):
                 // NO artificial 300ms cooldown and NO pre-event `is_boosting()` rejection —
                 // `GoPlayKart::update_with_events_and_rail` checks `can_activate_n2o` AFTER
                 // replaying discrete `key_events` so same-frame `断小喷接气` never drops!
                 input.trigger_booster = true;
             }
+        } else if self.player_aim.is_some() {
+            self.player_aim = None;
         }
 
         self.player_prev_pos = self.player.pos;
@@ -1601,6 +1753,16 @@ impl RaceWorld {
             self.step_item_cubes();
             self.step_hazards();
         }
+        if can_move {
+            self.step_active_missiles();
+            self.step_active_magnets(step_ms);
+            if !self.luccis.is_empty() {
+                self.step_lucci_coins();
+            }
+            if self.flag_state.is_some() {
+                self.step_flag_drill();
+            }
+        }
 
         // Authentic `SpeedTeamGameStage` shared Blue Team Booster Gauge (`0x80656f..0x807489`,
         // `0x47a120`, `0x47a1b0`): clean drift commits from teammates charge the team's blue bar
@@ -1701,10 +1863,24 @@ impl RaceWorld {
         }
 
         m.elapsed_ms = self.elapsed_race_ms();
+        m.coins_collected = self.luccis.iter().filter(|c| c.collected).count() as u16;
+        m.incoming_alert = self.player_incoming_alert_active();
+        if let Some(aim) = self.player_aim {
+            m.aim_active = true;
+            m.aim_item_name = aim.item.asset_dir();
+            m.aim_lock_state = aim.lock_state;
+        } else {
+            m.aim_active = false;
+            m.aim_item_name = "";
+            m.aim_lock_state = 0;
+        }
 
         // Inspect events generated during this simulation tick.
         let mut wall_hit_speed = 0.0f32;
         let mut new_target_hits = 0u8;
+        let mut misfired_item: Option<ItemKind> = None;
+        let mut collected_coin_now: Option<(u16, u16)> = None;
+        let ai_base = self.ai_base();
         for ev in &self.events[tick_events_start..] {
             match ev {
                 RaceEvent::WallCrash {
@@ -1715,19 +1891,86 @@ impl RaceWorld {
                 }
                 RaceEvent::ItemPickedUp { racer_idx: 0, .. } => {
                     m.items_picked_up = m.items_picked_up.saturating_add(1);
+                    if m.config.special_drill == "item_pickup" && m.items_picked_up == 1 {
+                        m.set_hint("已吃到道具箱！全速冲过终点线！", 2800);
+                    }
                 }
-                RaceEvent::ItemUsed { racer_idx: 0, .. } => {
+                RaceEvent::ItemUsed { racer_idx: 0, item } => {
                     m.items_used = m.items_used.saturating_add(1);
+                    if *item == ItemKind::Booster {
+                        m.booster_used = true;
+                        if !self.config.mode.is_item_mode() {
+                            m.drift_boost_used = true;
+                            if m.config.special_drill == "drift_boost_req" {
+                                m.set_hint("漂移加速成功！冲过终点即可过关！", 2800);
+                            }
+                        } else if m.config.special_drill == "booster_use" {
+                            m.set_hint("加速启动成功！全速冲过终点线！", 2800);
+                        }
+                    }
+                }
+                RaceEvent::ItemSlotSwapped => {
+                    m.slot_swapped = true;
+                    if m.config.special_drill == "slot_changer" {
+                        m.set_hint("道具已切换！按住 Ctrl 瞄准前方铁块变红后松开！", 3200);
+                    }
+                }
+                RaceEvent::ItemMisfire { item } => {
+                    misfired_item = Some(*item);
+                }
+                RaceEvent::CoinCollected { count, total } => {
+                    collected_coin_now = Some((*count, *total));
                 }
                 RaceEvent::ItemHit {
                     attacker_idx: 0,
                     target_idx,
+                    item,
                     blocked: false,
-                    ..
                 } if *target_idx != 0 => {
-                    new_target_hits = new_target_hits.saturating_add(1);
+                    let is_iron = *target_idx >= ai_base
+                        && self
+                            .ai_karts
+                            .get(*target_idx - ai_base)
+                            .is_some_and(|a| a.is_iron_target);
+                    if *item == ItemKind::Magnet {
+                        m.magnet_hits = m.magnet_hits.saturating_add(1);
+                        if matches!(
+                            m.config.special_drill.as_str(),
+                            "magnet_boost" | "slot_changer"
+                        ) {
+                            new_target_hits = new_target_hits.saturating_add(1);
+                        }
+                    } else if !is_iron {
+                        new_target_hits = new_target_hits.saturating_add(1);
+                    }
+                }
+                RaceEvent::ItemHit {
+                    target_idx: 0,
+                    blocked: true,
+                    ..
+                } => {
+                    m.shield_blocked = true;
+                    if m.config.special_drill == "shield_block" {
+                        m.set_hint("护盾完美防御！全速冲过终点线！", 3200);
+                    }
                 }
                 _ => {}
+            }
+        }
+
+        if let Some(item) = misfired_item {
+            if item == ItemKind::Magnet {
+                m.set_hint("未锁定目标！按住 Ctrl 对准铁块变红后再松开！", 2600);
+            } else {
+                m.set_hint("导弹未锁定！按住 Ctrl 对准靶标变红后再松开！", 2600);
+            }
+        }
+        if let Some((cnt, tot)) = collected_coin_now {
+            if m.coins_required > 0 && cnt == m.coins_required {
+                m.set_hint(
+                    format!("金币已达标 ({cnt}/{tot})！继续收集并冲过终点！"),
+                    3000,
+                );
             }
         }
 
@@ -1742,8 +1985,7 @@ impl RaceWorld {
                     format!("命中目标 {} / {}！", m.target_hits, m.config.target_hits_needed),
                     2400,
                 );
-                // On pure stationary target drills (`0x04` Missile Practice on `village_C005`),
-                // hitting all required targets immediately passes the exam!
+                // On `0x04` Missile Practice (`village_C005`), hitting `target0` immediately passes (`0x521100` line 434)!
                 if m.config.special_drill == "rocket_target"
                     && m.target_hits >= m.config.target_hits_needed
                 {
@@ -1759,6 +2001,26 @@ impl RaceWorld {
                     self.mission = Some(m);
                     return;
                 }
+            }
+        }
+
+        // Flag Practice (`0x26` `village_C113`): delivering flag to `portal0` passes immediately (`0x7b3190`)!
+        if let Some(ref fs) = self.flag_state {
+            m.flag_picked_up = fs.holder_idx == Some(0) || fs.delivered;
+            m.flag_delivered = fs.delivered;
+            if fs.delivered {
+                let ft = m.elapsed_ms;
+                m.outcome = MissionOutcome::Passed;
+                m.finish_time_ms = Some(ft);
+                self.player_finished = true;
+                self.player_finish_ms = Some(ft);
+                self.player.is_locked = true;
+                m.set_hint("成功夺旗得分！科目通过！", 2600);
+                self.events.push(RaceEvent::MissionPassed { time_ms: ft });
+                self.phase = RacePhase::FinishHold;
+                self.finish_hold_until_ms = self.now_ms + 1600;
+                self.mission = Some(m);
+                return;
             }
         }
 
@@ -1955,100 +2217,294 @@ impl RaceWorld {
                     }
                 }
                 "shield_block" => {
-                    // 0x12 Shield Practice: telegraph missile warning at 1.8s, strike at 3.8s!
-                    if m.special_trigger_stage == 0 && m.elapsed_ms >= 1_800 {
+                    // 0x12 Shield Practice (`0x78b430` case 0x12): entering `event:waterfly` (or 1.5s fallback)
+                    // launches a real homing WaterFly (`waterFly/firing.ogg` + pulsing red Alert crosshair)!
+                    let cur_tag = self
+                        .course
+                        .sections
+                        .get(self.player_progress.section_id)
+                        .map(|s| s.zone_tag.as_str())
+                        .unwrap_or("");
+                    if m.special_trigger_stage == 0
+                        && (cur_tag.eq_ignore_ascii_case("event:waterfly") || m.elapsed_ms >= 1_500)
+                    {
                         m.special_trigger_stage = 1;
-                        m.set_hint("导弹锁定警告！快按 Ctrl 开启护盾防御！", 2600);
-                    } else if m.special_trigger_stage == 1 && m.elapsed_ms >= 3_800 {
-                        m.special_trigger_stage = 2;
-                        let blocked = self.player_status.try_block_attack(self.now_ms);
-                        self.events.push(RaceEvent::ItemHit {
-                            attacker_idx: 0,
-                            target_idx: 0,
-                            item: ItemKind::Rocket,
-                            blocked,
+                        self.player_incoming_alert_until_ms = self.now_ms + 1_750;
+                        self.events.push(RaceEvent::IncomingWarning {
+                            item: ItemKind::WaterFly,
                         });
-                        if blocked {
-                            m.shield_blocked = true;
-                            m.set_hint("完美防御！全速冲过终点线！", 3000);
-                        } else {
-                            self.player_status.spin_until_ms = self.now_ms + 1100;
-                            self.damp_racer_velocity(0, 0.35, 3.0);
-                            m.set_hint("未及时防御！稳住方向冲向终点！", 2500);
-                        }
+                        // Launch a real 3D homing WaterFly from behind the player that arrives in 1750 ms!
+                        let spawn_pos = self.player.pos - self.player.forward * 28.0 + Vec3::Z * 2.5;
+                        self.active_missiles.push(ActiveMissile {
+                            kind: ItemKind::WaterFly,
+                            caster_idx: usize::MAX,
+                            target_idx: 0,
+                            start_pos: spawn_pos,
+                            pos: spawn_pos,
+                            prev_pos: spawn_pos,
+                            dir: self.player.forward,
+                            started_at_ms: self.now_ms,
+                            duration_ms: 1_750,
+                        });
+                        m.set_hint("水苍蝇锁定警告！看准时机按 Ctrl 开启护盾防御！", 2800);
                     }
                 }
                 "devil_run" => {
-                    // 0x21 & 0x41 Devil Practice: periodic authentic Devil inverted-steering pulses!
-                    let cycle = m.elapsed_ms / 8_500;
-                    if m.elapsed_ms >= 1_400 && (cycle as u8) + 1 > m.special_trigger_stage {
-                        m.special_trigger_stage = (cycle as u8) + 1;
+                    // 0x21 (`event:devil`) & 0x41 (`devil0`, `devil1`, `cloud70`) matching `0x78b430`:
+                    let cur_tag = self
+                        .course
+                        .sections
+                        .get(self.player_progress.section_id)
+                        .map(|s| s.zone_tag.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let zone_hit = !cur_tag.is_empty()
+                        && !self.triggered_road_zones.iter().any(|z| z == &cur_tag);
+                    if zone_hit
+                        && (cur_tag == "event:devil" || cur_tag == "devil0" || cur_tag == "devil1")
+                    {
+                        self.triggered_road_zones.push(cur_tag);
+                        m.special_trigger_stage = m.special_trigger_stage.saturating_add(1);
                         self.player_status.devil_until_ms = self.now_ms + 5_000;
+                        self.events.push(RaceEvent::ItemUsed {
+                            racer_idx: usize::MAX,
+                            item: ItemKind::Devil,
+                        });
+                        self.events.push(RaceEvent::ItemHit {
+                            attacker_idx: usize::MAX,
+                            target_idx: 0,
+                            item: ItemKind::Devil,
+                            blocked: false,
+                        });
+                        m.set_hint("大魔王生效中！左右方向已反转，保持平衡！", 3200);
+                    } else if zone_hit && cur_tag == "cloud70" {
+                        self.triggered_road_zones.push(cur_tag);
+                        self.player_status.cloud_until_ms = self.now_ms + 3_500;
+                        m.set_hint("前方云雾弥漫！稳住车头冲向终点！", 2800);
+                    } else if m.special_trigger_stage == 0 && m.elapsed_ms >= 2_500 {
+                        // Fallback if track lacks section tag
+                        m.special_trigger_stage = 1;
+                        self.player_status.devil_until_ms = self.now_ms + 5_000;
+                        self.events.push(RaceEvent::ItemUsed {
+                            racer_idx: usize::MAX,
+                            item: ItemKind::Devil,
+                        });
                         m.set_hint("大魔王生效中！左右方向已反转，保持平衡！", 3200);
                     }
                 }
                 "waterbomb_escape" => {
-                    // 0x23 WaterBomb Escape: trap player at 2.2s so they tap Left/Right to escape!
-                    if m.special_trigger_stage == 0 && m.elapsed_ms >= 2_200 {
+                    // 0x23 (`0x78b430` case 0x23): `event:waterbomb` drops 5 WaterBombs ahead;
+                    // `event:waterfly` launches a homing WaterFly! Tap ← / → rapidly to break out!
+                    let cur_tag = self
+                        .course
+                        .sections
+                        .get(self.player_progress.section_id)
+                        .map(|s| s.zone_tag.as_str())
+                        .unwrap_or("");
+                    if m.special_trigger_stage == 0
+                        && (cur_tag.eq_ignore_ascii_case("event:waterbomb") || m.elapsed_ms >= 2_000)
+                    {
                         m.special_trigger_stage = 1;
-                        self.player_status.trapped_until_ms = self.now_ms + 3_200;
-                        self.damp_racer_velocity(0, 0.15, 2.8);
-                        m.set_hint("陷入水泡！快速交替按 ← → 挣脱水炸弹！", 3600);
+                        for k in 0..5u32 {
+                            let (pt, _) =
+                                self.course.sample_ahead(&self.player_progress, 18.0 + k as f32 * 9.0);
+                            self.hazards.push(ActiveHazard {
+                                kind: HazardKind::WaterBomb,
+                                owner_idx: usize::MAX,
+                                pos: pt,
+                                radius: 9.0,
+                                activate_at_ms: self.now_ms + 250 + k * 100,
+                                expires_at_ms: self.now_ms + 4_500,
+                                triggered: false,
+                            });
+                        }
+                        m.set_hint("水炸弹来袭！陷入水泡时请快速交替按 ← → 挣脱！", 3600);
                     } else if m.special_trigger_stage == 1
-                        && self.now_ms >= self.player_status.trapped_until_ms
+                        && (cur_tag.eq_ignore_ascii_case("event:waterfly") || m.elapsed_ms >= 5_200)
                     {
                         m.special_trigger_stage = 2;
-                        m.set_hint("成功逃脱！全力冲向终点线！", 2600);
+                        self.player_incoming_alert_until_ms = self.now_ms + 1_400;
+                        self.events.push(RaceEvent::IncomingWarning {
+                            item: ItemKind::WaterFly,
+                        });
+                        let spawn_pos = self.player.pos - self.player.forward * 22.0 + Vec3::Z * 2.5;
+                        self.active_missiles.push(ActiveMissile {
+                            kind: ItemKind::WaterFly,
+                            caster_idx: usize::MAX,
+                            target_idx: 0,
+                            start_pos: spawn_pos,
+                            pos: spawn_pos,
+                            prev_pos: spawn_pos,
+                            dir: self.player.forward,
+                            started_at_ms: self.now_ms,
+                            duration_ms: 1_400,
+                        });
+                        m.set_hint("水苍蝇来袭！快速交替按 ← → 挣脱冲线！", 3000);
                     }
                 }
-                "rocket_target" | "waterbomb_target" => {
-                    // Refill preloaded drill item if player missed so they can try again cleanly!
-                    if self.player_inventory.slots[0].is_none()
-                        && self.cubes.is_empty()
-                        && m.elapsed_ms >= 2_200
-                        && (m.elapsed_ms / 2_200) as u8 > m.special_trigger_stage
-                    {
-                        m.special_trigger_stage = (m.elapsed_ms / 2_200) as u8;
-                        if let Some(i0) = m.config.parsed_itemslot0() {
-                            self.player_inventory.push_item(i0);
-                            m.set_hint("已补充练习道具，瞄准靶标按 Ctrl 发射！", 1800);
-                        }
+                "rocket_target" => {
+                    if m.special_trigger_stage == 0 && m.elapsed_ms < 250 {
+                        m.special_trigger_stage = 1;
+                        m.set_hint("按住 Ctrl 瞄准前方靶标，待准星变红后松开发射！", 4500);
+                    }
+                }
+                "waterbomb_target" => {
+                    let cur_tag = self
+                        .course
+                        .sections
+                        .get(self.player_progress.section_id)
+                        .map(|s| s.zone_tag.as_str())
+                        .unwrap_or("");
+                    if m.special_trigger_stage == 0 && cur_tag.eq_ignore_ascii_case("event:waterbomb") {
+                        m.special_trigger_stage = 1;
+                        m.set_hint("绝佳射程！立即按 Ctrl 发射水炸弹击中靶标！", 2800);
+                    }
+                }
+                "magnet_boost" => {
+                    if m.special_trigger_stage == 0 && m.elapsed_ms < 300 {
+                        m.special_trigger_stage = 1;
+                        m.set_hint("按住 Ctrl 瞄准前方铁块，准星变红后松开启动磁铁加速！", 4200);
                     }
                 }
                 "slot_changer" => {
-                    if m.special_trigger_stage == 0 && m.elapsed_ms >= 800 {
+                    if m.special_trigger_stage == 0 && m.elapsed_ms < 300 {
                         m.special_trigger_stage = 1;
-                        m.set_hint("按 Alt/Tab 切换道具顺序，使用加速器冲过终点！", 3500);
+                        m.set_hint("先按 Alt/Tab 将磁铁换到1号槽，再按住 Ctrl 瞄准铁块变红松开！", 4500);
+                    }
+                }
+                "lucci_coins" => {
+                    if m.special_trigger_stage == 0 && m.elapsed_ms < 300 {
+                        m.special_trigger_stage = 1;
+                        m.set_hint(
+                            format!(
+                                "沿赛道收集至少 {} / {} 枚金币并在限时内冲过终点！",
+                                m.coins_required, m.coins_total
+                            ),
+                            4500,
+                        );
+                    }
+                }
+                "drift_boost_req" => {
+                    if m.special_trigger_stage == 0 && m.elapsed_ms < 300 {
+                        m.special_trigger_stage = 1;
+                        m.set_hint("按 Shift 漂移集满氮气，按 Ctrl 使用加速器后再冲过终点！", 4500);
+                    }
+                }
+                "team_item" => {
+                    let cur_tag = self
+                        .course
+                        .sections
+                        .get(self.player_progress.section_id)
+                        .map(|s| s.zone_tag.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let zone_hit = !cur_tag.is_empty()
+                        && !self.triggered_road_zones.iter().any(|z| z == &cur_tag);
+                    if zone_hit && cur_tag == "event:swaterbomb" {
+                        self.triggered_road_zones.push(cur_tag);
+                        // Drop a timed water bomb on Red teammate so player protects team with Angel!
+                        if let Some(ally) = self.ai_karts.iter().find(|a| a.team == self.config.player_team) {
+                            self.hazards.push(ActiveHazard {
+                                kind: HazardKind::TimeBomb,
+                                owner_idx: usize::MAX,
+                                pos: ally.pos + ally.forward * 14.0,
+                                radius: 12.0,
+                                activate_at_ms: self.now_ms + 1_100,
+                                expires_at_ms: self.now_ms + 3_500,
+                                triggered: false,
+                            });
+                        }
+                        m.set_hint("自爆水炸弹警报！快按 Ctrl 施放天使保护红队！", 3000);
+                    } else if zone_hit && cur_tag == "event:ufo" {
+                        self.triggered_road_zones.push(cur_tag);
+                        let p_team = self.config.player_team;
+                        if !self.player_status.has_shield(self.now_ms) {
+                            self.player_status.ufo_until_ms = self.now_ms + 3_500;
+                        }
+                        for ai in &mut self.ai_karts {
+                            if ai.team == p_team && !ai.status.has_shield(self.now_ms) {
+                                ai.status.ufo_until_ms = self.now_ms + 3_500;
+                            }
+                        }
+                        m.set_hint("UFO 减速干扰！使用电磁波解除减速助红队夺冠！", 3000);
                     }
                 }
                 _ => {}
             }
         }
 
-        // 6. Evaluate Pass / Fail when player finishes (or rival wins first in Duel/KnockOut/Escape).
+        // 6. Evaluate binary-exact Pass / Fail (`0x521100` + `0x78b430` + `0x5238e0` + `0x6ab150`)!
         if self.player_finished {
             let ft = self.player_finish_ms.unwrap_or(m.elapsed_ms);
             m.finish_time_ms = Some(ft);
-            let rival_won_ahead = self
+            let best_red_ms = self
                 .ai_karts
                 .iter()
-                .any(|a| a.team != self.config.player_team && a.finished && a.finish_time_ms.unwrap_or(u32::MAX) < ft);
-            let fail_reason = match m.config.kind {
-                MissionKind::RivalDuel | MissionKind::KnockOut if rival_won_ahead => {
-                    Some("对手抢先冲过终点，再挑战一次吧！".to_string())
+                .filter(|a| a.team == self.config.player_team && a.finished)
+                .filter_map(|a| a.finish_time_ms)
+                .fold(ft, |acc, t| acc.min(t));
+            let enemy_won_ahead = self.ai_karts.iter().any(|a| {
+                a.team != self.config.player_team
+                    && a.finished
+                    && a.finish_time_ms.unwrap_or(u32::MAX) < ft
+            });
+            let enemy_beat_red_team = self.ai_karts.iter().any(|a| {
+                a.team != self.config.player_team
+                    && a.finished
+                    && a.finish_time_ms.unwrap_or(u32::MAX) < best_red_ms
+            });
+
+            let fail_reason = match m.config.special_drill.as_str() {
+                "item_pickup" if m.items_picked_up == 0 => {
+                    Some("未吃到道具箱！请驾驶赛车撞击赛道上的道具箱再冲线！".to_string())
                 }
-                MissionKind::Escape if rival_won_ahead => {
-                    Some("追击者抢先冲线，逃脱失败！".to_string())
+                "booster_use" if !m.booster_used && m.items_used == 0 => {
+                    Some("未使用加速器！请按 Ctrl 使用加速器后再冲过终点！".to_string())
                 }
-                _ if m.config.target_hits_needed > 0
-                    && m.target_hits < m.config.target_hits_needed =>
-                {
+                "lucci_coins" if m.coins_required > 0 && m.coins_collected < m.coins_required => {
                     Some(format!(
-                        "目标命中不足 ({}/{})，请先用道具击中目标再冲线！",
-                        m.target_hits, m.config.target_hits_needed
+                        "金币收集不足 ({}/{})，请收集赛道上的金币后再冲过终点！",
+                        m.coins_collected, m.coins_required
                     ))
                 }
-                _ => None,
+                "shield_block" if !m.shield_blocked => {
+                    Some("未成功使用护盾防御水苍蝇攻击！请看准警告按 Ctrl 防御！".to_string())
+                }
+                "magnet_boost" if m.magnet_hits == 0 => {
+                    Some("未成功使用磁铁吸附铁块！请按住 Ctrl 瞄准变红后再松开！".to_string())
+                }
+                "slot_changer" if !m.slot_swapped => {
+                    Some("未切换道具槽！请先按 Alt/Tab 切换道具顺序再使用磁铁！".to_string())
+                }
+                "slot_changer" if m.magnet_hits == 0 => {
+                    Some("未成功使用磁铁吸附铁块！请按住 Ctrl 瞄准变红后再松开！".to_string())
+                }
+                "drift_boost_req" if !m.drift_boost_used => {
+                    Some("未使用漂移获得的加速器！请先漂移积满氮气并按 Ctrl 加速！".to_string())
+                }
+                "flag_run" if !m.flag_delivered => {
+                    Some("未将旗帜送入得分点！请用导弹击落旗帜后驶入光柱得分区域！".to_string())
+                }
+                "team_item" if enemy_beat_red_team => {
+                    Some("蓝队抢先冲过终点，组队道具赛挑战失败！".to_string())
+                }
+                _ => match m.config.kind {
+                    MissionKind::RivalDuel | MissionKind::KnockOut if enemy_won_ahead => {
+                        Some("对手抢先冲过终点，再挑战一次吧！".to_string())
+                    }
+                    MissionKind::Escape if enemy_won_ahead => {
+                        Some("追击者抢先冲线，逃脱失败！".to_string())
+                    }
+                    _ if m.config.target_hits_needed > 0
+                        && m.target_hits < m.config.target_hits_needed =>
+                    {
+                        Some(format!(
+                            "目标命中不足 ({}/{})，请先用道具击中全部目标再冲线！",
+                            m.target_hits, m.config.target_hits_needed
+                        ))
+                    }
+                    _ => None,
+                },
             };
             if let Some(reason) = fail_reason {
                 m.outcome = MissionOutcome::Failed(reason.clone());
@@ -2595,6 +3051,384 @@ impl RaceWorld {
         self.racers_order = order;
     }
 
+    /// Exact decompiled KartRider Rocket (`0x65b6f0`) & Magnet (`0x65ff60`) targeting cone:
+    /// - `3.0 < fwd_dist < 300.0`
+    /// - `max_lat = fwd_dist * 0.0333 + 10.0` (10 m near, 20 m at 300 m)
+    /// - `d = |lat_dist| / max_lat` (`< 0.5` = `OnTarget (2)`, `< 1.0` = `InRange (1)`, else `Aim (0)`)
+    /// Picks the valid non-teammate target ahead with the lowest `d`.
+    pub fn eval_aim_target(&self, caster_idx: usize, item: ItemKind) -> (u8, f32, Option<usize>) {
+        let caster_pos = self.racer_pos(caster_idx);
+        let caster_fwd = self.racer_fwd(caster_idx).normalize_or(Vec3::Y);
+        let caster_right = caster_fwd.cross(Vec3::Z).normalize_or(Vec3::X);
+        let is_team = self.config.mode.is_team_mode();
+        let caster_team = self.racer_team(caster_idx);
+        let ai_base = self.ai_base();
+        let total = self.total_racers();
+
+        let mut best_d = f32::MAX;
+        let mut best_idx: Option<usize> = None;
+
+        for idx in 0..total {
+            if idx == caster_idx {
+                continue;
+            }
+            if is_team && self.racer_team(idx) == caster_team {
+                continue;
+            }
+            if idx >= ai_base {
+                let ai = &self.ai_karts[idx - ai_base];
+                // Skip stationary targets already knocked out (e.g., on `0x17`/`0x31`).
+                if ai.is_stationary_target && ai.target_hit_done {
+                    continue;
+                }
+                // `iron` blocks are magnetic targets (`Magnet`), NOT rocket targets (`Rocket`),
+                // unless no non-iron target exists.
+                if item == ItemKind::Rocket && ai.is_iron_target {
+                    continue;
+                }
+            }
+            let diff = self.racer_pos(idx) - caster_pos;
+            let fwd = diff.dot(caster_fwd);
+            if fwd <= 3.0 || fwd >= 300.0 {
+                continue;
+            }
+            let lat = diff.dot(caster_right).abs();
+            let max_lat = fwd * 0.0333 + 10.0;
+            let d = lat / max_lat;
+            if d < 1.0 && d < best_d {
+                best_d = d;
+                best_idx = Some(idx);
+            }
+        }
+
+        if let Some(t_idx) = best_idx {
+            let state = if best_d < 0.5 { 2 } else { 1 };
+            (state, best_d, Some(t_idx))
+        } else {
+            (0, 1.0, None)
+        }
+    }
+
+    /// Drives the player's hold-Ctrl targeting crosshair (`Rocket` / `Magnet`) per
+    /// `0x65aba0`/`0x65ace0`/`0x65d3c0` & `0x65fc00`/`0x65fcb0`/`0x660550`.
+    /// Returns `true` if `Ctrl` was handled by aim mode (so caller should not fall through to instant item use).
+    fn step_player_aim(
+        &mut self,
+        can_act: bool,
+        item_pressed: bool,
+        item_held: bool,
+        item_released: bool,
+    ) -> bool {
+        if !can_act {
+            if let Some(aim) = self.player_aim.take() {
+                if aim.infinite_retry {
+                    self.player_inventory.slots[0] = Some(aim.item);
+                }
+            }
+            return false;
+        }
+
+        // Start aiming on Ctrl press if front item is Rocket or Magnet!
+        if self.player_aim.is_none() && item_pressed {
+            if let Some(front) = self.player_inventory.slots[0] {
+                if front.requires_hold_aim() {
+                    let infinite_retry = self
+                        .mission
+                        .as_ref()
+                        .is_some_and(|m| m.config.special_drill == "rocket_target");
+                    let _ = self.player_inventory.consume_front();
+                    let (lock_state, score_d, target_idx) = self.eval_aim_target(0, front);
+                    self.player_aim = Some(AimItemState {
+                        item: front,
+                        lock_state,
+                        score_d,
+                        target_idx,
+                        started_at_ms: self.now_ms,
+                        infinite_retry,
+                    });
+                    self.events.push(RaceEvent::ItemAimStart { item: front });
+                    // If Ctrl was tapped & released within the very same frame, still resolve release cleanly below.
+                    if !item_released && item_held {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        let Some(mut aim) = self.player_aim else {
+            return false;
+        };
+
+        // Recompute live cone lock state every tick while Ctrl is held.
+        let (lock_state, score_d, target_idx) = self.eval_aim_target(0, aim.item);
+        aim.lock_state = lock_state;
+        aim.score_d = score_d;
+        aim.target_idx = target_idx;
+
+        if item_released || !item_held {
+            self.player_aim = None;
+            if aim.lock_state == 2 {
+                if let Some(t_idx) = aim.target_idx {
+                    match aim.item {
+                        ItemKind::Rocket => {
+                            self.launch_homing_missile(ItemKind::Rocket, 0, t_idx, 1_500);
+                        }
+                        ItemKind::Magnet => {
+                            self.launch_magnet_pull(0, t_idx);
+                        }
+                        _ => {}
+                    }
+                    return true;
+                }
+            }
+            // Released without red lock-on -> misfire (`misfire.ogg`), NO hit!
+            self.events.push(RaceEvent::ItemMisfire { item: aim.item });
+            if aim.infinite_retry {
+                // `0x04` Novice Missile Practice (`0x739c00`): restore Rocket immediately for infinite retries!
+                if self.player_inventory.slots[0].is_none() {
+                    self.player_inventory.slots[0] = Some(aim.item);
+                } else {
+                    let old0 = self.player_inventory.slots[0].replace(aim.item);
+                    if self.player_inventory.slots[1].is_none() {
+                        self.player_inventory.slots[1] = old0;
+                    }
+                }
+            }
+            return true;
+        }
+
+        self.player_aim = Some(aim);
+        true
+    }
+
+    /// Launches a real 3D homing parabolic projectile (`Rocket` 1500 ms per `0x65d3c0`, or `WaterFly`).
+    pub fn launch_homing_missile(
+        &mut self,
+        kind: ItemKind,
+        caster_idx: usize,
+        target_idx: usize,
+        duration_ms: u32,
+    ) {
+        let start_pos = self.racer_pos(caster_idx) + Vec3::Z * 1.2;
+        let dir = (self.racer_pos(target_idx) - start_pos).normalize_or(self.racer_fwd(caster_idx));
+        self.events.push(RaceEvent::ItemUsed {
+            racer_idx: caster_idx,
+            item: kind,
+        });
+        if target_idx == 0 {
+            self.player_incoming_alert_until_ms = self.now_ms + duration_ms;
+            self.events.push(RaceEvent::IncomingWarning { item: kind });
+        }
+        self.active_missiles.push(ActiveMissile {
+            kind,
+            caster_idx,
+            target_idx,
+            start_pos,
+            pos: start_pos,
+            prev_pos: start_pos,
+            dir,
+            started_at_ms: self.now_ms,
+            duration_ms: duration_ms.max(200),
+        });
+    }
+
+    /// Activates an authentic 3000 ms magnetic tether pulling `caster_idx` toward `target_idx` (`0x660550`).
+    pub fn launch_magnet_pull(&mut self, caster_idx: usize, target_idx: usize) {
+        let now = self.now_ms;
+        let dur_ms = self.item_tables.spec(ItemKind::Magnet).use_ms.max(2500);
+        self.status_mut(caster_idx).magnet_until_ms = now + dur_ms;
+        self.active_magnets.push(ActiveMagnetPull {
+            caster_idx,
+            target_idx,
+            until_ms: now + dur_ms,
+        });
+        self.events.push(RaceEvent::ItemUsed {
+            racer_idx: caster_idx,
+            item: ItemKind::Magnet,
+        });
+        self.events.push(RaceEvent::ItemHit {
+            attacker_idx: caster_idx,
+            target_idx,
+            item: ItemKind::Magnet,
+            blocked: false,
+        });
+    }
+
+    /// Steps all in-flight parabolic homing missiles (`0x65d3c0` case 1) and resolves impact on arrival.
+    fn step_active_missiles(&mut self) {
+        if self.active_missiles.is_empty() {
+            return;
+        }
+        let now = self.now_ms;
+        let total = self.total_racers();
+        let mut arrived: Vec<(ItemKind, usize, usize)> = Vec::new();
+        let mut idx = 0usize;
+        while idx < self.active_missiles.len() {
+            let target_idx = self.active_missiles[idx].target_idx;
+            if target_idx >= total {
+                self.active_missiles.swap_remove(idx);
+                continue;
+            }
+            let target_pos = self.racer_pos(target_idx);
+            let m = &mut self.active_missiles[idx];
+            let elapsed = now.saturating_sub(m.started_at_ms);
+            let dur = m.duration_ms.max(1);
+            let s = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
+            // Exact `0x65d3c0` quadratic homing interpolation + parabolic Z arc peaking at +4m!
+            let base_pos = m.start_pos.lerp(target_pos, s * s);
+            let tf = elapsed as f32;
+            let df = dur as f32;
+            let z_arc = ((tf - df) * tf) * (-12.0 / (df * df)) + 1.0;
+            let next_pos = base_pos + Vec3::Z * z_arc;
+            let delta = next_pos - m.pos;
+            m.prev_pos = m.pos;
+            m.pos = next_pos;
+            if delta.length_squared() > 1e-4 {
+                m.dir = delta.normalize();
+            }
+            if elapsed >= dur {
+                arrived.push((m.kind, m.caster_idx, m.target_idx));
+                self.active_missiles.swap_remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
+
+        let ai_base = self.ai_base();
+        for (kind, caster_idx, target_idx) in arrived {
+            let blocked = self.status_mut(target_idx).try_block_attack(now);
+            let spec = self.item_tables.spec(kind).clone();
+            if !blocked {
+                if kind == ItemKind::WaterFly {
+                    self.status_mut(target_idx).trapped_until_ms = now + spec.affect_ms;
+                    self.damp_racer_velocity(target_idx, 0.2, 3.2);
+                } else {
+                    self.status_mut(target_idx).spin_until_ms = now + spec.affect_ms;
+                    let factor = if target_idx == 0 { 0.25 } else { 0.18 };
+                    let z_kick = if target_idx == 0 { 7.5 } else { 0.0 };
+                    self.damp_racer_velocity(target_idx, factor, z_kick);
+                }
+                if target_idx >= ai_base {
+                    if let Some(ai) = self.ai_karts.get_mut(target_idx - ai_base) {
+                        if ai.is_stationary_target {
+                            ai.target_hit_done = true;
+                        }
+                    }
+                }
+                // Flag Practice (`0x26`): hitting the flag holder knocks the flag onto the ground!
+                let drop_pos = self.racer_pos(target_idx) + Vec3::Z * 0.6;
+                if let Some(ref mut fs) = self.flag_state {
+                    if fs.holder_idx == Some(target_idx) {
+                        fs.holder_idx = None;
+                        fs.pos = drop_pos;
+                        if let Some(m) = self.mission.as_mut() {
+                            m.set_hint("海盗船长掉落旗帜！快开过去拾取并送往得分光柱！", 3600);
+                        }
+                    }
+                }
+            }
+            self.events.push(RaceEvent::ItemHit {
+                attacker_idx: caster_idx,
+                target_idx,
+                item: kind,
+                blocked,
+            });
+        }
+    }
+
+    /// Applies authentic 4000N magnetic pull (`GoItemMagnet`, `0x660550`) toward each locked target.
+    fn step_active_magnets(&mut self, step_ms: u32) {
+        if self.active_magnets.is_empty() {
+            return;
+        }
+        let now = self.now_ms;
+        let dt_s = step_ms as f32 * 0.001;
+        let total = self.total_racers();
+        for mag in &self.active_magnets {
+            if now >= mag.until_ms || mag.target_idx >= total {
+                continue;
+            }
+            let target_pos = self.racer_pos(mag.target_idx);
+            let caster_pos = self.racer_pos(mag.caster_idx);
+            let diff = target_pos - caster_pos;
+            let dist = diff.length();
+            if dist > 2.5 && mag.caster_idx == 0 {
+                let pull_dir = Vec3::new(diff.x, diff.y, 0.0).normalize_or_zero();
+                // Authentic `4000 N / mass (~145 kg) ≈ 27.5 m/s²` forward magnetic pull capped safely!
+                self.player.vel += pull_dir * (26.5 * dt_s);
+                let spd = self.player.vel.length();
+                if spd > 82.0 {
+                    self.player.vel *= 82.0 / spd;
+                }
+            }
+        }
+        self.active_magnets.retain(|m| now < m.until_ms);
+    }
+
+    /// Detects player pickup of 3D `ToLucci` track coins (`0x5960b0`, `village_C101` `0x05`).
+    fn step_lucci_coins(&mut self) {
+        let ppos = self.player.pos;
+        let total = self.luccis.len() as u16;
+        let mut collected_now = 0u16;
+        let mut already = 0u16;
+        for coin in &mut self.luccis {
+            if coin.collected {
+                already = already.saturating_add(1);
+                continue;
+            }
+            let dx = ppos.x - coin.pos.x;
+            let dy = ppos.y - coin.pos.y;
+            let dz = (ppos.z - coin.pos.z).abs();
+            // Generous 3.0 m horizontal + 3.5 m vertical pickup sphere so fast karts never tunnel through coins!
+            if dx * dx + dy * dy <= 3.0 * 3.0 && dz <= 3.5 {
+                coin.collected = true;
+                collected_now = collected_now.saturating_add(1);
+            }
+        }
+        if collected_now > 0 {
+            let new_total = already.saturating_add(collected_now);
+            self.events.push(RaceEvent::CoinCollected {
+                count: new_total,
+                total,
+            });
+        }
+    }
+
+    /// Updates Flag Practice (`0x26` `village_C113`, `ChallengeFlagStage` `0x7b3190`).
+    fn step_flag_drill(&mut self) {
+        let Some(mut fs) = self.flag_state.take() else {
+            return;
+        };
+        if !fs.delivered {
+            let ppos = self.player.pos;
+            match fs.holder_idx {
+                Some(holder) => {
+                    fs.pos = self.racer_pos(holder) + Vec3::Z * 1.4;
+                    if holder == 0 {
+                        // Deliver flag into `portal0` scoring zone!
+                        let dx = ppos.x - fs.portal_pos.x;
+                        let dy = ppos.y - fs.portal_pos.y;
+                        if dx * dx + dy * dy <= 7.0 * 7.0 {
+                            fs.delivered = true;
+                        }
+                    }
+                }
+                None => {
+                    // Dropped flag on ground: drive over within 3.8 m to pick it up!
+                    let dx = ppos.x - fs.pos.x;
+                    let dy = ppos.y - fs.pos.y;
+                    if dx * dx + dy * dy <= 3.8 * 3.8 {
+                        fs.holder_idx = Some(0);
+                        if let Some(m) = self.mission.as_mut() {
+                            m.set_hint("已夺得旗帜！赶紧驶向红色光柱得分点！", 3800);
+                        }
+                    }
+                }
+            }
+        }
+        self.flag_state = Some(fs);
+    }
+
     fn step_item_cubes(&mut self) {
         let total = self.total_racers();
         let remote_end = self.ai_base();
@@ -2605,6 +3439,7 @@ impl RaceWorld {
                 continue;
             }
             let cpos = self.cubes[c_idx].pos;
+            let c_item_type = self.cubes[c_idx].item_type;
             for r_idx in 0..total {
                 let rpos = self.racer_pos(r_idx);
                 if (rpos - cpos).length_squared() <= 2.4 * 2.4 {
@@ -2612,12 +3447,34 @@ impl RaceWorld {
                     let rank = self.rank_of(r_idx);
                     let tier = RankTier::from_rank(rank, total);
                     let seed = self.next_rand();
+                    // Binary-exact per-cube overrides from `ChallengeItemStage::onEnter` (`0x738600`):
+                    // - `0x31` (`village_L04_02`): cube `item_type == 5` (`ic05` before `iron`) -> `Magnet`, others `Rocket`.
+                    // - `0x34` (`village_L04_05`): cube `item_type < 6` (`1..=5`) -> `Angel`, others `Emp`.
+                    // - `0x26` (`village_C113`): always `Rocket`.
+                    let special_override = self.mission.as_ref().and_then(|m| {
+                        match m.config.mission_id.as_str() {
+                            "0x31" => Some(if c_item_type == 5 {
+                                ItemKind::Magnet
+                            } else {
+                                ItemKind::Rocket
+                            }),
+                            "0x34" => Some(if c_item_type < 6 {
+                                ItemKind::Angel
+                            } else {
+                                ItemKind::Emp
+                            }),
+                            "0x26" => Some(ItemKind::Rocket),
+                            _ => None,
+                        }
+                    });
                     let mission_cube_pool = self
                         .mission
                         .as_ref()
                         .map(|m| m.config.parsed_cube_items())
                         .filter(|v| !v.is_empty());
-                    let rolled = if let Some(pool) = mission_cube_pool {
+                    let rolled = if let Some(ov) = special_override {
+                        ov
+                    } else if let Some(pool) = mission_cube_pool {
                         pool[(seed as usize) % pool.len()]
                     } else {
                         self.item_tables.roll_item(team, tier, seed)
@@ -2742,7 +3599,22 @@ impl RaceWorld {
                 } else {
                     self.ai_karts[caster_idx - remote_end].progress.clone()
                 };
-                let (drop_pt, _) = self.course.sample_ahead(&prog, 45.0);
+                let (mut drop_pt, _) = self.course.sample_ahead(&prog, 48.0);
+                // On `0x11` WaterBomb Practice (`village_C108`), snap onto `target0` when fired within authentic range (`22..82 m`).
+                if caster_idx == 0
+                    && kind == ItemKind::WaterBomb
+                    && self
+                        .mission
+                        .as_ref()
+                        .is_some_and(|m| m.config.special_drill == "waterbomb_target")
+                {
+                    if let Some(t) = self.ai_karts.iter().find(|a| a.is_stationary_target && !a.target_hit_done) {
+                        let d = (t.pos - caster_pos).dot(caster_fwd);
+                        if (22.0..=82.0).contains(&d) {
+                            drop_pt = t.pos;
+                        }
+                    }
+                }
                 self.hazards.push(ActiveHazard {
                     kind: if kind == ItemKind::WaterBomb {
                         HazardKind::WaterBomb
@@ -2752,8 +3624,8 @@ impl RaceWorld {
                     owner_idx: caster_idx,
                     pos: drop_pt,
                     radius: spec.size.max(10.0),
-                    activate_at_ms: now + spec.use_ms,
-                    expires_at_ms: now + spec.use_ms + spec.set_ms,
+                    activate_at_ms: now + spec.use_ms.min(850),
+                    expires_at_ms: now + spec.use_ms.min(850) + spec.set_ms,
                     triggered: false,
                 });
             }
@@ -2844,7 +3716,9 @@ impl RaceWorld {
             if h.triggered || now < h.activate_at_ms || now >= h.expires_at_ms {
                 continue;
             }
-            let owner_team = if h.owner_idx == 0 {
+            let owner_team = if h.owner_idx == usize::MAX {
+                player_team.other()
+            } else if h.owner_idx == 0 {
                 player_team
             } else if h.owner_idx <= remote_len {
                 self.remote_karts[h.owner_idx - 1].team
@@ -2852,7 +3726,7 @@ impl RaceWorld {
                 self.ai_karts
                     .get(h.owner_idx - 1 - remote_len)
                     .map(|a| a.team)
-                    .unwrap_or(TeamId::Red)
+                    .unwrap_or(player_team.other())
             };
             for r_idx in 0..total {
                 let (rpos, rteam) = if r_idx == 0 {
@@ -2918,6 +3792,14 @@ impl RaceWorld {
                     if !blocked {
                         self.status_mut(target_idx).trapped_until_ms = now + 2000;
                         self.damp_racer_velocity(target_idx, 0.15, 0.0);
+                        let ai_base = self.ai_base();
+                        if target_idx >= ai_base {
+                            if let Some(ai) = self.ai_karts.get_mut(target_idx - ai_base) {
+                                if ai.is_stationary_target {
+                                    ai.target_hit_done = true;
+                                }
+                            }
+                        }
                     }
                     self.events.push(RaceEvent::ItemHit {
                         attacker_idx: owner_idx,
@@ -3367,7 +4249,33 @@ impl RaceWorld {
             "sound/fx/etc/race_over",
             "sound/fx/etc/wrongway",
             "sound/fx/etc/reset",
+            "sound/fx/etc/slot_changer",
             "sound/fx/item/itemCube/eaten",
+            "sound/fx/item/lucci/eaten",
+            "sound/fx/item/rocket/aiming",
+            "sound/fx/item/rocket/inrange",
+            "sound/fx/item/rocket/ontarget",
+            "sound/fx/item/rocket/misfire",
+            "sound/fx/item/rocket/shooting",
+            "sound/fx/item/rocket/exploding",
+            "sound/fx/item/rocket/shield",
+            "sound/fx/item/magnet/aiming",
+            "sound/fx/item/magnet/inrange",
+            "sound/fx/item/magnet/ontarget",
+            "sound/fx/item/magnet/misfire",
+            "sound/fx/item/magnet/using",
+            "sound/fx/item/waterBomb/firing",
+            "sound/fx/item/waterBomb/set",
+            "sound/fx/item/waterBomb/trapped",
+            "sound/fx/item/waterFly/firing",
+            "sound/fx/item/waterFly/fired",
+            "sound/fx/item/waterFly/shield",
+            "sound/fx/item/shield/shield",
+            "sound/fx/item/devil/using",
+            "sound/fx/item/devil/affecting",
+            "sound/fx/item/angel/using",
+            "sound/fx/item/emp/using",
+            "sound/fx/item/timeBomb/trapped",
             "sound/bgm/main/game_win",
             "sound/bgm/main/game_lose",
             "sound/bgm/main/game_result",
@@ -3480,6 +4388,27 @@ impl RaceWorld {
             mixer.sync_booster_sound(slot_key, self.player.boost_generation, clip, gain);
         } else {
             mixer.sync_booster_sound(0, 0, None, 0.0);
+        }
+        // State-driven looping Rocket/Magnet lock-on cue (`inrange.ogg` / `ontarget.ogg`) matching
+        // `GoItemRocket::update` (`0x65d3c0`) & `GoItemMagnet::update` (`0x660550`):
+        let aim_loop_spec: Option<(u8, &str)> = if !self.player_finished
+            && self.phase == RacePhase::Racing
+        {
+            self.player_aim.and_then(|aim| match (aim.item, aim.lock_state) {
+                (ItemKind::Rocket, 1) => Some((1, "sound/fx/item/rocket/inrange")),
+                (ItemKind::Rocket, 2) => Some((2, "sound/fx/item/rocket/ontarget")),
+                (ItemKind::Magnet, 1) => Some((3, "sound/fx/item/magnet/inrange")),
+                (ItemKind::Magnet, 2) => Some((4, "sound/fx/item/magnet/ontarget")),
+                _ => None,
+            })
+        } else {
+            None
+        };
+        if let Some((key, path)) = aim_loop_spec {
+            let clip = bank.load(vfs, path).ok();
+            mixer.sync_aim_loop(key, clip, 0.82);
+        } else {
+            mixer.sync_aim_loop(0, None, 0.0);
         }
         for ev in events {
             match ev {
@@ -3616,6 +4545,85 @@ impl RaceWorld {
                         }
                     }
                 }
+                RaceEvent::ItemPickedUp { racer_idx: 0, .. } => {
+                    let _ = kr_audio::trigger_cue(
+                        bank,
+                        vfs,
+                        mixer,
+                        "sound/fx/item/itemCube/eaten",
+                        0.82,
+                        0.0,
+                    );
+                }
+                RaceEvent::ItemAimStart { item } => {
+                    let path = match item {
+                        ItemKind::Magnet => "sound/fx/item/magnet/aiming",
+                        _ => "sound/fx/item/rocket/aiming",
+                    };
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.85, 0.0);
+                }
+                RaceEvent::ItemMisfire { item } => {
+                    let path = match item {
+                        ItemKind::Magnet => "sound/fx/item/magnet/misfire",
+                        _ => "sound/fx/item/rocket/misfire",
+                    };
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.88, 0.0);
+                }
+                RaceEvent::ItemSlotSwapped => {
+                    let _ = kr_audio::trigger_cue(
+                        bank,
+                        vfs,
+                        mixer,
+                        "sound/fx/etc/slot_changer",
+                        0.88,
+                        0.0,
+                    );
+                }
+                RaceEvent::CoinCollected { .. } => {
+                    let _ = kr_audio::trigger_cue(
+                        bank,
+                        vfs,
+                        mixer,
+                        "sound/fx/item/lucci/eaten",
+                        0.88,
+                        0.0,
+                    );
+                }
+                RaceEvent::IncomingWarning { item } => {
+                    let path = match item {
+                        ItemKind::WaterFly => "sound/fx/item/waterFly/firing",
+                        _ => "sound/fx/item/rocket/ontarget",
+                    };
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.90, 0.0);
+                }
+                RaceEvent::ItemHit {
+                    attacker_idx,
+                    target_idx,
+                    item,
+                    blocked,
+                } => {
+                    if *attacker_idx != 0 && *target_idx != 0 {
+                        continue;
+                    }
+                    let path = if *blocked {
+                        match item {
+                            ItemKind::Rocket => "sound/fx/item/rocket/shield",
+                            ItemKind::WaterFly => "sound/fx/item/waterFly/shield",
+                            _ => "sound/fx/item/shield/shield",
+                        }
+                    } else {
+                        match item {
+                            ItemKind::Rocket => "sound/fx/item/rocket/exploding",
+                            ItemKind::WaterBomb => "sound/fx/item/waterBomb/trapped",
+                            ItemKind::WaterFly => "sound/fx/item/waterFly/fired",
+                            ItemKind::TimeBomb => "sound/fx/item/timeBomb/trapped",
+                            ItemKind::Devil => "sound/fx/item/devil/affecting",
+                            ItemKind::Magnet => continue, // `magnet/using` already triggered
+                            _ => "sound/fx/kart/crash",
+                        }
+                    };
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.92, 0.0);
+                }
                 RaceEvent::ItemUsed { racer_idx, item } => {
                     // `ItemKind::Booster` audio is driven 100% statefully by `sync_booster_sound`
                     // above (`0x6806e9`), and personal item-use cues only play for the local kart
@@ -3624,24 +4632,25 @@ impl RaceWorld {
                         continue;
                     }
                     let gain = if *racer_idx == 0 {
-                        0.85
+                        0.88
                     } else if matches!(item, ItemKind::Devil | ItemKind::Ufo) {
-                        0.45
+                        0.55
                     } else {
                         continue;
                     };
                     let path = match item {
                         ItemKind::Rocket => "sound/fx/item/rocket/shooting",
-                        ItemKind::WaterFly => "sound/fx/item/waterFly/fired",
-                        ItemKind::WaterBomb => "sound/fx/item/waterBomb/set",
+                        ItemKind::WaterFly => "sound/fx/item/waterFly/firing",
+                        ItemKind::WaterBomb => "sound/fx/item/waterBomb/firing",
                         ItemKind::Devil => "sound/fx/item/devil/using",
                         ItemKind::Emp => "sound/fx/item/emp/using",
                         ItemKind::Magnet => "sound/fx/item/magnet/using",
                         ItemKind::Ufo => "sound/fx/item/areaUfo/using",
-                        ItemKind::Shield | ItemKind::Angel => "sound/fx/item/angel/using",
+                        ItemKind::Shield => "sound/fx/item/shield/shield",
+                        ItemKind::Angel => "sound/fx/item/angel/using",
                         ItemKind::Cloud => "sound/fx/item/cloud/disappear",
                         ItemKind::Banana => "sound/fx/kart/throw",
-                        ItemKind::TimeBomb => "sound/fx/item/timeBomb/trapped",
+                        ItemKind::TimeBomb => "sound/fx/item/timeBomb/firing",
                         ItemKind::Booster => unreachable!(),
                     };
                     let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, gain, 0.0);

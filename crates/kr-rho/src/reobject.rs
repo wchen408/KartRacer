@@ -323,6 +323,14 @@ pub enum ReObjectKind {
         scale: [f32; 3],
         item_type: u32,
     },
+    ToLucci {
+        name: String,
+        extra_xml: Option<ReXmlNode>,
+        rot_3x3: [f32; 9],
+        trans: [f32; 3],
+        scale: [f32; 3],
+        coin_id: u32,
+    },
     ToMovableObject {
         name: String,
         extra_xml: Option<ReXmlNode>,
@@ -1332,7 +1340,7 @@ impl<'a> Reader<'a> {
                     params,
                 })
             }
-            HASH_TO_ITEM_CUBE | HASH_TO_LUCCI => {
+            HASH_TO_ITEM_CUBE => {
                 let (name, extra_xml) = self.read_track_object_head()?;
                 let (rot_3x3, trans, scale) = self.read_trs()?;
                 let item_type = self.u32()?;
@@ -1343,6 +1351,19 @@ impl<'a> Reader<'a> {
                     trans,
                     scale,
                     item_type,
+                })
+            }
+            HASH_TO_LUCCI => {
+                let (name, extra_xml) = self.read_track_object_head()?;
+                let (rot_3x3, trans, scale) = self.read_trs()?;
+                let coin_id = self.u32()?;
+                Ok(ReObjectKind::ToLucci {
+                    name,
+                    extra_xml,
+                    rot_3x3,
+                    trans,
+                    scale,
+                    coin_id,
                 })
             }
             HASH_TO_MOVABLE_OBJECT => {

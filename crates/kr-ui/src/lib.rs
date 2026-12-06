@@ -1446,4 +1446,101 @@ mod tests {
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &podium_png);
         assert!(podium_png.exists());
     }
+
+    #[test]
+    fn renders_1080p_license_missile_crosshair_and_lucci_coins() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let catalog = kr_game::LicenseCatalog::load(&vfs);
+        let out_dir = std::path::Path::new(
+            "/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch",
+        );
+        let _ = std::fs::create_dir_all(out_dir);
+
+        // 1) 0x04 Novice Missile Practice (`village_C005`): hold Ctrl aimed at native `target2.1s`
+        //    -> verifies authentic rotating RED `crosshairc.png` + target model + Practice Kart!
+        let ex04 = catalog.get("0x04").expect("0x04");
+        let m04 = ex04.to_mission_config();
+        let cfg04 = RaceConfig {
+            track_id: m04.track_id.clone(),
+            mode: GameMode::ItemIndi,
+            speed_type: m04.speed_type,
+            kart_id: 0,
+            kart_folder: m04.fixed_kart_folder.clone(),
+            laps_override: Some(m04.laps),
+            skip_countdown: true,
+            mission: Some(m04),
+            ..Default::default()
+        };
+        let mut session =
+            KartRiderSession::boot(&gpu, Arc::clone(&vfs), None, cfg04, CLASSIC_ASPECT, false)
+                .expect("boot 0x04");
+        assert!(session.ui_tex.crosshair_a.is_some());
+        assert!(session.ui_tex.crosshair_b.is_some());
+        assert!(session.ui_tex.crosshair_c.is_some());
+        assert!(session.target_dummy_groups.first().is_some_and(|x| x.is_some()));
+
+        // Point player kart directly at target0 (~32m ahead) using authentic `spawn_at` so `quat` & camera align!
+        let tpos = session.world.ai_karts[0].pos;
+        let to_t = (tpos - session.world.player.pos).normalize();
+        let fwd_t = glam::Vec3::new(to_t.x, to_t.y, 0.0).normalize_or(glam::Vec3::Y);
+        let right_t = fwd_t.cross(glam::Vec3::Z).normalize_or(glam::Vec3::X);
+        let pose04 = kr_physics::StartPose {
+            name: "aim04".into(),
+            pos: tpos - fwd_t * 32.0 + glam::Vec3::Z * 0.5,
+            rot: glam::Mat3::from_cols(-right_t, -fwd_t, glam::Vec3::Z),
+            right: right_t,
+            forward: fwd_t,
+            up: glam::Vec3::Z,
+        };
+        session.world.player.spawn_at(&pose04, Some(&session.world.track));
+        let mut hold_ctrl = InputState::default();
+        hold_ctrl.set_item_bit(2, true);
+        for _ in 0..8 {
+            session.step_frame(20, hold_ctrl, &gpu);
+            hold_ctrl.clear_events();
+        }
+        assert_eq!(
+            session.world.player_aim.map(|a| a.lock_state),
+            Some(2),
+            "expected RED OnTarget crosshair lock in 0x04 render capture"
+        );
+        let ch_png = out_dir.join("verify_license_04_crosshair_lock.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &ch_png);
+        assert!(ch_png.exists());
+
+        // 2) 0x05 Novice Final Loop (`village_C101`): verifies 50 spinning golden 3D `ToLucci`
+        //    coins (`item/lucci/item00.1s`) lined up along the loop + `COINS` HUD counter!
+        let ex05 = catalog.get("0x05").expect("0x05");
+        let m05 = ex05.to_mission_config();
+        let cfg05 = RaceConfig {
+            track_id: m05.track_id.clone(),
+            mode: GameMode::TimeAttack,
+            speed_type: m05.speed_type,
+            kart_id: 0,
+            kart_folder: m05.fixed_kart_folder.clone(),
+            laps_override: Some(m05.laps),
+            skip_countdown: true,
+            mission: Some(m05),
+            ..Default::default()
+        };
+        session
+            .reload_race(&gpu, cfg05, CLASSIC_ASPECT)
+            .expect("reload 0x05 village_C101");
+        assert_eq!(session.world.luccis.len(), 50);
+        assert_eq!(session.lucci_groups.len(), 50);
+        let mut drive = InputState::default();
+        drive.set_throttle_bit(1, true);
+        for _ in 0..45 {
+            session.step_frame(20, drive, &gpu);
+            drive.clear_events();
+        }
+        let coins_png = out_dir.join("verify_license_05_lucci_coins.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &coins_png);
+        assert!(coins_png.exists());
+    }
 }

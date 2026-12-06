@@ -4421,15 +4421,16 @@ mod wasm_app {
                     {
                         if let Some(sess) = &mut self.session {
                             if !sess.menu.open && sess.world.config.mode.is_item_mode() {
-                                sess.world.player_inventory.swap_slots();
-                                let _ = kr_audio::trigger_cue(
-                                    &mut sess.bank,
-                                    &sess.vfs,
-                                    &sess.mixer,
-                                    "sound/fx/etc/slot_changer",
-                                    0.85,
-                                    0.0,
-                                );
+                                if sess.world.swap_player_item_slots() {
+                                    let _ = kr_audio::trigger_cue(
+                                        &mut sess.bank,
+                                        &sess.vfs,
+                                        &sess.mixer,
+                                        "sound/fx/etc/slot_changer",
+                                        0.88,
+                                        0.0,
+                                    );
+                                }
                                 return;
                             }
                         }

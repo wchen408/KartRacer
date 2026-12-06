@@ -1783,6 +1783,13 @@ impl ApplicationHandler for App {
                     KeyCode::Space => self.input.set_item_bit(1, down),
                     KeyCode::ControlLeft => self.input.set_item_bit(2, down),
                     KeyCode::ControlRight => self.input.set_item_bit(4, down),
+                    KeyCode::Tab | KeyCode::AltLeft | KeyCode::AltRight if down => {
+                        if let Some(sess) = &mut self.session {
+                            if !sess.menu.open && sess.world.config.mode.is_item_mode() {
+                                let _ = sess.world.swap_player_item_slots();
+                            }
+                        }
+                    }
                     KeyCode::KeyR => self.input.reset = down,
                     _ => {}
                 }

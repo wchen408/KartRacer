@@ -284,14 +284,42 @@ export function initCampaignUi(bridge) {
     const ctrlM = s.match(/基础操控\s*(\d+\/4)/);
     if (ctrlM) return `Basic Controls ${ctrlM[1]} · Press all arrow keys (↑ ↓ ← →)`;
     if (s.includes("基础驾驶练习")) return "Driving Practice: Press ↑ ↓ ← → to steer and accelerate!";
-    if (s.includes("导弹锁定警告")) return "Missile lock! Press Ctrl to activate Shield!";
-    if (s.includes("完美防御")) return "Perfect Shield block! Race to the finish!";
+    if (s.includes("导弹锁定警告") || s.includes("水苍蝇锁定警告")) return "Incoming WaterFly lock! Press Ctrl to activate Shield!";
+    if (s.includes("护盾完美防御") || s.includes("完美防御")) return "Perfect Shield block! Race to the finish!";
     if (s.includes("未及时防御")) return "Shield missed! Steady your kart and finish!";
+    if (s.includes("未成功使用护盾防御")) return "Failed to block the WaterFly with Shield! Press Ctrl on warning!";
     if (s.includes("大魔王生效中")) return "Devil active! Left/Right controls reversed!";
-    if (s.includes("陷入水泡")) return "Trapped in Water Bomb! Alternate ← → rapidly to escape!";
+    if (s.includes("陷入水泡") || s.includes("水炸弹来袭")) return "Water Bomb incoming! Alternate ← → rapidly to break out!";
     if (s.includes("成功逃脱")) return "Escaped! Full throttle to the finish!";
-    if (s.includes("已补充练习道具")) return "Practice items restocked — aim and press Ctrl!";
-    if (s.includes("按 Alt/Tab 切换道具顺序")) return "Press Alt/Tab to swap slots, then trigger Nitro!";
+    if (s.includes("已补充练习道具")) return "Practice items restocked — hold Ctrl to aim!";
+    if (s.includes("按住 Ctrl 瞄准前方靶标")) return "Hold Ctrl to aim at the target, release when crosshair turns RED!";
+    if (s.includes("按住 Ctrl 瞄准前方铁块")) return "Hold Ctrl to aim at the iron block, release when crosshair turns RED!";
+    if (s.includes("先按 Alt/Tab 将磁铁换到")) return "Press Alt/Tab to swap Magnet to Slot 1, then hold Ctrl to lock onto the iron block!";
+    if (s.includes("道具已切换")) return "Slots swapped! Hold Ctrl to aim at the iron block until RED, then release!";
+    if (s.includes("未锁定目标") || s.includes("导弹未锁定")) return "Misfire! Hold Ctrl until the crosshair turns RED, then release!";
+    if (s.includes("已吃到道具箱")) return "Item cube collected! Full throttle to the finish!";
+    if (s.includes("未吃到道具箱")) return "No Item Cube collected! Drive through an Item Cube before finishing!";
+    if (s.includes("加速启动成功")) return "Booster activated! Full throttle to the finish!";
+    if (s.includes("未使用加速器")) return "Booster not used! Press Ctrl to boost before finishing!";
+    if (s.includes("漂移加速成功")) return "Drift Nitro activated! Cross the finish line to pass!";
+    if (s.includes("未使用漂移获得的加速器")) return "Drift Booster not used! Drift to fill N2O and press Ctrl before finishing!";
+    if (s.includes("未切换道具槽")) return "Item slots not swapped! Press Alt/Tab to swap slots first!";
+    if (s.includes("未成功使用磁铁")) return "Magnet not locked onto target! Hold Ctrl until RED, then release!";
+    if (s.includes("未将旗帜送入得分点")) return "Flag not delivered! Hit Captain Lodumani with a Rocket, grab the flag, and enter the goal beam!";
+    if (s.includes("海盗船长掉落旗帜")) return "Captain Lodumani dropped the flag! Drive over it and deliver to the goal zone!";
+    if (s.includes("已夺得旗帜")) return "Flag captured! Drive into the glowing goal zone!";
+    if (s.includes("成功夺旗得分")) return "Flag delivered! Exam Passed!";
+    if (s.includes("蓝队抢先冲过终点")) return "Blue Team crossed the finish first! Team exam failed!";
+    const coinFail = s.match(/金币收集不足\s*\((\d+\/\d+)\)/);
+    if (coinFail) return `Not enough coins collected (${coinFail[1]})! Collect coins along the loop before finishing!`;
+    const coinGoal = s.match(/沿赛道收集至少\s*(\d+)\s*\/\s*(\d+)/);
+    if (coinGoal) return `Collect at least ${coinGoal[1]} / ${coinGoal[2]} gold coins on the loop and finish in time!`;
+    const coinMet = s.match(/金币已达标\s*\((\d+\/\d+)\)/);
+    if (coinMet) return `Coin goal reached (${coinMet[1]})! Keep collecting and cross the finish line!`;
+    const targetFail = s.match(/目标命中不足\s*\((\d+\/\d+)\)/);
+    if (targetFail) return `Targets hit insufficient (${targetFail[1]})! Hit all required targets before finishing!`;
+    if (s.includes("按 Alt/Tab 切换道具顺序")) return "Press Alt/Tab to swap slots, then hold Ctrl for Magnet!";
+    if (s.includes("绝佳射程")) return "In range! Press Ctrl now to drop Water Bomb on the target!";
     if (s.includes("驾驶赛车驶过终点线")) return "Drive across the finish line!";
     return s;
   }
@@ -1583,8 +1611,33 @@ export function initCampaignUi(bridge) {
 
     let metricTxt = "";
     let metricWarn = false;
-    if (data.targetsNeeded > 0) {
+    if (data.coinsTotal > 0) {
+      const reqPart = data.coinsRequired > 0 ? ` (${tr("达标", "GOAL")} ${data.coinsRequired})` : "";
+      const metMark = data.coinsRequired > 0 && data.coinsCollected >= data.coinsRequired ? " ✓" : "";
+      metricTxt = `${tr("金币", "COINS")} ${data.coinsCollected}/${data.coinsTotal}${reqPart}${metMark}`;
+      metricWarn = data.coinsRequired > 0 && data.coinsCollected < data.coinsRequired;
+    } else if (data.aimActive) {
+      if (data.aimLockState === 2) {
+        metricTxt = tr("🔥 已锁定！松开 Ctrl 发射", "🔥 LOCKED! RELEASE CTRL");
+        metricWarn = true;
+      } else if (data.aimLockState === 1) {
+        metricTxt = tr("🎯 接近锁定... 继续瞄准", "🎯 IN RANGE... HOLD CTRL");
+      } else {
+        metricTxt = tr("🎯 瞄准中... 按住 Ctrl", "🎯 AIMING... HOLD CTRL");
+      }
+    } else if (data.incomingAlert) {
+      metricTxt = tr("⚠️ 攻击来袭！快按 Ctrl 防御", "⚠️ INCOMING! PRESS CTRL SHIELD");
+      metricWarn = true;
+    } else if (data.targetsNeeded > 0) {
       metricTxt = `${data.kind === "drive_practice" ? tr("操控", "KEYS") : tr("目标", "HITS")} ${data.targetHits}/${data.targetsNeeded}`;
+    } else if (data.specialDrill === "item_pickup") {
+      metricTxt = data.itemsPickedUp > 0 ? tr("道具箱 ✓", "CUBE ✓") : tr("道具箱 0/1", "CUBE 0/1");
+    } else if (data.specialDrill === "booster_use") {
+      metricTxt = data.itemsUsed > 0 ? tr("加速 ✓", "BOOST ✓") : tr("加速 0/1", "BOOST 0/1");
+    } else if (data.specialDrill === "shield_block") {
+      metricTxt = data.shieldBlocked ? tr("护盾防御 ✓", "SHIELD ✓") : tr("等待攻击防御", "BLOCK ATTACK");
+    } else if (data.specialDrill === "drift_boost_req") {
+      metricTxt = data.driftBoostUsed ? tr("漂移加速 ✓", "DRIFT N2O ✓") : tr("漂移集气加速 0/1", "DRIFT N2O 0/1");
     } else if (data.kind === "delivery") {
       metricTxt = `${tr("碰撞", "HITS")} ${data.collisions}/${data.maxCollisions}`;
       metricWarn = data.collisions >= data.maxCollisions;
@@ -1783,13 +1836,21 @@ export function initCampaignUi(bridge) {
             </div>`
           : "";
 
-    const msgText = passed
+    const coinSummary =
+      hudData.coinsTotal > 0
+        ? tr(
+            ` · 本局收集金币 ${hudData.coinsCollected}/${hudData.coinsTotal}`,
+            ` · Coins Collected ${hudData.coinsCollected}/${hudData.coinsTotal}`,
+          )
+        : "";
+    const msgText = (passed
       ? ctx?.type === "license"
         ? (isZh() ? serverResp?.passMsg : lex?.passMsg) ||
           tr("表现出色，顺利通过考核！", "Outstanding driving — exam passed!")
         : tr(`成功完成「${lstep?.title || ""}」！`, `Episode "${lstep?.title || ""}" cleared!`)
       : translateRuntimeText(hudData.failReason) ||
-        tr("距离成功仅差一步，调整节奏再试一次吧！", "So close! Adjust your line and try again!");
+        tr("距离成功仅差一步，调整节奏再试一次吧！", "So close! Adjust your line and try again!")) +
+      (passed ? coinSummary : "");
 
     resEl.classList.remove("hidden");
     resEl.innerHTML = `
