@@ -22,6 +22,9 @@ pub struct TrackMeta {
     pub tex_themes: Vec<String>,
     /// Optional explicit BGM theme subfolder (`bgmTheme='mabi_2'` / `'maple_2'`).
     pub bgm_theme: Option<String>,
+    /// Official `trackLocale@cn.xml` `choosable` attribute (defaults to `true`; Running-Man event
+    /// clones such as `[奔跑车手]*` mark `choosable='false'`).
+    pub choosable: bool,
 }
 
 /// Catalog of shipped tracks parsed from `track/common/track.xml` & `trackLocale@cn.xml`.
@@ -31,14 +34,73 @@ pub struct TrackCatalog {
     by_lower: HashMap<String, String>,
 }
 
+/// Event/Running-Man tracks officially marked `choosable='false'` in PopKart CN `trackLocale@cn.xml`
+/// (kept listed here because the merged P3587 XML strips non-`name` attributes).
+const NON_CHOOSABLE_TRACK_IDS: [&str; 6] = [
+    "china_i08",
+    "desert_i09",
+    "factory_i08",
+    "village_i12",
+    "world_i04",
+    "pirate_i05",
+];
+
+fn track_picker_sort_key(id: &str, game_type: &str) -> (String, u8, u32, String, String) {
+    let low = id.to_ascii_lowercase();
+    let (theme, suf) = low.split_once('_').unwrap_or((&low, ""));
+    let letter_len = suf
+        .bytes()
+        .take_while(|b| b.is_ascii_alphabetic())
+        .count();
+    let letter = &suf[..letter_len];
+    let rest = &suf[letter_len..];
+    let digit_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let mut num = rest[..digit_len].parse::<u32>().unwrap_or(999);
+    let mut tail = rest[digit_len..].to_string();
+
+    let is_item = game_type.eq_ignore_ascii_case("item");
+    let grp = if !is_item {
+        if low == "village_i02" {
+            // Classic `城镇手指` (`village_I02`, speed) sits naturally right after `village_R01`
+            // (`城镇高速公路`) and before `village_R02` (`城镇手指2`).
+            num = 1;
+            tail = "b".to_string();
+            0
+        } else if letter == "r" {
+            0
+        } else if letter == "i" {
+            1
+        } else {
+            2
+        }
+    } else if letter == "i" {
+        0
+    } else if letter == "c" {
+        1
+    } else {
+        2
+    };
+
+    (theme.to_string(), grp, num, tail, low)
+}
+
 impl TrackCatalog {
     pub fn load(vfs: &Vfs) -> Self {
         let mut names = HashMap::new();
+        let mut choosable_map = HashMap::new();
         if let Ok(bytes) = vfs.read("track/common/trackLocale@cn.xml") {
             let txt = decode_xml_text(&bytes);
             for line in txt.lines() {
-                if let (Some(id), Some(name)) = (extract_xml_attr(line, "id"), extract_xml_attr(line, "name")) {
-                    names.insert(id.to_string(), name.to_string());
+                if let Some(id) = extract_xml_attr(line, "id") {
+                    if let Some(name) = extract_xml_attr(line, "name") {
+                        names.insert(id.to_string(), name.trim().to_string());
+                    }
+                    if let Some(chs) = extract_xml_attr(line, "choosable") {
+                        choosable_map.insert(
+                            id.to_ascii_lowercase(),
+                            !chs.eq_ignore_ascii_case("false") && chs != "0",
+                        );
+                    }
                 }
             }
         }
@@ -78,8 +140,14 @@ impl TrackCatalog {
                 let bgm_theme = extract_xml_attr(line, "bgmTheme")
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty());
-                let display_name = names.get(id).cloned().unwrap_or_else(|| id.to_string());
-                by_lower.insert(id.to_ascii_lowercase(), id.to_string());
+                let display_name = names
+                    .get(id)
+                    .cloned()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| id.to_string());
+                let id_low = id.to_ascii_lowercase();
+                let choosable = choosable_map.get(&id_low).copied().unwrap_or(true);
+                by_lower.insert(id_low, id.to_string());
                 by_id.insert(
                     id.to_string(),
                     TrackMeta {
@@ -92,6 +160,7 @@ impl TrackCatalog {
                         lucci,
                         tex_themes,
                         bgm_theme,
+                        choosable,
                     },
                 );
             }
@@ -130,6 +199,111 @@ impl TrackCatalog {
                 || a.file_name.eq_ignore_ascii_case(&expected_krp)
                 || a.vfs_prefix.eq_ignore_ascii_case(&expected_prefix)
         })
+    }
+
+    /// Returns true when `id` is a legitimate Speed or Item racing circuit for the Room Track Picker.
+    /// Excludes non-race arenas (`flag`/`bigBonus`/`bigTrack`/`death`), `deadRacing` (`_A*`) clones,
+    /// Running-Man event clones (`choosable='false'` / `[奔跑车手]*`), License tracks (`_L*`), and
+    /// Story/Scenario-only duplicates (`_S*`, except the unblocked unique `mine_S02`).
+    pub fn is_selectable_in_picker(&self, id: &str) -> bool {
+        let Some(m) = self.get(id) else {
+            return false;
+        };
+        if !m.game_type.eq_ignore_ascii_case("speed") && !m.game_type.eq_ignore_ascii_case("item") {
+            return false;
+        }
+        if !m.choosable {
+            return false;
+        }
+        let low = m.id.to_ascii_lowercase();
+        if NON_CHOOSABLE_TRACK_IDS.contains(&low.as_str()) {
+            return false;
+        }
+        if m.display_name.starts_with("[奔跑车手]") {
+            return false;
+        }
+        if let Some((_, suf)) = low.split_once('_') {
+            if suf.starts_with('s') && low != "mine_s02" {
+                return false;
+            }
+            if suf.starts_with('l') {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns the deduplicated, naturally ordered list of playable Room Track Picker track IDs.
+    ///
+    /// Deduplication is scoped by `(folder, game_type)` so classic mode-distinct tracks sharing a
+    /// geometry pack (`desert_R05` 5-lap Speed vs `desert_I02` 3-lap Item) are both preserved, while
+    /// excluding `deadRacing` (`village_A07`) ensures `village_R07` (`城镇 命运之桥`) is never hidden.
+    pub fn picker_track_ids(&self, vfs: Option<&Vfs>, manifest_only: bool) -> Vec<String> {
+        let has_track = |id: &str| {
+            vfs.is_none_or(|v| {
+                if manifest_only {
+                    self.has_track_pack_in_manifest(v, id)
+                } else {
+                    self.has_track_assets(v, id)
+                }
+            })
+        };
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+        // Flagship #1 tracks pinned to the top of `ALL` (each is also the natural #1 of its own theme & mode).
+        for id in [
+            "village_R01",
+            "village_I01",
+            "northeu_R01",
+            "castle_I01",
+            "castle_R01",
+            "forest_R02",
+            "ice_R01",
+            "desert_R01",
+            "china_R01",
+            "tomb_R01",
+        ] {
+            if let Some(meta) = self.get(id) {
+                let key = (
+                    meta.folder.to_ascii_lowercase(),
+                    meta.game_type.to_ascii_lowercase(),
+                );
+                if self.is_selectable_in_picker(id) && has_track(id) && seen.insert(key) {
+                    out.push(meta.id.clone());
+                }
+            }
+        }
+        // Prefer canonical IDs (`id == folder`) over aliases within the same `(folder, game_type)`.
+        let mut remaining: Vec<(&TrackMeta, bool)> = self
+            .all_ids()
+            .into_iter()
+            .filter_map(|id| self.get(id))
+            .filter(|m| self.is_selectable_in_picker(&m.id) && has_track(&m.id))
+            .map(|m| (m, m.folder.eq_ignore_ascii_case(&m.id)))
+            .collect();
+        remaining.sort_by(|a, b| {
+            b.1.cmp(&a.1).then_with(|| {
+                track_picker_sort_key(&a.0.id, &a.0.game_type)
+                    .cmp(&track_picker_sort_key(&b.0.id, &b.0.game_type))
+            })
+        });
+        let mut rest: Vec<&TrackMeta> = Vec::new();
+        for (meta, _) in remaining {
+            let key = (
+                meta.folder.to_ascii_lowercase(),
+                meta.game_type.to_ascii_lowercase(),
+            );
+            if seen.insert(key) {
+                rest.push(meta);
+            }
+        }
+        // Sort the remaining pool in clean theme + natural numeric order (`R01, R02, R03, R04, ...`).
+        rest.sort_by(|a, b| {
+            track_picker_sort_key(&a.id, &a.game_type)
+                .cmp(&track_picker_sort_key(&b.id, &b.game_type))
+        });
+        out.extend(rest.into_iter().map(|m| m.id.clone()));
+        out
     }
 
     pub fn all_ids(&self) -> Vec<&str> {

@@ -1112,6 +1112,31 @@ impl KartRiderSession {
 
     /// Loads the active room track card previews (`xt_trackCard.png`) plus on-demand offscreen-rendered
     /// 3D kart (`kart:<folder>`) and seated character riding kart (`rider:<char>:<kart>`) previews.
+    /// Resolves the preview folder key for a track ID: prefers `track_id` when it ships its own
+    /// preview pack (e.g. `desert_R05` has `track_desert_R05.rho` with its own `xt_trackCard.png`),
+    /// otherwise falls back to `meta.folder` (e.g. `village_R07` -> `village_A07`).
+    fn preview_folder_for<'a>(&'a self, track_id: &'a str) -> &'a str {
+        let folder = self
+            .catalog
+            .get(track_id)
+            .map(|m| m.folder.as_str())
+            .unwrap_or(track_id);
+        if !folder.eq_ignore_ascii_case(track_id) {
+            let own_card = format!("track/{track_id}/xt_trackCard.png");
+            let own_rho = format!("track_{track_id}.rho");
+            let own_krp = format!("track_{track_id}.krp");
+            let has_own = self.vfs.contains(&own_card)
+                || self.vfs.manifest().archives.iter().any(|a| {
+                    a.file_name.eq_ignore_ascii_case(&own_rho)
+                        || a.file_name.eq_ignore_ascii_case(&own_krp)
+                });
+            if has_own {
+                return track_id;
+            }
+        }
+        folder
+    }
+
     pub fn ensure_menu_preview(&mut self, gpu: &KrGpu) {
         for glove_asset in self.menu.visible_glove_assets() {
             self.ui_tex.ensure_glove_texture(
@@ -1123,17 +1148,13 @@ impl KartRiderSession {
             );
         }
         for track_id in self.menu.visible_preview_track_ids() {
-            let folder = self
-                .catalog
-                .get(&track_id)
-                .map(|m| m.folder.as_str())
-                .unwrap_or(track_id.as_str());
+            let preview_key = self.preview_folder_for(&track_id).to_string();
             self.ui_tex.ensure_track_preview(
                 &gpu.device,
                 &gpu.queue,
                 &mut self.overlay,
                 &self.vfs,
-                folder,
+                &preview_key,
             );
         }
         for kart_dir in self.menu.visible_preview_kart_dirs() {
@@ -1158,11 +1179,7 @@ impl KartRiderSession {
     pub fn missing_preview_track_folders(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for track_id in self.menu.visible_preview_track_ids() {
-            let folder = self
-                .catalog
-                .get(&track_id)
-                .map(|m| m.folder.as_str())
-                .unwrap_or(track_id.as_str());
+            let folder = self.preview_folder_for(&track_id);
             let lower = folder.to_ascii_lowercase();
             if !self.ui_tex.thumbs.contains_key(&lower)
                 && !out.iter().any(|f| f.eq_ignore_ascii_case(folder))

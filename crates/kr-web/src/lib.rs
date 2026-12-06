@@ -1105,63 +1105,7 @@ mod wasm_app {
         pub fn list_catalog_json(&self) -> String {
             let track_cat = TrackCatalog::load(&self.vfs);
             let kart_cat = KartCatalog::load(&self.vfs);
-
-            let is_race_track = |id: &str| {
-                track_cat.get(id).is_some_and(|m| {
-                    !m.game_type.eq_ignore_ascii_case("flag")
-                        && !m.game_type.eq_ignore_ascii_case("bigBonus")
-                        && !m.game_type.eq_ignore_ascii_case("bigTrack")
-                        && !m.game_type.eq_ignore_ascii_case("death")
-                })
-            };
-            let mut seen_folders = std::collections::HashSet::<String>::new();
-            let mut preferred = Vec::<String>::new();
-            for id in [
-                "village_R01",
-                "forest_R02",
-                "desert_R01",
-                "tomb_R01",
-                "northeu_R01",
-                "ice_R01",
-                "castle_I01",
-                "castle_R01",
-            ] {
-                if let Some(meta) = track_cat.get(id) {
-                    let fk = meta.folder.to_ascii_lowercase();
-                    if is_race_track(id)
-                        && track_cat.has_track_pack_in_manifest(&self.vfs, id)
-                        && seen_folders.insert(fk)
-                    {
-                        preferred.push(id.to_string());
-                    }
-                }
-            }
-            let mut remaining: Vec<(&str, bool)> = track_cat
-                .all_ids()
-                .into_iter()
-                .map(|id| {
-                    let is_canonical = track_cat
-                        .get(id)
-                        .is_some_and(|m| m.folder.eq_ignore_ascii_case(id));
-                    (id, is_canonical)
-                })
-                .collect();
-            remaining.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
-            });
-            for (id, _) in remaining {
-                let fk = track_cat
-                    .get(id)
-                    .map(|m| m.folder.to_ascii_lowercase())
-                    .unwrap_or_else(|| id.to_ascii_lowercase());
-                if is_race_track(id)
-                    && track_cat.has_track_pack_in_manifest(&self.vfs, id)
-                    && seen_folders.insert(fk)
-                {
-                    preferred.push(id.to_string());
-                }
-            }
+            let preferred = track_cat.picker_track_ids(Some(&self.vfs), true);
 
             let mut json = String::from("{\"tracks\":[");
             for (i, id) in preferred.iter().enumerate() {
