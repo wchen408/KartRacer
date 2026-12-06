@@ -15,12 +15,65 @@ pub const DRIVABLE_NORMAL_Z_MIN: f32 = 0.65;
 
 const GRID_CELL_SIZE: f32 = 8.0;
 
+/// High-speed transport belt / rail parameters matching `RailSpec` (`0x52f0e0`, `track/common/rail.xml`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailSpec {
+    /// Minimum forced velocity along rail spline (`minVelocity / 3.6`, m/s; `kart+0x79c`).
+    pub min_vel: f32,
+    /// Maximum velocity along rail spline (`maxVelocity / 3.6`, m/s; `kart+0x7a0`).
+    pub max_vel: f32,
+    /// Throttle/brake acceleration multiplier on rail (`accelFactor`; `kart+0x7a4`).
+    pub accel_factor: f32,
+    /// Drag/resist multiplier (`resistFactor`; `kart+0x7a8`).
+    pub resist_factor: f32,
+    /// Gravity multiplier while riding rail (`gravityFactor`; `kart+0x7ac`).
+    pub gravity_factor: f32,
+}
+
+impl Default for RailSpec {
+    /// Default fallback rail spec matching `0x52f125` (`min=50 km/h`, `max=300 km/h`, `accel=1`, `resist=1`, `gravity=0.5`).
+    fn default() -> Self {
+        Self {
+            min_vel: 50.0 / 3.6,
+            max_vel: 300.0 / 3.6,
+            accel_factor: 1.0,
+            resist_factor: 1.0,
+            gravity_factor: 0.5,
+        }
+    }
+}
+
+impl RailSpec {
+    /// Exact rail profiles shipped in `KartRider/track/common/rail.xml` (plus P3587 `mine_I08`'s `donarispeed`).
+    pub fn from_id(id: &str) -> Self {
+        let lower = id.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "highspeed" => Self {
+                min_vel: 300.0 / 3.6,
+                max_vel: 350.0 / 3.6,
+                accel_factor: 2.0,
+                resist_factor: 1.0,
+                gravity_factor: 0.5,
+            },
+            "kazamaspeed01" | "donarispeed" => Self {
+                min_vel: 250.0 / 3.6,
+                max_vel: 300.0 / 3.6,
+                accel_factor: 1.0,
+                resist_factor: 1.0,
+                gravity_factor: 0.5,
+            },
+            _ => Self::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SurfaceKind {
     Road,
     Dirt,
     Slip,
-    Rail,
+    /// `<road rail="...">` (`0x67f5f0` / `0x679fb0`): high-speed transport belt / rail (`china_I02`, `castle_I03`, `mine_I05`, etc.).
+    Rail(RailSpec),
     Reset,
     /// `DFx.y` (`0x678c80`): multiplies grounded quadratic drag (`drag_factor`) by `x + y * 0.1`.
     /// Values `< 1.0` (e.g. `DF0.7` in `china_I05`, `DF0.1` in `factory_R01`) create low-drag speed zones;
@@ -59,12 +112,13 @@ impl SurfaceKind {
         !matches!(self, Self::Road)
     }
 
-    /// Returns true if this surface is a track boost/jump/tunnel/magnetic trigger zone.
+    /// Returns true if this surface is a track boost/jump/tunnel/rail/magnetic trigger zone.
     #[inline]
     pub fn is_zone_effect(self) -> bool {
         matches!(
             self,
-            Self::BoostPad(_)
+            Self::Rail(_)
+                | Self::BoostPad(_)
                 | Self::JumpPad { .. }
                 | Self::DirectionalJump { .. }
                 | Self::MovingZone { .. }
@@ -78,8 +132,9 @@ impl SurfaceKind {
         if lower == "리셋" || lower == "retire" || lower.contains("reset") {
             return Self::Reset;
         }
-        if lower.starts_with("rail") {
-            return Self::Rail;
+        if let Some(rest) = lower.strip_prefix("rail") {
+            let id = rest.trim_start_matches(':').trim();
+            return Self::Rail(RailSpec::from_id(id));
         }
         let chars: Vec<char> = trimmed.chars().collect();
         // `DFx.y` (`0x678c80` -> `0x9c3e90 = "DF"`): drag multiplier = d2 + d4 * 0.1

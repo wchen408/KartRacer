@@ -6,12 +6,13 @@ pub mod kart;
 pub mod spec;
 
 pub use collision::{
-    CollisionTri, DRIVABLE_NORMAL_Z_MIN, EventZone, ItemSpawn, ObbContact, ObbHit, RayHit,
-    RayHitCompact, StartPose, SurfaceKind, TrackCollisionWorld, TrackSummary, obb_intersects_tri_local,
+    CollisionTri, DRIVABLE_NORMAL_Z_MIN, EventZone, ItemSpawn, ObbContact, ObbHit, RailSpec,
+    RayHit, RayHitCompact, StartPose, SurfaceKind, TrackCollisionWorld, TrackSummary,
+    obb_intersects_tri_local,
 };
 pub use kart::{
-    BoostKind, GoPlayKart, KartInput, KartKey, KartKeyEvent, N2oSlotKind, SurfaceState,
-    WORLD_GRAVITY_Z,
+    BoostKind, GoPlayKart, KartInput, KartKey, KartKeyEvent, N2oSlotKind, NoRailSpline,
+    RailSample, RailSplineSampler, RailState, SurfaceState, WORLD_GRAVITY_Z,
 };
 pub use spec::{KartConfigTable, KartPhysOverride, KartPhysSpec, SpeedType};
 
@@ -1474,5 +1475,32 @@ mod tests {
             "same-frame Left up -> Left down must clear stale 0.05 prev_steer_angle clamp, got {}",
             kr.steer_angle
         );
+    }
+
+    #[test]
+    fn rail_surface_tags_and_china_i02_belt_geometry() {
+        assert_eq!(
+            SurfaceKind::from_tag("rail:highSpeed"),
+            SurfaceKind::Rail(RailSpec::from_id("highSpeed"))
+        );
+        let hs = RailSpec::from_id("highSpeed");
+        assert!((hs.min_vel * 3.6 - 300.0).abs() < 0.01);
+        assert!((hs.max_vel * 3.6 - 350.0).abs() < 0.01);
+        assert!((hs.accel_factor - 2.0).abs() < 0.01);
+        let kz = RailSpec::from_id("kazamaspeed01");
+        assert!((kz.min_vel * 3.6 - 250.0).abs() < 0.01);
+        assert!((kz.max_vel * 3.6 - 300.0).abs() < 0.01);
+
+        if let Some(world) = load_track("track/china_I02/track.1s") {
+            let rail_tris: usize = world
+                .road_tris
+                .iter()
+                .filter(|t| matches!(t.surface, SurfaceKind::Rail(r) if (r.min_vel * 3.6 - 300.0).abs() < 1.0))
+                .count();
+            assert!(
+                rail_tris >= 20,
+                "expected china_I02 to expose highSpeed rail road tris, got {rail_tris}"
+            );
+        }
     }
 }

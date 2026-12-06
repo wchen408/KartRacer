@@ -18,9 +18,51 @@
 use glam::{Mat3, Quat, Vec3};
 
 use crate::collision::{
-    DRIVABLE_NORMAL_Z_MIN, ObbContact, StartPose, SurfaceKind, TrackCollisionWorld,
+    DRIVABLE_NORMAL_Z_MIN, ObbContact, RailSpec, StartPose, SurfaceKind, TrackCollisionWorld,
 };
 use crate::spec::KartPhysSpec;
+
+/// Sample returned by a track's course spline for rail transport belts (`GoCourse::sample`, `0x77aa50`).
+#[derive(Debug, Clone, Copy)]
+pub struct RailSample {
+    pub pos: Vec3,
+    pub dir: Vec3,
+    pub up: Vec3,
+    pub is_rail: bool,
+}
+
+/// Course-spline sampler queried by `GoPlayKart` at 500 Hz while entering/riding a transport rail.
+pub trait RailSplineSampler {
+    /// Sample the course spline `lookahead_m` ahead of `kart_pos`.
+    fn sample_rail(&self, kart_pos: Vec3, lookahead_m: f32) -> Option<RailSample>;
+}
+
+/// No-op rail sampler used by standalone `GoPlayKart::update` callers without a `CourseGraph`.
+pub struct NoRailSpline;
+
+impl RailSplineSampler for NoRailSpline {
+    fn sample_rail(&self, _kart_pos: Vec3, _lookahead_m: f32) -> Option<RailSample> {
+        None
+    }
+}
+
+/// Native `GoPlayKart + 0x144` rail / high-speed transport belt state machine (`0x67f420`..`0x67fa60`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum RailState {
+    #[default]
+    None = 0,
+    /// Crossed `rail:in:next` (`0x67f420`), waiting to latch onto a `<road rail="...">` floor surface (`0x67f5f0`).
+    PendingLatch = 1,
+    /// Riding the rail while drifting / yaw-angled (`0x679fb0` branch 2) — accumulates 2x N2O gauge!
+    RidingDrift = 2,
+    /// Riding the rail straight along the spline (`0x679fb0` branch 3) — auto-propelled at `[min_vel, max_vel]`.
+    RidingStraight = 3,
+    /// Post-rail exit / abort cooldowns (`0x67f520` / `0x67f8c0`).
+    ExitCooldown4 = 4,
+    ExitCooldown5 = 5,
+    ExitCooldown6 = 6,
+}
 
 /// World gravity constant matching `GoPlayKart::ctor` (`0x6748a7`: `0xc26b3334 = -58.8 m/s^2`).
 pub const WORLD_GRAVITY_Z: f32 = -58.8;
@@ -177,6 +219,28 @@ pub struct GoPlayKart {
     /// Active gravity vector (`this + 0x470..0x478`); `(0, 0, -58.8)` normally, or `-58.8 * surface_normal` on `MR`.
     pub gravity_vec: Vec3,
 
+    // High-speed transport belt / rail state (`0x67f420`, `0x67f5f0`, `0x679d50`, `0x679fb0`, `0x67cb00`)
+    /// Current rail state (`this + 0x144`).
+    pub rail_state: RailState,
+    /// Active rail profile copied from `<road rail="...">` / `track/common/rail.xml` (`this + 0x794..0x7ac`).
+    pub rail_spec: RailSpec,
+    /// Pulsed on the substep where the kart latches onto a rail (`PendingLatch -> RidingDrift`).
+    pub rail_latched_last_step: bool,
+    /// Set if the kart loses the rail spline for `> 0.5 s` (`this + 0x47c` in `0x679d50` / `0x67f8c0`).
+    pub rail_reset_requested: bool,
+    rail_target_pos: Vec3,
+    rail_basis: Mat3,
+    rail_local_rot: Mat3,
+    rail_latch_timeout_s: f32,
+    rail_latch_delay_s: f32,
+    rail_drift_min_s: f32,
+    rail_drift_hold_s: f32,
+    rail_exit_cooldown_s: f32,
+    rail_offtrack_s: f32,
+    rail_jump_offset: f32,
+    rail_jump_vel: f32,
+    rail_jump_hold_s: f32,
+
     // Steering, drift & booster state (`0x6773b0`, `0x67e730`, `0x67e980`, `0x67ea60`)
     /// Speed-attenuated steering angle (`this + 0x698`, radians).
     pub steer_angle: f32,
@@ -323,6 +387,22 @@ impl GoPlayKart {
             surface_state: SurfaceState::Asphalt,
             is_magnetic_road: false,
             gravity_vec: Vec3::new(0.0, 0.0, WORLD_GRAVITY_Z),
+            rail_state: RailState::None,
+            rail_spec: RailSpec::default(),
+            rail_latched_last_step: false,
+            rail_reset_requested: false,
+            rail_target_pos: Vec3::ZERO,
+            rail_basis: Mat3::IDENTITY,
+            rail_local_rot: Mat3::IDENTITY,
+            rail_latch_timeout_s: 0.0,
+            rail_latch_delay_s: 0.0,
+            rail_drift_min_s: 0.0,
+            rail_drift_hold_s: 0.0,
+            rail_exit_cooldown_s: 0.0,
+            rail_offtrack_s: 0.0,
+            rail_jump_offset: 0.0,
+            rail_jump_vel: 0.0,
+            rail_jump_hold_s: 0.0,
             steer_angle: 0.0,
             prev_steer_angle: 0.0,
             raw_steer_rad: 0.0,
@@ -489,6 +569,7 @@ impl GoPlayKart {
         self.ground_tag.clear();
         self.is_magnetic_road = false;
         self.gravity_vec = Vec3::new(0.0, 0.0, WORLD_GRAVITY_Z);
+        self.clear_rail_state();
         self.pad_cooldown_s = 0.0;
         self.boost_zone_triggered_last_step = false;
         self.jump_zone_triggered_last_step = false;
@@ -845,7 +926,7 @@ impl GoPlayKart {
 
     /// Steps physics forward by `dt_ms` using fixed `<= 2 ms` substeps (`FUN_00675330`).
     pub fn update(&mut self, dt_ms: u32, input: KartInput, track: &TrackCollisionWorld) {
-        self.update_with_events(dt_ms, input, &[], track);
+        self.update_with_events_and_rail(dt_ms, input, &[], track, &NoRailSpline);
     }
 
     /// Steps physics forward by `dt_ms` while replaying chronological discrete key transitions
@@ -859,6 +940,99 @@ impl GoPlayKart {
         events: &[KartKeyEvent],
         track: &TrackCollisionWorld,
     ) {
+        self.update_with_events_and_rail(dt_ms, input, events, track, &NoRailSpline);
+    }
+
+    /// Returns true while the kart is actively riding a high-speed transport belt / rail (`rail_state == 2 | 3`).
+    #[inline]
+    pub fn is_on_rail(&self) -> bool {
+        matches!(
+            self.rail_state,
+            RailState::RidingDrift | RailState::RidingStraight
+        )
+    }
+
+    /// Returns true while drifting sideways on a transport rail and charging 2x N2O gauge.
+    #[inline]
+    pub fn is_rail_drifting(&self) -> bool {
+        self.rail_state == RailState::RidingDrift && self.v_right.abs() >= self.v_fwd * 0.20
+    }
+
+    /// Resets all rail transport belt state cleanly (e.g. on respawn or race restart).
+    pub fn clear_rail_state(&mut self) {
+        self.rail_state = RailState::None;
+        self.rail_spec = RailSpec::default();
+        self.rail_latched_last_step = false;
+        self.rail_reset_requested = false;
+        self.rail_target_pos = Vec3::ZERO;
+        self.rail_basis = Mat3::IDENTITY;
+        self.rail_local_rot = Mat3::IDENTITY;
+        self.rail_latch_timeout_s = 0.0;
+        self.rail_latch_delay_s = 0.0;
+        self.rail_drift_min_s = 0.0;
+        self.rail_drift_hold_s = 0.0;
+        self.rail_exit_cooldown_s = 0.0;
+        self.rail_offtrack_s = 0.0;
+        self.rail_jump_offset = 0.0;
+        self.rail_jump_vel = 0.0;
+        self.rail_jump_hold_s = 0.0;
+    }
+
+    /// Arms rail latch on `rail:in:next` (`FUN_0067f420`).
+    pub fn enter_rail(&mut self) {
+        if self.is_on_rail() {
+            return;
+        }
+        self.rail_state = RailState::PendingLatch;
+        self.rail_latch_delay_s = 0.01;
+        let kmh = self.speed_ms * 3.6;
+        let mut timeout = 1.618;
+        if kmh < 100.0 {
+            let diff = 100.0 - kmh;
+            timeout += (diff * diff) / 1000.0;
+        }
+        self.rail_latch_timeout_s = timeout;
+        self.rail_local_rot = Mat3::IDENTITY;
+        self.rail_jump_offset = 0.0;
+        self.rail_jump_vel = 0.0;
+        self.rail_jump_hold_s = 0.0;
+        self.rail_offtrack_s = 0.0;
+    }
+
+    /// Exits rail state (`FUN_0067f520`), banking any accumulated rail-drift N2O and applying
+    /// KartRider's upward exit hop when leaving cleanly at the end of the belt.
+    pub fn exit_rail(&mut self, apply_exit_pop: bool, target_state: RailState) {
+        let was_riding = self.is_on_rail();
+        if was_riding && apply_exit_pop {
+            // Exact `0x67f549`: one-substep `600_000 N` along `+up` (`+12 m/s` at 100 kg / 2 ms)
+            // applied dt-invariantly so high-FPS and 60-FPS exit trajectories match identically.
+            let dv = (1200.0 / self.spec.mass.max(50.0)).min(14.0);
+            self.vel += self.up * dv;
+        }
+        if self.rail_state != RailState::None {
+            if self.rail_state == RailState::RidingDrift && self.drift_charging {
+                self.mini_boost_window_s = self.mini_boost_window_s.max(0.5);
+                self.commit_drift_gauge();
+            }
+            self.rail_exit_cooldown_s = match target_state {
+                RailState::ExitCooldown6 => 0.1,
+                RailState::ExitCooldown5 => 1.0,
+                RailState::ExitCooldown4 => 0.2,
+                _ => 0.1,
+            };
+            self.rail_state = target_state;
+        }
+    }
+
+    /// Steps physics forward by `dt_ms` with both discrete key replay and course rail-spline sampling.
+    pub fn update_with_events_and_rail(
+        &mut self,
+        dt_ms: u32,
+        input: KartInput,
+        events: &[KartKeyEvent],
+        track: &TrackCollisionWorld,
+        rail_sampler: &dyn RailSplineSampler,
+    ) {
         let clamped_ms = dt_ms.min(1000);
         self.hit_wall_last_step = false;
         self.wall_impact_speed = 0.0;
@@ -867,6 +1041,8 @@ impl GoPlayKart {
         self.boost_zone_triggered_last_step = false;
         self.jump_zone_triggered_last_step = false;
         self.n2o_activated_last_step = false;
+        self.rail_latched_last_step = false;
+        self.rail_reset_requested = false;
         self.tire_marks_active = false;
 
         // Reconstruct pre-event input state so chronological event replay transitions smoothly
@@ -905,7 +1081,7 @@ impl GoPlayKart {
                         let step_ms = run.min(MAX_SUBSTEP_MS);
                         run -= step_ms;
                         self.sim_time_ms += step_ms as u64;
-                        self.substep(step_ms, step_ms as f32 * 0.001, live_input, track);
+                        self.substep(step_ms, step_ms as f32 * 0.001, live_input, track, rail_sampler);
                     }
                 }
                 if ev.down {
@@ -974,7 +1150,7 @@ impl GoPlayKart {
             remaining -= step_ms;
             self.sim_time_ms += step_ms as u64;
             let dt = step_ms as f32 * 0.001;
-            self.substep(step_ms, dt, live_input, track);
+            self.substep(step_ms, dt, live_input, track, rail_sampler);
         }
 
         // Visual telemetry updated once per frame (`0x675330` lines 1686-1699).
@@ -1025,6 +1201,7 @@ impl GoPlayKart {
         dt: f32,
         input: KartInput,
         track: &TrackCollisionWorld,
+        rail_sampler: &dyn RailSplineSampler,
     ) {
         if self.boost_timer_ms != 0 {
             self.boost_timer_ms = self.boost_timer_ms.saturating_sub(step_ms);
@@ -1035,22 +1212,35 @@ impl GoPlayKart {
 
         self.step_timers(dt);
         self.update_magnetic_road(track);
+        let is_on_rail = self.is_on_rail();
         self.update_axes_and_local_vel();
 
-        let grounded = self.raycast_wheels(track);
+        let grounded = self.raycast_wheels(track, is_on_rail);
+
+        if is_on_rail {
+            self.airborne_ms = 0;
+            self.update_rail_physics(dt, input, rail_sampler);
+        }
 
         if grounded || self.is_magnetic_road {
             self.airborne_ms = 0;
-            self.apply_suspension_and_gravity(dt);
-            self.apply_drive_and_brake(dt, input);
-            self.apply_steering_and_drift(dt, input);
+            if !is_on_rail {
+                self.apply_suspension_and_gravity(dt);
+                self.apply_drive_and_brake(dt, input);
+                self.apply_steering_and_drift(dt, input);
+            }
             self.apply_surface_zone_effects(dt);
-        } else {
+        } else if !is_on_rail {
             self.airborne_ms = self.airborne_ms.saturating_add(step_ms);
             self.apply_airborne_forces();
         }
 
-        self.apply_air_drag_and_downforce();
+        self.apply_air_drag_and_downforce(is_on_rail);
+
+        if !is_on_rail {
+            self.step_rail_pending_latch(dt, track, rail_sampler);
+            self.step_rail_exit_cooldown(dt, track);
+        }
 
         // Linear/angular velocity integration (`0x679c50`).
         let accel = self.force_accum / self.spec.mass;
@@ -1058,22 +1248,27 @@ impl GoPlayKart {
         let ang_acc = self.inv_inertia * self.torque_accum;
         self.ang_vel += ang_acc * dt;
 
-        // N2O pending gauge accumulation (`0x676070`) runs right after `0x679c50`.
-        self.accumulate_drift_gauge(dt);
+        // N2O pending gauge accumulation (`0x676070`) runs right after `0x679c50` (2x gain while `is_on_rail`!).
+        self.accumulate_drift_gauge(dt, is_on_rail);
 
-        // Floor & wall OBB collision resolution (`0x67aa40`, `0x67b630`).
-        let floor_hit = self.resolve_floor_obb(track, input, dt);
-        let wall_hit = self.resolve_wall_obb(track, input, dt);
-        if floor_hit || wall_hit {
-            self.hit_wall_last_step = true;
+        if !is_on_rail {
+            // Floor & wall OBB collision resolution (`0x67aa40`, `0x67b630`).
+            let floor_hit = self.resolve_floor_obb(track, input, dt);
+            let wall_hit = self.resolve_wall_obb(track, input, dt);
+            if floor_hit || wall_hit {
+                self.hit_wall_last_step = true;
+            }
+
+            // Partial-wheel slope/seam cushion (`0x67c4e0`).
+            self.apply_partial_wheel_slope_assist(track, dt);
+
+            // Position & orientation update + upright guard (`0x67c730`).
+            self.pos += self.vel * dt;
+            self.integrate_orientation(dt);
+        } else {
+            // Exact `0x67cb00` rail position & basis-relative orientation integration.
+            self.integrate_rail_motion(dt);
         }
-
-        // Partial-wheel slope/seam cushion (`0x67c4e0`).
-        self.apply_partial_wheel_slope_assist(track, dt);
-
-        // Position & orientation update + upright guard (`0x67c730`).
-        self.pos += self.vel * dt;
-        self.integrate_orientation(dt);
         self.update_axes_and_local_vel();
 
         // Exact `in_ECX[0x4e]` tire skid-mark latch (`0x675330:1645-1652`).
@@ -1183,12 +1378,12 @@ impl GoPlayKart {
     }
 
     /// 4-wheel downward raycast (`FUN_00676480`).
-    fn raycast_wheels(&mut self, track: &TrackCollisionWorld) -> bool {
+    fn raycast_wheels(&mut self, track: &TrackCollisionWorld, is_on_rail: bool) -> bool {
         self.was_on_ground = self.on_ground;
         self.on_ground = false;
         self.contact_normal_sum = Vec3::ZERO;
         // Exact `0x676480` lines 38-41: reset surface handle & pad_dir before scanning the 4 wheels
-        // so ANY wheel touching a special tag (`BS`, `JM`, `DJ`, `MZ`, `MR`, `DF`, `Dirt`, `Slip`, `Reset`)
+        // so ANY wheel touching a special tag (`BS`, `JM`, `DJ`, `MZ`, `MR`, `DF`, `Rail`, `Dirt`, `Slip`, `Reset`)
         // latches it over untagged road!
         self.ground_surface = SurfaceKind::Road;
         self.ground_pad_dir = Vec3::ZERO;
@@ -1204,7 +1399,8 @@ impl GoPlayKart {
 
         let base_z = self.pos.dot(self.up) - self.wheel_rest_len;
         let mut hit_count = 0usize;
-        let include_steep = self.is_magnetic_road;
+        // Exact `0x676480` line 63: `is_magnetic_road ^ is_on_rail` allows steep/banked rail triangles too.
+        let include_steep = self.is_magnetic_road || is_on_rail;
 
         for (i, &(cx, cy)) in CORNERS.iter().enumerate() {
             let origin = ray_base + rx * cx + ry * cy;
@@ -1649,15 +1845,20 @@ impl GoPlayKart {
     }
 
     /// `FUN_00676070`: Accumulates pending N2O gauge from `dt * v_right²` in 3 time tiers.
-    fn accumulate_drift_gauge(&mut self, dt: f32) {
+    /// Exact binary parity: when `is_on_rail` (`param_2 != 0`), doubles (`2.0x`) the charge rate
+    /// so entering a high-speed transport belt while drifting rapidly fills N2O!
+    fn accumulate_drift_gauge(&mut self, dt: f32, is_on_rail: bool) {
         if !self.drift_gauge.is_finite() {
             self.drift_gauge = 0.0;
         }
         if !self.drift_gauge_pending.is_finite() {
             self.drift_gauge_pending = 0.0;
         }
-        if self.drift_charging && self.on_ground && self.v_fwd >= 0.0 {
-            let inc = dt * self.v_right * self.v_right;
+        if (is_on_rail || self.on_ground) && self.drift_charging && self.v_fwd >= 0.0 {
+            let mut inc = dt * self.v_right * self.v_right;
+            if is_on_rail {
+                inc += inc;
+            }
             if inc.is_finite() {
                 self.drift_charge_time_s += dt;
                 if self.drift_charge_time_s >= 0.2 {
@@ -1774,6 +1975,7 @@ impl GoPlayKart {
                     self.drift_entry_flag = false;
                     self.drift_triggering = false;
                     self.drift_trigger_timer_s = 0.0;
+                    self.exit_rail(false, RailState::ExitCooldown6);
                 }
             }
             // 4. `FUN_00679400` (`DJx/y/z[/twist]` Directional Jump Pad):
@@ -1796,9 +1998,273 @@ impl GoPlayKart {
                     self.drift_entry_flag = false;
                     self.drift_triggering = false;
                     self.drift_trigger_timer_s = 0.0;
+                    self.exit_rail(false, RailState::ExitCooldown6);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `FUN_0067f5f0`: When in `PendingLatch`, waits `0.01 s` over a `<road rail="...">` floor
+    /// triangle near the course spline, copies its `RailSpec`, and enters `RailState::RidingDrift`.
+    fn step_rail_pending_latch(
+        &mut self,
+        dt: f32,
+        track: &TrackCollisionWorld,
+        rail_sampler: &dyn RailSplineSampler,
+    ) {
+        if self.rail_state != RailState::PendingLatch {
+            return;
+        }
+        let rail_spec_hit = match self.ground_surface {
+            SurfaceKind::Rail(spec) if self.on_ground => Some(spec),
+            _ if !self.on_ground => {
+                let origin = self.pos + self.up * self.wheel_rest_len;
+                let ray_vec = -self.up * (self.wheel_rest_len * 2.0);
+                track
+                    .raycast_track_fast(origin, ray_vec, false, &mut self.ray_scratch)
+                    .and_then(|h| match h.surface {
+                        SurfaceKind::Rail(spec) => Some(spec),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
+
+        if let Some(spec) = rail_spec_hit {
+            self.rail_latch_delay_s -= dt;
+            if self.rail_latch_delay_s >= 0.0 {
+                return;
+            }
+            if let Some(sample) = rail_sampler.sample_rail(self.pos, 0.0) {
+                let dist = (sample.pos - self.pos).length();
+                if dist >= 10.0 || sample.pos.z >= self.pos.z + 2.0 {
+                    return;
+                }
+                self.rail_spec = spec;
+                // Exact `0x67f854..0x67f896`:
+                self.rail_drift_min_s = (self.spec.drift_trigger_time * self.speed_ms) / 20.0;
+                self.rail_drift_hold_s = self.spec.drift_trigger_time * 0.5;
+                self.rail_state = RailState::RidingDrift;
+                self.rail_latched_last_step = true;
+                // Initialize basis & relative offset smoothly from current chassis orientation (zero snap).
+                let col1 = (-sample.dir).normalize_or(-self.forward);
+                let col0 = col1.cross(sample.up).normalize_or(self.right);
+                let col2 = col0.cross(col1).normalize_or(sample.up);
+                self.rail_basis = Mat3::from_cols(col0, col1, col2);
+                self.rail_local_rot = self.rail_basis.transpose() * self.rot;
+                return;
+            }
+        }
+
+        self.rail_latch_timeout_s -= dt;
+        if self.rail_latch_timeout_s < 0.0 {
+            self.exit_rail(false, RailState::ExitCooldown5);
+        }
+    }
+
+    /// `FUN_0067f8c0`: Clears post-rail cooldowns (`ExitCooldown4..6`) once off the rail floor.
+    fn step_rail_exit_cooldown(&mut self, dt: f32, track: &TrackCollisionWorld) {
+        if !matches!(
+            self.rail_state,
+            RailState::ExitCooldown4 | RailState::ExitCooldown5 | RailState::ExitCooldown6
+        ) {
+            return;
+        }
+        let on_rail_floor = if self.on_ground {
+            matches!(self.ground_surface, SurfaceKind::Rail(_))
+        } else {
+            let origin = self.pos + self.up * self.wheel_rest_len;
+            let ray_vec = -self.up * (self.wheel_rest_len * 2.0);
+            track
+                .raycast_track_fast(origin, ray_vec, false, &mut self.ray_scratch)
+                .is_some_and(|h| matches!(h.surface, SurfaceKind::Rail(_)))
+        };
+        if !on_rail_floor {
+            self.rail_exit_cooldown_s -= dt;
+            if self.rail_exit_cooldown_s < 0.0 {
+                if self.rail_state == RailState::ExitCooldown4 {
+                    self.rail_reset_requested = true;
+                }
+                self.rail_state = RailState::None;
+            }
+        }
+    }
+
+    /// `FUN_00679d50` + `FUN_00679fb0`: High-speed transport belt spline propulsion (`[min_vel, max_vel]`),
+    /// hands-free tracking along `GoCourse`, and sideways drift N2O accumulation (`RidingDrift -> RidingStraight`).
+    fn update_rail_physics(
+        &mut self,
+        dt: f32,
+        input: KartInput,
+        rail_sampler: &dyn RailSplineSampler,
+    ) {
+        // 1) `FUN_00679d50`: Sample course spline ahead of kart (min 1.5m so 350 km/h never overshoots).
+        let lookahead = (self.speed_ms * 0.04).clamp(1.5, 4.5);
+        let Some(sample) = rail_sampler.sample_rail(self.pos, lookahead) else {
+            self.exit_rail(true, RailState::ExitCooldown6);
+            return;
+        };
+        if !sample.is_rail {
+            self.exit_rail(true, RailState::ExitCooldown6);
+            return;
+        }
+
+        let target_pos = sample.pos + self.up * self.rail_jump_offset;
+        let to_target = target_pos - self.pos;
+        let dist = to_target.length();
+        if dist < 0.3 || to_target.dot(sample.dir) < 0.0 {
+            self.rail_offtrack_s += dt;
+            if self.rail_offtrack_s > 0.5 {
+                self.rail_reset_requested = true;
+            }
+            return;
+        }
+        self.rail_offtrack_s = 0.0;
+        self.rail_target_pos = target_pos;
+
+        // Orthonormal rail tangent frame (`+0x7bc`): col0 = +left, col1 = -forward, col2 = +up.
+        let col1 = (-sample.dir).normalize_or(-self.forward);
+        let col0 = col1.cross(sample.up).normalize_or(self.right);
+        let col2 = col0.cross(col1).normalize_or(sample.up);
+        self.rail_basis = Mat3::from_cols(col0, col1, col2);
+
+        // 2) `0x67a012..0x67a1c0`: Lock velocity onto spline tangent, clamped to `[min_vel, max_vel]`.
+        //    Requires ZERO throttle/steering input — `highSpeed` immediately propels at 300..350 km/h!
+        let dir = to_target / dist;
+        let cur_spd = self.vel.length();
+        let clamped_spd = if cur_spd < self.rail_spec.min_vel {
+            self.rail_spec.min_vel
+        } else if cur_spd > self.rail_spec.max_vel {
+            self.rail_spec.max_vel
+        } else {
+            self.vel
+                .dot(dir)
+                .clamp(self.rail_spec.min_vel, self.rail_spec.max_vel)
+        };
+        self.vel = dir * clamped_spd;
+        self.v_fwd = self.vel.dot(self.forward);
+        self.v_right = self.vel.dot(self.right);
+        self.v_up = self.vel.dot(self.up);
+        self.speed_ms = clamped_spd;
+        self.speed_kmh = clamped_spd * 3.6;
+
+        // 3) `0x67a1c5..0x67a48f`: Optional throttle/brake/boost modulation during straight rail ride.
+        if self.rail_state == RailState::RidingStraight && !self.is_locked {
+            if input.throttle > 0.0 {
+                let boost_mul = match self.boost_kind {
+                    BoostKind::Normal => {
+                        if self.spec.use_transform_booster {
+                            self.spec.trans_accel_factor
+                        } else {
+                            self.spec.normal_booster_factor
+                        }
+                    }
+                    BoostKind::Animal => self.spec.normal_booster_factor,
+                    BoostKind::Team => self.spec.team_booster_factor,
+                    BoostKind::Mini => 1.50,
+                    _ => 1.0,
+                };
+                self.force_accum += dir
+                    * (self.spec.forward_accel
+                        * self.rail_spec.accel_factor
+                        * input.throttle
+                        * boost_mul);
+            } else if input.brake > 0.0 {
+                self.force_accum -=
+                    dir * (self.spec.backward_accel * self.rail_spec.accel_factor * input.brake);
+            }
+        }
+
+        // 4) `0x67a48f..0x67a570`: Vertical rail jump offset decay (zero during normal rail ride).
+        if self.rail_jump_offset + self.rail_jump_vel >= 0.0 {
+            if self.rail_jump_hold_s >= 0.0 {
+                self.rail_jump_hold_s -= dt;
+            } else {
+                let decel = self.rail_jump_offset * self.rail_jump_offset * -1.0e-5;
+                self.rail_jump_vel += decel;
+                self.rail_jump_offset += self.rail_jump_vel;
+            }
+        } else {
+            self.rail_jump_vel = 0.0;
+            self.rail_jump_offset = 0.0;
+        }
+
+        // 5) `0x67a570..0x67a9ae`: Drift-preserving N2O charging (`RidingDrift`) vs straight slerp (`RidingStraight`).
+        let steer_left = if self.is_locked {
+            0.0
+        } else {
+            input.steer.clamp(-1.0, 1.0) * self.steer_handedness
+        };
+        let raw_steer = steer_left * (self.spec.base_steer_deg * std::f32::consts::PI / 180.0);
+        self.raw_steer_rad = raw_steer;
+        self.steer_angle = raw_steer;
+
+        if self.rail_state == RailState::RidingDrift {
+            if !self.drift_charging {
+                self.drift_charging = true;
+                self.drift_charge_time_s = 0.0;
+                self.drift_gauge_pending = 0.0;
+            }
+            self.torque_accum.z += raw_steer * 600.0;
+            self.rail_drift_min_s -= dt;
+
+            if self.v_right.abs() >= self.v_fwd * 0.20 {
+                // Still angled sideways on the belt: gentle restoring yaw + pitch + angular damp while
+                // `accumulate_drift_gauge(dt, true)` charges 2.0x N2O at 300..350 km/h!
+                self.torque_accum.z += self.v_right * 1.6;
+                let pitch_t = if self.v_fwd <= 0.0 {
+                    self.v_up * 2.0
+                } else {
+                    self.v_up * -2.0
+                };
+                self.torque_accum.x += pitch_t;
+                self.torque_accum -= self.ang_vel * 20.0;
+                self.tire_marks_active = true;
+            } else {
+                self.rail_drift_hold_s -= dt;
+                if self.rail_drift_min_s < 0.0 && self.rail_drift_hold_s < 0.0 {
+                    self.rail_state = RailState::RidingStraight;
+                    self.mini_boost_window_s = 0.5;
+                    if self.drift_charging {
+                        self.commit_drift_gauge();
+                    }
+                }
+            }
+        } else {
+            // `RidingStraight`: align chassis smoothly onto the rail spline (`slerp` at rate `3.0 * dt`).
+            self.torque_accum.y += raw_steer * 200.0;
+            self.torque_accum -= self.ang_vel * 30.0;
+            let q_cur = Quat::from_mat3(&self.rail_local_rot).normalize();
+            let t = (dt * 3.0).clamp(0.0, 1.0);
+            let q_next = q_cur.slerp(Quat::IDENTITY, t).normalize();
+            self.rail_local_rot = Mat3::from_quat(q_next);
+        }
+
+        // 6) `0x67a9ae..0x67aa26`: Rail gravity (`gravity_vec * mass * rail_spec.gravity_factor`).
+        self.force_accum += self.gravity_vec * (self.spec.mass * self.rail_spec.gravity_factor);
+    }
+
+    /// `FUN_0067cb00`: Integrates kart position and rail-relative orientation while on a rail.
+    fn integrate_rail_motion(&mut self, dt: f32) {
+        self.pos += self.vel * dt;
+        let step_quat = |q: Quat, w: Vec3, dt: f32| -> (Quat, Mat3) {
+            let omega_q = Quat::from_xyzw(w.x, w.y, w.z, 0.0);
+            let dq = q * omega_q;
+            let q_next = (q + dq * (0.5 * dt)).normalize();
+            (q_next, Mat3::from_quat(q_next))
+        };
+        if self.rail_state == RailState::RidingStraight {
+            let q_local = Quat::from_mat3(&self.rail_local_rot).normalize();
+            let (_, r_local) = step_quat(q_local, self.ang_vel, dt);
+            self.rail_local_rot = r_local;
+            self.rot = self.rail_basis * self.rail_local_rot;
+            self.quat = Quat::from_mat3(&self.rot).normalize();
+        } else {
+            let (q_next, r_next) = step_quat(self.quat, self.ang_vel, dt);
+            self.quat = q_next;
+            self.rot = r_next;
+            self.rail_local_rot = self.rail_basis.transpose() * self.rot;
         }
     }
 
@@ -1821,11 +2287,11 @@ impl GoPlayKart {
     }
 
     /// Air resistance (`-air_resist * vel`, `-air_resist * ang_vel`) + grounded surface drag (`0x678c80`).
-    fn apply_air_drag_and_downforce(&mut self) {
+    fn apply_air_drag_and_downforce(&mut self, is_on_rail: bool) {
         self.force_accum -= self.vel * self.spec.air_resist;
         self.torque_accum -= self.ang_vel * self.spec.air_resist;
 
-        if self.on_ground || self.is_magnetic_road {
+        if is_on_rail || self.on_ground || self.is_magnetic_road {
             let df_mul = match self.ground_surface {
                 SurfaceKind::Downforce(m) => m,
                 _ => 1.0,

@@ -2722,7 +2722,9 @@ impl KartRiderSession {
             *prev_n2o_active = player_n2o_now;
 
             // 3D Drift Tire Sparks behind rear wheels whenever sliding (crisp white outer shards matching `kr_race_2.png`)!
-            let show_sparks = p.is_sliding_visually && p.on_ground && p.speed_kmh > 35.0;
+            let show_sparks = (p.is_sliding_visually || p.is_rail_drifting())
+                && (p.on_ground || p.is_on_rail())
+                && p.speed_kmh > 35.0;
             gpu_scene.set_group_visible(rig.spark_group, show_sparks);
             if show_sparks {
                 let slip_yaw = (-p.drift_slip_angle * 0.55).clamp(-0.65, 0.65);
@@ -2828,13 +2830,15 @@ impl KartRiderSession {
                 // Clean break in tire marks (`断胎` or airborne)!
                 *prev_skid_pair = None;
             }
-            // Radial boost motion blur (`0x7e2080`): strong on N2O, crisp on `小喷` mini-boost,
-            // cleared cleanly after crossing the finish line for crisp `SurroundCameraman` framing.
+            // Radial boost motion blur (`0x7e2080`): strong on N2O, crisp on `小喷` mini-boost
+            // and high-speed transport rails (`300..350 km/h`), cleared cleanly after finishing.
             let target_blur = if !race_finished && p.is_boosting() {
                 match p.boost_kind {
                     BoostKind::Mini | BoostKind::Start => 0.46,
                     _ => 0.85,
                 }
+            } else if !race_finished && p.is_on_rail() && p.speed_kmh > 220.0 {
+                0.68
             } else {
                 0.0
             };

@@ -2674,4 +2674,299 @@ mod tests {
         }
         assert!(teleports.is_empty(), "Detected {} AI teleports!", teleports.len());
     }
+
+    #[test]
+    fn china_i02_high_speed_transport_belt_hands_free_and_drift_n2o() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let make_pose = |name: &str, pos: glam::Vec3, forward: glam::Vec3| -> kr_physics::StartPose {
+            let fwd = forward.normalize_or(glam::Vec3::Y);
+            let up = glam::Vec3::Z;
+            let right = fwd.cross(up).normalize_or(glam::Vec3::X);
+            let rot = glam::Mat3::from_cols(right, fwd, up);
+            kr_physics::StartPose {
+                name: name.to_string(),
+                pos,
+                rot,
+                right,
+                forward: fwd,
+                up,
+            }
+        };
+        let cfg = RaceConfig {
+            track_id: "china_I02".to_string(),
+            mode: GameMode::TimeAttack,
+            speed_type: 3, // L2 channel
+            ai_count: 0,
+            laps_override: Some(2),
+            ..Default::default()
+        };
+        let mut world = RaceWorld::from_vfs(&vfs, cfg.clone()).expect("build china_I02 RaceWorld");
+        // Advance past countdown into `RacePhase::Racing`.
+        for _ in 0..700 {
+            world.step(16, KartInput::default(), false, false);
+            if world.phase == RacePhase::Racing {
+                break;
+            }
+        }
+        assert_eq!(world.phase, RacePhase::Racing);
+
+        // Locate the first `is_rail()` section in `china_I02` (RoadObj01 sections 13..=17).
+        let first_rail_sec = world
+            .course
+            .sections
+            .iter()
+            .position(|s| s.is_rail())
+            .expect("china_I02 must contain name2='rail' sections");
+        let rail_sec_count = world.course.sections.iter().filter(|s| s.is_rail()).count();
+        assert!(
+            rail_sec_count >= 5,
+            "china_I02 should have >= 5 consecutive rail sections, got {rail_sec_count}"
+        );
+        let prev_sec_id = world.course.sections[first_rail_sec].prevs[0];
+        let rail_start_pos = world.course.sections[first_rail_sec].waypoints[0];
+        let rail_entry_dir = world.course.sections[first_rail_sec].wp_dirs[0];
+        let last_rail_sec = {
+            let mut cur = first_rail_sec;
+            while let Some(&nx) = world.course.sections[cur]
+                .nexts
+                .iter()
+                .find(|&&id| world.course.sections[id].is_rail())
+            {
+                cur = nx;
+            }
+            cur
+        };
+        let rail_exit_pos = *world.course.sections[last_rail_sec]
+            .waypoints
+            .last()
+            .unwrap();
+        let after_rail_sec = world.course.sections[last_rail_sec].nexts[0];
+
+        // Inspect floor Z under rail entry & midpoint to ensure seamless grounding.
+        let mut scratch = Vec::new();
+        let entry_floor = world.track.raycast_track_fast(
+            rail_start_pos + glam::Vec3::Z * 4.0,
+            glam::Vec3::NEG_Z * 10.0,
+            false,
+            &mut scratch,
+        );
+        let entry_z = entry_floor.as_ref().map(|h| h.point.z).unwrap_or(rail_start_pos.z);
+        eprintln!(
+            "[china_I02 rail] secs={first_rail_sec}..={last_rail_sec} ({rail_sec_count} secs) \
+             start={rail_start_pos:?} floor_z={entry_z:.2} (dz={:.2}) exit={rail_exit_pos:?} \
+             entry_surf={:?}",
+            rail_start_pos.z - entry_z,
+            entry_floor.as_ref().map(|h| h.surface)
+        );
+
+        // --- SCENARIO A: Hands-free straight entry with ZERO rider input (`KartInput::default()`) ---
+        {
+            let mut w = RaceWorld::from_vfs(&vfs, cfg.clone()).expect("world A");
+            for _ in 0..700 {
+                w.step(16, KartInput::default(), false, false);
+                if w.phase == RacePhase::Racing {
+                    break;
+                }
+            }
+            // Place kart 4m before the rail entry portal rolling gently at 70 km/h (19.4 m/s),
+            // then give ZERO throttle, ZERO steering, ZERO drift for the entire ride!
+            let start_pos = rail_start_pos - rail_entry_dir * 4.0;
+            let pose = make_pose("rail_test_a", start_pos, rail_entry_dir);
+            w.player.spawn_at(&pose, Some(&w.track));
+            w.player.vel = rail_entry_dir * 19.4;
+            w.player_progress.section_id = prev_sec_id;
+            w.player_progress.section_progress = (w.course.sections[prev_sec_id].length - 4.0).max(0.0);
+
+            let mut latched = false;
+            let mut peak_kmh = 0.0f32;
+            let mut reached_exit = false;
+            let mut respawns = 0usize;
+            for tick in 0..350 {
+                w.step(16, KartInput::default(), false, false);
+                for ev in w.drain_events() {
+                    if matches!(ev, RaceEvent::Respawn { racer_idx: 0 }) {
+                        respawns += 1;
+                    }
+                }
+                if w.player.is_on_rail() {
+                    latched = true;
+                }
+                peak_kmh = peak_kmh.max(w.player.speed_kmh);
+                if w.player_progress.section_id == after_rail_sec
+                    || w.player.pos.distance(rail_exit_pos) < 12.0
+                {
+                    reached_exit = true;
+                }
+                if tick % 40 == 0 {
+                    eprintln!(
+                        "  [A t={:4}ms] sec={} rail={:?} spd={:5.1}km/h pos=({:.1},{:.1},{:.1}) n2o={} g={:.0}",
+                        tick * 16,
+                        w.player_progress.section_id,
+                        w.player.rail_state,
+                        w.player.speed_kmh,
+                        w.player.pos.x,
+                        w.player.pos.y,
+                        w.player.pos.z,
+                        w.player.n2o_stock,
+                        w.player.drift_gauge,
+                    );
+                }
+                assert!(w.player.pos.is_finite() && w.player.vel.is_finite());
+            }
+            eprintln!(
+                "  [A SUMMARY] latched={latched} peak={peak_kmh:.1}km/h reached_exit={reached_exit} \
+                 final_rail={:?} respawns={respawns} n2o={} gauge={:.0}",
+                w.player.rail_state, w.player.n2o_stock, w.player.drift_gauge
+            );
+            assert!(latched, "Hands-free kart must latch onto china_I02 highSpeed rail!");
+            assert!(
+                peak_kmh >= 295.0,
+                "highSpeed transport belt must propel kart >= 295 km/h hands-free, got {peak_kmh:.1}"
+            );
+            assert!(
+                reached_exit,
+                "Hands-free kart must be transported across the entire ~280m belt to exit!"
+            );
+            assert_eq!(respawns, 0, "Hands-free rail ride must trigger zero respawns!");
+            assert!(
+                !w.player.is_on_rail(),
+                "Kart must exit rail cleanly after passing the end of the belt, state={:?}",
+                w.player.rail_state
+            );
+        }
+
+        // --- SCENARIO B: Enter belt WHILE DRIFTING (real Shift+Steer approach -> release keys on belt!) ---
+        {
+            let mut w = RaceWorld::from_vfs(&vfs, cfg.clone()).expect("world B");
+            for _ in 0..700 {
+                w.step(16, KartInput::default(), false, false);
+                if w.phase == RacePhase::Racing {
+                    break;
+                }
+            }
+            // Spawn 38m before rail entry at racing speed (~180 km/h), initiate a drift ~22m before entry,
+            // then release ALL controls once latched onto the transport belt!
+            let approach_pos = rail_start_pos - rail_entry_dir * 38.0;
+            let pose = make_pose("rail_test_b", approach_pos, rail_entry_dir);
+            w.player.spawn_at(&pose, Some(&w.track));
+            w.player.vel = rail_entry_dir * 48.0;
+            w.player_progress.section_id = prev_sec_id;
+            w.player_progress.section_progress = (w.course.sections[prev_sec_id].length - 38.0).max(0.0);
+
+            let mut latched = false;
+            let mut saw_rail_drift = false;
+            let mut peak_pending = 0.0f32;
+            let mut peak_kmh = 0.0f32;
+            let mut reached_exit = false;
+            let mut respawns = 0usize;
+
+            for tick in 0..380 {
+                let dist_to_entry = (rail_start_pos - w.player.pos).dot(rail_entry_dir);
+                let inp = if latched {
+                    // Rider takes hands completely off the keyboard once on the belt!
+                    KartInput::default()
+                } else if dist_to_entry > 24.0 {
+                    KartInput {
+                        throttle: 1.0,
+                        ..Default::default()
+                    }
+                } else {
+                    // Press Shift + Left right before entering the transport belt!
+                    KartInput {
+                        throttle: 1.0,
+                        steer: -1.0,
+                        drift: true,
+                        ..Default::default()
+                    }
+                };
+                w.step(16, inp, false, false);
+                for ev in w.drain_events() {
+                    if matches!(ev, RaceEvent::Respawn { racer_idx: 0 }) {
+                        respawns += 1;
+                    }
+                }
+                if w.player.is_on_rail() {
+                    latched = true;
+                }
+                if w.player.is_rail_drifting() {
+                    saw_rail_drift = true;
+                }
+                peak_pending = peak_pending.max(w.player.drift_gauge_pending);
+                peak_kmh = peak_kmh.max(w.player.speed_kmh);
+                if w.player_progress.section_id == after_rail_sec
+                    || w.player.pos.distance(rail_exit_pos) < 12.0
+                {
+                    reached_exit = true;
+                }
+                if tick % 30 == 0 {
+                    eprintln!(
+                        "  [B t={:4}ms] sec={} rail={:?} spd={:5.1}km/h v_r={:5.1} pend={:6.0} g={:6.0} n2o={}",
+                        tick * 16,
+                        w.player_progress.section_id,
+                        w.player.rail_state,
+                        w.player.speed_kmh,
+                        w.player.v_right,
+                        w.player.drift_gauge_pending,
+                        w.player.drift_gauge,
+                        w.player.n2o_stock,
+                    );
+                }
+            }
+            let total_n2o_gained =
+                w.player.n2o_stock as f32 * w.player.spec.drift_max_gauge + w.player.drift_gauge;
+            eprintln!(
+                "  [B SUMMARY] latched={latched} saw_rail_drift={saw_rail_drift} peak={peak_kmh:.1}km/h \
+                 peak_pending={peak_pending:.0} total_n2o_gained={total_n2o_gained:.0} \
+                 n2o_stock={} gauge={:.0} reached_exit={reached_exit} respawns={respawns}",
+                w.player.n2o_stock, w.player.drift_gauge
+            );
+            assert!(latched, "Drift-entering kart must latch onto china_I02 highSpeed rail!");
+            assert!(saw_rail_drift, "Kart entering belt while drifting must enter rail-drift state!");
+            assert!(
+                peak_kmh >= 295.0,
+                "Drift-entering kart must still rocket >= 295 km/h on belt, got {peak_kmh:.1}"
+            );
+            assert!(
+                total_n2o_gained >= 1500.0,
+                "Entering china_I02 transport belt while drifting must accumulate substantial N2O (got {total_n2o_gained:.0}, n2o_stock={})",
+                w.player.n2o_stock
+            );
+            assert!(reached_exit, "Drift-entering kart must reach exit of transport belt!");
+            assert_eq!(respawns, 0, "Drift-entering rail ride must trigger zero respawns!");
+        }
+
+        // --- SCENARIO C: Multi-track rail presence & AI smoothness check (`castle_I03`, `mine_I05`) ---
+        for tid in ["china_I02", "castle_I03", "mine_I05"] {
+            let mut mcfg = cfg.clone();
+            mcfg.track_id = tid.to_string();
+            mcfg.ai_count = 3;
+            let mut mw = RaceWorld::from_vfs(&vfs, mcfg).expect("multi-track rail world");
+            assert!(
+                mw.course.sections.iter().any(|s| s.is_rail()),
+                "{tid} must expose name2='rail' sections in CourseGraph"
+            );
+            assert!(
+                mw.track
+                    .road_tris
+                    .iter()
+                    .any(|t| matches!(t.surface, kr_physics::SurfaceKind::Rail(_))),
+                "{tid} must expose <road rail=...> triangles in TrackCollisionWorld"
+            );
+            for _ in 0..700 {
+                mw.step(16, KartInput::default(), false, false);
+                if mw.phase == RacePhase::Racing {
+                    break;
+                }
+            }
+            for _ in 0..180 {
+                mw.step(16, KartInput { throttle: 1.0, ..Default::default() }, false, false);
+                for ai in &mw.ai_karts {
+                    assert!(ai.pos.is_finite() && ai.speed.is_finite());
+                }
+            }
+        }
+    }
 }
