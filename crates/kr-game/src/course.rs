@@ -171,6 +171,7 @@ pub struct CourseSection {
     pub id: usize,
     pub road_name: String,
     pub raw_index: usize,
+    pub reversed: bool,
     pub name: String,
     pub portal_tris: Vec<[Vec3; 3]>,
     pub portal_normal: Vec3,
@@ -232,6 +233,172 @@ pub struct CourseGraph {
     /// Named `ToDummy` anchor positions (`target0..target4`, `iron`, `target_brodi`, `portal0`, etc.)
     /// parsed from `track.1s`, used by License Exam target/flag drills and Story triggers.
     pub dummy_targets: Vec<(String, Vec3)>,
+    /// Precomputed C1-smooth, gap-bridged centerline path for organic, teleport-free AI driving.
+    pub ai_path: AiPath,
+}
+
+/// A single uniformly-spaced sample along the gap-bridged AI racing centerline.
+#[derive(Debug, Clone)]
+pub struct AiPathSample {
+    pub pos: Vec3,
+    pub tangent: Vec3,
+    pub cum_s: f32,
+    pub section_id: usize,
+    pub section_progress: f32,
+    pub boost_ai_duration_ms: Option<u32>,
+    /// True ONLY when this sample ends at a genuine cross-map/vertical warp portal (e.g. `ice_R01` ski-lift).
+    pub is_warp_next: bool,
+}
+
+/// Evaluated point on [`AiPath`].
+#[derive(Debug, Clone, Copy)]
+pub struct AiPathEval {
+    pub pos: Vec3,
+    pub tangent: Vec3,
+    pub section_id: usize,
+    pub section_progress: f32,
+    pub boost_ai_duration_ms: Option<u32>,
+    pub is_warp_next: bool,
+}
+
+/// Gap-bridged, overshoot-trimmed, corner-smoothed continuous centerline path for AI karts.
+#[derive(Debug, Clone, Default)]
+pub struct AiPath {
+    pub samples: Vec<AiPathSample>,
+    pub total_length: f32,
+    pub is_closed_loop: bool,
+}
+
+impl AiPath {
+    /// Sample point, smooth tangent, and course-section mapping at arc-length `s` along the path.
+    pub fn sample_at(&self, s: f32) -> AiPathEval {
+        if self.samples.is_empty() {
+            return AiPathEval {
+                pos: Vec3::ZERO,
+                tangent: Vec3::Y,
+                section_id: 0,
+                section_progress: 0.0,
+                boost_ai_duration_ms: None,
+                is_warp_next: false,
+            };
+        }
+        if self.samples.len() == 1 || self.total_length <= 1e-4 {
+            let a = &self.samples[0];
+            return AiPathEval {
+                pos: a.pos,
+                tangent: a.tangent,
+                section_id: a.section_id,
+                section_progress: a.section_progress,
+                boost_ai_duration_ms: a.boost_ai_duration_ms,
+                is_warp_next: a.is_warp_next,
+            };
+        }
+        let s_norm = if self.is_closed_loop {
+            s.rem_euclid(self.total_length)
+        } else {
+            s.clamp(0.0, self.total_length)
+        };
+        // Binary search last sample with `cum_s <= s_norm`.
+        let idx = self
+            .samples
+            .partition_point(|p| p.cum_s <= s_norm)
+            .saturating_sub(1)
+            .min(self.samples.len() - 1);
+        let a = &self.samples[idx];
+        let next_idx = if idx + 1 < self.samples.len() {
+            idx + 1
+        } else if self.is_closed_loop {
+            0
+        } else {
+            return AiPathEval {
+                pos: a.pos,
+                tangent: a.tangent,
+                section_id: a.section_id,
+                section_progress: a.section_progress,
+                boost_ai_duration_ms: a.boost_ai_duration_ms,
+                is_warp_next: false,
+            };
+        };
+        let b = &self.samples[next_idx];
+        if a.is_warp_next {
+            return AiPathEval {
+                pos: a.pos,
+                tangent: a.tangent,
+                section_id: a.section_id,
+                section_progress: a.section_progress,
+                boost_ai_duration_ms: a.boost_ai_duration_ms,
+                is_warp_next: true,
+            };
+        }
+        let seg_len = if next_idx == 0 {
+            (self.total_length - a.cum_s).max(1e-4)
+        } else {
+            (b.cum_s - a.cum_s).max(1e-4)
+        };
+        let t = ((s_norm - a.cum_s) / seg_len).clamp(0.0, 1.0);
+        let pos = a.pos.lerp(b.pos, t);
+        let tangent = a.tangent.lerp(b.tangent, t).normalize_or(a.tangent);
+        let (section_id, section_progress, boost_ai_duration_ms) = if t < 0.5 {
+            (a.section_id, a.section_progress, a.boost_ai_duration_ms)
+        } else {
+            (b.section_id, b.section_progress, b.boost_ai_duration_ms)
+        };
+        AiPathEval {
+            pos,
+            tangent,
+            section_id,
+            section_progress,
+            boost_ai_duration_ms,
+            is_warp_next: false,
+        }
+    }
+
+    /// Find the closest arc-length `s` near `hint_s` within `[hint_s - back_m, hint_s + ahead_m]`,
+    /// staying strictly on the local branch/deck (never jumping across overlapping figure-8 decks).
+    pub fn project_near(&self, pos: Vec3, hint_s: f32, back_m: f32, ahead_m: f32) -> f32 {
+        if self.samples.len() < 2 || self.total_length <= 1e-4 {
+            return 0.0;
+        }
+        let step_m = 2.0f32;
+        let lo = -back_m.max(0.0);
+        let hi = ahead_m.max(0.0);
+        let mut best_offset = 0.0f32;
+        let mut best_d2 = f32::INFINITY;
+        let mut off = lo;
+        while off <= hi + 0.01 {
+            let s = hint_s + off;
+            let ev = self.sample_at(s);
+            let dz = pos.z - ev.pos.z;
+            // Penalize large Z differences so figure-8 overpasses never steal projection.
+            let d2 = (pos.x - ev.pos.x).powi(2) + (pos.y - ev.pos.y).powi(2) + (dz * 3.0).powi(2);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_offset = off;
+            }
+            off += step_m;
+        }
+        // Fine refinement (+/- 2m in 0.4m steps)
+        let ref_lo = (best_offset - step_m).max(lo);
+        let ref_hi = (best_offset + step_m).min(hi);
+        let mut off2 = ref_lo;
+        while off2 <= ref_hi + 0.001 {
+            let s = hint_s + off2;
+            let ev = self.sample_at(s);
+            let dz = pos.z - ev.pos.z;
+            let d2 = (pos.x - ev.pos.x).powi(2) + (pos.y - ev.pos.y).powi(2) + (dz * 3.0).powi(2);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_offset = off2;
+            }
+            off2 += 0.4;
+        }
+        let raw = hint_s + best_offset;
+        if self.is_closed_loop {
+            raw.rem_euclid(self.total_length)
+        } else {
+            raw.clamp(0.0, self.total_length)
+        }
+    }
 }
 
 impl CourseGraph {
@@ -435,6 +602,8 @@ impl CourseGraph {
             }
         }
 
+        let ai_path = build_ai_path(&sections, start_section, total_laps, &roads);
+
         Ok(Self {
             sections,
             start_section,
@@ -443,6 +612,7 @@ impl CourseGraph {
             black_planes,
             aux_road_points,
             dummy_targets,
+            ai_path,
         })
     }
 
@@ -1284,6 +1454,7 @@ fn build_section(
         id,
         road_name: road_name.to_string(),
         raw_index,
+        reversed: reverse,
         name: sec.name.clone(),
         portal_tris,
         portal_normal,
@@ -1425,4 +1596,541 @@ fn rexml_attr<'a>(node: &'a ReXmlNode, key: &str) -> Option<&'a str> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(key))
         .map(|(_, v)| v.as_str())
+}
+
+/// Closest point on polyline `pts` to `target`, returning `(seg_idx, t, closest_pt, dist)`.
+fn closest_point_on_polyline(pts: &[Vec3], target: Vec3) -> (usize, f32, Vec3, f32) {
+    if pts.is_empty() {
+        return (0, 0.0, target, f32::INFINITY);
+    }
+    if pts.len() == 1 {
+        return (0, 0.0, pts[0], pts[0].distance(target));
+    }
+    let mut best_i = 0usize;
+    let mut best_t = 0.0f32;
+    let mut best_pt = pts[0];
+    let mut best_d2 = f32::INFINITY;
+    for i in 0..pts.len() - 1 {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let ab = b - a;
+        let len_sq = ab.length_squared();
+        let t = if len_sq > 1e-6 {
+            ((target - a).dot(ab) / len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p = a + ab * t;
+        let d2 = p.distance_squared(target);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_i = i;
+            best_t = t;
+            best_pt = p;
+        }
+    }
+    (best_i, best_t, best_pt, best_d2.sqrt())
+}
+
+fn truncate_polyline_at(pts: &[Vec3], seg_idx: usize, best_pt: Vec3) -> Vec<Vec3> {
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(seg_idx + 2);
+    for &p in pts.iter().take(seg_idx + 1) {
+        out.push(p);
+    }
+    if out.last().is_none_or(|l| l.distance_squared(best_pt) > 0.04) {
+        out.push(best_pt);
+    }
+    out
+}
+
+fn raw_section_pts(sec: &ToRoadSection, reversed: bool) -> Vec<Vec3> {
+    if reversed {
+        sec.vecs2.iter().rev().map(|v| Vec3::from_array(*v)).collect()
+    } else {
+        sec.vecs2.iter().map(|v| Vec3::from_array(*v)).collect()
+    }
+}
+
+/// Builds a C1-smooth, overshoot-trimmed, gap-bridged continuous centerline path for AI karts
+/// directly from `<course>` sections + raw `ToRoad` continuation/auxiliary geometry.
+fn build_ai_path(
+    sections: &[CourseSection],
+    start_section: usize,
+    total_laps: i32,
+    roads: &HashMap<String, (u8, Vec<ToRoadSection>)>,
+) -> AiPath {
+    if sections.is_empty() {
+        return AiPath::default();
+    }
+
+    // 1) Walk primary section order from `start_section`.
+    let mut seq: Vec<usize> = Vec::with_capacity(sections.len());
+    let mut visited: HashSet<usize> = HashSet::with_capacity(sections.len());
+    let mut is_closed_loop = false;
+    let mut cur = start_section.min(sections.len() - 1);
+
+    for _ in 0..=sections.len() {
+        if !visited.insert(cur) {
+            break;
+        }
+        seq.push(cur);
+
+        // On 1-lap point-to-point tracks (`world_R01`, `forest_R04`, `mine_R01`, etc.),
+        // `is_final_portal` marks the finish line — do NOT follow post-finish wrap sections!
+        if sections[cur].is_final_portal && total_laps <= 1 {
+            is_closed_loop = false;
+            break;
+        }
+
+        let sec = &sections[cur];
+        if sec.nexts.is_empty() {
+            is_closed_loop = false;
+            break;
+        }
+
+        let cur_end = sec.waypoints.last().copied().unwrap_or(sec.portal_center);
+        // Prefer an unvisited next section whose start is closest to `cur_end` (clean branch choice).
+        let chosen = if sec.nexts.len() == 1 {
+            sec.nexts[0]
+        } else {
+            sec.nexts
+                .iter()
+                .copied()
+                .filter(|&n| !visited.contains(&n) && !sec.finish_targets.contains(&n))
+                .min_by(|&a, &b| {
+                    let pa = sections[a].waypoints.first().copied().unwrap_or(sections[a].portal_center);
+                    let pb = sections[b].waypoints.first().copied().unwrap_or(sections[b].portal_center);
+                    pa.distance_squared(cur_end)
+                        .partial_cmp(&pb.distance_squared(cur_end))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap_or(sec.nexts[0])
+        };
+
+        let is_wrap_edge = sec.finish_targets.contains(&chosen) || chosen == start_section;
+        if is_wrap_edge {
+            let start_pt = sections[start_section]
+                .waypoints
+                .first()
+                .copied()
+                .unwrap_or(sections[start_section].portal_center);
+            let wrap_gap = cur_end.distance(start_pt);
+            // If this is a 1-lap point-to-point track whose finish line is far from start, keep open.
+            is_closed_loop = !(total_laps <= 1 && wrap_gap > 120.0);
+            break;
+        }
+
+        // Guard against malformed `<road end="end2" final="end"/>` where `end2` wraps back to start
+        // on a 1-lap track even if `is_final_portal` wasn't matched cleanly.
+        let nxt_start = sections[chosen]
+            .waypoints
+            .first()
+            .copied()
+            .unwrap_or(sections[chosen].portal_center);
+        let start_pt = sections[start_section]
+            .waypoints
+            .first()
+            .copied()
+            .unwrap_or(sections[start_section].portal_center);
+        if total_laps <= 1
+            && seq.len() > sections.len() / 2
+            && cur_end.distance(nxt_start) > 400.0
+            && nxt_start.distance(start_pt) < 80.0
+        {
+            is_closed_loop = false;
+            break;
+        }
+
+        cur = chosen;
+    }
+
+    if seq.is_empty() {
+        return AiPath::default();
+    }
+
+    // Raw node tagged with source course section metadata & anchor flag.
+    #[derive(Clone)]
+    struct RawNode {
+        pos: Vec3,
+        section_id: usize,
+        section_progress: f32,
+        boost_ai_duration_ms: Option<u32>,
+        is_warp_next: bool,
+        pinned: bool,
+    }
+
+    let mut raw_nodes: Vec<RawNode> = Vec::with_capacity(seq.len() * 6);
+    let push_pt = |nodes: &mut Vec<RawNode>,
+                   pos: Vec3,
+                   section_id: usize,
+                   section_progress: f32,
+                   boost_ai_duration_ms: Option<u32>,
+                   pinned: bool| {
+        if let Some(last) = nodes.last() {
+            if !last.is_warp_next && last.pos.distance_squared(pos) < 0.09 {
+                return;
+            }
+        }
+        nodes.push(RawNode {
+            pos,
+            section_id,
+            section_progress,
+            boost_ai_duration_ms,
+            is_warp_next: false,
+            pinned,
+        });
+    };
+
+    for idx in 0..seq.len() {
+        let u_id = seq[idx];
+        let sec_u = &sections[u_id];
+        let v_id_opt = if idx + 1 < seq.len() {
+            Some(seq[idx + 1])
+        } else if is_closed_loop {
+            Some(seq[0])
+        } else {
+            None
+        };
+        let v_start_opt = v_id_opt.map(|vid| {
+            sections[vid]
+                .waypoints
+                .first()
+                .copied()
+                .unwrap_or(sections[vid].portal_center)
+        });
+        let v_dir_opt = v_id_opt.map(|vid| {
+            sections[vid]
+                .wp_dirs
+                .first()
+                .copied()
+                .unwrap_or(sections[vid].portal_normal)
+                .normalize_or(Vec3::Y)
+        });
+
+        let mut u_pts = if sec_u.waypoints.is_empty() {
+            vec![sec_u.portal_center]
+        } else {
+            sec_u.waypoints.clone()
+        };
+
+        // (A) Overshoot trim: if `sec_u` is a long multi-waypoint section (e.g. `forest_R04` sec 8
+        //     `"end01"`, len=1193m) whose earlier waypoint sits right at the junction into `sec_v`,
+        //     truncate `u_pts` right at its closest approach to `v_start`!
+        if idx > 0 {
+            if let Some(v_start) = v_start_opt {
+                if u_pts.len() >= 2 {
+                    let end_d = u_pts.last().copied().unwrap().distance(v_start);
+                    if end_d > 15.0 {
+                        let (seg_i, _, best_pt, best_d) = closest_point_on_polyline(&u_pts, v_start);
+                        if best_d + 10.0 < end_d {
+                            u_pts = truncate_polyline_at(&u_pts, seg_i, best_pt);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Emit `u_pts` with true local `section_progress`.
+        let mut local_s = 0.0f32;
+        for (k, &p) in u_pts.iter().enumerate() {
+            if k > 0 {
+                local_s += (p - u_pts[k - 1]).length();
+            }
+            let pinned = idx == 0 && k == 0;
+            push_pt(
+                &mut raw_nodes,
+                p,
+                u_id,
+                local_s.min(sec_u.length),
+                sec_u.boost_ai_duration_ms,
+                pinned,
+            );
+        }
+
+        // (B) Gap bridging between `cur_end` and `v_start`!
+        let (Some(v_start), Some(v_dir)) = (v_start_opt, v_dir_opt) else {
+            continue;
+        };
+        let mut cur_end = raw_nodes
+            .last()
+            .map(|n| n.pos)
+            .unwrap_or_else(|| u_pts.last().copied().unwrap_or(sec_u.portal_center));
+        let mut cur_dir = if raw_nodes.len() >= 2 {
+            (raw_nodes[raw_nodes.len() - 1].pos - raw_nodes[raw_nodes.len() - 2].pos)
+                .normalize_or(sec_u.portal_normal)
+        } else {
+            sec_u.wp_dirs.last().copied().unwrap_or(sec_u.portal_normal)
+        };
+
+        // Try 1: Follow continuation raw sections of `sec_u.road_name` (fixes `village_R01`
+        // `highin -> icinstart`, `highend -> icoutstart`, `icoutend -> highout` cleanly along
+        // the ACTUAL shipped `ToRoad` asphalt centerline!).
+        if cur_end.distance(v_start) > 2.5 {
+            if let Some(&(flag, ref raw_secs)) = roads.get(&sec_u.road_name) {
+                let n = raw_secs.len();
+                if n > 1 {
+                    let step_dir: isize = if sec_u.reversed { -1 } else { 1 };
+                    let mut r_idx = sec_u.raw_index as isize;
+                    for _ in 0..6 {
+                        let next_i = r_idx + step_dir;
+                        let valid_i = if flag != 0 {
+                            next_i.rem_euclid(n as isize) as usize
+                        } else if next_i >= 0 && (next_i as usize) < n {
+                            next_i as usize
+                        } else {
+                            break;
+                        };
+                        r_idx = valid_i as isize;
+                        let cand_pts = raw_section_pts(&raw_secs[valid_i], sec_u.reversed);
+                        if cand_pts.is_empty() {
+                            break;
+                        }
+                        if cand_pts[0].distance(cur_end) > 18.0 {
+                            break;
+                        }
+                        let cur_d = cur_end.distance(v_start);
+                        let (seg_i, _, best_pt, best_d) =
+                            closest_point_on_polyline(&cand_pts, v_start);
+                        if best_d + 2.5 >= cur_d {
+                            break;
+                        }
+                        let end_d = cand_pts.last().copied().unwrap().distance(v_start);
+                        let (emit, stop_here) = if best_d + 2.0 < end_d || best_d < 8.0 {
+                            (truncate_polyline_at(&cand_pts, seg_i, best_pt), true)
+                        } else {
+                            (cand_pts, false)
+                        };
+                        for &p in &emit {
+                            push_pt(&mut raw_nodes, p, u_id, sec_u.length, None, false);
+                        }
+                        if raw_nodes.len() >= 2 {
+                            cur_end = raw_nodes.last().unwrap().pos;
+                            cur_dir = (cur_end - raw_nodes[raw_nodes.len() - 2].pos)
+                                .normalize_or(cur_dir);
+                        }
+                        if stop_here || cur_end.distance(v_start) <= 3.0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Try 2: Follow auxiliary / unlisted `ToRoad` sections (e.g. `ice_R01` ice tunnels
+        // `RoadObj02/04/08/10/11` connecting `RoadObj01` to `RoadObj16`).
+        if cur_end.distance(v_start) > 30.0 {
+            for _ in 0..4 {
+                let cur_d = cur_end.distance(v_start);
+                if cur_d <= 25.0 {
+                    break;
+                }
+                let mut best_chain: Option<(f32, Vec<Vec3>)> = None;
+                for (_, raw_secs) in roads.values() {
+                    for rs in raw_secs {
+                        if rs.vecs2.len() < 2 {
+                            continue;
+                        }
+                        for rev in [false, true] {
+                            let pts = raw_section_pts(rs, rev);
+                            if pts[0].distance(cur_end) > 38.0 {
+                                continue;
+                            }
+                            let (seg_i, _, best_pt, best_d) =
+                                closest_point_on_polyline(&pts, v_start);
+                            let gain = cur_d - best_d;
+                            if gain > 16.0 {
+                                let trimmed = truncate_polyline_at(&pts, seg_i, best_pt);
+                                if best_chain.as_ref().is_none_or(|(g, _)| gain > *g) {
+                                    best_chain = Some((gain, trimmed));
+                                }
+                            }
+                        }
+                    }
+                }
+                let Some((_, chain_pts)) = best_chain else {
+                    break;
+                };
+                for &p in &chain_pts {
+                    push_pt(&mut raw_nodes, p, u_id, sec_u.length, None, false);
+                }
+                if raw_nodes.len() >= 2 {
+                    cur_end = raw_nodes.last().unwrap().pos;
+                    cur_dir = (cur_end - raw_nodes[raw_nodes.len() - 2].pos).normalize_or(cur_dir);
+                }
+            }
+        }
+
+        // Try 3: Smooth tangent-matched Cubic Hermite bridge for all remaining drivable gaps
+        // (`2.5m..=350m`, e.g. on-ramp curves, lane merges, jump gaps).
+        let rem_gap = cur_end.distance(v_start);
+        let rem_dz = (v_start.z - cur_end.z).abs();
+        if rem_gap > 2.5 {
+            if rem_gap <= 350.0 && (rem_dz <= 95.0 || rem_gap <= 150.0) {
+                let steps = ((rem_gap / 4.0).ceil() as usize).clamp(2, 90);
+                let h = (rem_gap * 0.42).clamp(2.0, 48.0);
+                let m0 = cur_dir.normalize_or((v_start - cur_end).normalize_or(Vec3::Y)) * h;
+                let m1 = v_dir.normalize_or((v_start - cur_end).normalize_or(Vec3::Y)) * h;
+                for st in 1..steps {
+                    let t = st as f32 / steps as f32;
+                    let t2 = t * t;
+                    let t3 = t2 * t;
+                    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+                    let h10 = t3 - 2.0 * t2 + t;
+                    let h01 = -2.0 * t3 + 3.0 * t2;
+                    let h11 = t3 - t2;
+                    let p = cur_end * h00 + m0 * h10 + v_start * h01 + m1 * h11;
+                    push_pt(&mut raw_nodes, p, u_id, sec_u.length, None, false);
+                }
+            } else if let Some(last) = raw_nodes.last_mut() {
+                // Authentic cross-map / vertical warp gate (e.g. `ice_R01` 522m vertical ski lift).
+                last.is_warp_next = true;
+                last.pinned = true;
+            }
+        }
+    }
+
+    if raw_nodes.len() < 2 {
+        let p = sections[start_section]
+            .waypoints
+            .first()
+            .copied()
+            .unwrap_or(sections[start_section].portal_center);
+        let t = sections[start_section].portal_normal.normalize_or(Vec3::Y);
+        return AiPath {
+            samples: vec![AiPathSample {
+                pos: p,
+                tangent: t,
+                cum_s: 0.0,
+                section_id: start_section,
+                section_progress: 0.0,
+                boost_ai_duration_ms: None,
+                is_warp_next: false,
+            }],
+            total_length: 0.0,
+            is_closed_loop: false,
+        };
+    }
+
+    // 2) Uniformly resample at ~4.0m intervals (preserving exact warp portals & pinned anchors).
+    let mut dense: Vec<RawNode> = Vec::with_capacity(raw_nodes.len() * 2);
+    let n_raw = raw_nodes.len();
+    let seg_count = if is_closed_loop { n_raw } else { n_raw - 1 };
+    for i in 0..seg_count {
+        let a = &raw_nodes[i];
+        let b = &raw_nodes[(i + 1) % n_raw];
+        dense.push(a.clone());
+        if a.is_warp_next {
+            continue;
+        }
+        let d = a.pos.distance(b.pos);
+        if d > 5.0 {
+            let sub = ((d / 4.0).ceil() as usize).clamp(2, 600);
+            for k in 1..sub {
+                let t = k as f32 / sub as f32;
+                let pos = a.pos.lerp(b.pos, t);
+                let sp = if a.section_id == b.section_id {
+                    a.section_progress + (b.section_progress - a.section_progress) * t
+                } else {
+                    a.section_progress
+                };
+                dense.push(RawNode {
+                    pos,
+                    section_id: a.section_id,
+                    section_progress: sp,
+                    boost_ai_duration_ms: a.boost_ai_duration_ms,
+                    is_warp_next: false,
+                    pinned: false,
+                });
+            }
+        }
+    }
+    if !is_closed_loop {
+        dense.push(raw_nodes.last().unwrap().clone());
+    }
+
+    // 3) 2-pass gentle corner filleting (smooths sharp polygonal vertices without pulling off-road).
+    let m = dense.len();
+    if m >= 4 {
+        for _ in 0..2 {
+            let prev_pos: Vec<Vec3> = dense.iter().map(|n| n.pos).collect();
+            for i in 0..m {
+                if dense[i].pinned || dense[i].is_warp_next {
+                    continue;
+                }
+                if !is_closed_loop && (i == 0 || i + 1 == m) {
+                    continue;
+                }
+                let pi = if i == 0 { m - 1 } else { i - 1 };
+                let ni = (i + 1) % m;
+                if dense[pi].is_warp_next {
+                    continue;
+                }
+                let a = prev_pos[pi];
+                let b = prev_pos[i];
+                let c = prev_pos[ni];
+                // Only smooth smooth-spacing local triples (never pull across steep ramps/cliffs).
+                if a.distance(b) < 12.0 && b.distance(c) < 12.0 && (a.z - c.z).abs() < 4.0 {
+                    let smoothed = a * 0.20 + b * 0.60 + c * 0.20;
+                    // Bound displacement so smoothed centerline stays strictly inside road asphalt!
+                    let delta = smoothed - b;
+                    let clamped = if delta.length() > 1.2 {
+                        b + delta.normalize() * 1.2
+                    } else {
+                        smoothed
+                    };
+                    dense[i].pos = clamped;
+                }
+            }
+        }
+    }
+
+    // 4) Build final `AiPathSample` table with exact cumulative arc length & unit tangents.
+    let mut samples: Vec<AiPathSample> = Vec::with_capacity(m);
+    let mut cum_s = 0.0f32;
+    for i in 0..m {
+        if i > 0 && !dense[i - 1].is_warp_next {
+            cum_s += dense[i].pos.distance(dense[i - 1].pos);
+        } else if i > 0 && dense[i - 1].is_warp_next {
+            // Tiny 0.5m arc-length step across an intentional warp portal.
+            cum_s += 0.5;
+        }
+        let dir = if dense[i].is_warp_next {
+            if i > 0 {
+                (dense[i].pos - dense[i - 1].pos).normalize_or(Vec3::Y)
+            } else {
+                Vec3::Y
+            }
+        } else if i + 1 < m {
+            (dense[i + 1].pos - dense[i].pos).normalize_or(Vec3::Y)
+        } else if is_closed_loop {
+            (dense[0].pos - dense[i].pos).normalize_or(Vec3::Y)
+        } else if i > 0 {
+            (dense[i].pos - dense[i - 1].pos).normalize_or(Vec3::Y)
+        } else {
+            Vec3::Y
+        };
+        samples.push(AiPathSample {
+            pos: dense[i].pos,
+            tangent: dir,
+            cum_s,
+            section_id: dense[i].section_id,
+            section_progress: dense[i].section_progress,
+            boost_ai_duration_ms: dense[i].boost_ai_duration_ms,
+            is_warp_next: dense[i].is_warp_next,
+        });
+    }
+    let total_length = if is_closed_loop && m >= 2 && !dense[m - 1].is_warp_next {
+        cum_s + dense[0].pos.distance(dense[m - 1].pos)
+    } else {
+        cum_s
+    };
+
+    AiPath {
+        samples,
+        total_length,
+        is_closed_loop,
+    }
 }

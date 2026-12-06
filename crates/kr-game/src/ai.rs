@@ -87,6 +87,10 @@ pub struct AiKart {
     drift_threshold_rad: f32,
     drift_eagerness: f32,
     cur_lane: f32,
+    /// Continuous arc-length cursor along `course.ai_path` (meters, gap-bridged & C1-smooth).
+    spline_s: f32,
+    /// Elapsed coasting time after crossing the finish line on an open 1-lap point-to-point track.
+    post_finish_coast_s: f32,
     /// Negative longitudinal launch offset behind `wp0` for rear starting-grid rows (meters).
     start_back_offset_m: f32,
     /// Smoothly filtered left/right road-corridor clearance bounds (prevents instant wall-clamp teleports).
@@ -145,19 +149,24 @@ impl AiKart {
 
         let mut progress = KartCourseProgress::at_start(course);
         let start_sec = &course.sections[progress.section_id];
-        let mut best_s = 0.0f32;
         let mut start_back_offset_m = 0.0f32;
-        if let Some(&first_wp) = start_sec.waypoints.first() {
-            let proj = (start.pos - first_wp).dot(start_sec.portal_normal);
-            if proj < 0.0 {
-                start_back_offset_m = proj.max(-16.0);
-                best_s = 0.0;
-            } else {
-                best_s = proj.clamp(0.0, start_sec.length);
-            }
+        let ai_path = &course.ai_path;
+        let start_eval = ai_path.sample_at(0.0);
+        let proj = (start.pos - start_eval.pos).dot(start_eval.tangent);
+        let mut best_s = if proj < 0.0 {
+            start_back_offset_m = proj.max(-16.0);
+            0.0
+        } else {
+            proj.clamp(0.0, ai_path.total_length.min(start_sec.length.max(24.0)))
+        };
+        if ai_path.sample_at(best_s).pos.distance(start.pos) > 25.0 && ai_path.total_length > 1.0 {
+            best_s = ai_path.project_near(start.pos, 0.0, 0.0, ai_path.total_length);
+            start_back_offset_m = 0.0;
         }
-        progress.section_progress = best_s;
-        let (center_pt, center_dir) = course.sample_ahead(&progress, 0.0);
+        progress.section_progress = best_s.min(start_sec.length);
+        let center_ev = ai_path.sample_at(best_s);
+        let center_pt = center_ev.pos;
+        let center_dir = center_ev.tangent;
         let launch_center = center_pt + center_dir * start_back_offset_m;
         let lat_r = center_dir.cross(Vec3::Z).normalize_or(right);
         let cur_lane = (start.pos - launch_center).dot(lat_r);
@@ -217,6 +226,8 @@ impl AiKart {
             drift_threshold_rad,
             drift_eagerness,
             cur_lane,
+            spline_s: best_s,
+            post_finish_coast_s: 0.0,
             start_back_offset_m,
             smooth_max_left: init_margin,
             smooth_max_right: init_margin,
@@ -272,11 +283,13 @@ impl AiKart {
         course: &CourseGraph,
         track: &TrackCollisionWorld,
     ) {
-        let (pt, dir) = if let Some(p) = override_pos {
-            let (_, d) = course.sample_ahead(&self.progress, lead_m.max(10.0));
-            (p, d)
+        let (pt, dir, placed_s) = if let Some(p) = override_pos {
+            let ev = course.ai_path.sample_at(lead_m.max(10.0));
+            let s = course.ai_path.project_near(p, lead_m.max(0.0), 40.0, 120.0);
+            (p, ev.tangent, s)
         } else if lead_m > 0.5 {
-            course.sample_ahead(&self.progress, lead_m)
+            let ev = course.ai_path.sample_at(lead_m);
+            (ev.pos, ev.tangent, lead_m.min(course.ai_path.total_length))
         } else {
             return;
         };
@@ -299,28 +312,19 @@ impl AiKart {
         self.smooth_z = snapped_z;
         self.forward = fwd;
         self.visual_forward = fwd;
+        self.smooth_lateral_right = right;
         self.rot = Mat3::from_cols(right, -fwd, up);
         self.cur_lane = 0.0;
+        self.spline_s = placed_s;
+        self.post_finish_coast_s = 0.0;
         self.start_back_offset_m = 0.0;
         // Advance course progress to match placed position so gap/rank math starts accurately.
         if lead_m > 0.5 {
-            let mut rem = lead_m;
-            let mut sec_id = course.start_section;
-            let mut sec_s = 0.0f32;
-            for _ in 0..32 {
-                let sec = &course.sections[sec_id];
-                let left = (sec.length - sec_s).max(0.0);
-                if rem <= left || sec.nexts.is_empty() {
-                    sec_s = (sec_s + rem).min(sec.length);
-                    break;
-                }
-                rem -= left;
-                sec_id = sec.nexts[0];
-                sec_s = 0.0;
-            }
-            self.progress.section_id = sec_id;
-            self.progress.section_progress = sec_s;
-            self.progress.total_progress = lead_m;
+            let ev = course.ai_path.sample_at(placed_s);
+            self.progress.section_id = ev.section_id;
+            self.progress.section_progress = ev.section_progress;
+            let frac = (placed_s / course.ai_path.total_length.max(1.0)).clamp(0.0, 1.0);
+            self.progress.total_progress = frac * course.primary_loop_length;
             self.progress.has_left_start = lead_m > 3.0;
         }
     }
@@ -534,11 +538,13 @@ impl AiKart {
             }
         }
 
-        // 2) Multi-horizon spline curvature lookahead for realistic corner anticipation & drifting!
-        let (_, dir_now) = course.sample_ahead(&self.progress, 0.0);
-        let (_, dir_near) = course.sample_ahead(&self.progress, 18.0);
-        let (_, dir_mid) = course.sample_ahead(&self.progress, 32.0);
-        let (_, dir_far) = course.sample_ahead(&self.progress, 48.0);
+        // 2) Multi-horizon spline curvature lookahead along the continuous gap-bridged `AiPath`!
+        let ai_path = &course.ai_path;
+        let path_len = ai_path.total_length.max(1.0);
+        let dir_now = ai_path.sample_at(self.spline_s).tangent;
+        let dir_near = ai_path.sample_at(self.spline_s + 18.0).tangent;
+        let dir_mid = ai_path.sample_at(self.spline_s + 32.0).tangent;
+        let dir_far = ai_path.sample_at(self.spline_s + 48.0).tangent;
 
         let turn_near = signed_planar_angle(dir_now, dir_near);
         let turn_mid = signed_planar_angle(dir_now, dir_mid);
@@ -664,7 +670,17 @@ impl AiKart {
             desired *= speed_mul.clamp(0.45, 1.55);
         }
         if self.finished {
-            desired *= 0.55;
+            if !ai_path.is_closed_loop {
+                self.post_finish_coast_s += dt;
+                // Smoothly coast & brake to a natural halt beyond the finish line on point-to-point tracks.
+                desired = if self.post_finish_coast_s < 1.2 {
+                    desired * 0.45
+                } else {
+                    0.0
+                };
+            } else {
+                desired *= 0.55;
+            }
         }
 
         let accel_rate = if self.bounce_active || self.is_boosting(now_ms) {
@@ -678,7 +694,7 @@ impl AiKart {
             self.speed = (self.speed - accel_rate * 1.45 * dt).max(desired);
         }
 
-        // 6) Advance spline cursor smoothly (including negative launch offset for rear grid rows!).
+        // 6) Advance continuous `AiPath` arc-length cursor smoothly (zero section-gap teleports!).
         let dist = (self.speed * dt).max(0.0);
         let mut rem = dist;
         if self.start_back_offset_m < 0.0 {
@@ -689,50 +705,79 @@ impl AiKart {
                 self.start_back_offset_m = 0.0;
             }
         }
-        for _ in 0..8 {
-            if rem <= 1e-6 {
-                break;
-            }
-            let sec_id = self.progress.section_id.min(course.sections.len().saturating_sub(1));
-            let sec = &course.sections[sec_id];
-            let left_in_sec = (sec.length - self.progress.section_progress).max(0.0);
-            if rem < left_in_sec || sec.nexts.is_empty() {
-                self.progress.section_progress = (self.progress.section_progress + rem).min(sec.length);
-                break;
-            }
-            rem -= left_in_sec;
-            let next_sec = sec.nexts[0];
-            if course.edge_completes_lap(sec_id, next_sec, self.progress.lap, self.progress.has_left_start) {
-                self.progress.lap += 1;
-                if self.progress.lap > course.total_laps && !self.finished {
+
+        let prev_eval = ai_path.sample_at(self.spline_s);
+        let prev_sec_id = prev_eval.section_id;
+        let mut warped_this_tick = false;
+        let mut coasting_past_open_end = false;
+
+        if !ai_path.is_closed_loop && self.finished {
+            coasting_past_open_end = true;
+        } else if rem > 0.0 {
+            let next_s = self.spline_s + rem;
+            if ai_path.is_closed_loop {
+                if next_s >= path_len {
+                    self.spline_s = next_s.rem_euclid(path_len);
+                    if self.progress.has_left_start || path_len > 30.0 {
+                        self.progress.lap += 1;
+                        if self.progress.lap > course.total_laps && !self.finished {
+                            self.finished = true;
+                            self.finish_time_ms = Some(now_ms);
+                        }
+                    }
+                } else {
+                    self.spline_s = next_s;
+                    if self.spline_s > 25.0 {
+                        self.progress.has_left_start = true;
+                    }
+                }
+            } else if next_s >= path_len - 1.0 {
+                self.spline_s = path_len;
+                if !self.finished {
+                    self.progress.lap = course.total_laps + 1;
                     self.finished = true;
                     self.finish_time_ms = Some(now_ms);
                 }
-            } else if next_sec != course.start_section {
-                self.progress.has_left_start = true;
+                coasting_past_open_end = true;
+            } else {
+                self.spline_s = next_s;
+                if self.spline_s > 25.0 {
+                    self.progress.has_left_start = true;
+                }
             }
-            self.progress.section_id = next_sec;
-            self.progress.section_progress = 0.0;
-            if let Some(dur) = course.sections[next_sec].boost_ai_duration_ms {
+        }
+
+        let cur_eval = ai_path.sample_at(self.spline_s);
+        // Only permit an instant jump across an explicit cross-map warp portal (e.g. `ice_R01` ski-lift).
+        if prev_eval.is_warp_next && prev_eval.pos.distance(cur_eval.pos) > 120.0 {
+            warped_this_tick = true;
+        }
+        if cur_eval.section_id != prev_sec_id {
+            if let Some(dur) = cur_eval.boost_ai_duration_ms {
                 self.trigger_boost_kind(dur, now_ms, 1.45, BoostKind::BoostPad);
             }
         }
 
-        let cur_sec = &course.sections[self.progress.section_id];
+        self.progress.section_id = cur_eval.section_id.min(course.sections.len().saturating_sub(1));
+        self.progress.section_progress = cur_eval.section_progress;
+        let loop_frac = (self.spline_s / path_len).clamp(0.0, 1.0);
         self.progress.total_progress = ((self.progress.lap - 1).max(0) as f32)
             * course.primary_loop_length
-            + cur_sec.cumulative_dist
-            + self.progress.section_progress
+            + loop_frac * course.primary_loop_length
             + self.start_back_offset_m;
 
-        // 7) Sample spline centerline + smooth, flicker-free, low-raycast road containment!
-        let (raw_center_pt, center_dir) = course.sample_ahead(&self.progress, 0.0);
-        let center_pt = if self.start_back_offset_m < 0.0 {
-            raw_center_pt + center_dir * self.start_back_offset_m
+        // 7) Sample continuous `AiPath` centerline + smooth, flicker-free, wall-aware containment!
+        let center_dir = cur_eval.tangent;
+        let center_pt = if coasting_past_open_end {
+            // Smooth straight continuation past finish banner on open point-to-point tracks.
+            let fwd_flat = Vec3::new(self.forward.x, self.forward.y, 0.0).normalize_or(center_dir);
+            Vec3::new(self.pos.x, self.pos.y, self.smooth_z) + fwd_flat * dist
+        } else if self.start_back_offset_m < 0.0 {
+            cur_eval.pos + center_dir * self.start_back_offset_m
         } else {
-            raw_center_pt
+            cur_eval.pos
         };
-        let (_, look_dir) = course.sample_ahead(&self.progress, 10.0);
+        let look_dir = ai_path.sample_at(self.spline_s + 10.0).tangent;
         let tangent = if look_dir.length_squared() > 0.01 {
             center_dir.lerp(look_dir, 0.35).normalize_or(center_dir)
         } else {
@@ -745,8 +790,10 @@ impl AiKart {
             .lerp(raw_lateral_right, lat_axis_a)
             .normalize_or(raw_lateral_right);
         let lateral_right = self.smooth_lateral_right;
-        if (self.pos - self.last_computed_pos).length_squared() > 0.01 {
-            self.cur_lane = (self.pos - center_pt).dot(lateral_right).clamp(-4.0, 4.0);
+        if !warped_this_tick && (self.pos - self.last_computed_pos).length_squared() > 0.01 {
+            self.spline_s = ai_path.project_near(self.pos, self.spline_s, 40.0, 80.0);
+            let synced = ai_path.sample_at(self.spline_s);
+            self.cur_lane = (self.pos - synced.pos).dot(lateral_right).clamp(-4.0, 4.0);
             self.smooth_z = self.pos.z;
         }
 
@@ -969,8 +1016,41 @@ impl AiKart {
         }
 
         self.cur_lane = accepted_lane;
-        let final_xy = center_pt + lateral_right * self.cur_lane;
-        let next_pos = Vec3::new(final_xy.x, final_xy.y, self.smooth_z);
+        let raw_target_xy = if coasting_past_open_end {
+            center_pt
+        } else {
+            center_pt + lateral_right * self.cur_lane
+        };
+        // Strict physical speed-bounded XY integration: guarantees AI karts NEVER snap or
+        // teleport across sharp hairpins, road merges, or sudden lateral corridor changes!
+        let next_pos = if warped_this_tick {
+            self.smooth_z = center_pt.z;
+            Vec3::new(raw_target_xy.x, raw_target_xy.y, self.smooth_z)
+        } else {
+            let delta_xy = Vec3::new(raw_target_xy.x - self.pos.x, raw_target_xy.y - self.pos.y, 0.0);
+            let max_xy_step = ((self.speed * 1.15) + 6.5) * dt;
+            let delta_len = delta_xy.length();
+            let clamped_xy = if delta_len > max_xy_step && delta_len > 1e-4 {
+                let scale = max_xy_step / delta_len;
+                // Don't let `spline_s` outrun the physical kart if we're steering smoothly across a wide transition.
+                let catchup_lag = (delta_len - max_xy_step).min(rem * 0.75);
+                if catchup_lag > 0.0 && !coasting_past_open_end {
+                    self.spline_s = if ai_path.is_closed_loop {
+                        (self.spline_s - catchup_lag).rem_euclid(path_len)
+                    } else {
+                        (self.spline_s - catchup_lag).max(0.0)
+                    };
+                }
+                Vec3::new(
+                    self.pos.x + delta_xy.x * scale,
+                    self.pos.y + delta_xy.y * scale,
+                    0.0,
+                )
+            } else {
+                raw_target_xy
+            };
+            Vec3::new(clamped_xy.x, clamped_xy.y, self.smooth_z)
+        };
         let road_up = self.smooth_road_up;
 
         // 8) Compute live KartRider visual animation signals (front wheel steering, drift yaw slip,
@@ -1036,11 +1116,21 @@ impl AiKart {
             }
         }
 
-        // Smooth travel heading alignment with road tangent & build chassis basis with drift yaw!
-        let target_fwd = if tangent.length_squared() > 0.01 {
-            tangent
+        // Smooth travel heading alignment with actual physical velocity + road tangent so chassis
+        // heading always matches true physical motion (zero sideways skating or snaps)!
+        let step_xy = Vec3::new(next_pos.x - self.pos.x, next_pos.y - self.pos.y, 0.0);
+        let move_dir_xy = if !warped_this_tick && step_xy.length_squared() > 0.0025 {
+            Some(step_xy.normalize())
         } else {
-            self.forward
+            None
+        };
+        let target_fwd = match (move_dir_xy, tangent.length_squared() > 0.01) {
+            (Some(md), true) if md.dot(tangent) > 0.25 => {
+                md.lerp(tangent, 0.35).normalize_or(tangent)
+            }
+            (Some(md), _) => md,
+            (None, true) => tangent,
+            (None, false) => self.forward,
         };
         self.forward = self
             .forward

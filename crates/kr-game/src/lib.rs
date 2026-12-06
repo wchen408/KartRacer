@@ -2551,4 +2551,127 @@ mod tests {
         }
         assert!(saw_trapped, "0x23 WaterBomb Escape drill must trap player on schedule");
     }
+
+    #[test]
+    fn ai_movement_has_no_teleports_or_discontinuous_jumps() {
+        let vfs = Vfs::open_data_dir(data_dir()).expect("open data dir");
+        let cat = TrackCatalog::load(&vfs);
+
+        // 1) Verify `AiPath` continuity across ALL 387 installed tracks!
+        let mut tracks_checked = 0usize;
+        let mut warp_portals = 0usize;
+        let mut max_non_warp_step = 0.0f32;
+        let mut worst_step_track = String::new();
+        for id in cat.all_ids() {
+            if !cat.has_track_assets(&vfs, id) {
+                continue;
+            }
+            let meta = cat.get(id).unwrap();
+            let folder = &meta.folder;
+            let bytes = ["track.1s", "track_cn.1s"]
+                .iter()
+                .find_map(|f| vfs.read(&format!("KartRider/track/{folder}/{f}")).ok());
+            let Some(bytes) = bytes else { continue };
+            let Ok(root) = kr_rho::parse_reobject(&bytes) else { continue };
+            let Ok(cg) = CourseGraph::from_track(&root, meta.laps) else { continue };
+            tracks_checked += 1;
+            let samples = &cg.ai_path.samples;
+            let segs = if cg.ai_path.is_closed_loop {
+                samples.len()
+            } else {
+                samples.len().saturating_sub(1)
+            };
+            for i in 0..segs {
+                let a = &samples[i];
+                let b = &samples[(i + 1) % samples.len()];
+                if a.is_warp_next {
+                    warp_portals += 1;
+                    continue;
+                }
+                let d = a.pos.distance(b.pos);
+                if d > max_non_warp_step {
+                    max_non_warp_step = d;
+                    worst_step_track = format!("{id}[{i}]");
+                }
+            }
+        }
+        eprintln!(
+            "AiPath audit across {tracks_checked} tracks: max_non_warp_spacing={max_non_warp_step:.2}m ({worst_step_track}), explicit_warp_portals={warp_portals}"
+        );
+        assert!(
+            max_non_warp_step <= 8.0,
+            "AiPath had non-warp spacing {max_non_warp_step:.2}m on {worst_step_track}"
+        );
+
+        // 2) Simulate 5 AI karts for 50s on 26 diverse tracks and assert ZERO teleports!
+        let sample_tracks = [
+            "village_R01", "village_R02", "village_R06", "forest_R02", "forest_R04",
+            "desert_R01", "desert_R02", "ice_R01", "ice_R02", "castle_R01",
+            "northeu_R01", "tomb_R01", "mine_R01", "china_R01", "pirate_R01",
+            "factory_R01", "moonhill_R01", "fairy_R01",
+            "fengshen_I01", "fengshen_R01", "world_R01", "world_R02", "maple_R01",
+            "abyss_R01", "camelot_R01", "olympos_R01",
+        ];
+        let mut teleports = Vec::new();
+        for tid in sample_tracks {
+            if !cat.has_track_assets(&vfs, tid) {
+                continue;
+            }
+            let Ok(mut world) = RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: tid.into(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: 3,
+                    ai_count: 5,
+                    skip_countdown: true,
+                    ..Default::default()
+                },
+            ) else {
+                continue;
+            };
+            let mut prev_pos: Vec<glam::Vec3> = world.ai_karts.iter().map(|a| a.pos).collect();
+            let mut prev_sec: Vec<usize> = world.ai_karts.iter().map(|a| a.progress.section_id).collect();
+            let mut track_max_jump = 0.0f32;
+            let mut track_jumps = 0usize;
+            for tick in 0..2500 {
+                world.step(20, KartInput::default(), false, false);
+                let _ = world.drain_events();
+                let dt = 0.02f32;
+                for (i, ai) in world.ai_karts.iter().enumerate() {
+                    let jump_xy = (ai.pos - prev_pos[i]).truncate().length();
+                    let jump_z = (ai.pos.z - prev_pos[i].z).abs();
+                    // Allow intentional cross-map vertical ski-lift warp (`ice_R01` z=32 -> 554m)
+                    // only when `dz > 120m`; everywhere else XY displacement must strictly obey speed!
+                    let is_intentional_ski_lift = tid == "ice_R01" && jump_z > 120.0;
+                    let expected_max_xy = (ai.speed.max(70.0) * 1.20 + 8.0) * dt + 0.15;
+                    if !is_intentional_ski_lift && jump_xy > expected_max_xy {
+                        track_jumps += 1;
+                        if jump_xy > track_max_jump {
+                            track_max_jump = jump_xy;
+                        }
+                        if teleports.len() < 40 {
+                            teleports.push(format!(
+                                "{tid} ai#{i} tick={tick} jump_xy={jump_xy:.2}m dz={:.2}m spd={:.1} sec={}->{} fin={}",
+                                ai.pos.z - prev_pos[i].z,
+                                ai.speed,
+                                prev_sec[i],
+                                ai.progress.section_id,
+                                ai.finished,
+                            ));
+                        }
+                    }
+                    prev_pos[i] = ai.pos;
+                    prev_sec[i] = ai.progress.section_id;
+                }
+            }
+            if track_jumps > 0 {
+                eprintln!("  TELEPORTS on {tid:16}: count={track_jumps:4} max_jump_xy={track_max_jump:.2}m");
+            }
+        }
+        for line in &teleports {
+            eprintln!("  SAMPLE: {line}");
+        }
+        assert!(teleports.is_empty(), "Detected {} AI teleports!", teleports.len());
+    }
 }
