@@ -4,17 +4,31 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>跑跑卡丁车 · KartRider</title>
-  <link rel="stylesheet" href="./styles.css?v=20261206-obf34" />
+  <link rel="stylesheet" href="./styles.css?v=20261206-obf35" />
 </head>
 <body>
   <main class="stage-viewport">
     <div id="canvas-frame" class="canvas-frame">
       <canvas id="kartrider-canvas" tabindex="0"></canvas>
+      <div id="room-chat-bubbles" class="room-chat-bubbles hidden" aria-live="polite"></div>
+      <input
+        id="room-chat-input"
+        class="room-chat-input hidden"
+        type="text"
+        maxlength="64"
+        autocomplete="off"
+        autocorrect="off"
+        autocapitalize="off"
+        spellcheck="false"
+        enterkeyhint="send"
+        placeholder="输入聊天内容并按回车发送..."
+        aria-label="Room Chat"
+      />
       <div id="race-transition" class="race-transition hidden" aria-live="polite">
         <img
           id="race-transition-img"
           class="race-transition-img"
-          src="./assets/race-load-1.jpg?v=20261206-obf34"
+          src="./assets/race-load-1.jpg?v=20261206-obf35"
           width="1200"
           height="896"
           alt=""
@@ -69,7 +83,7 @@
       <div class="login-scene">
         <img
           class="login-bg-img"
-          src="./assets/login-bg.jpg?v=20261206-obf34"
+          src="./assets/login-bg.jpg?v=20261206-obf35"
           width="1376"
           height="768"
           alt=""
@@ -137,6 +151,6 @@
     </div>
   </main>
 
-  <script type="module" src="./dist/app.min.js?v=20261206-obf34"></script>
+  <script type="module" src="./dist/app.min.js?v=20261206-obf35"></script>
 </body>
 </html>

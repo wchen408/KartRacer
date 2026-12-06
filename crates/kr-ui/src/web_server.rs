@@ -5219,6 +5219,29 @@ mod tests {
         let p_l1 = recv_snapshot(&mut pro_ws);
         assert_eq!(p_l1.settings.speed_type, 5);
 
+        // 8) Chinese UTF-8 chat broadcasts intact over WebSocket!
+        let zh_chat = "豆包输入法测试：来一局L1太空蜿蜒！🏁";
+        pro_ws
+            .send_text(&RoomCmd::Chat { text: zh_chat.into() }.to_json())
+            .unwrap();
+        let mut got_zh_chat = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let WsMessage::Text(txt) = recv_next_ws(&mut pro_ws, Duration::from_secs(2)) {
+                match RoomServerMsg::from_json(&txt).unwrap() {
+                    RoomServerMsg::Chat { slot, text, .. } => {
+                        assert_eq!(slot, 0);
+                        assert_eq!(text, zh_chat);
+                        got_zh_chat = true;
+                        break;
+                    }
+                    RoomServerMsg::Snapshot(_) | RoomServerMsg::RoomList { .. } => continue,
+                    other => panic!("expected Chinese Chat broadcast, got {other:?}"),
+                }
+            }
+        }
+        assert!(got_zh_chat, "expected Chinese UTF-8 Chat broadcast");
+
         let _ = fs::remove_dir_all(base);
     }
 }

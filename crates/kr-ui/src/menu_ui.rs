@@ -149,6 +149,7 @@ pub enum MenuAction {
     RaceReturnToRoom,
     RaceForfeitToLobby,
     SendChat(String),
+    RequestDomChatSubmit,
     SignOut,
     ReconnectServer,
     SetAudio {
@@ -222,12 +223,13 @@ struct UiHitBox {
 /// Active speech bubble floating above a speaking character in the Waiting Room.
 #[derive(Debug, Clone)]
 pub struct RoomChatBubble {
+    pub id: u64,
     pub slot: u8,
     pub text: String,
     pub elapsed_s: f32,
     pub duration_s: f32,
-    /// Original KartRider `character/common/fXX.1s` clip index (`10` = default talking hand wave,
-    /// `1..=6` = classic `emotionPatterns` smile/surprised/cry/angry/wink/love gestures).
+    /// Original KartRider `character/common/fXX.1s` clip index (`21` = default talking hand wave,
+    /// `1..=6` / `49` = classic `emotionPatterns` smile/surprised/cry/angry/love/cheer gestures).
     pub anim_idx: u8,
 }
 
@@ -258,6 +260,11 @@ pub struct MenuState {
     pub chat_focused: bool,
     pub chat_caret_s: f32,
     pub chat_bubbles: Vec<RoomChatBubble>,
+    next_chat_bubble_id: u64,
+    /// When `true` (browser WASM build), Waiting Room chat input and floating speech bubbles are
+    /// rendered by a pixel-aligned DOM overlay so OS Chinese IMEs (Doubao, Apple Pinyin, Sogou)
+    /// and arbitrary Unicode/CJK/emoji characters work natively.
+    pub web_dom_chat: bool,
     pub status_error: Option<String>,
     pub status_notice: Option<String>,
     pub audio_enabled: bool,
@@ -425,6 +432,8 @@ impl MenuState {
             chat_focused: false,
             chat_caret_s: 0.0,
             chat_bubbles: Vec::new(),
+            next_chat_bubble_id: 1,
+            web_dom_chat: false,
             status_error: None,
             status_notice: None,
             audio_enabled: true,
@@ -1065,14 +1074,57 @@ impl MenuState {
             return;
         }
         let anim_idx = classify_chat_anim(&clean);
+        let id = self.next_chat_bubble_id;
+        self.next_chat_bubble_id = self.next_chat_bubble_id.wrapping_add(1).max(1);
         self.chat_bubbles.retain(|b| b.slot != slot);
         self.chat_bubbles.push(RoomChatBubble {
+            id,
             slot,
             text: clean,
             elapsed_s: 0.0,
             duration_s: 4.5,
             anim_idx,
         });
+    }
+
+    /// Returns `(bubble_id, slot, anchor_x_800, anchor_y_600, text)` for every active Waiting Room
+    /// speech bubble so the web DOM bubble layer anchors to the exact 800x600 rider card positions.
+    pub fn active_chat_bubble_anchors(&self) -> Vec<(u64, u8, f32, f32, String)> {
+        if self.chat_bubbles.is_empty() {
+            return Vec::new();
+        }
+        let local_slot = self.local_slot_id();
+        let remote_slots: Vec<u8> = self
+            .room_snapshot
+            .as_ref()
+            .map(|s| {
+                s.members
+                    .iter()
+                    .filter(|m| m.slot != s.you_slot)
+                    .map(|m| m.slot)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let other_slots: [(f32, f32); 7] = [
+            (270.0, 50.0),
+            (397.0, 50.0),
+            (524.0, 50.0),
+            (651.0, 50.0),
+            (397.0, 279.0),
+            (524.0, 279.0),
+            (651.0, 279.0),
+        ];
+        let mut out = Vec::with_capacity(self.chat_bubbles.len());
+        for b in &self.chat_bubbles {
+            if b.slot == local_slot {
+                out.push((b.id, b.slot, 94.0 + 172.0 * 0.5, 50.0 + 74.0, b.text.clone()));
+            } else if let Some(pos) = remote_slots.iter().position(|&s| s == b.slot) {
+                if let Some(&(rx, ry)) = other_slots.get(pos) {
+                    out.push((b.id, b.slot, rx + 61.5, ry + 34.0, b.text.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// Advances active Waiting Room speech bubbles and caret blink timer.
@@ -1117,10 +1169,10 @@ impl MenuState {
         None
     }
 
-    /// Submits the current chat input buffer (emits `MenuAction::SendChat` and shows local bubble).
-    pub fn submit_chat_input(&mut self) -> Option<MenuAction> {
-        let clean: String = self
-            .chat_input
+    /// Submits an arbitrary UTF-8 chat message (from DOM IME input or native buffer), spawns the
+    /// local speech bubble + 3D emotion gesture, and emits `MenuAction::SendChat`.
+    pub fn send_chat_text(&mut self, raw: &str) -> Option<MenuAction> {
+        let clean: String = raw
             .trim()
             .chars()
             .filter(|c| !c.is_control())
@@ -1133,6 +1185,12 @@ impl MenuState {
         let slot = self.local_slot_id();
         self.push_chat_bubble(slot, clean.clone());
         Some(MenuAction::SendChat(clean))
+    }
+
+    /// Submits the current chat input buffer (emits `MenuAction::SendChat` and shows local bubble).
+    pub fn submit_chat_input(&mut self) -> Option<MenuAction> {
+        let raw = std::mem::take(&mut self.chat_input);
+        self.send_chat_text(&raw)
     }
 
     pub fn handle_key_char(&mut self, ch: char) -> bool {
@@ -1162,8 +1220,7 @@ impl MenuState {
             && self.screen == MenuScreen::Room
             && self.modal == RoomModal::None
             && self.chat_focused
-            && self.chat_input.len() < 48
-            && ch.is_ascii()
+            && self.chat_input.chars().count() < 64
             && !ch.is_control()
         {
             self.chat_input.push(ch);
@@ -1546,6 +1603,8 @@ impl MenuState {
                 self.modal = RoomModal::None;
                 self.screen = MenuScreen::Lobby;
                 self.room_snapshot = None;
+                self.chat_bubbles.clear();
+                self.chat_focused = false;
                 Some(MenuAction::LeaveRoom)
             }
             MenuHitAction::ResumeRace => {
@@ -1559,6 +1618,9 @@ impl MenuState {
                 None
             }
             MenuHitAction::SendChatButton => {
+                if self.web_dom_chat {
+                    return Some(MenuAction::RequestDomChatSubmit);
+                }
                 self.chat_focused = true;
                 self.chat_caret_s = 0.0;
                 self.submit_chat_input()
@@ -1743,19 +1805,50 @@ fn classify_chat_anim(text: &str) -> u8 {
         || low.contains("haha")
         || low.contains(":)")
         || low.contains(":-)")
+        || text.contains("哈哈")
+        || text.contains("嘻嘻")
+        || text.contains("开心")
+        || text.contains("笑")
     {
         return 1; // f01.1s laugh / happy double-hand bounce
     }
-    if low.contains("o_o") || low.contains("omg") || low.contains("!?") {
+    if low.contains("o_o")
+        || low.contains("omg")
+        || low.contains("!?")
+        || text.contains("！？")
+        || text.contains("哇")
+        || text.contains("天哪")
+        || text.contains("震惊")
+    {
         return 2; // f02.1s surprised hands up
     }
-    if low.contains("t_t") || low.contains("t.t") || low.contains("cry") || low.contains(":(") {
+    if low.contains("t_t")
+        || low.contains("t.t")
+        || low.contains("cry")
+        || low.contains(":(")
+        || text.contains("哭")
+        || text.contains("呜")
+        || text.contains("难过")
+        || text.contains("泪")
+    {
         return 3; // f03.1s cry
     }
-    if low.contains(">.<") || low.contains("angry") {
+    if low.contains(">.<")
+        || low.contains("angry")
+        || text.contains("生气")
+        || text.contains("怒")
+        || text.contains("哼")
+    {
         return 4; // f04.1s angry fist shake
     }
-    if low.contains("luv") || low.contains("<3") || low.contains("love") {
+    if low.contains("luv")
+        || low.contains("<3")
+        || low.contains("love")
+        || text.contains("爱")
+        || text.contains("喜欢")
+        || text.contains("么么")
+        || text.contains("❤")
+    {
         return 6; // f06.1s love
     }
     if low == "gg"
@@ -1766,6 +1859,13 @@ fn classify_chat_anim(text: &str) -> u8 {
         || low.contains("yay")
         || low.contains("lets go")
         || low.contains("let's go")
+        || text.contains("666")
+        || text.contains("加油")
+        || text.contains("厉害")
+        || text.contains("牛")
+        || text.contains("赞")
+        || text.contains("棒")
+        || text.contains("冲")
     {
         return 49; // f49.1s iconic double fist-pump cheer
     }
@@ -4572,56 +4672,58 @@ fn build_room_screen(
         action: MenuHitAction::FocusChatInput,
     });
 
-    let text_x = input_x + 11.0;
-    let text_h = 10.5;
-    let text_y = trough_y + (trough_h - text_h) * 0.5;
-    if !menu.chat_input.is_empty() || menu.chat_focused {
-        let display_txt = trunc_str(&menu.chat_input, 50);
-        if !display_txt.is_empty() {
+    if !menu.web_dom_chat {
+        let text_x = input_x + 11.0;
+        let text_h = 10.5;
+        let text_y = trough_y + (trough_h - text_h) * 0.5;
+        if !menu.chat_input.is_empty() || menu.chat_focused {
+            let display_txt = trunc_str(&menu.chat_input, 50);
+            if !display_txt.is_empty() {
+                draw_hd_text(
+                    q,
+                    tex.hd.ui_font_clean,
+                    vp.x(text_x),
+                    vp.y(text_y),
+                    vp.l(text_h),
+                    &display_txt,
+                    [0.06, 0.14, 0.30, 1.0],
+                );
+            }
+            if menu.chat_focused && ((menu.chat_caret_s * 2.0) as u32) % 2 == 0 {
+                let caret_off = if display_txt.is_empty() {
+                    0.0
+                } else {
+                    measure_hd_text_for(tex.hd.ui_font_clean, text_h, &display_txt) + 1.5
+                };
+                q.push(UiQuad::rect(
+                    vp.x(text_x + caret_off),
+                    vp.y(trough_y + 5.0),
+                    vp.l(1.4),
+                    vp.l(trough_h - 10.0),
+                    [0.10, 0.44, 0.90, 0.96],
+                ));
+            }
+        } else {
+            let placeholder = if let Some(ref err) = menu.status_error {
+                err.as_str()
+            } else {
+                tr(zh, "输入聊天内容并按回车发送...", "TYPE A MESSAGE AND PRESS ENTER...")
+            };
+            let ph_col = if menu.status_error.is_some() {
+                [0.78, 0.10, 0.14, 1.0]
+            } else {
+                [0.42, 0.50, 0.64, 0.92]
+            };
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
                 vp.x(text_x),
                 vp.y(text_y),
-                vp.l(text_h),
-                &display_txt,
-                [0.06, 0.14, 0.30, 1.0],
+                vp.l(10.5),
+                &trunc_str(placeholder, 60),
+                ph_col,
             );
         }
-        if menu.chat_focused && ((menu.chat_caret_s * 2.0) as u32) % 2 == 0 {
-            let caret_off = if display_txt.is_empty() {
-                0.0
-            } else {
-                measure_hd_text_for(tex.hd.ui_font_clean, text_h, &display_txt) + 1.5
-            };
-            q.push(UiQuad::rect(
-                vp.x(text_x + caret_off),
-                vp.y(trough_y + 5.0),
-                vp.l(1.4),
-                vp.l(trough_h - 10.0),
-                [0.10, 0.44, 0.90, 0.96],
-            ));
-        }
-    } else {
-        let placeholder = if let Some(ref err) = menu.status_error {
-            err.as_str()
-        } else {
-            tr(zh, "输入聊天内容并按回车发送...", "TYPE A MESSAGE AND PRESS ENTER...")
-        };
-        let ph_col = if menu.status_error.is_some() {
-            [0.78, 0.10, 0.14, 1.0]
-        } else {
-            [0.42, 0.50, 0.64, 0.92]
-        };
-        draw_hd_text(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(text_x),
-            vp.y(text_y),
-            vp.l(10.5),
-            &trunc_str(placeholder, 60),
-            ph_col,
-        );
     }
 
     draw_pill_button(
@@ -4641,20 +4743,22 @@ fn build_room_screen(
         MenuHitAction::SendChatButton,
     );
 
-    // 7) FLOATING CHARACTER SPEECH BUBBLES (drawn above cards so tails point cleanly at riders!)
-    let local_slot = menu.local_slot_id();
-    for bubble in &menu.chat_bubbles {
-        let alpha = if bubble.elapsed_s > bubble.duration_s - 0.45 {
-            ((bubble.duration_s - bubble.elapsed_s) / 0.45).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        if bubble.slot == local_slot {
-            // Anchor cleanly below Hero's top `[glove] NAME` bar (`y=53..76`) pointing at rider's head!
-            draw_speech_bubble(q, tex, vp, hero_x + hero_w * 0.5, hero_y + 74.0, &bubble.text, alpha);
-        } else if let Some(pos) = remote_members.iter().position(|m| m.slot == bubble.slot) {
-            if let Some(&(rx, ry)) = other_slots.get(pos) {
-                draw_speech_bubble(q, tex, vp, rx + 61.5, ry + 34.0, &bubble.text, alpha);
+    // 7) FLOATING CHARACTER SPEECH BUBBLES (drawn on canvas for native desktop; browser uses full-Unicode DOM bubbles)
+    if !menu.web_dom_chat {
+        let local_slot = menu.local_slot_id();
+        for bubble in &menu.chat_bubbles {
+            let alpha = if bubble.elapsed_s > bubble.duration_s - 0.45 {
+                ((bubble.duration_s - bubble.elapsed_s) / 0.45).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if bubble.slot == local_slot {
+                // Anchor cleanly below Hero's top `[glove] NAME` bar (`y=53..76`) pointing at rider's head!
+                draw_speech_bubble(q, tex, vp, hero_x + hero_w * 0.5, hero_y + 74.0, &bubble.text, alpha);
+            } else if let Some(pos) = remote_members.iter().position(|m| m.slot == bubble.slot) {
+                if let Some(&(rx, ry)) = other_slots.get(pos) {
+                    draw_speech_bubble(q, tex, vp, rx + 61.5, ry + 34.0, &bubble.text, alpha);
+                }
             }
         }
     }
@@ -6736,5 +6840,50 @@ mod tests {
             Some(MenuAction::UpdateSettings(ref s)) if s.speed_type == SPEED_CHANNEL_L1
         ));
         assert_eq!(menu.speed_type, SPEED_CHANNEL_L1);
+    }
+
+    #[test]
+    fn chinese_unicode_chat_input_and_emotion_bubbles() {
+        let catalog = TrackCatalog::default();
+        let karts = KartCatalog::default();
+        let mut menu = MenuState::from_catalog(&catalog, &karts, None);
+        menu.open = true;
+        menu.screen = MenuScreen::Room;
+        menu.chat_focused = true;
+
+        // Native char input accepts Chinese & punctuation (not ASCII-only!)
+        for ch in "豆包输入法！".chars() {
+            assert!(menu.handle_key_char(ch), "expected Chinese char '{ch}' accepted");
+        }
+        assert_eq!(menu.chat_input, "豆包输入法！");
+        assert_eq!(
+            menu.submit_chat_input(),
+            Some(MenuAction::SendChat("豆包输入法！".into()))
+        );
+        assert!(menu.chat_input.is_empty());
+
+        // Direct DOM IME submission triggers Chinese emotion gesture & anchor positions
+        assert_eq!(
+            menu.send_chat_text("哈哈哈来跑城镇高速！"),
+            Some(MenuAction::SendChat("哈哈哈来跑城镇高速！".into()))
+        );
+        assert_eq!(menu.chat_bubbles.len(), 1);
+        assert_eq!(menu.chat_bubbles[0].anim_idx, 1); // laugh gesture
+        let anchors = menu.active_chat_bubble_anchors();
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].4, "哈哈哈来跑城镇高速！");
+
+        assert_eq!(
+            menu.send_chat_text("加油冲666！"),
+            Some(MenuAction::SendChat("加油冲666！".into()))
+        );
+        assert_eq!(menu.chat_bubbles[0].anim_idx, 49); // cheer gesture
+
+        // In web DOM chat mode, clicking canvas SEND button requests DOM input flush
+        menu.web_dom_chat = true;
+        assert_eq!(
+            menu.dispatch_hit(MenuHitAction::SendChatButton),
+            Some(MenuAction::RequestDomChatSubmit)
+        );
     }
 }

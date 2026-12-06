@@ -1327,6 +1327,7 @@ mod wasm_app {
                 launch_gen: 0,
                 mission_hud_last_emit_ms: 0,
                 mission_result_emitted: false,
+                last_room_chat_json: String::new(),
             };
 
             event_loop.spawn_app(app);
@@ -2107,6 +2108,35 @@ mod wasm_app {
         });
     }
 
+    #[wasm_bindgen]
+    pub fn kr_web_send_chat(text: &str) {
+        let owned = text.to_string();
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::SendDomChat(owned));
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_chat_focused(focused: bool) {
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::SetChatFocused(focused));
+            }
+        });
+    }
+
+    fn is_dom_text_input_focused() -> bool {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|el| {
+                let tag = el.tag_name();
+                tag.eq_ignore_ascii_case("INPUT") || tag.eq_ignore_ascii_case("TEXTAREA")
+            })
+    }
+
     struct ReadyBundle {
         gpu: KrGpu,
         surface: wgpu::Surface<'static>,
@@ -2162,6 +2192,8 @@ mod wasm_app {
         ReturnToLobby,
         SetCampaignOverlayOpen(bool),
         SetLang(bool),
+        SendDomChat(String),
+        SetChatFocused(bool),
     }
 
     struct RaceTransitionState {
@@ -2231,6 +2263,7 @@ mod wasm_app {
         launch_gen: u64,
         mission_hud_last_emit_ms: u32,
         mission_result_emitted: bool,
+        last_room_chat_json: String,
     }
 
     async fn create_web_gpu_and_session(
@@ -2462,6 +2495,7 @@ mod wasm_app {
             let mut emit_sign_out = false;
             let mut emit_reconnect = false;
             let mut emit_open_campaign: Option<&'static str> = None;
+            let mut emit_chat_submit = false;
 
             if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                 match action {
@@ -2767,6 +2801,9 @@ mod wasm_app {
                             }
                         });
                     }
+                    MenuAction::RequestDomChatSubmit => {
+                        emit_chat_submit = true;
+                    }
                     MenuAction::SignOut => {
                         Self::dismiss_race_transition(
                             &self.on_status,
@@ -2842,13 +2879,65 @@ mod wasm_app {
             if emit_sign_out {
                 emit_status(&self.on_status, "sign_out", "");
             }
+            if emit_chat_submit {
+                emit_status(&self.on_status, "room_chat_submit", "");
+            }
             if let Some(payload) = emit_open_campaign {
                 self.campaign_overlay_open = true;
                 self.input = InputState::default();
                 emit_status(&self.on_status, "open_campaign", payload);
             }
+            self.sync_room_chat_ui();
             if let Some(cfg) = solo_launch_cfg {
                 self.launch_race_config(cfg);
+            }
+        }
+
+        fn sync_room_chat_ui(&mut self) {
+            let visible = self.session.as_ref().is_some_and(|s| {
+                s.menu.open
+                    && s.menu.screen == MenuScreen::Room
+                    && s.menu.modal == RoomModal::None
+                    && !s.is_award_podium_open()
+            }) && !self.campaign_overlay_open
+                && self.race_transition.is_none();
+
+            if !visible {
+                const HIDDEN_JSON: &str = "{\"visible\":false}";
+                if self.last_room_chat_json != HIDDEN_JSON {
+                    self.last_room_chat_json.clear();
+                    self.last_room_chat_json.push_str(HIDDEN_JSON);
+                    emit_status(&self.on_status, "room_chat_ui", HIDDEN_JSON);
+                }
+                return;
+            }
+            let Some(sess) = &self.session else {
+                return;
+            };
+            let bubbles = sess.menu.active_chat_bubble_anchors();
+            let mut json = String::with_capacity(128 + bubbles.len() * 80);
+            json.push_str("{\"visible\":true,\"langZh\":");
+            json.push_str(if sess.menu.lang_zh { "true" } else { "false" });
+            json.push_str(",\"error\":");
+            if let Some(ref err) = sess.menu.status_error {
+                json.push_str(&json_escape(err));
+            } else {
+                json.push_str("null");
+            }
+            json.push_str(",\"bubbles\":[");
+            for (i, (id, slot, ax, ay, text)) in bubbles.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                json.push_str(&format!(
+                    "{{\"id\":{id},\"slot\":{slot},\"x\":{ax:.1},\"y\":{ay:.1},\"text\":{}}}",
+                    json_escape(text)
+                ));
+            }
+            json.push_str("]}");
+            if json != self.last_room_chat_json {
+                emit_status(&self.on_status, "room_chat_ui", &json);
+                self.last_room_chat_json = json;
             }
         }
 
@@ -3665,6 +3754,7 @@ mod wasm_app {
                     t.timeouts = self.timeout_count;
                 });
             }
+            self.sync_room_chat_ui();
             self.rendered_this_tick = true;
         }
     }
@@ -3754,6 +3844,7 @@ mod wasm_app {
                         }
                     });
                     ready.session.menu.lang_zh = INITIAL_LANG_ZH.with(|c| c.get());
+                    ready.session.menu.web_dom_chat = true;
                     let init_audio = format!(
                         "{{\"enabled\":{},\"master\":{:.3},\"bgm\":{:.3},\"sfx\":{:.3},\"bgmMuted\":{},\"sfxMuted\":{}}}",
                         if ready.session.menu.audio_enabled { "true" } else { "false" },
@@ -4173,6 +4264,27 @@ mod wasm_app {
                     if let Some(sess) = &mut self.session {
                         sess.menu.lang_zh = zh;
                     }
+                    self.sync_room_chat_ui();
+                }
+                WebEvent::SendDomChat(text) => {
+                    let act = self
+                        .session
+                        .as_mut()
+                        .and_then(|sess| sess.menu.send_chat_text(&text));
+                    if let Some(a) = act {
+                        self.execute_menu_action(a);
+                    } else {
+                        self.sync_room_chat_ui();
+                    }
+                }
+                WebEvent::SetChatFocused(focused) => {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.chat_focused = focused;
+                        if focused {
+                            sess.menu.chat_caret_s = 0.0;
+                            self.input = InputState::default();
+                        }
+                    }
                 }
             }
         }
@@ -4285,6 +4397,7 @@ mod wasm_app {
                     } else {
                         self.ensure_menu_char_packs();
                         self.ensure_menu_track_previews();
+                        self.sync_room_chat_ui();
                     }
                 }
                 WindowEvent::KeyboardInput {
@@ -4298,7 +4411,7 @@ mod wasm_app {
                         },
                     ..
                 } => {
-                    if self.campaign_overlay_open {
+                    if self.campaign_overlay_open || is_dom_text_input_focused() {
                         return;
                     }
                     let down = state == ElementState::Pressed;

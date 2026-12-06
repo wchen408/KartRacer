@@ -17,15 +17,17 @@ import init, {
   kr_web_room_disconnect,
   kr_web_room_ping_clock,
   kr_web_room_sync_stats,
+  kr_web_send_chat,
   kr_web_set_campaign_open,
+  kr_web_set_chat_focused,
   kr_web_set_lang,
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf34";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf34";
+} from "./pkg/kr_web.js?v=20261206-obf35";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf35";
 
-const BUILD_VERSION = "20261206-obf34";
+const BUILD_VERSION = "20261206-obf35";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -349,6 +351,8 @@ const CORE_PACKS = [
 const ui = {
   canvasFrame: document.getElementById("canvas-frame"),
   canvas: document.getElementById("kartrider-canvas"),
+  roomChatInput: document.getElementById("room-chat-input"),
+  roomChatBubbles: document.getElementById("room-chat-bubbles"),
   loginGate: document.getElementById("login-gate"),
   loginForm: document.getElementById("login-form"),
   loginLblUser: document.getElementById("login-lbl-user"),
@@ -1769,6 +1773,13 @@ function handleRustStatus(kind, payload) {
     } catch (_) {}
   } else if (kind === "room_left") {
     clearRoomQueryParam();
+    applyRoomChatUiState({ visible: false });
+  } else if (kind === "room_chat_ui") {
+    try {
+      applyRoomChatUiState(JSON.parse(payload));
+    } catch (_) {}
+  } else if (kind === "room_chat_submit") {
+    submitRoomChatInput();
   } else if (kind === "reconnect_ws") {
     if (ui.toast) {
       clearTimeout(showToast._timer);
@@ -2212,8 +2223,133 @@ for (const evt of ["pointerdown", "pointerup", "mousedown", "click", "touchstart
   window.addEventListener(evt, unlockWebAudioFromGesture, { capture: true, passive: true });
 }
 
+let roomChatComposing = false;
+let roomChatCompEndMs = 0;
+const renderedChatBubbles = new Map();
+
+function submitRoomChatInput() {
+  const inp = ui.roomChatInput;
+  if (!inp) return;
+  const text = inp.value.trim();
+  inp.value = "";
+  if (!text) return;
+  try {
+    kr_web_send_chat(text);
+  } catch (err) {
+    console.warn("kr_web_send_chat failed:", err);
+  }
+}
+
+function applyRoomChatUiState(state) {
+  const inp = ui.roomChatInput;
+  const layer = ui.roomChatBubbles;
+  if (!inp || !layer) return;
+  const visible = Boolean(state && state.visible);
+  if (!visible) {
+    if (document.activeElement === inp) {
+      inp.blur();
+      focusCanvas();
+    }
+    inp.classList.add("hidden");
+    layer.classList.add("hidden");
+    if (renderedChatBubbles.size > 0) {
+      layer.innerHTML = "";
+      renderedChatBubbles.clear();
+    }
+    return;
+  }
+  inp.classList.remove("hidden");
+  layer.classList.remove("hidden");
+  const zh = state.langZh !== false;
+  if (state.error) {
+    inp.placeholder = String(state.error);
+    inp.classList.add("has-error");
+  } else {
+    inp.placeholder = zh ? "输入聊天内容并按回车发送..." : "TYPE A MESSAGE AND PRESS ENTER...";
+    inp.classList.remove("has-error");
+  }
+  const activeBubbles = Array.isArray(state.bubbles) ? state.bubbles : [];
+  const keepIds = new Set();
+  for (const b of activeBubbles) {
+    const id = String(b.id);
+    keepIds.add(id);
+    let el = renderedChatBubbles.get(id);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "room-chat-bubble";
+      el.textContent = String(b.text || "");
+      layer.appendChild(el);
+      renderedChatBubbles.set(id, el);
+    }
+    const leftPct = Math.max(13, Math.min(87, (Number(b.x) / 800) * 100));
+    const topPct = Math.max(11, Math.min(82, (Number(b.y) / 600) * 100));
+    el.style.left = `${leftPct.toFixed(3)}%`;
+    el.style.top = `${topPct.toFixed(3)}%`;
+  }
+  for (const [id, el] of renderedChatBubbles.entries()) {
+    if (!keepIds.has(id)) {
+      el.remove();
+      renderedChatBubbles.delete(id);
+    }
+  }
+}
+
+if (ui.roomChatInput) {
+  const inp = ui.roomChatInput;
+  for (const evt of ["pointerdown", "mousedown", "click"]) {
+    inp.addEventListener(evt, (e) => {
+      e.stopPropagation();
+    });
+  }
+  inp.addEventListener("compositionstart", () => {
+    roomChatComposing = true;
+  });
+  inp.addEventListener("compositionend", () => {
+    roomChatComposing = false;
+    roomChatCompEndMs = performance.now();
+  });
+  inp.addEventListener("focus", () => {
+    try {
+      kr_web_set_chat_focused(true);
+    } catch (_) {}
+  });
+  inp.addEventListener("blur", () => {
+    roomChatComposing = false;
+    try {
+      kr_web_set_chat_focused(false);
+    } catch (_) {}
+  });
+  inp.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (
+      roomChatComposing ||
+      e.isComposing ||
+      e.keyCode === 229 ||
+      performance.now() - roomChatCompEndMs < 40
+    ) {
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitRoomChatInput();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      inp.blur();
+      focusCanvas();
+    }
+  });
+  for (const evt of ["keyup", "keypress"]) {
+    inp.addEventListener(evt, (e) => {
+      e.stopPropagation();
+    });
+  }
+}
+
 ui.canvas.addEventListener("pointerdown", () => {
   unlockWebAudioFromGesture();
+  if (ui.roomChatInput && document.activeElement === ui.roomChatInput) {
+    ui.roomChatInput.blur();
+  }
   focusCanvas();
 });
 
