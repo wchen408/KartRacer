@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::time::Instant;
 
 use glam::Vec3;
@@ -6,8 +5,8 @@ use kr_game::{GameMode, RaceConfig, RaceWorld};
 use kr_physics::KartInput;
 use kr_rho::Vfs;
 
-fn data_dir() -> &'static Path {
-    Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data")
+fn data_dir() -> std::path::PathBuf {
+    kr_rho::default_data_dir()
 }
 
 #[test]

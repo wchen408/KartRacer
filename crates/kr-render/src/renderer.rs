@@ -3210,11 +3210,11 @@ mod tests {
 
     #[test]
     fn renders_village_and_castle_without_magenta_or_blank_frame() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let gpu = KrGpu::new_headless();
         let kart_bytes = vfs.read("KartRider/kart/Brutus_Z7/model.1s").expect("kart");
         let kart_obj = parse_reobject(&kart_bytes).expect("parse kart");
@@ -3275,11 +3275,11 @@ mod tests {
 
     #[test]
     fn dynamic_group_transform_and_2d_overlay_work() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let gpu = KrGpu::new_headless();
         let mut overlay = OverlayRenderer::new(&gpu.device, &gpu.queue, gpu.target_format);
 
@@ -3357,11 +3357,11 @@ mod tests {
 
     #[test]
     fn sustained_500_frames_no_gpu_hang_or_leak() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let gpu = KrGpu::new_headless();
         let overlay = OverlayRenderer::new(&gpu.device, &gpu.queue, gpu.target_format);
         let kart_bytes = vfs.read("KartRider/kart/cotton7/model.1s").expect("cotton7");

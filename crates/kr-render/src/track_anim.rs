@@ -1519,7 +1519,6 @@ fn color_track_varies(track: &KeyTrack) -> bool {
 mod tests {
     use super::*;
     use kr_rho::{Vfs, parse_reobject};
-    use std::path::Path;
 
     #[test]
     fn uv_matrix_matches_native_d3d9_0x887051() {
@@ -1539,11 +1538,11 @@ mod tests {
 
     #[test]
     fn audits_china_r05_northeu_r01_and_village_r01_animations() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.is_dir() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
 
         // 1) 黄山赛道 (`china_R05`): waterfalls, splash drops, drifting mountain fog, flying birds!
         let china = parse_reobject(&vfs.read("KartRider/track/china_R05/track.1s").unwrap()).unwrap();
@@ -1722,16 +1721,14 @@ mod tests {
 
     #[test]
     fn renders_animated_waterfall_jump_pad_and_rotating_green_b_frames() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.is_dir() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("vfs");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
         let gpu = crate::renderer::KrGpu::new_headless();
-        let out_dir = Path::new(
-            "/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch",
-        );
-        let _ = std::fs::create_dir_all(out_dir);
+        let out_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&out_dir);
 
         let render_pair = |track_id: &str,
                            theme: &str,

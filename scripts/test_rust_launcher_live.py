@@ -4,14 +4,15 @@ import os
 import subprocess
 import time
 
-WINE = "/Users/t/.gemini/antigravity/scratch/kartrider-wine/Wine-Crossover-23.7.1-1/Contents/Resources/wine/bin/wine"
-WINESERVER = os.path.join(os.path.dirname(WINE), "wineserver")
-WINEPREFIX = "/Users/t/Library/Application Support/KartRider/prefix"
-GAME_DIR = "/Users/t/.gemini/antigravity/scratch/KartRider-Native"
-SHIM_PATH = "/Users/t/Applications/KartRider.app/Contents/Resources/libkartrider_wine_shim.dylib"
-RUST_BIN = "/Users/t/.gemini/antigravity/scratch/kartrider-rs/target/release/kr-launcher"
-TOOL = "/Users/t/.gemini/antigravity/brain/63c7195d-3e67-4fd8-9f5a-ff6ae8715c6c/scratch/winshot_tool"
-OUT_IMG = "/Users/t/.gemini/antigravity/scratch/kartrider-rs/re_evidence/kr_launcher_live_town.png"
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+WINE = os.environ.get("KR_WINE", "wine")
+WINESERVER = os.environ.get("KR_WINESERVER", os.path.join(os.path.dirname(WINE), "wineserver") if os.path.dirname(WINE) else "wineserver")
+WINEPREFIX = os.environ.get("WINEPREFIX", os.path.expanduser("~/Library/Application Support/KartRider/prefix"))
+GAME_DIR = os.environ.get("KR_GAME_DIR", ROOT_DIR)
+SHIM_PATH = os.environ.get("KR_WINE_SHIM", os.path.expanduser("~/Applications/KartRider.app/Contents/Resources/libkartrider_wine_shim.dylib"))
+RUST_BIN = os.environ.get("KR_LAUNCHER_BIN", os.path.join(ROOT_DIR, "target", "release", "kr-launcher"))
+TOOL = os.environ.get("KR_WINSHOT_TOOL", "winshot_tool")
+OUT_IMG = os.environ.get("KR_OUT_IMG", os.path.join(ROOT_DIR, "re_evidence", "kr_launcher_live_town.png"))
 
 def cleanup(env):
     subprocess.run([WINESERVER, "-k"], env={**env, "WINEDEBUG": "-all"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

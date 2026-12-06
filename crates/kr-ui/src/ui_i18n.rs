@@ -441,11 +441,11 @@ mod tests {
                 );
             }
         }
-        let data_dir = std::path::Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = kr_rho::Vfs::open_data_dir(data_dir).expect("open_data_dir");
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).expect("open_data_dir");
         let cat = kr_game::TrackCatalog::load(&vfs);
         let mut missing = Vec::new();
         for id in cat.all_ids() {

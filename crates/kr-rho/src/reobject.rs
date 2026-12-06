@@ -1685,7 +1685,6 @@ pub fn debug_trace_tags(data: &[u8], limit: usize) -> Vec<(usize, u16, u32, u16)
 mod tests {
     use super::*;
     use crate::Vfs;
-    use std::path::Path;
 
     #[test]
     fn class_hashes_match_adler32_raw() {
@@ -1707,11 +1706,11 @@ mod tests {
 
     #[test]
     fn parse_shipped_tracks_karts_chars_and_pets() {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = crate::default_data_dir();
         if !data_dir.is_dir() {
             return;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("open aaa.pk + .rho");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("open aaa.pk + .rho");
         for path in [
             "track/village_R01/track.1s",
             "track/village_R01/track_cn.1s",

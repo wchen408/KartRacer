@@ -22,8 +22,6 @@ pub fn crate_ready() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use glam::{Mat3, Vec3};
     use kr_proto::kart_spec::KART_SPEC_COUNT;
     use kr_rho::{Vfs, parse_reobject};
@@ -31,11 +29,11 @@ mod tests {
     use super::*;
 
     fn load_track(path_in_vfs: &str) -> Option<TrackCollisionWorld> {
-        let data_dir = Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.is_dir() {
             return None;
         }
-        let vfs = Vfs::open_data_dir(data_dir).expect("open data dir");
+        let vfs = Vfs::open_data_dir(&data_dir).expect("open data dir");
         let bytes = vfs.read(path_in_vfs).expect("read track.1s");
         let root = parse_reobject(&bytes).expect("parse track.1s");
         Some(TrackCollisionWorld::from_track(&root))
@@ -1200,11 +1198,11 @@ mod tests {
 
     #[test]
     fn factory_r01_movable_bridge_supports_kart_driving() {
-        let data_dir = std::path::Path::new("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
             return;
         }
-        let vfs = kr_rho::Vfs::open_data_dir(data_dir).unwrap();
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).unwrap();
         let tb = vfs.read("KartRider/track/factory_R01/track.1s").unwrap();
         let tobj = kr_rho::parse_reobject(&tb).unwrap();
         let tc = TrackCollisionWorld::from_track(&tobj);
