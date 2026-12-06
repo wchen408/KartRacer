@@ -510,7 +510,28 @@ impl RaceWorld {
                 })
         });
 
+        // Load native `kart/<folder>/param.bml` `<BodyParam>` tuning for Practice Kart variants
+        // that share `kart_id = 0` (`practiceblack0..5` G3 engine upgrade earned via exam `0x17`,
+        // plus `practiceR4` when spawned under `kart_id = 0`).
+        let practice_body_param = if config.kart_id == 0 {
+            config.kart_folder.as_deref().and_then(|kf| {
+                let low = kf.to_ascii_lowercase();
+                if low.starts_with("practiceblack") || low == "practicer4" {
+                    vfs.read_bml(&format!("KartRider/kart/{kf}/param.bml"))
+                        .or_else(|_| vfs.read_bml(&format!("kart/{kf}/param.bml")))
+                        .ok()
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
         let mut world = Self::from_track_object(&root, laps, item_tables, &ai_tier, config)?;
+        if let Some(ref bml) = practice_body_param {
+            world.player.spec.apply_body_param_bml(bml);
+        }
         if let Some(eng) = resolved_engine {
             world.engine_sound_family = eng;
         }

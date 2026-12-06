@@ -964,29 +964,51 @@ impl KartRiderSession {
             "speed" => GameMode::SpeedIndi,
             _ => GameMode::TimeAttack,
         };
-        let kart_id = mcfg
-            .fixed_kart_id
-            .unwrap_or_else(|| self.menu.current_kart_id());
         let valid_kart_folder = |folder: &str| -> bool {
             self.vfs
                 .contains(&format!("KartRider/kart/{folder}/model.1s"))
                 || self.vfs.contains(&format!("kart/{folder}/model.1s"))
                 || self.kart_catalog.by_folder(folder).is_some()
         };
-        let kart_folder = mcfg
-            .fixed_kart_folder
-            .as_deref()
-            .filter(|kf| valid_kart_folder(kf))
-            .map(str::to_string)
-            .or_else(|| {
-                mcfg.fixed_kart_id.and_then(|kid| {
-                    self.kart_catalog
-                        .by_id(kid)
-                        .map(|e| e.folder.clone())
-                        .or_else(|| valid_kart_folder("practice0").then(|| "practice0".to_string()))
+        let (kart_id, kart_folder) = if mcfg.source_kind == "license" {
+            // Native `ChallengeReadyStage::onEnter` (`0x4d9404` & `0x4d9c0f..0x4d9c29`)
+            // unconditionally enforces `kart_id = 0` (Practice Kart / 板车) with tier-matched
+            // `practice0..4` (or `practiceblack0..4` once bonus exam `0x17` is cleared).
+            let tier_lvl = mcfg.tier.saturating_sub(1).min(4);
+            let default_practice = format!("practice{tier_lvl}");
+            let chosen = mcfg
+                .fixed_kart_folder
+                .as_deref()
+                .filter(|kf| {
+                    let low = kf.to_ascii_lowercase();
+                    low.starts_with("practice") && valid_kart_folder(kf)
                 })
-            })
-            .or_else(|| Some(self.menu.current_kart_dir().to_string()));
+                .map(str::to_string)
+                .or_else(|| valid_kart_folder(&default_practice).then_some(default_practice))
+                .or_else(|| valid_kart_folder("practice0").then(|| "practice0".to_string()));
+            (0i16, chosen)
+        } else {
+            let kart_id = mcfg
+                .fixed_kart_id
+                .unwrap_or_else(|| self.menu.current_kart_id());
+            let kart_folder = mcfg
+                .fixed_kart_folder
+                .as_deref()
+                .filter(|kf| valid_kart_folder(kf))
+                .map(str::to_string)
+                .or_else(|| {
+                    mcfg.fixed_kart_id.and_then(|kid| {
+                        self.kart_catalog
+                            .by_id(kid)
+                            .map(|e| e.folder.clone())
+                            .or_else(|| {
+                                valid_kart_folder("practice0").then(|| "practice0".to_string())
+                            })
+                    })
+                })
+                .or_else(|| Some(self.menu.current_kart_dir().to_string()));
+            (kart_id, kart_folder)
+        };
         RaceConfig {
             track_id: mcfg.track_id.clone(),
             mode,
@@ -1547,12 +1569,19 @@ impl KartRiderSession {
             self.menu.select_kart_folder(&player_dir);
         }
 
-        // Merge any user per-kart JSON overrides (`--kart-config` / `kart_config.json`) cleanly!
-        if let Some(mut table_ov) = self.kart_config_table.resolve(cfg.kart_id, &player_dir) {
-            if let Some(ref explicit) = cfg.kart_override {
-                table_ov.merge_from(explicit);
+        // Merge any user per-kart JSON overrides (`--kart-config` / `kart_config.json`) cleanly,
+        // except during Driver License exams where authentic Practice Kart physics must remain locked.
+        let is_license_exam = cfg
+            .mission
+            .as_ref()
+            .is_some_and(|m| m.source_kind == "license");
+        if !is_license_exam {
+            if let Some(mut table_ov) = self.kart_config_table.resolve(cfg.kart_id, &player_dir) {
+                if let Some(ref explicit) = cfg.kart_override {
+                    table_ov.merge_from(explicit);
+                }
+                cfg.kart_override = Some(table_ov);
             }
-            cfg.kart_override = Some(table_ov);
         }
 
         self.world = RaceWorld::from_vfs(&self.vfs, cfg.clone())?;

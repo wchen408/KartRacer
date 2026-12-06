@@ -160,8 +160,68 @@ pub struct LicenseExamSpec {
 }
 
 impl LicenseExamSpec {
-    /// Builds a runnable [`MissionConfig`] for `RaceWorld`.
+    /// Authentic native Practice Kart tier index (`challengeId >> 4`, `0..=4`) set by
+    /// `ChallengeReadyStage::onEnter` (`0x4d9c0f..0x4d9c29` -> `0x4daf70`).
+    pub fn practice_level(&self) -> u8 {
+        self.tier.saturating_sub(1).min(4)
+    }
+
+    /// Authentic mandatory Practice Kart VFS model folder for this exam, verified from
+    /// `ChallengeReadyStage::onEnter` (`0x4d9404`: `mov word [ebp-0x28], 0` forces `kartId = 0`)
+    /// and `Avatar::getKartName` (`0x5a9530..0x5a95e7`):
+    /// - Before passing Rookie bonus `0x17` (`练习用卡丁车升级`): `practice0`..`practice4`.
+    /// - After passing `0x17`: `practiceblack0`..`practiceblack4` (G3-engine Black-Stripe Practice Kart).
+    pub fn assigned_kart_folder(&self, has_black_practice: bool) -> String {
+        let lvl = self.practice_level();
+        if has_black_practice {
+            format!("practiceblack{lvl}")
+        } else {
+            format!("practice{lvl}")
+        }
+    }
+
+    /// Human-readable Simplified Chinese name for the exam's mandatory Practice Kart.
+    pub fn assigned_kart_name_cn(&self, has_black_practice: bool) -> String {
+        let tier_tag = match self.practice_level() {
+            0 => "新手",
+            1 => "初级",
+            2 => "L3",
+            3 => "L2",
+            _ => "L1",
+        };
+        if has_black_practice {
+            format!("黑条纹练习车 · {tier_tag} (G3板车)")
+        } else {
+            format!("{tier_tag}练习车 (板车)")
+        }
+    }
+
+    /// Human-readable English name for the exam's mandatory Practice Kart.
+    pub fn assigned_kart_name_en(&self, has_black_practice: bool) -> String {
+        let tier_tag = match self.practice_level() {
+            0 => "Novice",
+            1 => "Rookie",
+            2 => "L3",
+            3 => "L2",
+            _ => "L1",
+        };
+        if has_black_practice {
+            format!("Black-Stripe Practice · {tier_tag} (G3)")
+        } else {
+            format!("{tier_tag} Practice Kart")
+        }
+    }
+
+    /// Builds a runnable [`MissionConfig`] for `RaceWorld` using the baseline Practice Kart
+    /// (`practice0`..`practice4`). Pass `has_black_practice = true` via
+    /// [`Self::to_mission_config_for_progress`] when the player has cleared bonus exam `0x17`.
     pub fn to_mission_config(&self) -> MissionConfig {
+        self.to_mission_config_for_progress(false)
+    }
+
+    /// Builds a runnable [`MissionConfig`] for `RaceWorld`, enforcing native `kart_id = 0`
+    /// (Practice Kart / 板车) with `practice{tier-1}` or `practiceblack{tier-1}` (if `0x17` passed).
+    pub fn to_mission_config_for_progress(&self, has_black_practice: bool) -> MissionConfig {
         let tier_meta = LICENSE_TIERS
             .iter()
             .find(|t| t.tier == self.tier)
@@ -368,8 +428,8 @@ impl LicenseExamSpec {
             max_collisions: 0,
             distance_m: 30.0,
             start_offset_ms: 0,
-            fixed_kart_id: None,
-            fixed_kart_folder: None,
+            fixed_kart_id: Some(0),
+            fixed_kart_folder: Some(self.assigned_kart_folder(has_black_practice)),
             itemslot0: self.itemslot0.clone(),
             itemslot1,
             cube_items: self.cube_items.clone(),
@@ -704,6 +764,7 @@ impl LicenseCatalog {
             }
             s.push_str("]}");
         }
+        let has_black_practice = passed_ids.iter().any(|p| p.eq_ignore_ascii_case("0x17"));
         s.push_str("],\"exams\":[");
         for (i, ex) in self.exams.iter().enumerate() {
             if i > 0 {
@@ -714,7 +775,10 @@ impl LicenseCatalog {
                 .copied()
                 .unwrap_or((false, None, 0));
             let unlocked = unlock_all || passed || self.is_unlocked(ex, &passed_ids);
-            let mission_json = ex.to_mission_config().to_json();
+            let assigned_folder = ex.assigned_kart_folder(has_black_practice);
+            let assigned_name_cn = ex.assigned_kart_name_cn(has_black_practice);
+            let assigned_name_en = ex.assigned_kart_name_en(has_black_practice);
+            let mission_json = ex.to_mission_config_for_progress(has_black_practice).to_json();
             let _ = write!(
                 s,
                 "{{\"id\":\"{}\",\"code\":\"{}\",\"tier\":{},\"indexInTier\":{},\"isBonus\":{},\"isLicenseGrant\":{},\"grantLicenseLevel\":{},",
@@ -725,6 +789,14 @@ impl LicenseCatalog {
                 ex.is_bonus,
                 ex.is_license_grant,
                 ex.grant_license_level
+            );
+            let _ = write!(
+                s,
+                "\"fixedKartId\":0,\"fixedKartFolder\":\"{}\",\"fixedKartNameCn\":\"{}\",\"fixedKartNameEn\":\"{}\",\"isPracticeBlack\":{},",
+                escape_json(&assigned_folder),
+                escape_json(&assigned_name_cn),
+                escape_json(&assigned_name_en),
+                has_black_practice
             );
             let _ = write!(
                 s,
