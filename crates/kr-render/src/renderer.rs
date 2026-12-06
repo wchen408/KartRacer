@@ -35,7 +35,8 @@ struct DrawUniforms {
     model: [[f32; 4]; 4],
     tint: [f32; 4],
     flags: [f32; 4],
-    uv_xform: [f32; 4],
+    uv_u: [f32; 4],
+    uv_v: [f32; 4],
 }
 
 #[repr(C)]
@@ -157,6 +158,7 @@ pub struct SceneGroup {
     pub visible: bool,
     pub model: Mat4,
     pub tint: [f32; 4],
+    pub uv_mat: [[f32; 4]; 2],
 }
 
 const DRAW_U_BLOCK_BYTES: usize = 4096;
@@ -300,19 +302,24 @@ impl GpuScene {
         }
     }
 
-    /// Updates `uv_xform = [u_off, v_off, u_scale, v_scale]` for every batch in `group_idx`
-    /// (zero allocations, flushed via the single per-frame uniform upload — powers 30Hz booster flames!).
-    pub fn set_group_uv_xform(
+    /// Updates the full 2x3 affine UV transform matrix (`uv_u = [m00, m10, m20, 0]`,
+    /// `uv_v = [m01, m11, m21, 0]`, matching native KartRider `TexProperty::apply` at `0x887051`)
+    /// for every batch in `group_idx` with zero allocations.
+    pub fn set_group_uv_matrix(
         &mut self,
         group_idx: usize,
-        uv_offset: [f32; 2],
-        uv_scale: [f32; 2],
+        uv_u: [f32; 4],
+        uv_v: [f32; 4],
     ) {
-        let Some(g) = self.groups.get(group_idx) else {
+        let Some(g) = self.groups.get_mut(group_idx) else {
             return;
         };
-        let uv_xform = [uv_offset[0], uv_offset[1], uv_scale[0], uv_scale[1]];
-        let raw_bytes = bytemuck::bytes_of(&uv_xform);
+        let uv_mat = [uv_u, uv_v];
+        if g.uv_mat == uv_mat {
+            return;
+        }
+        g.uv_mat = uv_mat;
+        let raw_bytes = bytemuck::bytes_of(&uv_mat);
         let pool = self.draw_u_pool.get_mut().expect("draw_u_pool mutex");
         for m in &self.opaque[g.opaque.clone()] {
             pool.write_bytes(m.slot_offset as usize + 96, raw_bytes);
@@ -320,6 +327,21 @@ impl GpuScene {
         for m in &self.transparent[g.transparent.clone()] {
             pool.write_bytes(m.slot_offset as usize + 96, raw_bytes);
         }
+    }
+
+    /// Updates axis-aligned UV scale+offset (`u' = u * scale.x + offset.x`, `v' = v * scale.y + offset.y`)
+    /// for every batch in `group_idx` (powers 30Hz booster 2x2 sprite animation).
+    pub fn set_group_uv_xform(
+        &mut self,
+        group_idx: usize,
+        uv_offset: [f32; 2],
+        uv_scale: [f32; 2],
+    ) {
+        self.set_group_uv_matrix(
+            group_idx,
+            [uv_scale[0], 0.0, uv_offset[0], 0.0],
+            [0.0, uv_scale[1], uv_offset[1], 0.0],
+        );
     }
 
     fn flush_draw_uniforms(&self, queue: &wgpu::Queue) {
@@ -1296,6 +1318,7 @@ impl KrGpu {
                 visible: true,
                 model: Mat4::IDENTITY,
                 tint: [1.0, 1.0, 1.0, 1.0],
+                uv_mat: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
             });
         }
 
@@ -1551,7 +1574,8 @@ impl KrGpu {
                 flags_z,
                 if alpha_test { 1.0 } else { 0.0 },
             ],
-            uv_xform: [0.0, 0.0, 1.0, 1.0],
+            uv_u: [1.0, 0.0, 0.0, 0.0],
+            uv_v: [0.0, 1.0, 0.0, 0.0],
         };
         let u_bytes = bytemuck::bytes_of(&draw_u);
         let off = slot_offset as usize;
@@ -1735,7 +1759,8 @@ impl KrGpu {
             model: Mat4::IDENTITY.to_cols_array_2d(),
             tint: ol.color,
             flags: [0.0, 0.0, 1.0, 0.0],
-            uv_xform: [0.0, 0.0, 1.0, 1.0],
+            uv_u: [1.0, 0.0, 0.0, 0.0],
+            uv_v: [0.0, 1.0, 0.0, 0.0],
         };
         let u_bytes = bytemuck::bytes_of(&draw_u);
         let off = slot_offset as usize;

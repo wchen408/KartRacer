@@ -11,9 +11,10 @@ struct FrameUniforms {
 
 struct DrawUniforms {
     model: mat4x4<f32>,      // world transform (identity for track geometry, rigid pose for karts/items)
-    tint: vec4<f32>,         // rgba multiplier
+    tint: vec4<f32>,         // rgba multiplier (also drives TexProperty.last_controller alpha & MtlProperty color anim)
     flags: vec4<f32>,        // x = alpha_ref (0..1), y = is_toon (0/1), z = unlit_sky (0/1), w = alpha_test (0/1)
-    uv_xform: vec4<f32>,     // xy = uv_offset, zw = uv_scale (enables 30Hz booster 2x2 sprite animation)
+    uv_u: vec4<f32>,         // 2x3 affine UV row 0: u' = v.uv.x * uv_u.x + v.uv.y * uv_u.y + uv_u.z
+    uv_v: vec4<f32>,         // 2x3 affine UV row 1: v' = v.uv.x * uv_v.x + v.uv.y * uv_v.y + uv_v.z
 };
 
 @group(0) @binding(0)
@@ -50,7 +51,10 @@ fn vs_main(v: VsIn) -> VsOut {
     out.clip_pos = frame.view_proj * vec4<f32>(world, 1.0);
     out.world_pos = world;
     out.normal = normalize((draw_u.model * vec4<f32>(v.normal, 0.0)).xyz);
-    out.uv = v.uv * draw_u.uv_xform.zw + draw_u.uv_xform.xy;
+    out.uv = vec2<f32>(
+        v.uv.x * draw_u.uv_u.x + v.uv.y * draw_u.uv_u.y + draw_u.uv_u.z,
+        v.uv.x * draw_u.uv_v.x + v.uv.y * draw_u.uv_v.y + draw_u.uv_v.z,
+    );
     out.color = v.color;
     return out;
 }
@@ -110,7 +114,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let eff_a = select(sampled.a, 1.0, ignore_tex_a);
     let base = vec4<f32>(sampled.rgb, eff_a) * in.color * draw_u.tint;
 
-    if draw_u.flags.w > 0.5 && (eff_a * in.color.a) < draw_u.flags.x {
+    if draw_u.flags.w > 0.5 && base.a < draw_u.flags.x {
         discard;
     }
 

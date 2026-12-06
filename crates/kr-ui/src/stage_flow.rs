@@ -27,6 +27,7 @@ use kr_render::scene::{
     clone_face_scene_with_texture, compile_character_parts, compile_character_scene,
     compile_kart_parts_with_transform, compile_scene,
 };
+use kr_render::track_anim::{TrackAnimator, compile_animated_scene};
 use kr_rho::{BinXmlNode, ReObject, Vfs, parse_reobject};
 
 use crate::bml_hud::ParsedHud;
@@ -527,6 +528,9 @@ pub struct KartRiderSession {
     pub award_podium: Option<AwardPodiumState>,
     sky_group: Option<usize>,
     track_group: Option<usize>,
+    sky_animator: TrackAnimator,
+    track_animator: TrackAnimator,
+    track_anim_elapsed_ms: f32,
     award_pedestal_group: Option<usize>,
     award_confetti_star_group: Option<usize>,
     award_confetti_tri_group: Option<usize>,
@@ -795,6 +799,9 @@ impl KartRiderSession {
             award_podium: None,
             sky_group: None,
             track_group: None,
+            sky_animator: TrackAnimator::default(),
+            track_animator: TrackAnimator::default(),
+            track_anim_elapsed_ms: 0.0,
             award_pedestal_group: None,
             award_confetti_star_group: None,
             award_confetti_tri_group: None,
@@ -1604,17 +1611,25 @@ impl KartRiderSession {
             .find_map(|f| self.vfs.read(&format!("KartRider/track/{folder}/{f}")).ok())
             .and_then(|b| parse_reobject(&b).ok())
             .ok_or_else(|| format!("missing track 1s for {folder}"))?;
-        let mut track_scene = compile_scene(&track_obj, Mat4::IDENTITY);
-        track_scene.merge_static_batches();
-        let sky_scene = ["skydome.1s", "skydome_cn.1s"]
+        let mut compiled_track = compile_animated_scene(&track_obj, Mat4::IDENTITY);
+        compiled_track.static_scene.merge_static_batches();
+        let track_scene = compiled_track.static_scene;
+        let track_dyn_scenes = compiled_track.dynamic_scenes;
+        let mut track_animator = compiled_track.animator;
+
+        let compiled_sky = ["skydome.1s", "skydome_cn.1s"]
             .iter()
             .find_map(|f| self.vfs.read(&format!("KartRider/track/{folder}/{f}")).ok())
             .and_then(|b| parse_reobject(&b).ok())
             .map(|o| {
-                let mut sc = compile_scene(&o, Mat4::IDENTITY);
-                sc.merge_static_batches();
-                sc
+                let mut c = compile_animated_scene(&o, Mat4::IDENTITY);
+                c.static_scene.merge_static_batches();
+                c
             });
+        let (sky_scene, sky_dyn_scenes, mut sky_animator) = match compiled_sky {
+            Some(c) => (Some(c.static_scene), c.dynamic_scenes, c.animator),
+            None => (None, Vec::new(), TrackAnimator::default()),
+        };
 
         // Shared seated-driving character skeleton clip (`character/common/f00.1s`).
         let seated_seq = self
@@ -1660,9 +1675,33 @@ impl KartRiderSession {
             track_scene,
             Some(folder.clone()),
             Some(theme.clone()),
-            track_tex_dirs,
+            track_tex_dirs.clone(),
         ));
         let static_world_groups = owned_scenes.len();
+
+        // Append animated `.1s` skydome & track groups AFTER `static_world_groups` so the immutable
+        // static world stays inside `static_opaque_bundle` while animated props/pads/waterfalls tick live!
+        let sky_anim_base = owned_scenes.len();
+        for sc in sky_dyn_scenes {
+            owned_scenes.push((
+                sc,
+                Some(folder.clone()),
+                Some(theme.clone()),
+                track_tex_dirs.clone(),
+            ));
+        }
+        sky_animator.bind_base_group(sky_anim_base);
+
+        let track_anim_base = owned_scenes.len();
+        for sc in track_dyn_scenes {
+            owned_scenes.push((
+                sc,
+                Some(folder.clone()),
+                Some(theme.clone()),
+                track_tex_dirs.clone(),
+            ));
+        }
+        track_animator.bind_base_group(track_anim_base);
 
         let push_rig = |vfs: &Vfs,
                             kdir: &str,
@@ -2229,6 +2268,13 @@ impl KartRiderSession {
         self.saved_race_sun_dir = None;
         self.sky_group = sky_group;
         self.track_group = Some(track_group);
+        self.sky_animator = sky_animator;
+        self.track_animator = track_animator;
+        self.track_anim_elapsed_ms = 0.0;
+        self.sky_animator
+            .apply(&gpu.queue, &mut self.gpu_scene, 0.0);
+        self.track_animator
+            .apply(&gpu.queue, &mut self.gpu_scene, 0.0);
         self.award_pedestal_group = Some(award_pedestal_group);
         self.award_confetti_star_group = Some(award_confetti_star_group);
         self.award_confetti_tri_group = Some(award_confetti_tri_group);
@@ -2527,11 +2573,17 @@ impl KartRiderSession {
             ref mut cam_last_airborne_ms,
             ref mut cam_last_grounded_ms,
             ref mut finish_cam_elapsed_ms,
+            ref mut sky_animator,
+            ref mut track_animator,
+            ref mut track_anim_elapsed_ms,
             last_brake_input,
             ..
         } = *self;
 
         let dt_ms = (dt_sec * 1000.0).clamp(0.0, 100.0);
+        *track_anim_elapsed_ms += dt_ms;
+        sky_animator.apply(queue, gpu_scene, *track_anim_elapsed_ms);
+        track_animator.apply(queue, gpu_scene, *track_anim_elapsed_ms);
         let player_finished = world.player_finished;
         let race_finished = player_finished || world.phase == RacePhase::Finished;
         let player_won = race_finished && world.player_won_finish();
@@ -4558,6 +4610,9 @@ impl KartRiderSession {
         if let Some(grp) = self.track_group {
             self.gpu_scene.set_group_visible(grp, true);
         }
+        self.sky_animator.set_all_visible(&mut self.gpu_scene, true);
+        self.track_animator
+            .set_all_visible(&mut self.gpu_scene, true);
         let pedestal_xform = Mat4::from_translation(origin) * Mat4::from_mat3(award_rot);
         if let Some(grp) = self.award_pedestal_group {
             self.gpu_scene.set_group_visible(grp, true);
@@ -4725,7 +4780,12 @@ impl KartRiderSession {
     /// Updates winning karts + cheering skinned 3D drivers on the in-track pedestal, exact
     /// decompiled `FinalCameraman` (`0x7455a0` + `0x745dd0`), and shipped 3D falling star/triangle
     /// confetti (`별알파.png` + `세모알파.png`, matching `ob_award_efect_a.1s`) every frame!
-    fn sync_award_podium_visuals(&mut self, queue: &wgpu::Queue, _dt_sec: f32) {
+    fn sync_award_podium_visuals(&mut self, queue: &wgpu::Queue, dt_sec: f32) {
+        self.track_anim_elapsed_ms += (dt_sec * 1000.0).clamp(0.0, 100.0);
+        self.sky_animator
+            .apply(queue, &mut self.gpu_scene, self.track_anim_elapsed_ms);
+        self.track_animator
+            .apply(queue, &mut self.gpu_scene, self.track_anim_elapsed_ms);
         let Some(ref podium) = self.award_podium else {
             return;
         };
