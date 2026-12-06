@@ -73,7 +73,7 @@ export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261206-obf36";
+  const buildVer = bridge.buildVersion || "20261206-obf37";
 
   const ICON = {
     story: `./assets/ui/emblem-story.png?v=${buildVer}`,
@@ -696,12 +696,20 @@ export function initCampaignUi(bridge) {
           ? `<button class="cmp-btn cmp-btn-chrome" id="lic-open-tips">${tr("皮蛋指导", "COACH TIPS")}</button>`
           : "";
 
+      const kartName = isZh()
+        ? selected.fixedKartNameCn || "练习车 (板车)"
+        : selected.fixedKartNameEn || "Practice Kart";
       const specCardHtml = `
         <div class="lic-spec-card">
           <div class="lic-spec-row">
             <img src="${missionKindIcon(selected.mission?.kind)}" alt="" />
             <span class="lic-spec-lbl">${tr("模式", "MODE")}</span>
             <span class="lic-spec-val">${esc(missionKindLabel(selected.mission?.kind, selected.kindLabel))}</span>
+          </div>
+          <div class="lic-spec-row lic-spec-kart">
+            <img src="${ICON.license}" alt="" />
+            <span class="lic-spec-lbl">${tr("指定车", "KART")}</span>
+            <span class="lic-spec-val">${esc(kartName)}</span>
           </div>
           <div class="lic-spec-row">
             <img src="${ICON.time}" alt="" />

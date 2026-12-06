@@ -2969,4 +2969,118 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn license_exam_forces_authentic_practice_kart_and_black_upgrade() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let license_cat = LicenseCatalog::load(&vfs);
+        assert_eq!(license_cat.exams.len(), 34);
+
+        // Native `ChallengeReadyStage::onEnter` (0x4d9404 & 0x4d9c0f..0x4d9c29) forces `kartId = 0`
+        // and `practiceLevel = challengeId >> 4` across EVERY Driver License exam (0x00..0x46),
+        // upgrading `practice{0..4}` -> `practiceblack{0..4}` once Rookie bonus exam `0x17` is passed.
+        for ex in &license_cat.exams {
+            let expected_lvl = ex.tier.saturating_sub(1).min(4);
+            let base_folder = format!("practice{expected_lvl}");
+            let black_folder = format!("practiceblack{expected_lvl}");
+
+            let mc_base = ex.to_mission_config();
+            assert_eq!(mc_base.fixed_kart_id, Some(0), "exam {} must force kart_id=0", ex.id);
+            assert_eq!(
+                mc_base.fixed_kart_folder.as_deref(),
+                Some(base_folder.as_str()),
+                "exam {} must force {}",
+                ex.id,
+                base_folder
+            );
+            assert!(
+                vfs.contains(&format!("KartRider/kart/{base_folder}/model.1s")),
+                "VFS must contain {base_folder}/model.1s"
+            );
+
+            let mc_black = ex.to_mission_config_for_progress(true);
+            assert_eq!(mc_black.fixed_kart_id, Some(0));
+            assert_eq!(mc_black.fixed_kart_folder.as_deref(), Some(black_folder.as_str()));
+            assert!(
+                vfs.contains(&format!("KartRider/kart/{black_folder}/model.1s")),
+                "VFS must contain {black_folder}/model.1s"
+            );
+
+            let rt = MissionConfig::from_json(&mc_base.to_json()).expect("JSON roundtrip");
+            assert_eq!(rt.fixed_kart_id, Some(0));
+            assert_eq!(rt.fixed_kart_folder.as_deref(), Some(base_folder.as_str()));
+        }
+
+        // Catalog JSON exposes baseline practice karts before 0x17, and Black-Stripe G3 karts after 0x17!
+        let mut progress = std::collections::HashMap::new();
+        let json_before = license_cat.to_catalog_json(2, &progress, false);
+        assert!(json_before.contains("\"fixedKartFolder\":\"practice2\""));
+        assert!(json_before.contains("\"isPracticeBlack\":false"));
+        assert!(!json_before.contains("\"fixedKartFolder\":\"practiceblack2\""));
+
+        progress.insert("0x17".to_string(), (true, Some(38_500), 1));
+        let json_after = license_cat.to_catalog_json(2, &progress, false);
+        assert!(json_after.contains("\"fixedKartFolder\":\"practiceblack2\""));
+        assert!(json_after.contains("\"isPracticeBlack\":true"));
+
+        // Verify RaceWorld applies `practiceblack2/param.bml` G3 engine upgrade (+50 fwd accel, -0.03 drag)
+        // on top of baseline `kart_id = 0` Practice Kart spec!
+        let l3_exam = license_cat.get("0x25").expect("L3 final exam 0x25");
+        let mc_plain = l3_exam.to_mission_config_for_progress(false);
+        let mc_black = l3_exam.to_mission_config_for_progress(true);
+        let w_plain = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: mc_plain.track_id.clone(),
+                mode: GameMode::SpeedIndi,
+                speed_type: mc_plain.speed_type,
+                kart_id: mc_plain.fixed_kart_id.unwrap(),
+                kart_folder: mc_plain.fixed_kart_folder.clone(),
+                laps_override: Some(mc_plain.laps),
+                skip_countdown: true,
+                mission: Some(mc_plain),
+                ..Default::default()
+            },
+        )
+        .expect("spawn plain practice2 L3 exam");
+        let w_black = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: mc_black.track_id.clone(),
+                mode: GameMode::SpeedIndi,
+                speed_type: mc_black.speed_type,
+                kart_id: mc_black.fixed_kart_id.unwrap(),
+                kart_folder: mc_black.fixed_kart_folder.clone(),
+                laps_override: Some(mc_black.laps),
+                skip_countdown: true,
+                mission: Some(mc_black),
+                ..Default::default()
+            },
+        )
+        .expect("spawn practiceblack2 L3 exam");
+
+        assert_eq!(w_plain.player.spec.kart_id, 0);
+        assert_eq!(w_black.player.spec.kart_id, 0);
+        assert!(
+            (w_black.player.spec.forward_accel - w_plain.player.spec.forward_accel - 50.0).abs()
+                < 1e-3,
+            "practiceblack2 must apply +50.0 ForwardAccelForce from param.bml (plain={}, black={})",
+            w_plain.player.spec.forward_accel,
+            w_black.player.spec.forward_accel
+        );
+        assert!(
+            (w_black.player.spec.drag_factor - w_plain.player.spec.drag_factor + 0.03).abs()
+                < 1e-4,
+            "practiceblack2 must apply -0.03 DragFactor from param.bml"
+        );
+        assert!(
+            (w_black.player.spec.drift_escape_force - w_plain.player.spec.drift_escape_force - 80.0)
+                .abs()
+                < 1e-3,
+            "practiceblack2 must apply +80.0 DriftEscapeForce from param.bml"
+        );
+    }
 }

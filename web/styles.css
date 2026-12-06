@@ -1204,6 +1204,15 @@ body {
   font-size: 10.5px;
 }
 
+.lic-spec-row.lic-spec-kart {
+  background: #e6f0fb;
+  border-color: #93b8e3;
+}
+
+.lic-spec-row.lic-spec-kart .lic-spec-val {
+  color: #0c3b73;
+}
+
 .lic-spec-row img {
   width: 14px;
   height: 14px;
