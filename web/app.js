@@ -22,15 +22,15 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf31";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf31";
+} from "./pkg/kr_web.js?v=20261206-obf32";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf32";
 
-const BUILD_VERSION = "20261206-obf31";
+const BUILD_VERSION = "20261206-obf32";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
 ];
-const CACHE_NAME = "kartrider-rho-v3";
+const CACHE_NAME = "kartrider-rho-v4";
 const TOKEN_STORAGE_KEY = "kr_session_token";
 const LANG_STORAGE_KEY = "kr_lang";
 const textEnc = new TextEncoder();
@@ -1341,9 +1341,25 @@ function friendlyAssetLabel(name) {
         castle: "城堡",
         nemo: "积木世界",
         wkc: "WKC",
-        jurassic: "恐龙决战",
+        jurassic: "侏罗纪",
         beach: "海滨",
         korea: "韩国",
+        nymph: "精灵",
+        abyss: "深海之城",
+        brodi: "布罗帝",
+        camelot: "亚瑟传说",
+        fengshen: "封神传说",
+        god: "神之国度",
+        mabi: "洛奇",
+        maple: "冒险岛",
+        mechanic: "机械战场",
+        olympos: "奥林匹斯",
+        park: "游乐园",
+        steam: "蒸汽朋克",
+        sword: "刀剑",
+        transformer: "变形金刚",
+        world: "环游世界",
+        xyy: "喜羊羊",
       }
     : {
         village: "Village",
@@ -1365,20 +1381,36 @@ function friendlyAssetLabel(name) {
         jurassic: "Jurassic",
         beach: "Beach",
         korea: "Korea",
+        nymph: "Nymph",
+        abyss: "Abyss",
+        brodi: "Brodi",
+        camelot: "Camelot",
+        fengshen: "Fengshen",
+        god: "Mythology",
+        mabi: "Mabinogi",
+        maple: "MapleStory",
+        mechanic: "Mechanic",
+        olympos: "Olympus",
+        park: "Theme Park",
+        steam: "Steampunk",
+        sword: "Sword",
+        transformer: "Transformers",
+        world: "World Tour",
+        xyy: "Pleasant Goat",
       };
   const themeName = (key) => themeMap[key] || key.replace(/[_-]+/g, " ");
   if (lower.startsWith("track_common")) return t("正在加载赛道数据...", "Loading tracks...");
   if (lower.startsWith("track_")) {
-    const k = lower.slice(6).replace(/\.rho$/, "").split("_")[0];
+    const k = lower.slice(6).replace(/\.(rho|krp)$/, "").split("_")[0];
     return zh ? `正在加载${themeName(k)}赛道...` : `Loading ${themeName(k)} track...`;
   }
   if (lower.startsWith("theme_common")) return t("正在加载主题资源...", "Loading themes...");
   if (lower.startsWith("theme_")) {
-    const k = lower.slice(6).replace(/\.rho$/, "");
+    const k = lower.slice(6).replace(/\.(rho|krp)$/, "").replace(/_p3587$/, "");
     return zh ? `正在加载${themeName(k)}主题...` : `Loading ${themeName(k)} theme...`;
   }
   if (lower.startsWith("sound_bgm_")) {
-    const k = lower.slice(10).replace(/\.rho$/, "");
+    const k = lower.slice(10).replace(/\.(rho|krp)$/, "");
     if (k === "main") return t("正在加载背景音乐...", "Loading soundtrack...");
     return zh ? `正在加载${themeName(k)}音乐...` : `Loading ${themeName(k)} soundtrack...`;
   }
@@ -1874,13 +1906,25 @@ async function bootGameWithProfile(profile) {
     const pkBytes = await fetchDataBytes("aaa.pk");
     if (sessionBlocked) return;
     const vfs = new KrWebVfs(pkBytes);
+    let hasExpansionManifest = false;
+    try {
+      const extraPkBytes = await fetchDataBytes("extra.pk");
+      if (sessionBlocked) return;
+      vfs.merge_extra_manifest(extraPkBytes);
+      hasExpansionManifest = true;
+    } catch (_) {
+      // Optional P3587 expansion manifest not present on server.
+    }
     kr_web_set_msaa(initialAa === "off" || initialAa === "0" || initialAa === "1" ? 1 : 4);
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "cotton7";
     const equippedKartId = profile.equippedKartId ?? 114;
 
     // Stage 1: Mount slim core packs + player's own equipped character + initial room track.
-    const metaPacks = await fetchPacksParallel(["etc.rho", "track_common.rho"], 2);
+    const metaPackNames = hasExpansionManifest
+      ? ["etc.rho", "track_common.rho", "track_common_p3587.krp"]
+      : ["etc.rho", "track_common.rho"];
+    const metaPacks = await fetchPacksParallel(metaPackNames, 3);
     if (sessionBlocked) return;
     for (const p of metaPacks) {
       vfs.mount_pack(p.name, p.data);

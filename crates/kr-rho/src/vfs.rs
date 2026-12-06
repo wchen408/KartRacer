@@ -8,14 +8,98 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::binxml::{BinXmlNode, PkArchiveEntry, PkManifest};
-use crate::rho::{RhoArchive, RhoError};
+use crate::krp::{KRP_MAGIC, KrpArchive};
+use crate::rho::{RhoArchive, RhoError, RhoFileEntry};
+
+/// Unified archive backend supporting both classic `.rho` and expansion `.krp` (`KRP1`) packs.
+#[derive(Debug)]
+pub enum PackArchive {
+    Rho(RhoArchive),
+    Krp(KrpArchive),
+}
+
+impl PackArchive {
+    pub fn files(&self) -> impl Iterator<Item = &RhoFileEntry> {
+        let iter: Box<dyn Iterator<Item = &RhoFileEntry> + '_> = match self {
+            PackArchive::Rho(a) => Box::new(a.files()),
+            PackArchive::Krp(a) => Box::new(a.files()),
+        };
+        iter
+    }
+
+    pub fn read_file_bytes(&self, rel_path: &str) -> Result<Vec<u8>, RhoError> {
+        match self {
+            PackArchive::Rho(a) => a.read_file_bytes(rel_path),
+            PackArchive::Krp(a) => a.read_file_bytes(rel_path),
+        }
+    }
+
+    pub fn read_entry(&self, entry: &RhoFileEntry) -> Result<Vec<u8>, RhoError> {
+        match self {
+            PackArchive::Rho(a) => a.read_entry(entry),
+            PackArchive::Krp(a) => a.read_file_bytes(&entry.rel_path),
+        }
+    }
+}
 
 /// Mounted pack archive within the VFS.
 #[derive(Debug)]
 pub struct MountedPack {
     pub meta: PkArchiveEntry,
     pub path: PathBuf,
-    pub archive: RhoArchive,
+    pub archive: PackArchive,
+}
+
+/// Locates an optional sibling P3587 expansion directory (`<data_dir>/../data_p3587` or `<data_dir>`)
+/// containing `extra.pk`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn extra_data_dir_for(data_dir: &Path) -> Option<PathBuf> {
+    if data_dir.join("extra.pk").is_file() {
+        return Some(data_dir.to_path_buf());
+    }
+    if let Some(parent) = data_dir.parent() {
+        let sib = parent.join("data_p3587");
+        if sib.join("extra.pk").is_file() {
+            return Some(sib);
+        }
+    }
+    None
+}
+
+/// Parses an `extra.pk` TSV manifest (`file_name\tvfs_prefix\tkey` per line, `#` comments ignored).
+pub fn parse_extra_manifest(bytes: &[u8]) -> Result<Vec<PkArchiveEntry>, RhoError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| RhoError::InvalidBinXml("extra.pk is not valid UTF-8".into()))?;
+    let mut out = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let Some(file_name) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(vfs_prefix) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let key = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let media_size = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        out.push(PkArchiveEntry {
+            vfs_prefix: vfs_prefix.to_string(),
+            file_name: file_name.to_string(),
+            key,
+            data_hash: 0,
+            media_size,
+        });
+    }
+    Ok(out)
 }
 
 /// Complete read-only virtual filesystem across `data/aaa.pk` and `.rho` packs.
@@ -34,7 +118,7 @@ pub struct Vfs {
 
 fn index_archive_entries(
     entry: &PkArchiveEntry,
-    archive: &RhoArchive,
+    archive: &PackArchive,
     idx: usize,
     vfs_index: &mut HashMap<String, (usize, String)>,
     vfs_index_lower: &mut HashMap<String, (usize, String)>,
@@ -77,12 +161,30 @@ impl Vfs {
         })
     }
 
-    /// Mount `data_dir` using `data_dir/aaa.pk` (or overriding filename).
+    /// Appends additional `.krp`/`.rho` pack entries from an `extra.pk` manifest (deduplicated by filename).
+    pub fn merge_extra_manifest(&mut self, extra_pk_bytes: &[u8]) -> Result<usize, RhoError> {
+        let entries = parse_extra_manifest(extra_pk_bytes)?;
+        let mut added = 0usize;
+        for entry in entries {
+            if !self
+                .manifest
+                .archives
+                .iter()
+                .any(|a| a.file_name.eq_ignore_ascii_case(&entry.file_name))
+            {
+                self.manifest.archives.push(entry);
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    /// Mount `data_dir` using `data_dir/aaa.pk`, plus any optional sibling `data_p3587/extra.pk` expansion.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, RhoError> {
         let data_dir = data_dir.as_ref().to_path_buf();
         let pk_bytes = fs::read(data_dir.join("aaa.pk"))?;
-        let manifest = PkManifest::parse(&pk_bytes)?;
+        let mut manifest = PkManifest::parse(&pk_bytes)?;
 
         let mut packs = Vec::with_capacity(manifest.archives.len());
         let mut by_filename = HashMap::with_capacity(manifest.archives.len());
@@ -92,7 +194,7 @@ impl Vfs {
 
         for entry in &manifest.archives {
             let path = data_dir.join(&entry.file_name);
-            let archive = RhoArchive::open(&path, entry.key)?;
+            let archive = PackArchive::Rho(RhoArchive::open(&path, entry.key)?);
             let idx = packs.len();
             index_archive_entries(entry, &archive, idx, &mut vfs_index, &mut vfs_index_lower);
             by_filename_lower.insert(entry.file_name.to_ascii_lowercase(), idx);
@@ -102,6 +204,47 @@ impl Vfs {
                 path,
                 archive,
             });
+        }
+
+        // Automatically overlay sibling `data_p3587/extra.pk` (or `data_dir/extra.pk`) if present.
+        if let Some(extra_dir) = extra_data_dir_for(&data_dir) {
+            if let Ok(extra_bytes) = fs::read(extra_dir.join("extra.pk")) {
+                if let Ok(extra_entries) = parse_extra_manifest(&extra_bytes) {
+                    for entry in extra_entries {
+                        let path = extra_dir.join(&entry.file_name);
+                        if !path.is_file() {
+                            continue;
+                        }
+                        let archive = if entry.file_name.to_ascii_lowercase().ends_with(".krp") {
+                            PackArchive::Krp(KrpArchive::open(&path, entry.key)?)
+                        } else {
+                            PackArchive::Rho(RhoArchive::open(&path, entry.key)?)
+                        };
+                        let idx = packs.len();
+                        index_archive_entries(
+                            &entry,
+                            &archive,
+                            idx,
+                            &mut vfs_index,
+                            &mut vfs_index_lower,
+                        );
+                        by_filename_lower.insert(entry.file_name.to_ascii_lowercase(), idx);
+                        by_filename.insert(entry.file_name.clone(), idx);
+                        if !manifest
+                            .archives
+                            .iter()
+                            .any(|a| a.file_name.eq_ignore_ascii_case(&entry.file_name))
+                        {
+                            manifest.archives.push(entry.clone());
+                        }
+                        packs.push(MountedPack {
+                            meta: entry,
+                            path,
+                            archive,
+                        });
+                    }
+                }
+            }
         }
 
         Ok(Self {
@@ -116,7 +259,7 @@ impl Vfs {
         })
     }
 
-    /// Mount an in-memory `.rho` pack matching an entry in `self.manifest` (idempotent if already mounted).
+    /// Mount an in-memory `.rho` or `.krp` pack matching an entry in `self.manifest` (idempotent if already mounted).
     pub fn mount_pack_bytes(&mut self, file_name: &str, bytes: Vec<u8>) -> Result<bool, RhoError> {
         let lower_name = file_name.to_ascii_lowercase();
         if self.by_filename_lower.contains_key(&lower_name) {
@@ -129,7 +272,11 @@ impl Vfs {
             .find(|a| a.file_name.eq_ignore_ascii_case(file_name))
             .cloned()
             .ok_or_else(|| RhoError::FileNotFound(file_name.to_string()))?;
-        let archive = RhoArchive::from_bytes(bytes, entry.key)?;
+        let archive = if bytes.starts_with(KRP_MAGIC) {
+            PackArchive::Krp(KrpArchive::from_bytes(bytes, entry.key)?)
+        } else {
+            PackArchive::Rho(RhoArchive::from_bytes(bytes, entry.key)?)
+        };
         let idx = self.packs.len();
         index_archive_entries(
             &entry,
@@ -237,8 +384,8 @@ mod tests {
             return;
         }
         let vfs = Vfs::open_data_dir(data_dir).expect("open_data_dir failed");
-        assert_eq!(vfs.packs().len(), 407);
-        assert_eq!(vfs.total_files(), 26636);
+        assert!(vfs.packs().len() >= 407);
+        assert!(vfs.total_files() >= 26636);
 
         let track = vfs
             .read("track/village_R01/track_cn.1s")
@@ -249,6 +396,15 @@ mod tests {
             .read("track/castle_S01/track.1s")
             .expect("missing castle_S01 track.1s");
         assert!(castle.starts_with(&[0xaa, 0x47, 0x98, 0x05]));
+
+        if extra_data_dir_for(data_dir).is_some() {
+            for extra_id in ["fengshen_R01", "maple_R01", "world_R01", "abyss_R01", "camelot_R01"] {
+                let bytes = vfs
+                    .read(&format!("track/{extra_id}/track.1s"))
+                    .unwrap_or_else(|e| panic!("missing expansion track {extra_id}: {e}"));
+                assert!(bytes.starts_with(&[0xaa, 0x47, 0x98, 0x05]));
+            }
+        }
 
         let bml = vfs
             .read_bml("kart/Brutus_Z7/param.bml")

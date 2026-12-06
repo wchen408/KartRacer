@@ -43,10 +43,18 @@ pub const CORE_CHARACTERS: [(&str, &str, [f32; 4]); 8] = [
     ("kaphae", "KAPHAE", [0.56, 0.32, 0.86, 1.0]),
 ];
 
-pub const TRACK_THEMES: [&str; 12] = [
-    "ALL", "VILLAGE", "CASTLE", "FOREST", "ICE", "DESERT", "NORTHEU", "TOMB", "CHINA", "MINE",
-    "PIRATE", "FACTORY",
+pub const TRACK_THEMES: [&str; 34] = [
+    "ALL",
+    // Page 1 (classic favorites)
+    "VILLAGE", "FOREST", "DESERT", "ICE", "TOMB", "MINE", "NORTHEU", "FACTORY", "PIRATE", "CHINA",
+    // Page 2 (classic + world tour)
+    "CASTLE", "MOONHILL", "GOLD", "FAIRY", "NYMPH", "BEACH", "WKC", "WORLD", "JURASSIC", "NEMO",
+    // Page 3 (modern epic themes)
+    "SWORD", "ABYSS", "GOD", "OLYMPOS", "CAMELOT", "FENGSHEN", "MAPLE", "MABI", "BRODI", "MECHANIC",
+    // Page 4 (extra themes)
+    "STEAM", "TRANSFORMER", "PARK",
 ];
+const THEMES_PER_PAGE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuScreen {
@@ -182,6 +190,8 @@ enum MenuHitAction {
     CloseModal,
     ConsumeModal,
     SelectTheme(usize),
+    PrevThemePage,
+    NextThemePage,
     PickTrack(String),
     PickKart(usize),
     PickChar(usize),
@@ -266,6 +276,7 @@ pub struct MenuState {
 
     // Modal pagination / filtering / text input
     pub track_theme_idx: usize,
+    pub track_theme_page: usize,
     pub track_page: usize,
     pub kart_page: usize,
     pub text_buf: String,
@@ -304,6 +315,8 @@ impl MenuState {
             catalog.get(id).is_some_and(|m| {
                 !m.game_type.eq_ignore_ascii_case("flag")
                     && !m.game_type.eq_ignore_ascii_case("bigBonus")
+                    && !m.game_type.eq_ignore_ascii_case("bigTrack")
+                    && !m.game_type.eq_ignore_ascii_case("death")
             })
         };
         let mut seen_folders: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -425,6 +438,7 @@ impl MenuState {
             active_leaderboard: None,
             shadow_mode: ShadowMode::Pb,
             track_theme_idx: 0,
+            track_theme_page: 0,
             track_page: 0,
             kart_page: 0,
             text_buf: String::new(),
@@ -1412,6 +1426,16 @@ impl MenuState {
             MenuHitAction::SelectTheme(idx) => {
                 self.track_theme_idx = idx % TRACK_THEMES.len();
                 self.track_page = 0;
+                None
+            }
+            MenuHitAction::PrevThemePage => {
+                let theme_pages = (TRACK_THEMES.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE;
+                self.track_theme_page = (self.track_theme_page + theme_pages - 1) % theme_pages;
+                None
+            }
+            MenuHitAction::NextThemePage => {
+                let theme_pages = (TRACK_THEMES.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE;
+                self.track_theme_page = (self.track_theme_page + 1) % theme_pages;
                 None
             }
             MenuHitAction::PickTrack(tid) => {
@@ -4758,20 +4782,71 @@ fn build_track_picker_modal(
         [1.0, 1.0, 1.0, 1.0],
     );
     let zh = menu.lang_zh;
+    let theme_pages = (TRACK_THEMES.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE;
+    let cur_theme_page = menu.track_theme_page % theme_pages.max(1);
+    let title_str = if zh {
+        format!(
+            "选择赛道 ({}) · 主题 {}/{}",
+            menu.track_ids.len(),
+            cur_theme_page + 1,
+            theme_pages
+        )
+    } else {
+        format!(
+            "SELECT TRACK ({}) · THEME {}/{}",
+            menu.track_ids.len(),
+            cur_theme_page + 1,
+            theme_pages
+        )
+    };
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
         vp.x(mx + mw * 0.5),
         vp.y(my + 17.0),
         vp.l(14.0),
-        tr(zh, "选择赛道", "SELECT TRACK"),
+        &title_str,
         [1.0, 1.0, 1.0, 1.0],
     );
 
-    // Theme filter tabs (2 clean rows of 6 tabs)
-    for (ti, &theme) in TRACK_THEMES.iter().enumerate() {
-        let row = ti / 6;
-        let col = ti % 6;
+    // Paged Theme filter tabs (2 clean rows of 6 slots):
+    // - Slot 0: ALWAYS pinned "全部 / ALL"
+    // - Slots 1..=10: 10 theme pills for `cur_theme_page` (covers all 33 themes across 4 pages!)
+    // - Slot 11: compact `<` / `>` theme-page arrows
+    {
+        let bx = mx + 16.0;
+        let by = my + 44.0;
+        let selected = menu.track_theme_idx == 0;
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            bx,
+            by,
+            92.0,
+            22.0,
+            if selected {
+                tex.hd.pill_gold
+            } else {
+                tex.hd.pill_silver
+            },
+            theme_tab_label(TRACK_THEMES[0], zh),
+            10.0,
+            None,
+            MenuHitAction::SelectTheme(0),
+        );
+    }
+    let theme_start = 1 + cur_theme_page * THEMES_PER_PAGE;
+    for slot_off in 0..THEMES_PER_PAGE {
+        let ti = theme_start + slot_off;
+        if ti >= TRACK_THEMES.len() {
+            break;
+        }
+        let slot = slot_off + 1;
+        let row = slot / 6;
+        let col = slot % 6;
         let bx = mx + 16.0 + col as f32 * 96.5;
         let by = my + 44.0 + row as f32 * 25.0;
         let selected = ti == menu.track_theme_idx;
@@ -4790,10 +4865,47 @@ fn build_track_picker_modal(
             } else {
                 tex.hd.pill_silver
             },
-            theme_tab_label(theme, zh),
+            theme_tab_label(TRACK_THEMES[ti], zh),
             10.0,
             None,
             MenuHitAction::SelectTheme(ti),
+        );
+    }
+    // Slot 11 (row 1, col 5): `<` and `>` theme-page switch pills
+    {
+        let bx = mx + 16.0 + 5.0 * 96.5;
+        let by = my + 44.0 + 25.0;
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            bx,
+            by,
+            44.0,
+            22.0,
+            tex.hd.pill_blue,
+            "<",
+            11.0,
+            None,
+            MenuHitAction::PrevThemePage,
+        );
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            bx + 48.0,
+            by,
+            44.0,
+            22.0,
+            tex.hd.pill_blue,
+            ">",
+            11.0,
+            None,
+            MenuHitAction::NextThemePage,
         );
     }
 
