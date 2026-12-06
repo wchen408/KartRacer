@@ -223,7 +223,9 @@ impl KartPhysSpec {
             item_slots: rec[0],
             speed_slots: rec[1],
             use_transform_booster: rec[3] != 0,
-            use_drift_slip: rec[4] != 0 || rec[0x7c] != 0,
+            // Exact `GoPlayKart::applySpec` (`0x674fa5`): ONLY `rec[4]` (`spec+0x09`) maps to
+            // `+0x4e5` (motorbike drift/lean physics); `rec[0x7c]` is a Z7+/HT non-bike flag!
+            use_drift_slip: rec[4] != 0,
             mass: f(0x08).max(1.0),
             air_resist: f(0x0c),
             drag_factor: delta.f800 + f(0x10),

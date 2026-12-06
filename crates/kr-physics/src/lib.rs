@@ -1503,4 +1503,748 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn advanced_tricks_link_drag_cutting_toktoki_and_stop_drift_audit() {
+        let arena = TrackCollisionWorld::flat_test_arena(1200.0, None);
+        let start = &arena.starts[0];
+        let s2 = KartPhysSpec::from_kart_id(114, 3).expect("Cotton SR-X9 S2");
+        let gas = KartInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+
+        // Helper: spawn & accelerate Cotton SR-X9 S2 to cruise speed (~215+ km/h).
+        let cruise_kart = || {
+            let mut k = GoPlayKart::new(s2);
+            k.spawn_at(start, Some(&arena));
+            k.n2o_stock = 3;
+            for _ in 0..260 {
+                k.update(16, gas, &arena);
+            }
+            k
+        };
+
+        // =========================================================================
+        // 1) DOUBLE DRIFT / TWIN TURBO / 3-CHAIN LINK DRIFT (`双喷` / `连喷` / `연타`)
+        // =========================================================================
+        // Execute 3 linked right drifts (`Shift+Right` -> release `Shift` + counter `Left` ->
+        // the instant `小喷` arms, tap `Up` (`Accel up -> Accel down`) + start the next `Shift+Right`
+        // in the SAME 16ms frame via chronological `update_with_events`!).
+        let mut kl = cruise_kart();
+        kl.n2o_stock = 0;
+        kl.drift_gauge = 0.0;
+        let mut mini_fires: Vec<(u32, f32)> = Vec::new();
+        let mut link_t_ms = 0u32;
+        for link_idx in 0..3 {
+            // Start drift (on link 1 & 2, overlap `Shift+Right` on the same frame as `小喷` tap!)
+            let start_ev = if link_idx == 0 {
+                vec![
+                    KartKeyEvent { key: KartKey::Right, down: true },
+                    KartKeyEvent { key: KartKey::Shift, down: true },
+                ]
+            } else {
+                // Authentic `连喷` overlap: tap `Up` (`小喷`) + press `Shift+Right` in the same frame!
+                vec![
+                    KartKeyEvent { key: KartKey::Left, down: false },
+                    KartKeyEvent { key: KartKey::Accel, down: false },
+                    KartKeyEvent { key: KartKey::Accel, down: true },
+                    KartKeyEvent { key: KartKey::Right, down: true },
+                    KartKeyEvent { key: KartKey::Shift, down: true },
+                ]
+            };
+            kl.update_with_events(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: 1.0,
+                    left_down: Some(false),
+                    right_down: Some(true),
+                    drift: true,
+                    ..Default::default()
+                },
+                &start_ev,
+                &arena,
+            );
+            link_t_ms += 16;
+            if kl.mini_boost_triggered_last_step {
+                mini_fires.push((link_t_ms, kl.speed_kmh));
+            }
+            assert!(
+                kl.is_drifting && kl.drift_triggering,
+                "Link #{link_idx}: Shift+Right must initiate drift (grace={:.3})",
+                kl.drift_release_grace_s
+            );
+            // Hold Shift+Right ~320ms (19 more frames)
+            for _ in 0..19 {
+                kl.update(
+                    16,
+                    KartInput {
+                        throttle: 1.0,
+                        steer: 1.0,
+                        left_down: Some(false),
+                        right_down: Some(true),
+                        drift: true,
+                        ..Default::default()
+                    },
+                    &arena,
+                );
+                link_t_ms += 16;
+            }
+            // Release Shift + Right, counter-steer Left until `小喷` window arms (and grace == 0)
+            kl.update_with_events(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &[
+                    KartKeyEvent { key: KartKey::Shift, down: false },
+                    KartKeyEvent { key: KartKey::Right, down: false },
+                    KartKeyEvent { key: KartKey::Left, down: true },
+                ],
+                &arena,
+            );
+            link_t_ms += 16;
+            let mut armed = false;
+            for _ in 0..75 {
+                kl.update(
+                    16,
+                    KartInput {
+                        throttle: 1.0,
+                        steer: -1.0,
+                        left_down: Some(true),
+                        right_down: Some(false),
+                        drift: false,
+                        ..Default::default()
+                    },
+                    &arena,
+                );
+                link_t_ms += 16;
+                if kl.mini_boost_window_s > 0.0 {
+                    armed = true;
+                    break;
+                }
+            }
+            assert!(
+                armed,
+                "Link #{link_idx} must cleanly arm 小喷 window (spd={:.1}, slip={:.1}°, grace={:.2})",
+                kl.speed_kmh,
+                kl.drift_slip_angle.to_degrees(),
+                kl.drift_release_grace_s
+            );
+        }
+        // Fire final 3rd `小喷` on exit!
+        kl.update_with_events(
+            16,
+            KartInput {
+                throttle: 1.0,
+                left_down: Some(false),
+                right_down: Some(false),
+                ..Default::default()
+            },
+            &[
+                KartKeyEvent { key: KartKey::Left, down: false },
+                KartKeyEvent { key: KartKey::Accel, down: false },
+                KartKeyEvent { key: KartKey::Accel, down: true },
+            ],
+            &arena,
+        );
+        link_t_ms += 16;
+        if kl.mini_boost_triggered_last_step {
+            mini_fires.push((link_t_ms, kl.speed_kmh));
+        }
+        let mut link_exit_peak = kl.speed_kmh;
+        for _ in 0..32 {
+            kl.update(16, gas, &arena);
+            link_exit_peak = link_exit_peak.max(kl.speed_kmh);
+        }
+        let link_total_n2o = kl.n2o_stock as f32 * s2.drift_max_gauge + kl.drift_gauge;
+        println!(
+            "\n=== [TRICK 1] 3-Chain Link Drift (双喷/连喷/연타) ===\n  mini_fires={mini_fires:?} | exit_peak={link_exit_peak:.1} km/h | stock={} gauge={:.0} total_N2O={link_total_n2o:.0} ({:.0}%)",
+            kl.n2o_stock, kl.drift_gauge, 100.0 * link_total_n2o / s2.drift_max_gauge
+        );
+        assert_eq!(
+            mini_fires.len(),
+            3,
+            "3-chain Link Drift must fire all 3 back-to-back 小喷 mini-boosts! Got {mini_fires:?}"
+        );
+        assert!(
+            kl.n2o_stock >= 1,
+            "3-chain Link Drift must earn at least 1 full N2O bottle, got stock={} gauge={:.0}",
+            kl.n2o_stock,
+            kl.drift_gauge
+        );
+
+        // =========================================================================
+        // 2) DRAG DRIFT (`끌기 / 拖漂`) UNDER N2O TRANSFORM BOOST
+        // =========================================================================
+        println!("\n=== [TRICK 2] High-Speed N2O Drag Drift (끌기 / 拖漂) ===");
+        let mut best_drag_n2o = 0.0f32;
+        let mut best_drag_exit = 0.0f32;
+        let mut drag_esc_and_mini_ok = false;
+        for &tap_ms in &[144u32, 192, 240, 288] {
+            let mut kd = cruise_kart();
+            kd.n2o_stock = 2;
+            kd.drift_gauge = 0.0;
+            // Fire N2O and accelerate into Stage-2 Transform (`~278 km/h`)
+            kd.update(16, KartInput { throttle: 1.0, trigger_booster: true, ..Default::default() }, &arena);
+            for _ in 0..85 {
+                kd.update(16, gas, &arena);
+            }
+            let entry_kmh = kd.speed_kmh;
+            let pre_fwd = kd.forward;
+            // Brief Shift+Right tap to initiate drag drift
+            for _ in 0..(tap_ms / 16) {
+                kd.update(
+                    16,
+                    KartInput {
+                        throttle: 1.0,
+                        steer: 1.0,
+                        left_down: Some(false),
+                        right_down: Some(true),
+                        drift: true,
+                        ..Default::default()
+                    },
+                    &arena,
+                );
+            }
+            // Release Shift and glide with slight counter-steer / right hold (`拖漂`)
+            let mut saw_esc = false;
+            let mut saw_mini_win = false;
+            let mut peak_slip = 0.0f32;
+            let mut min_kmh = entry_kmh;
+            for f in 0..80 {
+                // First ~240ms: neutral/gentle guide to build wide shallow slide, then `拉车头` Left!
+                let steer = if f < 14 { 0.0 } else { -1.0 };
+                kd.update(
+                    16,
+                    KartInput {
+                        throttle: 1.0,
+                        steer,
+                        left_down: Some(steer < -0.5),
+                        right_down: Some(false),
+                        drift: false,
+                        ..Default::default()
+                    },
+                    &arena,
+                );
+                saw_esc |= kd.drift_entry_flag;
+                saw_mini_win |= kd.mini_boost_window_s > 0.0;
+                peak_slip = peak_slip.max(kd.drift_slip_angle.abs().to_degrees());
+                min_kmh = min_kmh.min(kd.speed_kmh);
+                if saw_mini_win && !kd.drift_charging {
+                    break;
+                }
+            }
+            let yaw = pre_fwd.dot(kd.forward).clamp(-1.0, 1.0).acos().to_degrees();
+            let bottles_gained = kd.n2o_stock.saturating_sub(1); // started with 2, spent 1
+            let n2o_gained = bottles_gained as f32 * s2.drift_max_gauge + kd.drift_gauge + kd.drift_gauge_pending;
+            println!(
+                "  N2O drag tap={tap_ms:3}ms | entry={entry_kmh:5.1} min={min_kmh:5.1} exit={:5.1} km/h | peak_slip={peak_slip:4.1}° yaw={yaw:4.1}° | esc={} mini_win={} | N2O={n2o_gained:5.0} ({:5.1}%)",
+                kd.speed_kmh, saw_esc as u8, saw_mini_win as u8, 100.0 * n2o_gained / s2.drift_max_gauge
+            );
+            if saw_esc && saw_mini_win {
+                drag_esc_and_mini_ok = true;
+                best_drag_n2o = best_drag_n2o.max(n2o_gained);
+                best_drag_exit = best_drag_exit.max(kd.speed_kmh);
+            }
+        }
+        assert!(
+            drag_esc_and_mini_ok,
+            "High-speed N2O Drag Drift must engage drift_escape_force and arm 小喷 on exit"
+        );
+        assert!(
+            best_drag_n2o > s2.drift_max_gauge * 0.55,
+            "N2O Drag Drift should rapidly charge >55% of a full bottle in one slide, got {:.1}%",
+            100.0 * best_drag_n2o / s2.drift_max_gauge
+        );
+        assert!(
+            best_drag_exit > 205.0,
+            "N2O Drag Drift must maintain >205 km/h exit speed via drift_escape_force*trans_accel, got {best_drag_exit:.1}"
+        );
+
+        // =========================================================================
+        // 3) CUTTING DRIFT (`断位拉车头 / 断位双喷`)
+        // =========================================================================
+        // Enter a Right drift (`Shift+Right 320ms`), release `Shift`, counter-steer `Left`,
+        // then right after `drift_release_grace_s == 0`, execute opposite-direction `Shift+Left`
+        // cut (`断位`) to snap the nose straight (compare yaw & slip recovery vs un-cut drift!).
+        let mut kc = cruise_kart();
+        let pre_cut_fwd = kc.forward;
+        // Phase 1: Drift Right 320ms
+        for _ in 0..20 {
+            kc.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: 1.0,
+                    left_down: Some(false),
+                    right_down: Some(true),
+                    drift: true,
+                    ..Default::default()
+                },
+                &arena,
+            );
+        }
+        // Phase 2: Release Shift, counter-steer Left until `drift_release_grace_s == 0` (~288ms)
+        for _ in 0..19 {
+            kc.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+        }
+        assert_eq!(kc.drift_release_grace_s, 0.0, "grace window must reach 0.0 by 600ms");
+        let slip_before_cut = kc.drift_slip_angle.to_degrees();
+        let yaw_before_cut = pre_cut_fwd.dot(kc.forward).clamp(-1.0, 1.0).acos().to_degrees();
+        let mut k_nocut = kc.clone();
+        // Phase 3A: Cut with `Shift + Left` (opposite tail-kick -> release Shift, straighten)
+        println!("\n=== [TRICK 3] Cutting Drift (断位拉车头) Frame Trace ===");
+        println!(
+            "  start: spd={:.1} slip={:.1}° yaw={:.1}° wz={:.3} esc={} gr={:.2} trig={}",
+            kc.speed_kmh, slip_before_cut, yaw_before_cut, kc.ang_vel.z, kc.drift_entry_flag as u8, kc.drift_release_grace_s, kc.drift_triggering as u8
+        );
+        let mut cut_wz_at_192 = 0.0f32;
+        let mut nocut_wz_at_192 = 0.0f32;
+        for f in 1..=14 {
+            kc.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: f <= 9,
+                    ..Default::default()
+                },
+                &arena,
+            );
+            k_nocut.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+            if f == 12 {
+                cut_wz_at_192 = kc.ang_vel.z;
+                nocut_wz_at_192 = k_nocut.ang_vel.z;
+            }
+            if f % 3 == 0 || f == 1 || f == 14 {
+                println!(
+                    "  f={f:2} ({:3}ms) | CUT: slip={:5.1}° wz={:+.3} trig={} esc={} spd={:.1} | NOCUT: slip={:5.1}° wz={:+.3} esc={} spd={:.1}",
+                    f * 16,
+                    kc.drift_slip_angle.to_degrees(), kc.ang_vel.z, kc.drift_triggering as u8, kc.drift_entry_flag as u8, kc.speed_kmh,
+                    k_nocut.drift_slip_angle.to_degrees(), k_nocut.ang_vel.z, k_nocut.drift_entry_flag as u8, k_nocut.speed_kmh,
+                );
+            }
+        }
+        let mut cut_straight_ms = None;
+        let mut nocut_straight_ms = None;
+        let mut cut_mini_arm_ms = None;
+        let mut nocut_mini_arm_ms = None;
+        for f in 15..=65 {
+            kc.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+            k_nocut.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+            if kc.mini_boost_window_s > 0.0 && cut_mini_arm_ms.is_none() {
+                cut_mini_arm_ms = Some(f * 16);
+            }
+            if k_nocut.mini_boost_window_s > 0.0 && nocut_mini_arm_ms.is_none() {
+                nocut_mini_arm_ms = Some(f * 16);
+            }
+            if kc.drift_slip_angle.abs().to_degrees() < 15.0 && cut_straight_ms.is_none() {
+                cut_straight_ms = Some(f * 16);
+            }
+            if k_nocut.drift_slip_angle.abs().to_degrees() < 15.0 && nocut_straight_ms.is_none() {
+                nocut_straight_ms = Some(f * 16);
+            }
+            if f % 10 == 0 {
+                println!(
+                    "  f={f:2} ({:3}ms) | CUT: slip={:5.1}° wz={:+.3} win={:.2} spd={:.1} | NOCUT: slip={:5.1}° wz={:+.3} win={:.2} spd={:.1}",
+                    f * 16,
+                    kc.drift_slip_angle.to_degrees(), kc.ang_vel.z, kc.mini_boost_window_s, kc.speed_kmh,
+                    k_nocut.drift_slip_angle.to_degrees(), k_nocut.ang_vel.z, k_nocut.mini_boost_window_s, k_nocut.speed_kmh,
+                );
+            }
+        }
+        println!(
+            "  Summary: cut_mini_arm={cut_mini_arm_ms:?} vs nocut={nocut_mini_arm_ms:?} | cut_straight={cut_straight_ms:?} vs nocut={nocut_straight_ms:?} | cut_exit={:.1} vs nocut={:.1} km/h | N2O={:.0}",
+            kc.speed_kmh, k_nocut.speed_kmh, kc.drift_gauge
+        );
+        assert!(
+            cut_wz_at_192 > 0.4 && nocut_wz_at_192 < -0.4,
+            "Cutting Drift (`Shift+Left` opposite tail-kick) must reverse yaw spin immediately at 192ms: cut wz={cut_wz_at_192:+.3} vs nocut wz={nocut_wz_at_192:+.3}"
+        );
+        assert!(
+            cut_mini_arm_ms.unwrap_or(9999) + 150 <= nocut_mini_arm_ms.unwrap_or(0),
+            "Cutting Drift must arm 小喷 >=150ms sooner than un-cut drift: cut={cut_mini_arm_ms:?} vs nocut={nocut_mini_arm_ms:?}"
+        );
+        assert!(
+            kc.speed_kmh > k_nocut.speed_kmh + 8.0,
+            "Cutting Drift must exit >=8 km/h faster than un-cut drift: cut={:.1} vs nocut={:.1}",
+            kc.speed_kmh,
+            k_nocut.speed_kmh
+        );
+
+        // =========================================================================
+        // 4) TOK-TOK-I (`톡톡이` — RAPID COUNTER-STEER RHYTHM TAPS)
+        // =========================================================================
+        let mut kt_hold = cruise_kart();
+        kt_hold.update(16, KartInput { throttle: 1.0, trigger_booster: true, ..Default::default() }, &arena);
+        for _ in 0..75 {
+            kt_hold.update(16, gas, &arena);
+        }
+        // Enter Right drift under N2O (`256ms`), then compare Continuous Left hold vs Tok-Tok-i rhythm taps!
+        for _ in 0..16 {
+            kt_hold.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: 1.0,
+                    left_down: Some(false),
+                    right_down: Some(true),
+                    drift: true,
+                    ..Default::default()
+                },
+                &arena,
+            );
+        }
+        let mut kt_tok = kt_hold.clone();
+        let mut hold_max_steer = 0.0f32;
+        let mut tok_max_steer = 0.0f32;
+        let mut hold_min_spd = kt_hold.speed_kmh;
+        let mut tok_min_spd = kt_tok.speed_kmh;
+        for f in 0..55 {
+            // Continuous Left hold:
+            kt_hold.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+            hold_max_steer = hold_max_steer.max(kt_hold.steer_angle.abs().to_degrees());
+            hold_min_spd = hold_min_spd.min(kt_hold.speed_kmh);
+
+            // Tok-Tok-i rhythm: 48ms Left ON / 16ms neutral release (unlocks `prev_steer_angle`!)
+            let tap_on = (f % 4) != 3;
+            kt_tok.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: if tap_on { -1.0 } else { 0.0 },
+                    left_down: Some(tap_on),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+            tok_max_steer = tok_max_steer.max(kt_tok.steer_angle.abs().to_degrees());
+            tok_min_spd = tok_min_spd.min(kt_tok.speed_kmh);
+        }
+        println!(
+            "\n=== [TRICK 4] Tok-Tok-i (톡톡이 Rapid Counter-Steer Rhythm under N2O) ===\n  Continuous Left : max_steer={hold_max_steer:.2}° min_spd={hold_min_spd:.1} exit={:.1} km/h N2O={:.0}\n  Tok-Tok-i 3/1   : max_steer={tok_max_steer:.2}° min_spd={tok_min_spd:.1} exit={:.1} km/h N2O={:.0}",
+            kt_hold.speed_kmh, kt_hold.drift_gauge + kt_hold.drift_gauge_pending,
+            kt_tok.speed_kmh, kt_tok.drift_gauge + kt_tok.drift_gauge_pending,
+        );
+        assert!(
+            tok_max_steer > hold_max_steer + 0.5,
+            "Tok-Tok-i rhythm taps must unlock higher steering angle than monotonically clamped continuous hold: tok={tok_max_steer:.2}° vs hold={hold_max_steer:.2}°"
+        );
+        assert!(
+            kt_tok.speed_kmh > kt_hold.speed_kmh + 3.0,
+            "Tok-Tok-i rhythm taps must exit >=3 km/h faster than continuous hold: tok={:.1} vs hold={:.1}",
+            kt_tok.speed_kmh,
+            kt_hold.speed_kmh
+        );
+
+        // =========================================================================
+        // 5) STOP DRIFT (`停滞漂移`) & BRAKE HOLD TIMER PARITY (`0x6770a8..0x67739c`)
+        // =========================================================================
+        let mut ks = cruise_kart();
+        for _ in 0..20 {
+            ks.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    steer: 1.0,
+                    left_down: Some(false),
+                    right_down: Some(true),
+                    drift: true,
+                    ..Default::default()
+                },
+                &arena,
+            );
+        }
+        let mut ks_gas = ks.clone();
+        // Release Up and tap Brake/Down for 192ms mid-drift (`停滞漂移`)!
+        for _ in 0..12 {
+            ks.update(
+                16,
+                KartInput {
+                    throttle: 0.0,
+                    brake: 1.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+            ks_gas.update(
+                16,
+                KartInput {
+                    throttle: 1.0,
+                    brake: 0.0,
+                    steer: -1.0,
+                    left_down: Some(true),
+                    right_down: Some(false),
+                    drift: false,
+                    ..Default::default()
+                },
+                &arena,
+            );
+        }
+        println!(
+            "\n=== [TRICK 5] Stop Drift (停滞漂移) ===\n  With S/Brake tap (192ms): spd={:.1} km/h (vs Gas held: {:.1} km/h) | delta={:.1} km/h",
+            ks.speed_kmh, ks_gas.speed_kmh, ks_gas.speed_kmh - ks.speed_kmh
+        );
+        assert!(
+            ks_gas.speed_kmh - ks.speed_kmh > 25.0,
+            "Stop Drift mid-drift brake must decelerate briskly via reverse_base_drag: stop={:.1} vs gas={:.1}",
+            ks.speed_kmh,
+            ks_gas.speed_kmh
+        );
+        // Verify brake_hold_s is NOT double-counted at low speed (`0x67734f`): holding brake from rest
+        // for 150ms must NOT start reversing yet (`brake_hold_s <= 0.2s`), and by 250ms MUST reverse!
+        let mut kb = GoPlayKart::new(s2);
+        kb.spawn_at(start, Some(&arena));
+        let rev = KartInput { brake: 1.0, ..Default::default() };
+        for _ in 0..9 {
+            kb.update(16, rev, &arena); // 144ms
+        }
+        assert!(
+            kb.brake_hold_s < 0.16 && kb.v_fwd >= -0.05,
+            "144ms brake from rest must not double-count brake_hold_s ({:.3}) or reverse early (v_fwd={:.2})",
+            kb.brake_hold_s,
+            kb.v_fwd
+        );
+        for _ in 0..10 {
+            kb.update(16, rev, &arena); // +160ms -> 304ms total
+        }
+        assert!(
+            kb.v_fwd < -1.0,
+            "304ms brake from rest must reverse cleanly (v_fwd={:.2})",
+            kb.v_fwd
+        );
+    }
+
+    #[test]
+    fn transform_booster_team_parity_bike_flag_and_surface_recovery_audit() {
+        let arena = TrackCollisionWorld::flat_test_arena(1200.0, None);
+        let start = &arena.starts[0];
+        let s2 = KartPhysSpec::from_kart_id(114, 3).expect("Cotton SR-X9 S2");
+        let gas = KartInput { throttle: 1.0, ..Default::default() };
+
+        // 1) `spec.rs` `rec[0x7c]` bugfix: 4-wheel Z7/HT karts (`kid=373`, `509`) must NOT get bike physics,
+        //    while actual motorbikes (`kid=150`, `293`) MUST retain `use_drift_slip == true`!
+        let k373 = KartPhysSpec::from_kart_id(373, 3).expect("kid=373");
+        let k509 = KartPhysSpec::from_kart_id(509, 3).expect("kid=509");
+        let bike150 = KartPhysSpec::from_kart_id(150, 3).expect("kid=150 bike");
+        assert!(!k373.use_drift_slip, "kid=373 (rec[4]=0, rec[0x7c]=1) must use 4-wheel kart physics");
+        assert!(!k509.use_drift_slip, "kid=509 (rec[4]=0, rec[0x7c]=1) must use 4-wheel kart physics");
+        assert!(bike150.use_drift_slip, "kid=150 (rec[4]=1) must use motorbike physics");
+
+        // 2) SR/Z7 2-Stage Transform Booster (`变身二段加速`) & Blue Team Booster (`蓝气`) Parity (`0x676cc3`):
+        //    BOTH Normal AND Team boosters must ramp Stage-1 (`1.50x` during `0..666ms` opening) ->
+        //    Stage-2 (`trans_accel_factor = 1.65x` once transformed) AND mirror-resume on tight chaining!
+        let mut kn = GoPlayKart::new(s2);
+        kn.spawn_at(start, Some(&arena));
+        kn.push_n2o_bottle(N2oSlotKind::Normal);
+        kn.push_n2o_bottle(N2oSlotKind::Normal);
+        for _ in 0..300 {
+            kn.update(16, gas, &arena);
+        }
+        let mut kt = kn.clone();
+        kt.n2o_slots = [N2oSlotKind::Team, N2oSlotKind::Empty, N2oSlotKind::Empty];
+        kt.n2o_stock = 1;
+
+        kn.update(16, KartInput { throttle: 1.0, trigger_booster: true, ..Default::default() }, &arena);
+        kt.update(16, KartInput { throttle: 1.0, trigger_booster: true, ..Default::default() }, &arena);
+        assert_eq!(kn.boost_kind, BoostKind::Normal);
+        assert_eq!(kt.boost_kind, BoostKind::Team);
+        // After 160ms (< 666ms opening): Stage 1 (`1.50x`)
+        for _ in 0..10 {
+            kn.update(16, gas, &arena);
+            kt.update(16, gas, &arena);
+        }
+        assert!(!kn.is_transformed(), "must still be in Stage-1 opening at 176ms");
+        assert!((kn.current_boost_accel_mul() - 1.50).abs() < 1e-4);
+        assert!((kt.current_boost_accel_mul() - 1.50).abs() < 1e-4);
+
+        // After 1.5s (> 666ms): Stage 2 (`trans_accel_factor = 1.65x`) for BOTH Normal & Team!
+        let mut norm_peak = 0.0f32;
+        let mut team_peak = 0.0f32;
+        for _ in 0..170 {
+            kn.update(16, gas, &arena);
+            kt.update(16, gas, &arena);
+            norm_peak = norm_peak.max(kn.speed_kmh);
+            team_peak = team_peak.max(kt.speed_kmh);
+        }
+        assert!(kt.is_transformed(), "Blue Team Booster on transform kart must reach Stage-2 transformed!");
+        assert!(
+            (kt.current_boost_accel_mul() - s2.trans_accel_factor).abs() < 1e-4,
+            "Blue Team Booster must use trans_accel_factor ({:.3}), got {:.3}",
+            s2.trans_accel_factor,
+            kt.current_boost_accel_mul()
+        );
+        assert!(
+            team_peak >= norm_peak - 0.5 && team_peak > 276.0,
+            "Blue Team Booster top speed ({team_peak:.1}) must match/exceed Red Normal ({norm_peak:.1})!"
+        );
+
+        // Mirror-resume on tight N2O chaining (`连气`): after Normal expires (3000ms), wait 64ms
+        // (pods barely started closing) and press Ctrl -> must re-open Stage 2 in <= 80ms, NOT 666ms!
+        for _ in 0..10 {
+            kn.update(16, gas, &arena);
+        }
+        assert_eq!(kn.boost_kind, BoostKind::None);
+        assert!(kn.transform_progress > 0.75, "pods should only be slightly closed after ~64ms");
+        kn.update(16, KartInput { throttle: 1.0, trigger_booster: true, ..Default::default() }, &arena);
+        assert_eq!(kn.boost_kind, BoostKind::Normal);
+        for _ in 0..12 {
+            kn.update(16, gas, &arena);
+        }
+        assert!(
+            kn.is_transformed(),
+            "Chained N2O (`连气`) must mirror-resume to Stage-2 rapidly (progress={:.2})",
+            kn.transform_progress
+        );
+
+        // 3) Same-frame `<16ms` Shift tap (`点漂`) executes a real drift pulse & triggers drift_triggering!
+        let mut kp = GoPlayKart::new(s2);
+        kp.spawn_at(start, Some(&arena));
+        for _ in 0..220 {
+            kp.update(16, gas, &arena);
+        }
+        kp.update_with_events(
+            16,
+            KartInput {
+                throttle: 1.0,
+                steer: 1.0,
+                left_down: Some(false),
+                right_down: Some(true),
+                drift: false,
+                ..Default::default()
+            },
+            &[
+                KartKeyEvent { key: KartKey::Right, down: true },
+                KartKeyEvent { key: KartKey::Shift, down: true },
+                KartKeyEvent { key: KartKey::Shift, down: false },
+            ],
+            &arena,
+        );
+        assert!(
+            kp.drift_triggering && kp.drift_release_grace_s > 0.35 && kp.tire_marks_active,
+            "same-frame <16ms Shift tap (`点漂`) must execute a real drift pulse (trig={}, grace={:.2}, marks={})",
+            kp.drift_triggering,
+            kp.drift_release_grace_s,
+            kp.tire_marks_active
+        );
+
+        // 4) Ice (`SurfaceState::Slip`) auto-mini-boost (`0x6776c9`) + 50/50 traction align (`0x67c741`):
+        let slip_arena = TrackCollisionWorld::flat_test_arena_with_surface(1200.0, None, "slip");
+        let mut ki = GoPlayKart::new(s2);
+        ki.spawn_at(&slip_arena.starts[0], Some(&slip_arena));
+        ki.vel = ki.forward * 25.0 + ki.right * 35.0; // |slip_v| = 35 / 43 = 0.81 > 0.6!
+        ki.surface_state = SurfaceState::Slip;
+        let slip_before = ki.vel.dot(ki.right).abs();
+        ki.update_with_events(
+            16,
+            gas,
+            &[KartKeyEvent { key: KartKey::Accel, down: true }],
+            &slip_arena,
+        );
+        let slip_after = ki.vel.dot(ki.right).abs();
+        assert_eq!(ki.boost_kind, BoostKind::Mini, "Tapping Up while sliding on Ice must fire auto-mini-boost");
+        assert!(
+            slip_after < slip_before * 0.65,
+            "Ice auto-mini-boost must snap velocity 50/50 toward drive_dir: before={slip_before:.1} after={slip_after:.1}"
+        );
+
+        // 5) Same-frame `断小喷接气` (`Up up -> Up down + Ctrl` while `Mini` boost active):
+        let mut kc = GoPlayKart::new(s2);
+        kc.spawn_at(start, Some(&arena));
+        kc.n2o_stock = 1;
+        kc.mini_boost_active_s = 0.35;
+        kc.trigger_boost(0, BoostKind::Mini);
+        kc.update(16, gas, &arena); // prev_throttle_pressed = true, still in Mini
+        assert_eq!(kc.boost_kind, BoostKind::Mini);
+        let cancel_events = [
+            KartKeyEvent { key: KartKey::Accel, down: false },
+            KartKeyEvent { key: KartKey::Accel, down: true },
+        ];
+        assert!(
+            kc.can_activate_n2o_after_events(1.0, &cancel_events),
+            "can_activate_n2o_after_events must recognize same-frame Accel(false) Mini cancel"
+        );
+        kc.update_with_events(
+            16,
+            KartInput { throttle: 1.0, trigger_booster: true, ..Default::default() },
+            &cancel_events,
+            &arena,
+        );
+        assert_eq!(
+            kc.boost_kind,
+            BoostKind::Normal,
+            "Same-frame `断小喷接气` (Up up -> Up down + Ctrl) must cancel Mini and immediately ignite N2O!"
+        );
+        assert!(kc.n2o_activated_last_step);
+    }
 }

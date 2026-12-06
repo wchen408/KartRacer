@@ -401,7 +401,6 @@ pub struct RaceWorld {
     /// Authoritative server remaining ms before the room returns to Waiting Lobby.
     pub server_finish_countdown_ms: Option<u32>,
     player_prev_pos: Vec3,
-    player_n2o_cooldown_ms: u32,
     last_wall_sfx_ms: u32,
     last_bump_sfx_ms: u32,
 
@@ -763,7 +762,6 @@ impl RaceWorld {
             first_finish_ms: None,
             finish_deadline_ms: None,
             server_finish_countdown_ms: None,
-            player_n2o_cooldown_ms: 0,
             last_wall_sfx_ms: 0,
             last_bump_sfx_ms: 0,
             ai_karts,
@@ -1274,10 +1272,12 @@ impl RaceWorld {
 
         if can_move && item_trigger && !self.player_finished && !player_immobilized {
             if self.config.mode.is_item_mode() {
-                // Exact `0x621cc0` Item-mode Booster guard: do not consume or fire a Booster item
-                // if forward throttle is not held or another boost is already active!
+                // Exact `0x621cc0` Item-mode Booster guard: evaluate AFTER any same-frame `Accel(false)`
+                // boost-cancel event so rapid `断小喷接气` / `断气接气` (`Up up -> Up down -> Ctrl`) works!
                 let can_use_front = match self.player_inventory.slots[0] {
-                    Some(ItemKind::Booster) => self.player.can_activate_n2o(input.throttle),
+                    Some(ItemKind::Booster) => self
+                        .player
+                        .can_activate_n2o_after_events(input.throttle, &ev_buf[..ev_len]),
                     Some(_) => true,
                     None => false,
                 };
@@ -1286,10 +1286,11 @@ impl RaceWorld {
                         self.activate_item(0, kind);
                     }
                 }
-            } else if self.player_n2o_cooldown_ms <= self.now_ms
-                && self.player.n2o_stock > 0
-                && self.player.can_activate_n2o(input.throttle)
-            {
+            } else if self.player.n2o_stock > 0 {
+                // Exact `SpeedGameStage` (`0x591204`) / `SpeedTeamGameStage` (`0x8057e3`):
+                // NO artificial 300ms cooldown and NO pre-event `is_boosting()` rejection —
+                // `GoPlayKart::update_with_events_and_rail` checks `can_activate_n2o` AFTER
+                // replaying discrete `key_events` so same-frame `断小喷接气` never drops!
                 input.trigger_booster = true;
             }
         }
@@ -1317,7 +1318,6 @@ impl RaceWorld {
                 &rail_sampler,
             );
             if self.player.n2o_activated_last_step {
-                self.player_n2o_cooldown_ms = self.now_ms + 300;
                 self.events.push(RaceEvent::ItemUsed {
                     racer_idx: 0,
                     item: ItemKind::Booster,

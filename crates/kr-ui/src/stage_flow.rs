@@ -1987,11 +1987,13 @@ impl KartRiderSession {
         let (player_rig, player_char_rig) =
             push_rig(&self.vfs, &player_dir, player_char, true, true, &mut owned_scenes)
                 .or_else(|_| push_rig(&self.vfs, &player_dir, "dao", true, true, &mut owned_scenes))?;
-        // Feed real compiled chassis extents into `GoPlayKart::set_chassis_extents` (`0x674d30`)
-        // so wheel contact corners & body roll inertia match the active kart's real 3D dimensions!
+        // Feed real compiled chassis extents & transform anim duration into `GoPlayKart`
+        // (`0x674d30` / `0x8b4e00`) so wheel contact corners, roll inertia, and SR/Z7 2-stage
+        // booster transformation (`变身二段加速`) stay frame-locked to the kart's real 3D rig!
         self.world
             .player
             .set_chassis_extents(player_rig.half_width, player_rig.half_length);
+        self.world.player.transform_duration_ms = player_rig.transform_duration_ms.max(150.0);
         self.kart_z_lifts.push(player_rig.z_lift);
         let player_group = player_rig.body_group;
 
@@ -2654,15 +2656,22 @@ impl KartRiderSession {
             }
 
             // Kart Booster Transformation (`UseTransformBooster="true"`, `kart/cotton7/f00.1s`+`f01.1s`):
-            // Evaluates exact 666ms native keyframes (mod1 +90° X flip, mod1a triple-jet extend,
-            // mod2 upper booster pod pop-out, mod3/4/5 aero wings, mod6 spoiler +103° tilt) + visibility!
-            let wants_open = p.is_boosting()
-                && matches!(p.boost_kind, BoostKind::Normal | BoostKind::Team);
-            let step_t = (dt_safe * 1000.0) / rig.transform_duration_ms.max(150.0);
-            if wants_open {
-                *player_transform_t = (*player_transform_t + step_t).min(1.0);
+            // Evaluates exact native keyframes frame-locked with `GoPlayKart::transform_progress` (`0x8b4e00`),
+            // syncing visual pod opening/closing with the SR/Z7 Stage-2 `trans_accel_factor` kick!
+            if p.spec.use_transform_booster {
+                *player_transform_t = p.transform_progress;
             } else {
-                *player_transform_t = (*player_transform_t - step_t * 1.15).max(0.0);
+                let wants_open = p.is_boosting()
+                    && matches!(
+                        p.boost_kind,
+                        BoostKind::Normal | BoostKind::Team | BoostKind::Animal
+                    );
+                let step_t = (dt_safe * 1000.0) / rig.transform_duration_ms.max(150.0);
+                if wants_open {
+                    *player_transform_t = (*player_transform_t + step_t).min(1.0);
+                } else {
+                    *player_transform_t = (*player_transform_t - step_t * 1.15).max(0.0);
+                }
             }
             let anim_ms = *player_transform_t * rig.transform_duration_ms;
             Self::update_transform_modules_into(
