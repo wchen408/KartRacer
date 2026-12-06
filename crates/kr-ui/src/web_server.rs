@@ -23,7 +23,9 @@ use sha2::{Digest, Sha256};
 use kr_net::packets::{NetPacket, UdpTimeSyncResp, UdpTimeSyncUsResp};
 use kr_net::room::{
     MAX_ROOM_SLOTS, RoomCmd, RoomListing, RoomMember, RoomPhase, RoomServerMsg, RoomSettings,
-    RoomSnapshot, SERVER_SENDER_SLOT, normalize_room_code, pack_relay_frame,
+    RoomSnapshot, SERVER_SENDER_SLOT, SPEED_CHANNEL_L2, SPEED_CHANNEL_ROOKIE,
+    can_enter_speed_channel, canonical_speed_type, default_speed_channel_for_license,
+    normalize_room_code, pack_relay_frame, required_license_for_speed_channel,
 };
 use kr_net::ws::{WsConn, WsMessage, take_reader_buffer, websocket_accept_key};
 use kr_store::{
@@ -482,26 +484,33 @@ fn handle_connection(
                                 .map(|s| s.trim().to_string())
                         })
                         .filter(|s| !s.is_empty());
-                    let (auth_username, auth_rp) = if let Some(ref tok) = raw_tok {
-                        match store.resolve_session(tok) {
-                            Ok(Some(profile)) => (Some(profile.username), profile.rp),
-                            Ok(None) => {
-                                let _ = write_text_error(&mut writer, 401, "Unauthorized", false);
-                                return;
+                    let (auth_username, auth_rp, auth_license_level, auth_unlock_all) =
+                        if let Some(ref tok) = raw_tok {
+                            match store.resolve_session(tok) {
+                                Ok(Some(profile)) => (
+                                    Some(profile.username),
+                                    profile.rp,
+                                    profile.license_level,
+                                    profile.unlock_all,
+                                ),
+                                Ok(None) => {
+                                    let _ =
+                                        write_text_error(&mut writer, 401, "Unauthorized", false);
+                                    return;
+                                }
+                                Err(_) => {
+                                    let _ = write_text_error(
+                                        &mut writer,
+                                        500,
+                                        "Internal Server Error",
+                                        false,
+                                    );
+                                    return;
+                                }
                             }
-                            Err(_) => {
-                                let _ = write_text_error(
-                                    &mut writer,
-                                    500,
-                                    "Internal Server Error",
-                                    false,
-                                );
-                                return;
-                            }
-                        }
-                    } else {
-                        (None, 0)
-                    };
+                        } else {
+                            (None, 0, 0, false)
+                        };
                     let claim_id = query_param(query_str, "claim")
                         .and_then(percent_decode)
                         .map(|s| s.trim().chars().take(64).collect::<String>())
@@ -521,6 +530,8 @@ fn handle_connection(
                                 conn: ws_conn,
                                 auth_username,
                                 auth_rp,
+                                auth_license_level,
+                                auth_unlock_all,
                                 claim_id,
                             }));
                         }
@@ -970,6 +981,16 @@ fn dispatch_api(
         roots.vfs.as_ref(),
         store,
         campaign,
+        |username, rp, license_level, unlock_all| {
+            if let Some(key) = RoomHub::normalize_user_key(username) {
+                let _ = room_tx.send(HubEvent::UpdateUserProgress {
+                    user_key: key,
+                    rp,
+                    license_level: Some(license_level),
+                    unlock_all: Some(unlock_all),
+                });
+            }
+        },
     )? {
         return Ok(());
     }
@@ -1169,6 +1190,15 @@ fn dispatch_api(
         let Some(tok) = bearer_token(req) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
+        let profile = match store.resolve_session(tok) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                return write_json_err(writer, 401, "Unauthorized", "unauthorized", req.keep_alive);
+            }
+            Err(e) => {
+                return write_json_err(writer, 500, "Internal Server Error", &e, req.keep_alive);
+            }
+        };
         let body_str = String::from_utf8_lossy(&req.body);
         let Some(track_id) = json_str(&body_str, "trackId") else {
             return write_json_err(writer, 400, "Bad Request", "trackId is required", req.keep_alive);
@@ -1177,7 +1207,20 @@ fn dispatch_api(
             return write_json_err(writer, 400, "Bad Request", "finishTimeMs is required", req.keep_alive);
         };
         let mode = json_str(&body_str, "mode").unwrap_or_else(|| "speed".to_string());
-        let speed_type = json_i64(&body_str, "speedType").unwrap_or(3) as u8;
+        let speed_type = canonical_speed_type(
+            json_i64(&body_str, "speedType")
+                .unwrap_or(SPEED_CHANNEL_ROOKIE as i64)
+                .clamp(0, 5) as u8,
+        );
+        if !can_enter_speed_channel(profile.license_level, profile.unlock_all, speed_type) {
+            return write_json_err(
+                writer,
+                403,
+                "Forbidden",
+                &speed_channel_license_error(speed_type),
+                req.keep_alive,
+            );
+        }
         let kart_id = json_i64(&body_str, "kartId").unwrap_or(114) as i16;
         let kart_folder = json_str(&body_str, "kartFolder").unwrap_or_else(|| "cotton7".to_string());
         let char_name = json_str(&body_str, "charName").unwrap_or_else(|| "dao".to_string());
@@ -1205,9 +1248,11 @@ fn dispatch_api(
         return match store.submit_run(tok, run_req) {
             Ok(resp) => {
                 if let Some(key) = RoomHub::normalize_user_key(&resp.profile.username) {
-                    let _ = room_tx.send(HubEvent::UpdateUserRp {
+                    let _ = room_tx.send(HubEvent::UpdateUserProgress {
                         user_key: key,
                         rp: resp.profile.rp,
+                        license_level: Some(resp.profile.license_level),
+                        unlock_all: Some(resp.profile.unlock_all),
                     });
                 }
                 write_json(writer, 200, "OK", &resp.to_json(), req.keep_alive, false)
@@ -1831,10 +1876,34 @@ fn is_benign_disconnect(err: &io::Error) -> bool {
     )
 }
 
+fn speed_channel_name_en(speed_type: u8) -> &'static str {
+    match canonical_speed_type(speed_type) {
+        SPEED_CHANNEL_ROOKIE => "S1 Rookie",
+        SPEED_CHANNEL_L2 => "L2 Fast",
+        _ => "L1 Pro",
+    }
+}
+
+fn required_license_name_en(speed_type: u8) -> &'static str {
+    match required_license_for_speed_channel(speed_type) {
+        4 => "L2",
+        5 => "L1",
+        _ => "Rookie",
+    }
+}
+
+fn speed_channel_license_error(speed_type: u8) -> String {
+    let req = required_license_name_en(speed_type);
+    let ch = speed_channel_name_en(speed_type);
+    format!("{req} license required for {ch} channel — pass Driver License exams first")
+}
+
 struct IncomingWs {
     conn: WsConn,
     auth_username: Option<String>,
     auth_rp: u32,
+    auth_license_level: u8,
+    auth_unlock_all: bool,
     claim_id: Option<String>,
 }
 
@@ -1855,7 +1924,12 @@ enum HubEvent {
         user_key: String,
         claim_id: Option<String>,
     },
-    UpdateUserRp { user_key: String, rp: u32 },
+    UpdateUserProgress {
+        user_key: String,
+        rp: u32,
+        license_level: Option<u8>,
+        unlock_all: Option<bool>,
+    },
 }
 
 fn write_session_conflict(
@@ -1902,6 +1976,8 @@ struct HubClient {
     conn: WsConn,
     auth_username: Option<String>,
     auth_rp: u32,
+    auth_license_level: u8,
+    auth_unlock_all: bool,
     claim_id: Option<String>,
     user_key: Option<String>,
     room_code: Option<String>,
@@ -2332,6 +2408,12 @@ impl RoomHub {
                     char_name.trim().to_string()
                 };
 
+                let (member_rp, member_license_level, member_unlock_all) = self
+                    .clients
+                    .get(&cid)
+                    .map(|c| (c.auth_rp, c.auth_license_level, c.auth_unlock_all))
+                    .unwrap_or((0, 0, false));
+
                 if let Some(room) = self.rooms.get_mut(&code) {
                     if room.phase != RoomPhase::Lobby {
                         self.send_server_msg(
@@ -2340,6 +2422,15 @@ impl RoomHub {
                                 message: format!("Room {code} race already in progress"),
                             },
                         );
+                        return;
+                    }
+                    if !can_enter_speed_channel(
+                        member_license_level,
+                        member_unlock_all,
+                        room.settings.speed_type,
+                    ) {
+                        let msg = speed_channel_license_error(room.settings.speed_type);
+                        self.send_server_msg(cid, &RoomServerMsg::Error { message: msg });
                         return;
                     }
                     let Some(slot) = room.first_free_slot() else {
@@ -2351,7 +2442,6 @@ impl RoomHub {
                         );
                         return;
                     };
-                    let member_rp = self.clients.get(&cid).map(|c| c.auth_rp).unwrap_or(0);
                     let red_cnt = room.members.iter().filter(|(_, m)| m.team == 0).count();
                     let blue_cnt = room.members.iter().filter(|(_, m)| m.team == 1).count();
                     let balanced_team = if red_cnt <= blue_cnt { 0 } else { 1 };
@@ -2361,6 +2451,7 @@ impl RoomHub {
                             slot,
                             name: clean_name.clone(),
                             rp: member_rp,
+                            license_level: member_license_level,
                             team: balanced_team,
                             kart_id,
                             kart_folder: clean_folder,
@@ -2378,11 +2469,11 @@ impl RoomHub {
                         c.slot = slot;
                     }
                 } else {
-                    let member_rp = self.clients.get(&cid).map(|c| c.auth_rp).unwrap_or(0);
                     let member = RoomMember {
                         slot: 0,
                         name: clean_name.clone(),
                         rp: member_rp,
+                        license_level: member_license_level,
                         team: 0,
                         kart_id,
                         kart_folder: clean_folder,
@@ -2393,6 +2484,9 @@ impl RoomHub {
                         finished: false,
                         finish_time_ms: None,
                     };
+                    let mut initial_settings = RoomSettings::default();
+                    initial_settings.speed_type =
+                        default_speed_channel_for_license(member_license_level, member_unlock_all);
                     self.rooms.insert(
                         code.clone(),
                         RoomState {
@@ -2405,7 +2499,7 @@ impl RoomHub {
                             finish_countdown_end_us: 0,
                             all_finished_return_us: None,
                             winner_slot: None,
-                            settings: RoomSettings::default(),
+                            settings: initial_settings,
                             members: vec![(cid, member)],
                             notice: Some(format!("{clean_name} opened room {code}")),
                         },
@@ -2494,7 +2588,7 @@ impl RoomHub {
                 let Some(code) = self.require_owner(cid) else {
                     return;
                 };
-                settings.speed_type = settings.speed_type.min(5);
+                settings.speed_type = canonical_speed_type(settings.speed_type.min(5));
                 settings.ai_count = settings.ai_count.min(7);
                 if settings.track_id.trim().is_empty() {
                     settings.track_id = "village_R01".into();
@@ -2502,12 +2596,56 @@ impl RoomHub {
                 if settings.mode.trim().is_empty() {
                     settings.mode = "speedindi".into();
                 }
+                // Enforce Driver License gating for BOTH the room owner and all current guests.
+                let (owner_lic, owner_unlock_all) = self
+                    .clients
+                    .get(&cid)
+                    .map(|c| (c.auth_license_level, c.auth_unlock_all))
+                    .unwrap_or((0, false));
+                if !can_enter_speed_channel(owner_lic, owner_unlock_all, settings.speed_type) {
+                    let msg = speed_channel_license_error(settings.speed_type);
+                    self.send_server_msg(cid, &RoomServerMsg::Error { message: msg });
+                    return;
+                }
+                let blocked_members: Vec<String> = self
+                    .rooms
+                    .get(&code)
+                    .map(|room| {
+                        room.members
+                            .iter()
+                            .filter_map(|(mcid, m)| {
+                                let (mlic, munlock) = self
+                                    .clients
+                                    .get(mcid)
+                                    .map(|c| (c.auth_license_level, c.auth_unlock_all))
+                                    .unwrap_or((m.license_level, false));
+                                (!can_enter_speed_channel(mlic, munlock, settings.speed_type))
+                                    .then(|| m.name.clone())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !blocked_members.is_empty() {
+                    let req = required_license_name_en(settings.speed_type);
+                    let ch = speed_channel_name_en(settings.speed_type);
+                    self.send_server_msg(
+                        cid,
+                        &RoomServerMsg::Error {
+                            message: format!(
+                                "Cannot switch to {ch} channel: {} require {req} license",
+                                blocked_members.join(", ")
+                            ),
+                        },
+                    );
+                    return;
+                }
                 if let Some(room) = self.rooms.get_mut(&code) {
                     let map_or_mode_changed = !room
                         .settings
                         .track_id
                         .eq_ignore_ascii_case(&settings.track_id)
-                        || !room.settings.mode.eq_ignore_ascii_case(&settings.mode);
+                        || !room.settings.mode.eq_ignore_ascii_case(&settings.mode)
+                        || room.settings.speed_type != settings.speed_type;
                     room.settings = settings;
                     if map_or_mode_changed && room.phase == RoomPhase::Lobby {
                         let mut cleared_any = false;
@@ -2518,7 +2656,7 @@ impl RoomHub {
                             }
                         }
                         room.notice = Some(if cleared_any {
-                            "Room owner changed track/mode — press READY to confirm".into()
+                            "Room owner changed track/mode/channel — press READY to confirm".into()
                         } else {
                             "Room owner updated race settings".into()
                         });
@@ -2632,6 +2770,33 @@ impl RoomHub {
                             &RoomServerMsg::Error {
                                 message: "A rider in this room is already active in another room"
                                     .into(),
+                            },
+                        );
+                        return;
+                    }
+                    let unlicensed: Vec<String> = room
+                        .members
+                        .iter()
+                        .filter_map(|(mcid, m)| {
+                            let (mlic, munlock) = self
+                                .clients
+                                .get(mcid)
+                                .map(|c| (c.auth_license_level, c.auth_unlock_all))
+                                .unwrap_or((m.license_level, false));
+                            (!can_enter_speed_channel(mlic, munlock, room.settings.speed_type))
+                                .then(|| m.name.clone())
+                        })
+                        .collect();
+                    if !unlicensed.is_empty() {
+                        let req = required_license_name_en(room.settings.speed_type);
+                        let ch = speed_channel_name_en(room.settings.speed_type);
+                        self.send_server_msg(
+                            cid,
+                            &RoomServerMsg::Error {
+                                message: format!(
+                                    "Cannot start {ch} race: {} require {req} license",
+                                    unlicensed.join(", ")
+                                ),
                             },
                         );
                         return;
@@ -3068,19 +3233,38 @@ impl RoomHub {
                         active = true;
                     }
                 }
-                HubEvent::UpdateUserRp { user_key, rp } => {
+                HubEvent::UpdateUserProgress {
+                    user_key,
+                    rp,
+                    license_level,
+                    unlock_all,
+                } => {
                     let mut touched_rooms: Vec<String> = Vec::new();
                     for c in self.clients.values_mut() {
                         if c.user_key.as_deref() == Some(user_key.as_str()) {
                             c.auth_rp = rp;
+                            if let Some(lvl) = license_level {
+                                c.auth_license_level = lvl;
+                            }
+                            if let Some(ua) = unlock_all {
+                                c.auth_unlock_all = ua;
+                            }
                             if let Some(ref code) = c.room_code {
                                 if let Some(room) = self.rooms.get_mut(code) {
                                     if let Some(m) = room.find_member_mut(c.slot) {
+                                        let mut changed = false;
                                         if m.rp != rp {
                                             m.rp = rp;
-                                            if !touched_rooms.iter().any(|x| x == code) {
-                                                touched_rooms.push(code.clone());
+                                            changed = true;
+                                        }
+                                        if let Some(lvl) = license_level {
+                                            if m.license_level != lvl {
+                                                m.license_level = lvl;
+                                                changed = true;
                                             }
+                                        }
+                                        if changed && !touched_rooms.iter().any(|x| x == code) {
+                                            touched_rooms.push(code.clone());
                                         }
                                     }
                                 }
@@ -3189,6 +3373,8 @@ impl RoomHub {
                             conn: incoming.conn,
                             auth_username: incoming.auth_username,
                             auth_rp: incoming.auth_rp,
+                            auth_license_level: incoming.auth_license_level,
+                            auth_unlock_all: incoming.auth_unlock_all,
                             claim_id: incoming.claim_id,
                             user_key,
                             room_code: None,
@@ -3484,7 +3670,7 @@ mod tests {
             &RoomCmd::UpdateSettings(RoomSettings {
                 track_id: "castle_I01".into(),
                 mode: "speedindi".into(),
-                speed_type: 3,
+                speed_type: SPEED_CHANNEL_ROOKIE,
                 ai_count: 2,
             })
             .to_json(),
@@ -3749,10 +3935,11 @@ mod tests {
         assert!(login_json.contains("\"lucci\":0"));
         assert!(login_json.contains("\"rp\":0"));
 
-        // 2) POST /api/runs with compressed ghost blob first to earn Lucci & RP from 0
+        // 2) POST /api/runs: unlicensed player is REJECTED for L2 (speedType=3) with 403 Forbidden,
+        //    and SUCCEEDS for S1 Rookie (speedType=0) to earn Lucci & RP!
         let ghost = kr_store::GhostTrack {
             track_id: "northeu_R01".into(),
-            speed_type: 3,
+            speed_type: 0,
             kart_id: 114,
             kart_folder: "cotton7".into(),
             char_name: "dao".into(),
@@ -3770,8 +3957,24 @@ mod tests {
         };
         let ghost_blob = ghost.encode_compressed().unwrap();
         let ghost_b64 = kr_store::base64_encode(&ghost_blob);
-        let run_body = format!(
+        let forbidden_l2_body = format!(
             "{{\"trackId\":\"northeu_R01\",\"mode\":\"time\",\"speedType\":3,\"kartId\":114,\"kartFolder\":\"cotton7\",\"charName\":\"dao\",\"finishTimeMs\":88120,\"lapSplitsMs\":[88120],\"rank\":1,\"ghostB64\":\"{ghost_b64}\"}}"
+        );
+        let forbidden_resp = String::from_utf8(raw_http_request(
+            addr,
+            &format!(
+                "POST /api/runs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{forbidden_l2_body}",
+                forbidden_l2_body.len()
+            ),
+        ))
+        .unwrap();
+        assert!(
+            forbidden_resp.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "unlicensed L2 run upload must be rejected: {forbidden_resp}"
+        );
+
+        let run_body = format!(
+            "{{\"trackId\":\"northeu_R01\",\"mode\":\"time\",\"speedType\":0,\"kartId\":114,\"kartFolder\":\"cotton7\",\"charName\":\"dao\",\"finishTimeMs\":88120,\"lapSplitsMs\":[88120],\"rank\":1,\"ghostB64\":\"{ghost_b64}\"}}"
         );
         let run_resp = String::from_utf8(raw_http_request(
             addr,
@@ -3799,11 +4002,11 @@ mod tests {
         assert!(buy_resp.contains("\"lucci\":20"));
         assert!(buy_resp.contains("\"equippedChar\":\"marid\""));
 
-        // 4) GET /api/tracks/northeu_R01/leaderboard?speed=3
+        // 4) GET /api/tracks/northeu_R01/leaderboard?speed=0
         let lb_resp = String::from_utf8(raw_http_request(
             addr,
             &format!(
-                "GET /api/tracks/northeu_R01/leaderboard?speed=3 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                "GET /api/tracks/northeu_R01/leaderboard?speed=0 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
             ),
         ))
         .unwrap();
@@ -3811,11 +4014,11 @@ mod tests {
         assert!(lb_resp.contains("\"bestTimeMs\":88120"));
         assert!(lb_resp.contains("\"username\":\"SpeedKing\""));
 
-        // 5) GET /api/tracks/northeu_R01/ghost?speed=3&target=pb -> raw compressed ghost bytes!
+        // 5) GET /api/tracks/northeu_R01/ghost?speed=0&target=pb -> raw compressed ghost bytes!
         let ghost_resp = raw_http_request(
             addr,
             &format!(
-                "GET /api/tracks/northeu_R01/ghost?speed=3&target=pb HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                "GET /api/tracks/northeu_R01/ghost?speed=0&target=pb HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
             ),
         );
         let hdr_end = ghost_resp
@@ -4699,14 +4902,25 @@ mod tests {
         assert!(lic.starts_with("HTTP/1.1 200 OK\r\n"), "{lic}");
         assert!(lic.contains("新手驾照") && lic.contains("0x45") && lic.contains("northeu_R01"));
 
-        // 2) POST /api/license/complete -> grants Novice license!
-        let lc_body = r#"{"examId":"0x05","passed":true,"timeMs":48500}"#;
-        let lc = String::from_utf8(raw_http_request(
+        // 2) POST /api/license/complete enforces strict sequential prerequisites:
+        //    skipping straight to 0x05 is rejected (403), while clearing 0x00..=0x05 grants Novice!
+        let skip_body = r#"{"examId":"0x05","passed":true,"timeMs":48500}"#;
+        let skip_resp = String::from_utf8(raw_http_request(
             addr,
-            &format!("POST /api/license/complete HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{lc_body}", lc_body.len()),
+            &format!("POST /api/license/complete HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{skip_body}", skip_body.len()),
         )).unwrap();
-        assert!(lc.starts_with("HTTP/1.1 200 OK\r\n"), "{lc}");
-        assert!(lc.contains("\"licensePromoted\":true") && lc.contains("\"newLicenseLevel\":1"));
+        assert!(skip_resp.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{skip_resp}");
+
+        let mut last_lc = String::new();
+        for exam_id in ["0x00", "0x01", "0x02", "0x03", "0x04", "0x05"] {
+            let lc_body = format!(r#"{{"examId":"{exam_id}","passed":true,"timeMs":48500}}"#);
+            last_lc = String::from_utf8(raw_http_request(
+                addr,
+                &format!("POST /api/license/complete HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{lc_body}", lc_body.len()),
+            )).unwrap();
+            assert!(last_lc.starts_with("HTTP/1.1 200 OK\r\n"), "{exam_id}: {last_lc}");
+        }
+        assert!(last_lc.contains("\"licensePromoted\":true") && last_lc.contains("\"newLicenseLevel\":1"));
 
         // 3) GET /api/story/catalog + GET /api/story/episode?chapter=chapter1&step=1
         let st = String::from_utf8(raw_http_request(
@@ -4754,6 +4968,256 @@ mod tests {
             let body = &raw[hend + 4..];
             assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "{url} must return valid PNG");
         }
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn websocket_speed_channel_license_gating_enforced_strictly() {
+        let data_dir = PathBuf::from("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "kr_channel_gate_test_{}_{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let web_dir = base.join("web");
+        fs::create_dir_all(web_dir.join("pkg")).unwrap();
+        fs::write(web_dir.join("index.html"), "<html>ok</html>").unwrap();
+        fs::write(web_dir.join("pkg").join("kr_web.js"), "export default {};").unwrap();
+
+        let cfg = WebServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: Some(web_dir),
+            data_dir: data_dir.clone(),
+            db_path: None,
+            unlock_all: false,
+            extra_ports: Vec::new(),
+        };
+        let (listener, addr, web_root, data_root) = bind_server(&cfg).unwrap();
+        let vfs = Arc::new(kr_rho::Vfs::open_data_dir(&data_root).unwrap());
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: Some(vfs),
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        let rookie_login = store.login_or_register("NoLicRider", None).unwrap();
+        let pro_login = store.login_or_register("ProRider", None).unwrap();
+        let rookie_tok = rookie_login.token.clone();
+        let pro_tok = pro_login.token.clone();
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        let mut rookie_ws = WsConn::connect(&format!("ws://{addr}/ws?token={rookie_tok}")).unwrap();
+        let mut pro_ws = WsConn::connect(&format!("ws://{addr}/ws?token={pro_tok}")).unwrap();
+
+        // 1) Unlicensed rider opens room -> defaults strictly to S1 Rookie (speed_type = 0)!
+        rookie_ws
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("ROOK1".into()),
+                    name: "NoLicRider".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let r_snap = recv_snapshot(&mut rookie_ws);
+        assert_eq!(r_snap.settings.speed_type, SPEED_CHANNEL_ROOKIE);
+        assert_eq!(r_snap.members[0].license_level, 0);
+
+        // 2) Unlicensed rider CANNOT switch room to L2 Fast (3) or L1 Pro (5)!
+        for forbidden_speed in [SPEED_CHANNEL_L2, 5u8] {
+            rookie_ws
+                .send_text(
+                    &RoomCmd::UpdateSettings(RoomSettings {
+                        track_id: "village_R01".into(),
+                        mode: "speedindi".into(),
+                        speed_type: forbidden_speed,
+                        ai_count: 0,
+                    })
+                    .to_json(),
+                )
+                .unwrap();
+            match recv_next_ws(&mut rookie_ws, Duration::from_secs(2)) {
+                WsMessage::Text(txt) => match RoomServerMsg::from_json(&txt).unwrap() {
+                    RoomServerMsg::Error { message } => {
+                        assert!(
+                            message.contains("license"),
+                            "expected license error for speed={forbidden_speed}, got {message}"
+                        );
+                    }
+                    other => panic!("expected error, got {other:?}"),
+                },
+                other => panic!("expected text error, got {other:?}"),
+            }
+        }
+        rookie_ws.send_text(&RoomCmd::LeaveRoom.to_json()).unwrap();
+        let _ = recv_next_ws(&mut rookie_ws, Duration::from_secs(2)); // RoomList
+
+        // 3) Promote ProRider sequentially through Novice -> Rookie -> L3 -> L2 (`0x35`) while WS is LIVE!
+        let pass_exam = |exam_id: &str| -> String {
+            let body = format!(r#"{{"examId":"{exam_id}","passed":true,"timeMs":45000}}"#);
+            let resp = String::from_utf8(raw_http_request(
+                addr,
+                &format!(
+                    "POST /api/license/complete HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {pro_tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            ))
+            .unwrap();
+            assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{exam_id}: {resp}");
+            resp
+        };
+        for exam_id in [
+            "0x00", "0x01", "0x02", "0x03", "0x04", "0x05",
+            "0x10", "0x11", "0x12", "0x13", "0x14", "0x15",
+            "0x20", "0x21", "0x22", "0x23", "0x24", "0x25",
+            "0x30", "0x31", "0x32", "0x33", "0x34", "0x35",
+        ] {
+            pass_exam(exam_id);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+
+        // 4) ProRider (now L2) opens a room -> defaults to L2 Fast (3) without reconnecting WS!
+        pro_ws
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("L2PRO".into()),
+                    name: "ProRider".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let p_snap = recv_snapshot(&mut pro_ws);
+        assert_eq!(p_snap.settings.speed_type, SPEED_CHANNEL_L2);
+        assert_eq!(p_snap.members[0].license_level, 4);
+
+        let recv_error = |ws: &mut WsConn| -> String {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let WsMessage::Text(txt) = recv_next_ws(ws, Duration::from_secs(2)) {
+                    match RoomServerMsg::from_json(&txt).unwrap() {
+                        RoomServerMsg::Error { message } => return message,
+                        RoomServerMsg::RoomList { .. } => continue,
+                        other => panic!("expected error, got {other:?}"),
+                    }
+                }
+            }
+            panic!("timed out waiting for RoomServerMsg::Error");
+        };
+
+        // 5) Unlicensed rider trying to join L2 room is REJECTED by server!
+        rookie_ws
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("L2PRO".into()),
+                    name: "NoLicRider".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let err_msg = recv_error(&mut rookie_ws);
+        assert!(err_msg.contains("L2"), "expected L2 error, got {err_msg}");
+
+        // 6) L2 host lowers room to Rookie (0) -> unlicensed rider joins cleanly ->
+        //    L2 host trying to upgrade room back to L2 (3) while unlicensed guest is inside is REJECTED!
+        pro_ws
+            .send_text(
+                &RoomCmd::UpdateSettings(RoomSettings {
+                    track_id: "village_R01".into(),
+                    mode: "speedindi".into(),
+                    speed_type: SPEED_CHANNEL_ROOKIE,
+                    ai_count: 0,
+                })
+                .to_json(),
+            )
+            .unwrap();
+        let p_rook = recv_snapshot(&mut pro_ws);
+        assert_eq!(p_rook.settings.speed_type, SPEED_CHANNEL_ROOKIE);
+
+        rookie_ws
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("L2PRO".into()),
+                    name: "NoLicRider".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let _ = recv_snapshot(&mut rookie_ws);
+        let p_joined = recv_snapshot(&mut pro_ws);
+        assert_eq!(p_joined.members.len(), 2);
+
+        pro_ws
+            .send_text(
+                &RoomCmd::UpdateSettings(RoomSettings {
+                    track_id: "village_R01".into(),
+                    mode: "speedindi".into(),
+                    speed_type: SPEED_CHANNEL_L2,
+                    ai_count: 0,
+                })
+                .to_json(),
+            )
+            .unwrap();
+        match recv_next_ws(&mut pro_ws, Duration::from_secs(2)) {
+            WsMessage::Text(txt) => match RoomServerMsg::from_json(&txt).unwrap() {
+                RoomServerMsg::Error { message } => {
+                    assert!(
+                        message.contains("NoLicRider") && message.contains("L2"),
+                        "expected guest license block, got {message}"
+                    );
+                }
+                other => panic!("expected guest license block, got {other:?}"),
+            },
+            other => panic!("expected text error, got {other:?}"),
+        }
+
+        // 7) Rookie leaves -> ProRider earns L1 (`0x40..=0x45`) -> live WS unlocks L1 Pro (5)!
+        rookie_ws.send_text(&RoomCmd::LeaveRoom.to_json()).unwrap();
+        let _ = recv_snapshot(&mut pro_ws);
+        for exam_id in ["0x41", "0x42", "0x43", "0x44", "0x45"] {
+            pass_exam(exam_id);
+        }
+        // Live progress updates push refreshed snapshots; drain until license_level == 5 arrives
+        let mut synced_l1 = false;
+        for _ in 0..10 {
+            let snap = recv_snapshot(&mut pro_ws);
+            if snap.members.first().is_some_and(|m| m.license_level == 5) {
+                synced_l1 = true;
+                break;
+            }
+        }
+        assert!(synced_l1, "expected live WS snapshot with license_level == 5");
+
+        pro_ws
+            .send_text(
+                &RoomCmd::UpdateSettings(RoomSettings {
+                    track_id: "village_R01".into(),
+                    mode: "speedindi".into(),
+                    speed_type: 5,
+                    ai_count: 0,
+                })
+                .to_json(),
+            )
+            .unwrap();
+        let p_l1 = recv_snapshot(&mut pro_ws);
+        assert_eq!(p_l1.settings.speed_type, 5);
 
         let _ = fs::remove_dir_all(base);
     }

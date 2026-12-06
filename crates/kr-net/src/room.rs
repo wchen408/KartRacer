@@ -6,6 +6,75 @@
 pub const MAX_ROOM_SLOTS: usize = 8;
 pub const SERVER_SENDER_SLOT: u8 = 255;
 
+/// Canonical KartRider speed channels matching `Launcher.exe` (`FUN_00414d60`):
+/// - `0` (alias `1`): S1 / 初级频道 (Rookie) — open to all riders (`license_level >= 0`)
+/// - `3` (alias `4`): S2 / L2 高速 (Fast) — requires `L2 驾照` (`license_level >= 4`)
+/// - `5` (alias `2`): S3 / L1 极速 (Pro) — requires `L1 驾照` (`license_level >= 5`)
+pub const SPEED_CHANNEL_ROOKIE: u8 = 0;
+pub const SPEED_CHANNEL_L2: u8 = 3;
+pub const SPEED_CHANNEL_L1: u8 = 5;
+pub const SPEED_CHANNELS: [u8; 3] = [SPEED_CHANNEL_ROOKIE, SPEED_CHANNEL_L2, SPEED_CHANNEL_L1];
+
+/// Normalizes any raw `speed_type` (`0..=5`) into its canonical speed channel (`0`, `3`, or `5`).
+#[inline]
+pub const fn canonical_speed_type(speed_type: u8) -> u8 {
+    match speed_type {
+        0 | 1 => SPEED_CHANNEL_ROOKIE,
+        3 | 4 => SPEED_CHANNEL_L2,
+        _ => SPEED_CHANNEL_L1,
+    }
+}
+
+/// Minimum Driver License tier (`players.license_level`) required to compete in `speed_type`:
+/// - `0 | 1` (初级频道 / S1 Rookie): `0` (`无驾照`, open to everyone)
+/// - `3 | 4` (L2 高速 / S2 Fast): `4` (`L2 驾照`)
+/// - `2 | 5` (L1 极速 / S3 Pro): `5` (`L1 驾照`)
+#[inline]
+pub const fn required_license_for_speed_channel(speed_type: u8) -> u8 {
+    match canonical_speed_type(speed_type) {
+        SPEED_CHANNEL_ROOKIE => 0,
+        SPEED_CHANNEL_L2 => 4,
+        _ => 5,
+    }
+}
+
+/// Returns true iff a rider with `(license_level, unlock_all)` is permitted in `speed_type`.
+#[inline]
+pub const fn can_enter_speed_channel(license_level: u8, unlock_all: bool, speed_type: u8) -> bool {
+    unlock_all || license_level >= required_license_for_speed_channel(speed_type)
+}
+
+/// Default speed channel for a rider based on their earned Driver License tier.
+#[inline]
+pub const fn default_speed_channel_for_license(license_level: u8, unlock_all: bool) -> u8 {
+    if unlock_all {
+        SPEED_CHANNEL_L2
+    } else if license_level >= 5 {
+        SPEED_CHANNEL_L1
+    } else if license_level >= 4 {
+        SPEED_CHANNEL_L2
+    } else {
+        SPEED_CHANNEL_ROOKIE
+    }
+}
+
+/// Normalizes `speed_type` and downgrades it to the highest channel allowed for `(license_level, unlock_all)`.
+#[inline]
+pub const fn clamp_speed_channel_for_license(
+    speed_type: u8,
+    license_level: u8,
+    unlock_all: bool,
+) -> u8 {
+    let canon = canonical_speed_type(speed_type);
+    if can_enter_speed_channel(license_level, unlock_all, canon) {
+        canon
+    } else if can_enter_speed_channel(license_level, unlock_all, SPEED_CHANNEL_L2) {
+        SPEED_CHANNEL_L2
+    } else {
+        SPEED_CHANNEL_ROOKIE
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomPhase {
     Lobby,
@@ -46,7 +115,7 @@ impl Default for RoomSettings {
         Self {
             track_id: "village_R01".to_string(),
             mode: "speed".to_string(),
-            speed_type: 3,
+            speed_type: SPEED_CHANNEL_ROOKIE,
             ai_count: 0,
         }
     }
@@ -57,6 +126,8 @@ pub struct RoomMember {
     pub slot: u8,
     pub name: String,
     pub rp: u32,
+    /// Earned Driver License level (`0 = 无驾照`, `1 = 新手`, `2 = 初级`, `3 = L3`, `4 = L2`, `5 = L1`, `6 = L1大师`).
+    pub license_level: u8,
     pub kart_id: i16,
     pub kart_folder: String,
     pub char_name: String,
@@ -245,6 +316,8 @@ impl RoomSnapshot {
             s.push_str(&json_escape(&m.name));
             s.push_str(",\"rp\":");
             s.push_str(&m.rp.to_string());
+            s.push_str(",\"licenseLevel\":");
+            s.push_str(&m.license_level.to_string());
             s.push_str(",\"kartId\":");
             s.push_str(&m.kart_id.to_string());
             s.push_str(",\"kartFolder\":");
@@ -343,6 +416,7 @@ impl RoomServerMsg {
                         slot,
                         name: mv.get_str("name")?.to_string(),
                         rp: mv.get_i64("rp").unwrap_or(0).max(0) as u32,
+                        license_level: mv.get_i64("licenseLevel").unwrap_or(0).clamp(0, 6) as u8,
                         kart_id: mv.get_i64("kartId")?.clamp(-1, 2000) as i16,
                         kart_folder: mv.get_str("kartFolder")?.to_string(),
                         char_name: mv.get_str("charName").unwrap_or("dao").to_string(),
@@ -398,7 +472,10 @@ impl RoomServerMsg {
                         owner_name: rv.get_str("ownerName").unwrap_or("Host").to_string(),
                         track_id: rv.get_str("trackId").unwrap_or("village_R01").to_string(),
                         mode: rv.get_str("mode").unwrap_or("speed").to_string(),
-                        speed_type: rv.get_i64("speedType").unwrap_or(3).clamp(0, 5) as u8,
+                        speed_type: rv
+                            .get_i64("speedType")
+                            .unwrap_or(SPEED_CHANNEL_ROOKIE as i64)
+                            .clamp(0, 5) as u8,
                         player_count: rv.get_i64("playerCount").unwrap_or(1).clamp(0, 8) as usize,
                         max_players: rv.get_i64("maxPlayers").unwrap_or(8).clamp(1, 8) as usize,
                         phase: RoomPhase::parse(rv.get_str("phase").unwrap_or("lobby")),
@@ -544,7 +621,10 @@ impl RoomCmd {
                     .unwrap_or("village_R01")
                     .to_string(),
                 mode: obj.get_str("mode").unwrap_or("speed").to_string(),
-                speed_type: obj.get_i64("speedType").unwrap_or(3).clamp(0, 5) as u8,
+                speed_type: obj
+                    .get_i64("speedType")
+                    .unwrap_or(SPEED_CHANNEL_ROOKIE as i64)
+                    .clamp(0, 5) as u8,
                 ai_count: obj.get_i64("aiCount").unwrap_or(0).clamp(0, 7) as usize,
             })),
             "transfer" => Some(Self::TransferOwner {
@@ -849,6 +929,7 @@ mod tests {
                     slot: 0,
                     name: "Host".into(),
                     rp: 2_500,
+                    license_level: 4,
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
@@ -863,6 +944,7 @@ mod tests {
                     slot: 1,
                     name: "Guest".into(),
                     rp: 0,
+                    license_level: 0,
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
@@ -889,5 +971,50 @@ mod tests {
 
         let wired = pack_relay_frame(3, b"\x01\x02\x03");
         assert_eq!(unpack_relay_frame(&wired), Some((3, &b"\x01\x02\x03"[..])));
+    }
+
+    #[test]
+    fn speed_channel_license_rules_match_authentic_kartrider_tiers() {
+        assert_eq!(RoomSettings::default().speed_type, SPEED_CHANNEL_ROOKIE);
+        assert_eq!(canonical_speed_type(0), SPEED_CHANNEL_ROOKIE);
+        assert_eq!(canonical_speed_type(1), SPEED_CHANNEL_ROOKIE);
+        assert_eq!(canonical_speed_type(3), SPEED_CHANNEL_L2);
+        assert_eq!(canonical_speed_type(4), SPEED_CHANNEL_L2);
+        assert_eq!(canonical_speed_type(2), SPEED_CHANNEL_L1);
+        assert_eq!(canonical_speed_type(5), SPEED_CHANNEL_L1);
+
+        assert_eq!(required_license_for_speed_channel(SPEED_CHANNEL_ROOKIE), 0);
+        assert_eq!(required_license_for_speed_channel(SPEED_CHANNEL_L2), 4);
+        assert_eq!(required_license_for_speed_channel(SPEED_CHANNEL_L1), 5);
+
+        // Unlicensed..L3 (0..=3): Rookie only!
+        for lvl in 0..=3u8 {
+            assert!(can_enter_speed_channel(lvl, false, SPEED_CHANNEL_ROOKIE));
+            assert!(!can_enter_speed_channel(lvl, false, SPEED_CHANNEL_L2));
+            assert!(!can_enter_speed_channel(lvl, false, SPEED_CHANNEL_L1));
+            assert_eq!(default_speed_channel_for_license(lvl, false), SPEED_CHANNEL_ROOKIE);
+            assert_eq!(clamp_speed_channel_for_license(3, lvl, false), SPEED_CHANNEL_ROOKIE);
+            assert_eq!(clamp_speed_channel_for_license(5, lvl, false), SPEED_CHANNEL_ROOKIE);
+        }
+
+        // L2 License (4): Rookie + L2 Fast unlocked, L1 Pro still locked!
+        assert!(can_enter_speed_channel(4, false, SPEED_CHANNEL_ROOKIE));
+        assert!(can_enter_speed_channel(4, false, SPEED_CHANNEL_L2));
+        assert!(!can_enter_speed_channel(4, false, SPEED_CHANNEL_L1));
+        assert_eq!(default_speed_channel_for_license(4, false), SPEED_CHANNEL_L2);
+        assert_eq!(clamp_speed_channel_for_license(5, 4, false), SPEED_CHANNEL_L2);
+
+        // L1 License (5) & L1 Master (6): all channels unlocked!
+        for lvl in [5u8, 6u8] {
+            assert!(can_enter_speed_channel(lvl, false, SPEED_CHANNEL_ROOKIE));
+            assert!(can_enter_speed_channel(lvl, false, SPEED_CHANNEL_L2));
+            assert!(can_enter_speed_channel(lvl, false, SPEED_CHANNEL_L1));
+            assert_eq!(default_speed_channel_for_license(lvl, false), SPEED_CHANNEL_L1);
+            assert_eq!(clamp_speed_channel_for_license(5, lvl, false), SPEED_CHANNEL_L1);
+        }
+
+        // unlock_all bypasses gating for sandbox/demo modes.
+        assert!(can_enter_speed_channel(0, true, SPEED_CHANNEL_L2));
+        assert!(can_enter_speed_channel(0, true, SPEED_CHANNEL_L1));
     }
 }

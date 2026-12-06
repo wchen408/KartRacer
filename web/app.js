@@ -22,10 +22,10 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf33";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf33";
+} from "./pkg/kr_web.js?v=20261206-obf34";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf34";
 
-const BUILD_VERSION = "20261206-obf33";
+const BUILD_VERSION = "20261206-obf34";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -1843,7 +1843,7 @@ function handleRoomSocketEvent(kind, payload) {
           window.history.replaceState({}, "", url.toString());
         }
         if (msg.settings && msg.settings.trackId) {
-          refreshLeaderboard(msg.settings.trackId, msg.settings.speedType ?? 3);
+          refreshLeaderboard(msg.settings.trackId, msg.settings.speedType ?? 0);
         }
       }
     } catch (_) {}
@@ -2048,11 +2048,14 @@ async function bootGameWithProfile(profile) {
     if (sessionBlocked) return;
     setBootStatus(t("正在进入繁荣山丘...", "Entering Boom Hill..."), 96);
     gameRunning = true;
+    const initialLic = Number(activeProfile?.licenseLevel || 0);
+    const initialUnlockAll = !!activeProfile?.unlockAll;
+    const initialSpeed = initialUnlockAll ? 3 : initialLic >= 5 ? 5 : initialLic >= 4 ? 3 : 0;
     vfs.start_game(
       "kartrider-canvas",
       initialTrack,
       "speed",
-      3,
+      initialSpeed,
       equippedKartFolder,
       0,
       initialGpu,

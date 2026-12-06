@@ -603,6 +603,7 @@ mod tests {
                     slot: 0,
                     name: "PlayerOne".into(),
                     rp: 0,
+                    license_level: 4,
                     team: 0,
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
@@ -617,6 +618,7 @@ mod tests {
                     slot: 1,
                     name: "BazziRival".into(),
                     rp: 3_500,
+                    license_level: 4,
                     team: 1,
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
@@ -712,6 +714,15 @@ mod tests {
         let char_out = save_dir.join("kr_ui_char_picker_1080p.png");
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &char_out);
         assert!(char_out.exists());
+
+        // 6) Speed Channel Picker modal (unlicensed rider -> Rookie active, L2 & L1 locked)
+        session.menu.room_snapshot = None;
+        session.menu.speed_type = kr_net::room::SPEED_CHANNEL_ROOKIE;
+        session.menu.modal = RoomModal::ChannelPicker;
+        session.ensure_menu_preview(&gpu);
+        let chan_out = save_dir.join("kr_ui_channel_picker_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &chan_out);
+        assert!(chan_out.exists());
     }
 
     #[test]
