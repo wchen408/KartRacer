@@ -73,7 +73,7 @@ export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261205-obf29";
+  const buildVer = bridge.buildVersion || "20261205-obf30";
 
   const ICON = {
     story: `./assets/ui/emblem-story.png?v=${buildVer}`,
@@ -506,6 +506,23 @@ export function initCampaignUi(bridge) {
     }
   }
 
+  let episodeLoadSeq = 0;
+
+  function showRoot() {
+    if (resEl) {
+      resEl.classList.add("hidden");
+      resEl.innerHTML = "";
+    }
+    if (hudEl) {
+      hudEl.classList.add("hidden");
+      hudEl.dataset.builtId = "";
+      hudEl.innerHTML = "";
+    }
+    if (root) {
+      root.classList.remove("hidden");
+    }
+  }
+
   function setOverlayOpen(open) {
     bridge.setCampaignOpen?.(open);
     if (!open && root) {
@@ -524,6 +541,7 @@ export function initCampaignUi(bridge) {
   }
 
   function closeAllToLobby() {
+    episodeLoadSeq += 1;
     state.mode = null;
     state.tipModal = null;
     state.cutscene = null;
@@ -557,10 +575,11 @@ export function initCampaignUi(bridge) {
   // ==========================================================================
 
   async function openLicense(preferredTier = null) {
+    const mySeq = ++episodeLoadSeq;
     state.mode = "license";
     state.tipModal = null;
     setOverlayOpen(true);
-    root.classList.remove("hidden");
+    showRoot();
     root.innerHTML = `<div class="cmp-header">
       <div class="cmp-header-left">
         <img class="cmp-emblem" src="${ICON.license}" alt="" />
@@ -570,7 +589,7 @@ export function initCampaignUi(bridge) {
     </div>`;
     try {
       const [cat] = await Promise.all([apiGet("/api/license/catalog"), ensureEnBundle()]);
-      if (state.mode !== "license") return;
+      if (mySeq !== episodeLoadSeq || state.mode !== "license") return;
       state.licenseCatalog = cat;
       if (preferredTier) {
         state.selectedTier = preferredTier;
@@ -591,6 +610,7 @@ export function initCampaignUi(bridge) {
   function renderLicense() {
     const cat = state.licenseCatalog;
     if (!cat || !root) return;
+    showRoot();
     const tierExams = cat.exams.filter((e) => e.tier === state.selectedTier);
     const selected =
       tierExams.find((e) => e.id === state.selectedExamId) || tierExams[0] || cat.exams[0];
@@ -909,10 +929,11 @@ export function initCampaignUi(bridge) {
   // ==========================================================================
 
   async function openStory(chapterName = null) {
+    const mySeq = ++episodeLoadSeq;
     state.mode = chapterName ? "story_map" : "story_chapters";
     state.synopsisOpen = false;
     setOverlayOpen(true);
-    root.classList.remove("hidden");
+    showRoot();
     root.innerHTML = `<div class="cmp-header">
       <div class="cmp-header-left">
         <img class="cmp-emblem" src="${ICON.story}" alt="" />
@@ -922,7 +943,7 @@ export function initCampaignUi(bridge) {
     </div>`;
     try {
       const [cat] = await Promise.all([apiGet("/api/story/catalog"), ensureEnBundle()]);
-      if (state.mode !== "story_chapters" && state.mode !== "story_map") return;
+      if (mySeq !== episodeLoadSeq || (state.mode !== "story_chapters" && state.mode !== "story_map")) return;
       state.storyCatalog = cat;
       if (chapterName) {
         state.selectedChapterName = chapterName;
@@ -947,6 +968,7 @@ export function initCampaignUi(bridge) {
   function renderStoryChapters() {
     const cat = state.storyCatalog;
     if (!cat || !root) return;
+    showRoot();
     const prof = bridge.getProfile?.();
 
     const cardsHtml = cat.chapters
@@ -1031,6 +1053,7 @@ export function initCampaignUi(bridge) {
       renderStoryChapters();
       return;
     }
+    showRoot();
     const lch = locChapter(ch);
     const step = ch.steps.find((s) => s.stepId === state.selectedStepId) || ch.steps[0];
     if (step) state.selectedStepId = step.stepId;
@@ -1245,12 +1268,40 @@ export function initCampaignUi(bridge) {
   // ==========================================================================
 
   async function startStoryEpisode(chapter, step, { playCutscene, replayOnly }) {
+    const mySeq = ++episodeLoadSeq;
+    state.mode = "loading_episode";
+    clearTypewriter();
+    // Always suppress WASM BGM & reveal `#campaign-root` immediately so transitions from a
+    // finished 3D race (via `#mres-next`) NEVER render invisibly inside a hidden container
+    // and NEVER overlap finished-race track BGM with the next episode's cutscene BGM!
+    bridge.setCampaignOpen?.(true);
+    showRoot();
+    if (root) {
+      const lch = locChapter(chapter);
+      const lstep = locStep(chapter, step);
+      root.innerHTML = `<div class="cmp-header">
+        <div class="cmp-header-left">
+          <img class="cmp-emblem" src="${ICON.story}" alt="" />
+          <div class="cmp-title">${esc(lch?.subTitle || "")} · ${isZh() ? `第${step.stepId}话` : `EP.${step.stepId}`} ${esc(lstep?.title || "")}</div>
+        </div>
+        ${CHECKER_SVG}
+      </div>
+      <div class="story-loading-stage">
+        <div class="story-loading-card">
+          <div class="story-loading-title">${tr("正在加载剧情与关卡...", "LOADING EPISODE...")}</div>
+          <div class="cmp-prog-track"><div class="cmp-prog-fill" style="width:65%"></div></div>
+        </div>
+      </div>`;
+    }
     try {
       const [detail] = await Promise.all([
         apiGet(`/api/story/episode?chapter=${encodeURIComponent(chapter.name)}&step=${step.stepId}`),
         ensureEnBundle(),
       ]);
+      if (mySeq !== episodeLoadSeq) return;
       state.episodeDetail = detail;
+      state.selectedChapterName = chapter.name;
+      state.selectedStepId = step.stepId;
       if (playCutscene && detail.cutscene && detail.cutscene.length > 0) {
         state.mode = "cutscene";
         state.cutscene = {
@@ -1269,7 +1320,9 @@ export function initCampaignUi(bridge) {
         launchStoryMission(chapter, step, detail);
       }
     } catch (err) {
+      if (mySeq !== episodeLoadSeq) return;
       bridge.showToast?.(tr(`加载剧情失败: ${err.message || err}`, `Failed to load cutscene: ${err.message || err}`));
+      openStory(chapter?.name || null);
     }
   }
 
@@ -1294,6 +1347,7 @@ export function initCampaignUi(bridge) {
       finishCutscene();
       return;
     }
+    showRoot();
     cs.idx = idx;
     const fr = cs.frames[idx];
     const lfr = locCutsceneFrame(cs, idx, fr);
@@ -1406,6 +1460,7 @@ export function initCampaignUi(bridge) {
   // ==========================================================================
 
   function launchMission(missionCfg, context) {
+    episodeLoadSeq += 1;
     clearTypewriter();
     stopCampaignAudio();
     state.activeMission = missionCfg;
@@ -1421,10 +1476,25 @@ export function initCampaignUi(bridge) {
       resEl.classList.add("hidden");
       resEl.innerHTML = "";
     }
+    if (hudEl) {
+      hudEl.classList.add("hidden");
+      hudEl.dataset.builtId = "";
+      hudEl.innerHTML = "";
+    }
     // CRITICAL AUDIO GUARANTEE: Do NOT call `setCampaignOpen(false)` before `startMission`!
     // Rust `StartMission` itself clears `campaign_overlay_open` while keeping BGM suppressed
     // during pack fetch/compile until the 3D track BGM starts cleanly!
-    bridge.startMission?.(JSON.stringify(missionCfg));
+    const ok = bridge.startMission?.(JSON.stringify(missionCfg));
+    if (ok === false) {
+      if (context?.type === "license") {
+        openLicense(state.selectedTier);
+      } else if (context?.type === "story") {
+        openStory(context.chapter?.name || null);
+      } else {
+        closeAllToLobby();
+      }
+      return;
+    }
     document.getElementById("kartrider-canvas")?.focus?.();
   }
 
@@ -1538,6 +1608,9 @@ export function initCampaignUi(bridge) {
     }
 
     if ((data.outcome === "passed" || data.outcome === "failed") && !state.resultShown) {
+      if (state.activeMission?.missionId && data.missionId && data.missionId !== state.activeMission.missionId) {
+        return;
+      }
       state.resultShown = true;
       hudEl.classList.add("hidden");
       hudEl.dataset.builtId = "";
@@ -1551,6 +1624,7 @@ export function initCampaignUi(bridge) {
 
   async function showMissionResult(hudData) {
     if (!resEl) return;
+    const mySeq = episodeLoadSeq;
     const passed = hudData.outcome === "passed";
     const ctx = state.activeContext;
     const finishMs = hudData.finishTimeMs || hudData.elapsedMs || 0;
@@ -1580,13 +1654,18 @@ export function initCampaignUi(bridge) {
     } catch (err) {
       console.warn("campaign complete submit failed:", err);
     }
+    if (mySeq !== episodeLoadSeq) return;
 
     if (serverResp?.licensePromoted || serverResp?.chapterNewlyCleared) {
       playSfx("/api/campaign_asset/sfx_etc/clear", 0.68);
     }
 
     if (passed && ctx?.type === "license" && state.licenseCatalog) {
+      const wasPassed = Boolean(ctx.exam.passed);
       ctx.exam.passed = true;
+      if (!wasPassed) {
+        state.licenseCatalog.clearedCount = (state.licenseCatalog.clearedCount || 0) + 1;
+      }
       if (finishMs > 0 && (!ctx.exam.bestTimeMs || finishMs < ctx.exam.bestTimeMs)) {
         ctx.exam.bestTimeMs = finishMs;
       }
@@ -1595,7 +1674,20 @@ export function initCampaignUi(bridge) {
         state.licenseCatalog.exams[idx + 1].unlocked = true;
       }
     } else if (passed && ctx?.type === "story") {
+      const wasCleared = Boolean(ctx.step.cleared);
       ctx.step.cleared = true;
+      if (!wasCleared) {
+        ctx.chapter.clearedCount = Math.min(
+          ctx.chapter.totalSteps || 20,
+          (ctx.chapter.clearedCount || 0) + 1,
+        );
+        if (ctx.chapter.clearedCount >= (ctx.chapter.totalSteps || 20)) {
+          ctx.chapter.completed = true;
+        }
+        if (state.storyCatalog) {
+          state.storyCatalog.clearedEpisodes = (state.storyCatalog.clearedEpisodes || 0) + 1;
+        }
+      }
       if (finishMs > 0 && (!ctx.step.bestTimeMs || finishMs < ctx.step.bestTimeMs)) {
         ctx.step.bestTimeMs = finishMs;
       }
@@ -1629,17 +1721,34 @@ export function initCampaignUi(bridge) {
         };
       }
     } else if (passed && ctx?.type === "story") {
-      const nextStep = ctx.chapter.steps.find((s) => s.stepId === ctx.step.stepId + 1);
+      const nextStep =
+        ctx.chapter.steps.find((s) => s.stepId === ctx.step.stepId + 1 && s.unlocked) ||
+        ctx.chapter.steps.find((s) => s.stepId === ctx.step.stepId + 1) ||
+        ctx.chapter.steps.find((s) => s.unlocked && !s.cleared && s.stepId !== ctx.step.stepId);
       if (nextStep) {
+        nextStep.unlocked = true;
         const lns = locStep(ctx.chapter, nextStep);
         nextLabel = tr(`下一话：${lns.title} →`, `NEXT EP.${nextStep.stepId}: ${lns.title} →`);
         onNext = () => {
+          state.selectedChapterName = ctx.chapter.name;
           state.selectedStepId = nextStep.stepId;
           startStoryEpisode(ctx.chapter, nextStep, {
             playCutscene: nextStep.hasCutscene && !nextStep.cleared,
             replayOnly: false,
           });
         };
+      } else if (state.storyCatalog?.chapters) {
+        const chIdx = state.storyCatalog.chapters.findIndex((c) => c.name === ctx.chapter.name);
+        const nextCh = chIdx >= 0 ? state.storyCatalog.chapters[chIdx + 1] : null;
+        if (nextCh) {
+          const lnch = locChapter(nextCh);
+          nextLabel = tr(`下一章：${lnch.title} →`, `NEXT CHAPTER: ${lnch.title} →`);
+          onNext = () => {
+            bridge.setCampaignOpen?.(true);
+            bridge.returnToLobby?.();
+            openStory(nextCh.name);
+          };
+        }
       }
     }
 
@@ -1715,18 +1824,28 @@ export function initCampaignUi(bridge) {
       </div>
     `;
 
+    const lockResButtons = () => {
+      resEl.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    };
+
     resEl.querySelector("#mres-next")?.addEventListener("click", () => {
+      lockResButtons();
       resEl.classList.add("hidden");
+      resEl.innerHTML = "";
       onNext?.();
     });
     resEl.querySelector("#mres-retry")?.addEventListener("click", () => {
+      lockResButtons();
       resEl.classList.add("hidden");
+      resEl.innerHTML = "";
       if (state.activeMission && state.activeContext) {
         launchMission(state.activeMission, state.activeContext);
       }
     });
     resEl.querySelector("#mres-hub")?.addEventListener("click", () => {
+      lockResButtons();
       resEl.classList.add("hidden");
+      resEl.innerHTML = "";
       // CRITICAL AUDIO GUARANTEE: suppress Lobby BGM BEFORE returnToLobby!
       bridge.setCampaignOpen?.(true);
       bridge.returnToLobby?.();
@@ -1736,7 +1855,10 @@ export function initCampaignUi(bridge) {
         openStory(ctx?.chapter?.name || null);
       }
     });
-    resEl.querySelector("#mres-lobby")?.addEventListener("click", closeAllToLobby);
+    resEl.querySelector("#mres-lobby")?.addEventListener("click", () => {
+      lockResButtons();
+      closeAllToLobby();
+    });
   }
 
   // Global keyboard shortcuts when Campaign / Cutscene overlay is open

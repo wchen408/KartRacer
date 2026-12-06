@@ -22,10 +22,10 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261205-obf29";
-import { initCampaignUi } from "./campaign.js?v=20261205-obf29";
+} from "./pkg/kr_web.js?v=20261205-obf30";
+import { initCampaignUi } from "./campaign.js?v=20261205-obf30";
 
-const BUILD_VERSION = "20261205-obf29";
+const BUILD_VERSION = "20261205-obf30";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -471,8 +471,15 @@ function ensureCampaignUi() {
       kr_web_apply_profile_json(JSON.stringify(prof));
     },
     startMission: (missionJson) => {
-      ensureWebAudio();
-      kr_web_start_mission(missionJson);
+      try {
+        ensureWebAudio();
+        kr_web_start_mission(missionJson);
+        return true;
+      } catch (err) {
+        console.error("kr_web_start_mission failed:", err);
+        showToast(t("启动关卡失败，请重试", "Failed to start mission. Please retry."));
+        return false;
+      }
     },
     returnToLobby: () => kr_web_return_to_lobby(),
     setCampaignOpen: (open) => kr_web_set_campaign_open(Boolean(open)),

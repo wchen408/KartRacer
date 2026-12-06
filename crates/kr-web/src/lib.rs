@@ -1332,6 +1332,7 @@ mod wasm_app {
                 cursor_pos: (0.0, 0.0),
                 left_mouse_down: false,
                 campaign_overlay_open: false,
+                launch_gen: 0,
                 mission_hud_last_emit_ms: 0,
                 mission_result_emitted: false,
             };
@@ -2135,12 +2136,16 @@ mod wasm_app {
         },
         LaunchRoomConfig(RaceConfig),
         PacksReady {
+            launch_gen: u64,
             cfg: RaceConfig,
             packs: Vec<(String, Vec<u8>)>,
         },
         CharPacksReady(Vec<(String, Vec<u8>)>),
         TrackPreviewsReady(Vec<(String, Vec<u8>)>),
-        PacksFailed(String),
+        PacksFailed {
+            launch_gen: u64,
+            err: String,
+        },
         ToggleMenu,
         TouchInput(InputState),
         SetPerf {
@@ -2231,6 +2236,7 @@ mod wasm_app {
         cursor_pos: (f64, f64),
         left_mouse_down: bool,
         campaign_overlay_open: bool,
+        launch_gen: u64,
         mission_hud_last_emit_ms: u32,
         mission_result_emitted: bool,
     }
@@ -2682,6 +2688,11 @@ mod wasm_app {
                         }
                     }
                     MenuAction::RaceReturnToRoom => {
+                        self.launch_gen = self.launch_gen.wrapping_add(1);
+                        self.loading_packs = false;
+                        self.pending_room_cfg = None;
+                        self.mission_result_emitted = false;
+                        self.campaign_overlay_open = false;
                         Self::dismiss_race_transition(
                             &self.on_status,
                             &mut self.pending_compile_cfg,
@@ -2710,10 +2721,15 @@ mod wasm_app {
                         sess.menu.screen = MenuScreen::Room;
                         sess.menu.modal = RoomModal::None;
                         sess.menu.race_loaded = false;
-                        sess.sync_bgm_for_stage();
+                        sess.set_bgm_suppressed(false);
                         sess.ensure_menu_preview(gpu);
                     }
                     MenuAction::RaceForfeitToLobby => {
+                        self.launch_gen = self.launch_gen.wrapping_add(1);
+                        self.loading_packs = false;
+                        self.pending_room_cfg = None;
+                        self.mission_result_emitted = false;
+                        self.campaign_overlay_open = false;
                         Self::dismiss_race_transition(
                             &self.on_status,
                             &mut self.pending_compile_cfg,
@@ -2743,7 +2759,7 @@ mod wasm_app {
                         sess.menu.modal = RoomModal::None;
                         sess.menu.race_loaded = false;
                         sess.menu.status_notice = Some("LEFT RACE".into());
-                        sess.sync_bgm_for_stage();
+                        sess.set_bgm_suppressed(false);
                         sess.ensure_menu_preview(gpu);
                         emit_room_left = true;
                     }
@@ -3046,6 +3062,7 @@ mod wasm_app {
                                 need_notify_ready = true;
                             }
                             Err(err) => {
+                                sess.world.mission = None;
                                 sess.menu.open = true;
                                 sess.menu.status_error = Some(err.clone());
                                 if !self.campaign_overlay_open {
@@ -3059,6 +3076,7 @@ mod wasm_app {
             }
             if let Some(err) = compile_err {
                 self.clear_race_transition();
+                emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
                 emit_status(&self.on_status, "error", &err);
                 return;
             }
@@ -3165,6 +3183,7 @@ mod wasm_app {
         }
 
         fn launch_race_config(&mut self, mut cfg: RaceConfig) {
+            self.launch_gen = self.launch_gen.wrapping_add(1);
             self.mission_result_emitted = false;
             self.mission_hud_last_emit_ms = 0;
             let Some(sess) = &mut self.session else {
@@ -3207,12 +3226,18 @@ mod wasm_app {
             let art_index = self.transition_counter % 2;
             self.transition_counter = self.transition_counter.wrapping_add(1);
             let track_upper = cfg.track_id.to_ascii_uppercase();
+            let missing = sess.missing_packs_for_race(&cfg);
+            let min_hold_ms = if cfg.mission.is_some() {
+                if missing.is_empty() { 750 } else { 1_200 }
+            } else {
+                2_400
+            };
             self.race_transition = Some(RaceTransitionState {
                 track_id: track_upper.clone(),
                 mode_label,
                 art_index,
                 started_at: Instant::now(),
-                min_hold_ms: 2_400,
+                min_hold_ms,
                 scene_compiled: false,
                 calibration_started: false,
                 net_race_id,
@@ -3221,6 +3246,7 @@ mod wasm_app {
             });
             sess.menu.open = false;
             sess.menu.status_error = None;
+            sess.world.mission = None;
             sess.mixer.stop_bgm();
             sess.reset_bgm_state();
             sess.world.hold_for_network_sync();
@@ -3233,7 +3259,6 @@ mod wasm_app {
             } else {
                 None
             };
-            let missing = sess.missing_packs_for_race(&cfg);
             if missing.is_empty() && shadow_target.is_none() {
                 Self::emit_race_transition_msg(
                     &self.on_status,
@@ -3253,6 +3278,7 @@ mod wasm_app {
                 return;
             }
             self.loading_packs = true;
+            let my_gen = self.launch_gen;
             let step_msg = if missing.is_empty() {
                 "Fetching track ghost & preparing circuit assets...".to_string()
             } else {
@@ -3308,6 +3334,7 @@ mod wasm_app {
                 }
                 if missing_all.is_empty() {
                     let _ = proxy.send_event(WebEvent::PacksReady {
+                        launch_gen: my_gen,
                         cfg,
                         packs: Vec::new(),
                     });
@@ -3315,10 +3342,17 @@ mod wasm_app {
                 }
                 match js_fetch_packs(missing_all).await {
                     Ok(packs) => {
-                        let _ = proxy.send_event(WebEvent::PacksReady { cfg, packs });
+                        let _ = proxy.send_event(WebEvent::PacksReady {
+                            launch_gen: my_gen,
+                            cfg,
+                            packs,
+                        });
                     }
                     Err(err) => {
-                        let _ = proxy.send_event(WebEvent::PacksFailed(err));
+                        let _ = proxy.send_event(WebEvent::PacksFailed {
+                            launch_gen: my_gen,
+                            err,
+                        });
                     }
                 }
             });
@@ -3435,7 +3469,14 @@ mod wasm_app {
                 let warming_gpu = self.warm_frames_remaining > 0;
                 let t_step0 = Instant::now();
                 room_pre_step(sess, warming_gpu, hold_transition);
-                sess.step_frame_paced(sim_dt_ms, render_dt_s, interp_alpha, eff_input, gpu);
+                // Pause simulation & race SFX dispatch while Result Modal / Cutscene / Campaign Hub
+                // covers a finished mission race (camera still orbits smoothly via `render_dt_s`).
+                let effective_sim_dt = if self.campaign_overlay_open && !sess.menu.open {
+                    0
+                } else {
+                    sim_dt_ms
+                };
+                sess.step_frame_paced(effective_sim_dt, render_dt_s, interp_alpha, eff_input, gpu);
                 room_post_step(&mut sess.world);
                 let step_us = t_step0.elapsed().as_micros() as u64;
                 self.max_step_us = self.max_step_us.max(step_us);
@@ -3469,8 +3510,11 @@ mod wasm_app {
                         emit_status(&self.on_status, "race_finished", &payload);
                     }
                 }
+                let mission_transitioning = self.race_transition.is_some()
+                    || self.pending_compile_cfg.is_some()
+                    || self.loading_packs;
                 if let Some(ref mission) = sess.world.mission {
-                    if !sess.menu.open {
+                    if !sess.menu.open && !mission_transitioning {
                         let finished_now = mission.outcome != kr_game::MissionOutcome::Active;
                         let now_m = sess.world.now_ms;
                         let should_emit = (finished_now && !self.mission_result_emitted)
@@ -3786,17 +3830,29 @@ mod wasm_app {
                 WebEvent::LaunchRoomConfig(cfg) => {
                     self.launch_race_config(cfg);
                 }
-                WebEvent::PacksReady { cfg, packs } => {
-                    self.loading_packs = false;
+                WebEvent::PacksReady {
+                    launch_gen,
+                    cfg,
+                    packs,
+                } => {
+                    if launch_gen == self.launch_gen {
+                        self.loading_packs = false;
+                    }
                     let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) else {
                         return;
                     };
                     for (name, bytes) in packs {
                         if let Err(err) = sess.mount_pack_bytes(&name, bytes) {
-                            sess.menu.status_error = Some(err.clone());
-                            emit_status(&self.on_status, "error", &err);
+                            if launch_gen == self.launch_gen {
+                                sess.menu.status_error = Some(err.clone());
+                                emit_status(&self.on_status, "error", &err);
+                            }
                             return;
                         }
+                    }
+                    // Discard stale launch if user cancelled/exited or started a newer mission!
+                    if launch_gen != self.launch_gen {
+                        return;
                     }
                     if let Some(newer_cfg) = self.pending_room_cfg.take() {
                         self.launch_race_config(newer_cfg);
@@ -3834,6 +3890,7 @@ mod wasm_app {
                             self.notify_ready();
                         }
                         Err(err) => {
+                            sess.world.mission = None;
                             sess.menu.open = true;
                             sess.menu.status_error = Some(err.clone());
                             if !self.campaign_overlay_open {
@@ -3844,6 +3901,7 @@ mod wasm_app {
                                 &mut self.pending_compile_cfg,
                                 &mut self.race_transition,
                             );
+                            emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
                             emit_status(&self.on_status, "error", &err);
                         }
                     }
@@ -3868,17 +3926,22 @@ mod wasm_app {
                     }
                     self.ensure_menu_track_previews();
                 }
-                WebEvent::PacksFailed(err) => {
+                WebEvent::PacksFailed { launch_gen, err } => {
+                    if launch_gen != self.launch_gen {
+                        return;
+                    }
                     self.loading_packs = false;
                     self.pending_room_cfg = None;
                     self.clear_race_transition();
                     if let Some(sess) = &mut self.session {
+                        sess.world.mission = None;
                         sess.menu.open = true;
                         sess.menu.status_error = Some(err.clone());
                         if !self.campaign_overlay_open {
                             sess.set_bgm_suppressed(false);
                         }
                     }
+                    emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
                     emit_status(&self.on_status, "error", &err);
                 }
                 WebEvent::ToggleMenu => {
@@ -4029,9 +4092,17 @@ mod wasm_app {
                     }
                 }
                 WebEvent::StartMission(mcfg) => {
+                    self.launch_gen = self.launch_gen.wrapping_add(1);
                     self.campaign_overlay_open = false;
+                    self.loading_packs = false;
+                    self.pending_room_cfg = None;
+                    self.pending_compile_cfg = None;
+                    self.mission_result_emitted = false;
                     self.input = InputState::default();
                     let launch_cfg = self.session.as_mut().map(|sess| {
+                        // CRITICAL: Clear old finished mission immediately so it can NEVER re-emit
+                        // `Passed`/`Failed` during `race_transition` before `reload_race` finishes!
+                        sess.world.mission = None;
                         sess.menu.race_pause_open = false;
                         sess.menu.race_pause_is_mp = false;
                         sess.menu.room_snapshot = None;
@@ -4043,11 +4114,15 @@ mod wasm_app {
                         sess.set_bgm_suppressed(true);
                         sess.race_config_from_mission(mcfg)
                     });
+                    emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
                     if let Some(cfg) = launch_cfg {
                         self.launch_race_config(cfg);
                     }
                 }
                 WebEvent::ReturnToLobby => {
+                    self.launch_gen = self.launch_gen.wrapping_add(1);
+                    self.loading_packs = false;
+                    self.pending_room_cfg = None;
                     Self::dismiss_race_transition(
                         &self.on_status,
                         &mut self.pending_compile_cfg,
@@ -4056,6 +4131,9 @@ mod wasm_app {
                     self.input = InputState::default();
                     self.mission_result_emitted = false;
                     if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        if sess.is_award_podium_open() {
+                            sess.exit_award_podium_to_room(gpu);
+                        }
                         sess.world.mission = None;
                         sess.mixer.stop_engine();
                         sess.mixer.stop_drift();
@@ -4080,6 +4158,9 @@ mod wasm_app {
                     if open {
                         self.input = InputState::default();
                         if let Some(sess) = &mut self.session {
+                            sess.mixer.stop_engine();
+                            sess.mixer.stop_drift();
+                            sess.mixer.stop_booster();
                             sess.set_bgm_suppressed(true);
                         }
                     } else if let Some(sess) = &mut self.session {
