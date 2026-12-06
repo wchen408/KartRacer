@@ -73,7 +73,7 @@ export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261206-obf34";
+  const buildVer = bridge.buildVersion || "20261206-obf35";
 
   const ICON = {
     story: `./assets/ui/emblem-story.png?v=${buildVer}`,

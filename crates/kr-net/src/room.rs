@@ -830,8 +830,24 @@ impl<'a> JsonParser<'a> {
                     b'u' => {
                         let hex = std::str::from_utf8(self.b.get(self.pos..self.pos + 4)?).ok()?;
                         let code = u32::from_str_radix(hex, 16).ok()?;
-                        out.push(char::from_u32(code)?);
                         self.pos += 4;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.b.get(self.pos..self.pos + 2) == Some(b"\\u") {
+                                let lo_hex = std::str::from_utf8(
+                                    self.b.get(self.pos + 2..self.pos + 6)?,
+                                )
+                                .ok()?;
+                                let lo = u32::from_str_radix(lo_hex, 16).ok()?;
+                                if (0xDC00..=0xDFFF).contains(&lo) {
+                                    let cp = 0x10000 + (((code - 0xD800) << 10) | (lo - 0xDC00));
+                                    out.push(char::from_u32(cp)?);
+                                    self.pos += 6;
+                                    continue;
+                                }
+                            }
+                            return None;
+                        }
+                        out.push(char::from_u32(code)?);
                     }
                     _ => return None,
                 }
@@ -1016,5 +1032,28 @@ mod tests {
         // unlock_all bypasses gating for sandbox/demo modes.
         assert!(can_enter_speed_channel(0, true, SPEED_CHANNEL_L2));
         assert!(can_enter_speed_channel(0, true, SPEED_CHANNEL_L1));
+    }
+
+    #[test]
+    fn chinese_and_emoji_chat_roundtrip_utf8() {
+        let msg = "豆包输入法测试：来一局城镇高速吧！🏁";
+        let cmd = RoomCmd::Chat { text: msg.into() };
+        assert_eq!(RoomCmd::from_json(&cmd.to_json()), Some(cmd));
+
+        let srv = RoomServerMsg::Chat {
+            slot: 2,
+            name: "皮蛋".into(),
+            text: msg.into(),
+        };
+        assert_eq!(RoomServerMsg::from_json(&srv.to_json()), Some(srv));
+
+        // Escaped UTF-16 surrogate pair (`\uD83D\uDE02` = 😂) parses cleanly too!
+        let escaped = r#"{"cmd":"chat","text":"\u4F60\u597D\uD83D\uDE02"}"#;
+        assert_eq!(
+            RoomCmd::from_json(escaped),
+            Some(RoomCmd::Chat {
+                text: "你好😂".into()
+            })
+        );
     }
 }

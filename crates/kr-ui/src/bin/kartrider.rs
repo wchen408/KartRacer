@@ -1335,6 +1335,7 @@ impl App {
                     ws.send_cmd(&RoomCmd::Chat { text });
                 }
             }
+            MenuAction::RequestDomChatSubmit => {}
             MenuAction::SignOut => {
                 sess.menu.status_notice = Some("DESKTOP MODE - CLOSE WINDOW TO EXIT".into());
             }
@@ -1788,6 +1789,15 @@ impl ApplicationHandler for App {
                     KeyCode::ControlRight => self.input.set_item_bit(4, down),
                     KeyCode::KeyR => self.input.reset = down,
                     _ => {}
+                }
+            }
+            WindowEvent::Ime(winit::event::Ime::Commit(txt)) => {
+                if let Some(sess) = &mut self.session {
+                    if sess.menu.open {
+                        for ch in txt.chars() {
+                            sess.menu.handle_key_char(ch);
+                        }
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
