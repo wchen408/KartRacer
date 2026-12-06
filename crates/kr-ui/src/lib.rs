@@ -4,6 +4,8 @@ pub mod menu_ui;
 pub mod overlay_builder;
 pub mod stage_flow;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod campaign_api;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod web_server;
 
 pub fn crate_ready() -> bool {

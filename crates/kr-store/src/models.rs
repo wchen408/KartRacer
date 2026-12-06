@@ -226,6 +226,12 @@ pub struct PlayerProfile {
     pub has_password: bool,
     pub lucci: u32,
     pub rp: u32,
+    /// Earned Driver License tier (`0=None, 1=Novice, 2=Rookie, 3=L3, 4=L2, 5=L1, 6=L1 Master`).
+    pub license_level: u8,
+    /// Total Driver License exams passed by this rider.
+    pub license_exams_cleared: u32,
+    /// Total Story Mode episodes cleared across all chapters.
+    pub story_steps_cleared: u32,
     pub equipped_kart_id: i16,
     pub equipped_kart_folder: String,
     pub equipped_char: String,
@@ -268,12 +274,15 @@ impl PlayerProfile {
         let mut s = String::with_capacity(512);
         let _ = write!(
             s,
-            "{{\"id\":{},\"username\":\"{}\",\"hasPassword\":{},\"lucci\":{},\"rp\":{},\"equippedKartId\":{},\"equippedKartFolder\":\"{}\",\"equippedChar\":\"{}\",\"unlockAll\":{},\"ownedKarts\":[",
+            "{{\"id\":{},\"username\":\"{}\",\"hasPassword\":{},\"lucci\":{},\"rp\":{},\"licenseLevel\":{},\"licenseExamsCleared\":{},\"storyStepsCleared\":{},\"equippedKartId\":{},\"equippedKartFolder\":\"{}\",\"equippedChar\":\"{}\",\"unlockAll\":{},\"ownedKarts\":[",
             self.id,
             escape_json(&self.username),
             self.has_password,
             self.lucci,
             self.rp,
+            self.license_level,
+            self.license_exams_cleared,
+            self.story_steps_cleared,
             self.equipped_kart_id,
             escape_json(&self.equipped_kart_folder),
             escape_json(&self.equipped_char),
@@ -320,6 +329,9 @@ impl PlayerProfile {
         let has_password = json_bool(json, "hasPassword").unwrap_or(false);
         let lucci = json_i64(json, "lucci").unwrap_or(STARTER_LUCCI as i64).max(0) as u32;
         let rp = json_i64(json, "rp").unwrap_or(0).max(0) as u32;
+        let license_level = json_i64(json, "licenseLevel").unwrap_or(0).clamp(0, 6) as u8;
+        let license_exams_cleared = json_i64(json, "licenseExamsCleared").unwrap_or(0).max(0) as u32;
+        let story_steps_cleared = json_i64(json, "storyStepsCleared").unwrap_or(0).max(0) as u32;
         let equipped_kart_id = json_i64(json, "equippedKartId").unwrap_or(114) as i16;
         let equipped_kart_folder =
             json_str(json, "equippedKartFolder").unwrap_or_else(|| "cotton7".to_string());
@@ -361,6 +373,9 @@ impl PlayerProfile {
             has_password,
             lucci,
             rp,
+            license_level,
+            license_exams_cleared,
+            story_steps_cleared,
             equipped_kart_id,
             equipped_kart_folder,
             equipped_char,
@@ -369,6 +384,99 @@ impl PlayerProfile {
             unlock_all,
             records,
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenseProgressRow {
+    pub exam_id: String,
+    pub passed: bool,
+    pub best_time_ms: Option<u32>,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenseCompleteResp {
+    pub first_clear: bool,
+    pub passed: bool,
+    pub license_promoted: bool,
+    pub new_license_level: u8,
+    pub lucci_delta: u32,
+    pub rp_delta: u32,
+    pub best_time_ms: Option<u32>,
+    pub is_new_best: bool,
+    pub reward_kart_granted: Option<i16>,
+    pub profile: PlayerProfile,
+}
+
+impl LicenseCompleteResp {
+    pub fn to_json(&self, pass_msg: &str) -> String {
+        let mut s = String::with_capacity(640);
+        let _ = write!(
+            s,
+            "{{\"ok\":true,\"passed\":{},\"firstClear\":{},\"licensePromoted\":{},\"newLicenseLevel\":{},\"lucciDelta\":{},\"rpDelta\":{},\"isNewBest\":{},\"bestTimeMs\":{},\"rewardKartGranted\":{},\"passMsg\":\"{}\",\"profile\":{}}}",
+            self.passed,
+            self.first_clear,
+            self.license_promoted,
+            self.new_license_level,
+            self.lucci_delta,
+            self.rp_delta,
+            self.is_new_best,
+            match self.best_time_ms {
+                Some(ms) => ms.to_string(),
+                None => "null".to_string(),
+            },
+            match self.reward_kart_granted {
+                Some(k) => k.to_string(),
+                None => "null".to_string(),
+            },
+            escape_json(pass_msg),
+            self.profile.to_json()
+        );
+        s
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryProgressRow {
+    pub chapter_id: u8,
+    pub step_id: u8,
+    pub cleared: bool,
+    pub best_time_ms: Option<u32>,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryCompleteResp {
+    pub first_clear: bool,
+    pub cleared: bool,
+    pub chapter_newly_cleared: bool,
+    pub lucci_delta: u32,
+    pub rp_delta: u32,
+    pub best_time_ms: Option<u32>,
+    pub is_new_best: bool,
+    pub profile: PlayerProfile,
+}
+
+impl StoryCompleteResp {
+    pub fn to_json(&self) -> String {
+        let mut s = String::with_capacity(640);
+        let _ = write!(
+            s,
+            "{{\"ok\":true,\"cleared\":{},\"firstClear\":{},\"chapterNewlyCleared\":{},\"lucciDelta\":{},\"rpDelta\":{},\"isNewBest\":{},\"bestTimeMs\":{},\"profile\":{}}}",
+            self.cleared,
+            self.first_clear,
+            self.chapter_newly_cleared,
+            self.lucci_delta,
+            self.rp_delta,
+            self.is_new_best,
+            match self.best_time_ms {
+                Some(ms) => ms.to_string(),
+                None => "null".to_string(),
+            },
+            self.profile.to_json()
+        );
+        s
     }
 }
 

@@ -5,7 +5,10 @@ pub mod ai;
 pub mod course;
 pub mod items;
 pub mod kart_catalog;
+pub mod license;
+pub mod mission;
 pub mod stage;
+pub mod story;
 
 pub use ai::AiKart;
 pub use course::{
@@ -17,9 +20,20 @@ pub use items::{
     ItemTableConfig, RacerItemStatus, RankTier, WorldItemCube,
 };
 pub use kart_catalog::{KartCatalog, KartEntry};
+pub use license::{
+    LICENSE_TIERS, LicenseCatalog, LicenseExamSpec, LicenseTierMeta, LicenseTipSlide,
+    license_tier_label_cn, license_tier_short_en,
+};
+pub use mission::{
+    ActiveMission, MissionConfig, MissionKind, MissionOutcome, MissionRivalSpec,
+};
 pub use stage::{
     GameMode, RaceConfig, RaceEvent, RacePhase, RaceWorld, RacerSummary, RemoteKart,
     RemoteKartConfig, SPEED_TEAM_POINTS, TeamId, speed_team_points_for_rank,
+};
+pub use story::{
+    CutsceneChar, CutsceneFrame, MapTileSpec, StoryCatalog, StoryChapterSpec, StoryRoadSegment,
+    StoryStepSpec,
 };
 
 pub fn crate_ready() -> bool {
@@ -2268,5 +2282,272 @@ mod tests {
             !mixer.is_drift_playing(),
             "drift screech must stop promptly (<20 ms) after drift stops"
         );
+    }
+
+    #[test]
+    fn license_and_story_catalogs_parse_authentically_and_run_missions() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let track_cat = TrackCatalog::load(&vfs);
+
+        // 1. Driver License catalog: all 5 tiers, 34 playable exams, additive CN locale times, tips!
+        let license_cat = LicenseCatalog::load(&vfs);
+        assert_eq!(license_cat.exams.len(), 34, "expected 34 playable Driver License exams (6+9+7+6+6)");
+        for tier in 1..=5u8 {
+            assert!(
+                license_cat.exams_for_tier(tier).len() >= 5,
+                "tier {tier} must have core exams"
+            );
+        }
+        assert!(
+            license_cat.tips_by_tier.get(&1).is_some_and(|v| !v.is_empty()),
+            "Novice challengeTip slides must parse"
+        );
+        let l2_exam = license_cat.get("0x35").expect("L2 final exam 0x35");
+        assert_eq!(l2_exam.track_id, "desert_R01");
+        assert_eq!(l2_exam.time_limit_ms, 170_000, "CN locale adds +4000ms to 166000ms");
+        let l1_exam = license_cat.get("0x45").expect("L1 final exam 0x45");
+        assert_eq!(l1_exam.track_id, "northeu_R01", "CN locale overrides factory_R01 -> northeu_R01");
+        assert_eq!(l1_exam.time_limit_ms, 156_000, "CN locale adds +46000ms to 110000ms");
+
+        for ex in &license_cat.exams {
+            assert!(!ex.title_cn.is_empty(), "exam {} missing CN title", ex.id);
+            assert!(
+                track_cat.has_track_assets(&vfs, &ex.track_id),
+                "license exam {} track {} missing from VFS",
+                ex.id,
+                ex.track_id
+            );
+            let mc = ex.to_mission_config();
+            let roundtrip = MissionConfig::from_json(&mc.to_json())
+                .expect("MissionConfig JSON roundtrip must succeed");
+            assert_eq!(roundtrip.mission_id, mc.mission_id);
+            assert_eq!(roundtrip.track_id, mc.track_id);
+            assert_eq!(roundtrip.time_limit_ms, mc.time_limit_ms);
+        }
+
+        // 2. Story Mode catalog: all 6 chapters, 120 episodes, roads, overworld coords, cutscenes!
+        let story_cat = StoryCatalog::load(&vfs);
+        assert_eq!(story_cat.chapters.len(), 6, "expected all 6 Story chapters");
+        let total_episodes: usize = story_cat.chapters.iter().map(|c| c.steps.len()).sum();
+        assert_eq!(total_episodes, 120, "expected all 120 Story episodes (6 x 20)");
+        for ch in &story_cat.chapters {
+            assert_eq!(ch.steps.len(), 20, "chapter {} should have 20 steps", ch.name);
+            assert!(!ch.map_tiles.is_empty(), "chapter {} should parse map_field tiles", ch.name);
+            assert!(!ch.roads.is_empty(), "chapter {} should parse scenarioRoad", ch.name);
+            for st in &ch.steps {
+                assert!(
+                    track_cat.has_track_assets(&vfs, &st.mission.track_id),
+                    "story {}:{} track {} missing",
+                    ch.name,
+                    st.step_id,
+                    st.mission.track_id
+                );
+                if let Some(ref kf) = st.mission.fixed_kart_folder {
+                    assert!(
+                        vfs.contains(&format!("KartRider/kart/{kf}/model.1s"))
+                            || vfs.contains(&format!("kart/{kf}/model.1s")),
+                        "Story {}/step {} fixedKartFolder `{kf}` must exist in kart.rho!",
+                        ch.name,
+                        st.step_id
+                    );
+                }
+            }
+        }
+        // Verify Chapter 1 Episode 1 (`初来乍到`, `fixedKartId=0` -> `practice0`) loads & steps cleanly!
+        let ch1_ep1 = story_cat.step(1, 1).unwrap().mission.clone();
+        assert_eq!(ch1_ep1.fixed_kart_folder.as_deref(), Some("practice0"));
+        let mut w_story1 = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: ch1_ep1.track_id.clone(),
+                mode: GameMode::TimeAttack,
+                kart_id: ch1_ep1.fixed_kart_id.unwrap_or(0),
+                kart_folder: ch1_ep1.fixed_kart_folder.clone(),
+                laps_override: Some(ch1_ep1.laps),
+                skip_countdown: true,
+                mission: Some(ch1_ep1),
+                ..Default::default()
+            },
+        )
+        .expect("Chapter 1 Episode 1 (VILLAGE_I03 + practice0) must load cleanly");
+        for _ in 0..30 {
+            w_story1.step(20, KartInput { throttle: 1.0, ..Default::default() }, false, false);
+        }
+        assert!(w_story1.player.on_ground, "Chapter 1 Episode 1 kart must drive on ground");
+        let scene1 = story_cat.parse_cutscene(&vfs, "chapter1", "scene1");
+        assert!(scene1.len() >= 10, "chapter1 scene1 should have rich visual-novel frames");
+        assert_eq!(scene1[0].bg_texture.as_deref(), Some("vill5"));
+        assert_eq!(scene1[0].speaker, "皮蛋");
+        assert!(
+            scene1[0]
+                .chars
+                .first()
+                .and_then(|c| c.portrait_texture.as_deref())
+                .is_some(),
+            "Dao portrait texture must resolve via emotion.bml"
+        );
+
+        // 3. Live RaceWorld Mission Simulation:
+        //    3a) Novice 0x00 Driving Practice on `village_C005`: 4 basic controls (`↑ ↓ ← →`) PASS!
+        let ex00 = license_cat.get("0x00").unwrap().to_mission_config();
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: ex00.track_id.clone(),
+                mode: GameMode::TimeAttack,
+                laps_override: Some(ex00.laps),
+                skip_countdown: true,
+                mission: Some(ex00),
+                ..Default::default()
+            },
+        )
+        .expect("load village_C005 mission");
+        let gas = KartInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+        let mut passed_00 = false;
+        for tick in 0..200 {
+            let inp = if tick < 40 {
+                gas
+            } else if tick < 60 {
+                KartInput { brake: 1.0, ..Default::default() }
+            } else if tick < 80 {
+                KartInput { throttle: 1.0, steer: -1.0, ..Default::default() }
+            } else {
+                KartInput { throttle: 1.0, steer: 1.0, ..Default::default() }
+            };
+            world.step(20, inp, false, false);
+            for ev in world.drain_events() {
+                if matches!(ev, RaceEvent::MissionPassed { .. }) {
+                    passed_00 = true;
+                }
+            }
+            if passed_00 {
+                break;
+            }
+        }
+        assert!(passed_00, "Novice 0x00 on village_C005 must pass cleanly once ↑ ↓ ← → are demonstrated");
+
+        //    3a-ii) Novice 0x01 Item Pickup on `village_L01_02` linear course passes on crossing `end`!
+        let ex01 = license_cat.get("0x01").unwrap().to_mission_config();
+        let mut w01 = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: ex01.track_id.clone(),
+                mode: GameMode::ItemIndi,
+                laps_override: Some(ex01.laps),
+                skip_countdown: true,
+                mission: Some(ex01),
+                ..Default::default()
+            },
+        )
+        .expect("load village_L01_02 mission");
+        let mut passed_01 = false;
+        let mut picked_booster = false;
+        for _ in 0..500 {
+            let fire_item = picked_booster && w01.player_inventory.slots[0].is_some();
+            w01.step(20, gas, fire_item, false);
+            for ev in w01.drain_events() {
+                match ev {
+                    RaceEvent::ItemPickedUp { racer_idx: 0, item: ItemKind::Booster } => {
+                        picked_booster = true;
+                    }
+                    RaceEvent::MissionPassed { .. } => passed_01 = true,
+                    _ => {}
+                }
+            }
+            if passed_01 {
+                break;
+            }
+        }
+        assert!(picked_booster, "0x01 cubeItem='booster' must drop Booster on village_L01_02");
+        assert!(
+            passed_01,
+            "0x01 on village_L01_02 must pass cleanly when using picked Booster; pos={:?} t={}ms fin={} outcome={:?}",
+            w01.player.pos,
+            w01.elapsed_race_ms(),
+            w01.player_finished,
+            w01.mission.as_ref().map(|m| &m.outcome)
+        );
+
+        //    3b) Novice 0x02 Booster Practice times out cleanly when kart stays idle!
+        let ex02 = license_cat.get("0x02").unwrap().to_mission_config();
+        let mut w_timeout = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: ex02.track_id.clone(),
+                mode: GameMode::ItemIndi,
+                laps_override: Some(ex02.laps),
+                skip_countdown: true,
+                mission: Some(ex02),
+                ..Default::default()
+            },
+        )
+        .expect("load village_C001 mission");
+        assert_eq!(w_timeout.player_inventory.slots[0], Some(ItemKind::Booster));
+        let mut failed_timeout = false;
+        let mut countdown_ticks = 0usize;
+        for _ in 0..600 {
+            w_timeout.step(20, KartInput::default(), false, false);
+            for ev in w_timeout.drain_events() {
+                match ev {
+                    RaceEvent::MissionCountdownTick(_) => countdown_ticks += 1,
+                    RaceEvent::MissionFailed { .. } => failed_timeout = true,
+                    _ => {}
+                }
+            }
+            if failed_timeout {
+                break;
+            }
+        }
+        assert!(countdown_ticks >= 8, "low-time countdown ticks must emit in final 10s");
+        assert!(failed_timeout, "idle kart on 10s timed exam must fail when timer hits 0");
+
+        //    3c) L3 0x23 WaterBomb Escape traps player and rapid Left/Right taps break out faster!
+        let ex23 = license_cat.get("0x23").unwrap().to_mission_config();
+        let mut w_wb = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: ex23.track_id.clone(),
+                mode: GameMode::ItemIndi,
+                laps_override: Some(ex23.laps),
+                skip_countdown: true,
+                mission: Some(ex23),
+                ..Default::default()
+            },
+        )
+        .expect("load village_L03_04 mission");
+        let mut saw_trapped = false;
+        for tick in 0..180 {
+            let key_ev = if saw_trapped {
+                [kr_physics::KartKeyEvent {
+                    key: if tick % 2 == 0 {
+                        kr_physics::KartKey::Left
+                    } else {
+                        kr_physics::KartKey::Right
+                    },
+                    down: true,
+                }]
+            } else {
+                [kr_physics::KartKeyEvent {
+                    key: kr_physics::KartKey::Accel,
+                    down: true,
+                }]
+            };
+            w_wb.step_with_events(20, gas, &key_ev, false, false);
+            let _ = w_wb.drain_events();
+            if w_wb.now_ms < w_wb.player_status.trapped_until_ms {
+                saw_trapped = true;
+            } else if saw_trapped {
+                // Broke out early!
+                assert!(w_wb.elapsed_race_ms() < 3_500, "tapping Left/Right must break WaterBubble fast");
+                break;
+            }
+        }
+        assert!(saw_trapped, "0x23 WaterBomb Escape drill must trap player on schedule");
     }
 }

@@ -1330,6 +1330,9 @@ mod wasm_app {
                 init_started: false,
                 cursor_pos: (0.0, 0.0),
                 left_mouse_down: false,
+                campaign_overlay_open: false,
+                mission_hud_last_emit_ms: 0,
+                mission_result_emitted: false,
             };
 
             event_loop.spawn_app(app);
@@ -2058,6 +2061,36 @@ mod wasm_app {
         });
     }
 
+    #[wasm_bindgen]
+    pub fn kr_web_start_mission(mission_json: &str) -> Result<(), JsValue> {
+        let mcfg = kr_game::MissionConfig::from_json(mission_json)
+            .map_err(|e| JsValue::from_str(&e))?;
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::StartMission(mcfg));
+            }
+        });
+        Ok(())
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_return_to_lobby() {
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::ReturnToLobby);
+            }
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_campaign_open(open: bool) {
+        WEB_PROXY.with(|cell| {
+            if let Some(proxy) = cell.borrow().as_ref() {
+                let _ = proxy.send_event(WebEvent::SetCampaignOverlayOpen(open));
+            }
+        });
+    }
+
     struct ReadyBundle {
         gpu: KrGpu,
         surface: wgpu::Surface<'static>,
@@ -2105,6 +2138,9 @@ mod wasm_app {
         SessionBlocked(String),
         ProfileUpdated(kr_store::PlayerProfile),
         LeaderboardUpdated(kr_store::TrackLeaderboard),
+        StartMission(kr_game::MissionConfig),
+        ReturnToLobby,
+        SetCampaignOverlayOpen(bool),
     }
 
     struct RaceTransitionState {
@@ -2170,6 +2206,9 @@ mod wasm_app {
         init_started: bool,
         cursor_pos: (f64, f64),
         left_mouse_down: bool,
+        campaign_overlay_open: bool,
+        mission_hud_last_emit_ms: u32,
+        mission_result_emitted: bool,
     }
 
     async fn create_web_gpu_and_session(
@@ -2400,6 +2439,7 @@ mod wasm_app {
             let mut emit_room_left = false;
             let mut emit_sign_out = false;
             let mut emit_reconnect = false;
+            let mut emit_open_campaign: Option<&'static str> = None;
 
             if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                 match action {
@@ -2481,6 +2521,16 @@ mod wasm_app {
                         });
                         sess.menu.room_snapshot = None;
                         sess.menu.screen = MenuScreen::Room;
+                    }
+                    MenuAction::OpenStoryMode => {
+                        sess.mixer.stop_bgm();
+                        sess.reset_bgm_state();
+                        emit_open_campaign = Some("{\"mode\":\"story\"}");
+                    }
+                    MenuAction::OpenLicenseExam => {
+                        sess.mixer.stop_bgm();
+                        sess.reset_bgm_state();
+                        emit_open_campaign = Some("{\"mode\":\"license\"}");
                     }
                     MenuAction::UpdateSettings(settings) => {
                         track_sel_json = Some(format!(
@@ -2615,6 +2665,10 @@ mod wasm_app {
                             &mut self.pending_compile_cfg,
                             &mut self.race_transition,
                         );
+                        if sess.world.mission.is_some() {
+                            sess.world.mission = None;
+                            emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
+                        }
                         sess.menu.race_pause_open = false;
                         sess.menu.race_pause_is_mp = false;
                         sess.mixer.stop_engine();
@@ -2643,6 +2697,10 @@ mod wasm_app {
                             &mut self.pending_compile_cfg,
                             &mut self.race_transition,
                         );
+                        if sess.world.mission.is_some() {
+                            sess.world.mission = None;
+                            emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
+                        }
                         sess.menu.race_pause_open = false;
                         sess.menu.race_pause_is_mp = false;
                         sess.mixer.stop_engine();
@@ -2744,6 +2802,11 @@ mod wasm_app {
             }
             if emit_sign_out {
                 emit_status(&self.on_status, "sign_out", "");
+            }
+            if let Some(payload) = emit_open_campaign {
+                self.campaign_overlay_open = true;
+                self.input = InputState::default();
+                emit_status(&self.on_status, "open_campaign", payload);
             }
             if let Some(cfg) = solo_launch_cfg {
                 self.launch_race_config(cfg);
@@ -3072,11 +3135,13 @@ mod wasm_app {
         }
 
         fn launch_race_config(&mut self, mut cfg: RaceConfig) {
+            self.mission_result_emitted = false;
+            self.mission_hud_last_emit_ms = 0;
             let Some(sess) = &mut self.session else {
                 return;
             };
             // Attach persistent DB Personal Best so the in-race `BEST` HUD reflects your real record!
-            if cfg.db_best_time_ms.is_none() {
+            if cfg.db_best_time_ms.is_none() && cfg.mission.is_none() {
                 cfg.db_best_time_ms = sess
                     .menu
                     .profile
@@ -3086,12 +3151,20 @@ mod wasm_app {
                     .or_else(|| sess.menu.current_track_pb_ms());
             }
 
-            let mode_label = match cfg.mode {
-                GameMode::SpeedIndi => "SPEED SOLO",
-                GameMode::ItemIndi => "ITEM SOLO",
-                GameMode::TimeAttack => "TIME ATTACK",
-                GameMode::SpeedTeam => "SPEED TEAM",
-                GameMode::ItemTeam => "ITEM TEAM",
+            let mode_label = if let Some(ref m) = cfg.mission {
+                if m.source_kind == "license" {
+                    "LICENSE EXAM"
+                } else {
+                    "STORY MODE"
+                }
+            } else {
+                match cfg.mode {
+                    GameMode::SpeedIndi => "SPEED SOLO",
+                    GameMode::ItemIndi => "ITEM SOLO",
+                    GameMode::TimeAttack => "TIME ATTACK",
+                    GameMode::SpeedTeam => "SPEED TEAM",
+                    GameMode::ItemTeam => "ITEM TEAM",
+                }
             };
             let net_race_id = ROOM_CLIENT.with(|cell| {
                 cell.borrow()
@@ -3120,7 +3193,8 @@ mod wasm_app {
             sess.menu.status_error = None;
             sess.world.hold_for_network_sync();
 
-            let shadow_target = if cfg.ghost_track.is_none()
+            let shadow_target = if cfg.mission.is_none()
+                && cfg.ghost_track.is_none()
                 && (cfg.mode == GameMode::TimeAttack || cfg.remote_racers.is_empty())
             {
                 sess.menu.shadow_mode.api_target()
@@ -3333,39 +3407,63 @@ mod wasm_app {
                 room_post_step(&mut sess.world);
                 let step_us = t_step0.elapsed().as_micros() as u64;
                 self.max_step_us = self.max_step_us.max(step_us);
+                let is_mission_run = sess.world.mission.is_some();
                 if let Some(gt) = sess.world.pending_finished_ghost.take() {
-                    let ghost_b64 = gt
-                        .encode_compressed()
-                        .ok()
-                        .map(|b| kr_store::base64_encode(&b))
-                        .unwrap_or_default();
-                    let splits = sess
-                        .world
-                        .lap_splits_ms
-                        .iter()
-                        .map(|v| v.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let rank = sess.world.rank_of(0).clamp(1, 8);
-                    let payload = format!(
-                        "{{\"trackId\":{},\"mode\":{},\"speedType\":{},\"kartId\":{},\"kartFolder\":{},\"charName\":{},\"finishTimeMs\":{},\"lapSplitsMs\":[{splits}],\"rank\":{rank},\"ghostB64\":{}}}",
-                        json_escape(&gt.track_id),
-                        json_escape(mode_to_key(sess.world.config.mode)),
-                        gt.speed_type,
-                        gt.kart_id,
-                        json_escape(&gt.kart_folder),
-                        json_escape(&gt.char_name),
-                        gt.finish_time_ms,
-                        json_escape(&ghost_b64),
-                    );
-                    emit_status(&self.on_status, "race_finished", &payload);
+                    if !is_mission_run {
+                        let ghost_b64 = gt
+                            .encode_compressed()
+                            .ok()
+                            .map(|b| kr_store::base64_encode(&b))
+                            .unwrap_or_default();
+                        let splits = sess
+                            .world
+                            .lap_splits_ms
+                            .iter()
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let rank = sess.world.rank_of(0).clamp(1, 8);
+                        let payload = format!(
+                            "{{\"trackId\":{},\"mode\":{},\"speedType\":{},\"kartId\":{},\"kartFolder\":{},\"charName\":{},\"finishTimeMs\":{},\"lapSplitsMs\":[{splits}],\"rank\":{rank},\"ghostB64\":{}}}",
+                            json_escape(&gt.track_id),
+                            json_escape(mode_to_key(sess.world.config.mode)),
+                            gt.speed_type,
+                            gt.kart_id,
+                            json_escape(&gt.kart_folder),
+                            json_escape(&gt.char_name),
+                            gt.finish_time_ms,
+                            json_escape(&ghost_b64),
+                        );
+                        emit_status(&self.on_status, "race_finished", &payload);
+                    }
+                }
+                if let Some(ref mission) = sess.world.mission {
+                    if !sess.menu.open {
+                        let finished_now = mission.outcome != kr_game::MissionOutcome::Active;
+                        let now_m = sess.world.now_ms;
+                        let should_emit = (finished_now && !self.mission_result_emitted)
+                            || (!finished_now
+                                && now_m.saturating_sub(self.mission_hud_last_emit_ms) >= 50);
+                        if should_emit {
+                            self.mission_hud_last_emit_ms = now_m;
+                            if finished_now {
+                                self.mission_result_emitted = true;
+                                self.campaign_overlay_open = true;
+                                self.input = InputState::default();
+                                sess.mixer.stop_engine();
+                                sess.mixer.stop_drift();
+                                sess.mixer.stop_booster();
+                            }
+                            emit_status(&self.on_status, "mission_hud", &mission.to_hud_json());
+                        }
+                    }
                 }
                 if sess.is_award_podium_open() {
                     if sess.podium_auto_return_ready() {
                         self.input = InputState::default();
                         sess.exit_award_podium_to_room(gpu);
                     }
-                } else if sess.world.phase == RacePhase::Finished && !sess.menu.open {
+                } else if !is_mission_run && sess.world.phase == RacePhase::Finished && !sess.menu.open {
                     let is_mp = ROOM_CLIENT.with(|c| {
                         c.borrow().as_ref().is_some_and(|rc| {
                             rc.ws.ready_state() == WebSocket::OPEN && rc.snap.is_some()
@@ -3879,6 +3977,62 @@ mod wasm_app {
                         sess.menu.active_leaderboard = Some(lb);
                     }
                 }
+                WebEvent::StartMission(mcfg) => {
+                    self.campaign_overlay_open = false;
+                    self.input = InputState::default();
+                    let launch_cfg = self.session.as_mut().map(|sess| {
+                        sess.menu.race_pause_open = false;
+                        sess.menu.race_pause_is_mp = false;
+                        sess.menu.room_snapshot = None;
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
+                        sess.mixer.stop_bgm();
+                        sess.reset_bgm_state();
+                        sess.race_config_from_mission(mcfg)
+                    });
+                    if let Some(cfg) = launch_cfg {
+                        self.launch_race_config(cfg);
+                    }
+                }
+                WebEvent::ReturnToLobby => {
+                    Self::dismiss_race_transition(
+                        &self.on_status,
+                        &mut self.pending_compile_cfg,
+                        &mut self.race_transition,
+                    );
+                    self.input = InputState::default();
+                    self.mission_result_emitted = false;
+                    if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                        sess.world.mission = None;
+                        sess.mixer.stop_engine();
+                        sess.mixer.stop_drift();
+                        sess.mixer.stop_booster();
+                        sess.menu.open = true;
+                        sess.menu.race_pause_open = false;
+                        sess.menu.race_pause_is_mp = false;
+                        sess.menu.screen = MenuScreen::Lobby;
+                        sess.menu.modal = RoomModal::None;
+                        sess.menu.race_loaded = false;
+                        sess.sync_bgm_for_stage();
+                        sess.ensure_menu_preview(gpu);
+                    }
+                    emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
+                }
+                WebEvent::SetCampaignOverlayOpen(open) => {
+                    self.campaign_overlay_open = open;
+                    if open {
+                        self.input = InputState::default();
+                        if let Some(sess) = &mut self.session {
+                            sess.mixer.stop_bgm();
+                            sess.reset_bgm_state();
+                        }
+                    } else if let Some(sess) = &mut self.session {
+                        if sess.menu.open {
+                            sess.sync_bgm_for_stage();
+                        }
+                    }
+                }
             }
         }
 
@@ -3905,6 +4059,9 @@ mod wasm_app {
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
+                    if self.campaign_overlay_open {
+                        return;
+                    }
                     self.cursor_pos = (position.x, position.y);
                     let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
                     let drag_act = if let Some(sess) = &mut self.session {
@@ -3943,6 +4100,9 @@ mod wasm_app {
                     button: MouseButton::Left,
                     ..
                 } => {
+                    if self.campaign_overlay_open {
+                        return;
+                    }
                     self.left_mouse_down = true;
                     let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
                     let mut podium_act = None;
@@ -3997,7 +4157,29 @@ mod wasm_app {
                         },
                     ..
                 } => {
+                    if self.campaign_overlay_open {
+                        return;
+                    }
                     let down = state == ElementState::Pressed;
+                    if down
+                        && !repeat
+                        && matches!(code, KeyCode::Tab | KeyCode::AltLeft | KeyCode::AltRight)
+                    {
+                        if let Some(sess) = &mut self.session {
+                            if !sess.menu.open && sess.world.config.mode.is_item_mode() {
+                                sess.world.player_inventory.swap_slots();
+                                let _ = kr_audio::trigger_cue(
+                                    &mut sess.bank,
+                                    &sess.vfs,
+                                    &sess.mixer,
+                                    "sound/fx/etc/slot_changer",
+                                    0.85,
+                                    0.0,
+                                );
+                                return;
+                            }
+                        }
+                    }
                     let menu_open = self.session.as_ref().is_some_and(|s| s.menu.open);
                     if repeat {
                         let allow_menu_scroll = menu_open

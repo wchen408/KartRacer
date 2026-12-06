@@ -399,13 +399,17 @@ fn serve_listeners(
     }
     let primary = listeners.remove(0);
     let room_tx = spawn_room_hub();
+    let campaign = Arc::new(crate::campaign_api::CampaignCache::from_vfs(
+        roots.vfs.as_deref(),
+    ));
     for l in listeners {
         let roots = Arc::clone(&roots);
         let store = Arc::clone(&store);
         let room_tx = room_tx.clone();
-        std::thread::spawn(move || accept_loop(l, roots, store, room_tx));
+        let campaign = Arc::clone(&campaign);
+        std::thread::spawn(move || accept_loop(l, roots, store, room_tx, campaign));
     }
-    accept_loop(primary, roots, store, room_tx);
+    accept_loop(primary, roots, store, room_tx, campaign);
 }
 
 fn accept_loop(
@@ -413,6 +417,7 @@ fn accept_loop(
     roots: Arc<ResolvedRoots>,
     store: Arc<dyn PlayerStore>,
     room_tx: Sender<HubEvent>,
+    campaign: Arc<crate::campaign_api::CampaignCache>,
 ) {
     for conn in listener.incoming() {
         match conn {
@@ -420,7 +425,10 @@ fn accept_loop(
                 let roots = Arc::clone(&roots);
                 let store = Arc::clone(&store);
                 let room_tx = room_tx.clone();
-                std::thread::spawn(move || handle_connection(stream, &roots, &store, &room_tx));
+                let campaign = Arc::clone(&campaign);
+                std::thread::spawn(move || {
+                    handle_connection(stream, &roots, &store, &room_tx, &campaign)
+                });
             }
             Err(e) if is_transient_accept_error(&e) => continue,
             Err(e) => {
@@ -436,6 +444,7 @@ fn handle_connection(
     roots: &ResolvedRoots,
     store: &Arc<dyn PlayerStore>,
     room_tx: &Sender<HubEvent>,
+    campaign: &crate::campaign_api::CampaignCache,
 ) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
@@ -524,7 +533,7 @@ fn handle_connection(
         }
 
         let keep_alive = req.keep_alive;
-        if let Err(err) = dispatch_request(&mut writer, &req, roots, store, room_tx) {
+        if let Err(err) = dispatch_request(&mut writer, &req, roots, store, room_tx, campaign) {
             if !is_benign_disconnect(&err) {
                 eprintln!("http write error: {err}");
             }
@@ -666,6 +675,7 @@ fn dispatch_request(
     roots: &ResolvedRoots,
     store: &Arc<dyn PlayerStore>,
     room_tx: &Sender<HubEvent>,
+    campaign: &crate::campaign_api::CampaignCache,
 ) -> io::Result<()> {
     let without_frag = req.target.split('#').next().unwrap_or("");
     let (clean_target, query_str) = match without_frag.split_once('?') {
@@ -676,7 +686,7 @@ fn dispatch_request(
         return write_options_ok(writer, req.keep_alive);
     }
     if clean_target.starts_with("/api/") {
-        return dispatch_api(writer, req, clean_target, query_str, roots, store, room_tx);
+        return dispatch_api(writer, req, clean_target, query_str, roots, store, room_tx, campaign);
     }
 
     if !matches!(req.method, Method::Get | Method::Head) {
@@ -943,8 +953,26 @@ fn dispatch_api(
     roots: &ResolvedRoots,
     store: &Arc<dyn PlayerStore>,
     room_tx: &Sender<HubEvent>,
+    campaign: &crate::campaign_api::CampaignCache,
 ) -> io::Result<()> {
     let head_only = req.method == Method::Head;
+
+    if crate::campaign_api::try_handle_campaign_route(
+        writer,
+        req.method == Method::Post,
+        matches!(req.method, Method::Get | Method::Head),
+        head_only,
+        req.keep_alive,
+        path,
+        query,
+        &req.body,
+        bearer_token(req),
+        roots.vfs.as_ref(),
+        store,
+        campaign,
+    )? {
+        return Ok(());
+    }
 
     if path == "/api/diag" && req.method == Method::Post {
         let len = req.body.len().min(4096);
@@ -1639,6 +1667,7 @@ fn resolve_request_path(raw_target: &str, roots: &ResolvedRoots) -> Option<PathB
     if base_root == &roots.web_root && roots.vault.is_some() {
         let lower = rel.to_ascii_lowercase();
         if lower == "app.js"
+            || lower == "campaign.js"
             || lower == "audio-worklet.js"
             || lower.starts_with("pkg/")
             || lower.ends_with(".wasm")
@@ -4601,6 +4630,107 @@ mod tests {
         let nonce = hex_decode_12(nonce_hex).unwrap();
         chacha20_xor(&key, &nonce, 1, &mut body);
         assert_eq!(body.as_slice(), b"0123456789ABCDEF");
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn campaign_license_story_apis_and_stitched_assets() {
+        let data_dir = PathBuf::from("/Users/t/.gemini/antigravity/scratch/KartRider-Native/data");
+        if !data_dir.join("aaa.pk").is_file() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("kr_campaign_test_{}", std::process::id()));
+        let web_dir = base.join("web");
+        fs::create_dir_all(web_dir.join("pkg")).unwrap();
+        fs::write(web_dir.join("index.html"), b"<html></html>").unwrap();
+        fs::write(web_dir.join("pkg").join("kr_web.js"), b"//").unwrap();
+
+        let cfg = WebServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: Some(web_dir.clone()),
+            data_dir: data_dir.clone(),
+            db_path: None,
+            unlock_all: false,
+            extra_ports: Vec::new(),
+        };
+        let (listener, addr, web_root, data_root) = bind_server(&cfg).unwrap();
+        let vfs = Arc::new(kr_rho::Vfs::open_data_dir(&data_root).unwrap());
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: Some(vfs),
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        let login = store.login_or_register("StoryHero", None).unwrap();
+        let tok = login.token.clone();
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        // 1) GET /api/license/catalog
+        let lic = String::from_utf8(raw_http_request(
+            addr,
+            &format!("GET /api/license/catalog HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nConnection: close\r\n\r\n"),
+        )).unwrap();
+        assert!(lic.starts_with("HTTP/1.1 200 OK\r\n"), "{lic}");
+        assert!(lic.contains("新手驾照") && lic.contains("0x45") && lic.contains("northeu_R01"));
+
+        // 2) POST /api/license/complete -> grants Novice license!
+        let lc_body = r#"{"examId":"0x05","passed":true,"timeMs":48500}"#;
+        let lc = String::from_utf8(raw_http_request(
+            addr,
+            &format!("POST /api/license/complete HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{lc_body}", lc_body.len()),
+        )).unwrap();
+        assert!(lc.starts_with("HTTP/1.1 200 OK\r\n"), "{lc}");
+        assert!(lc.contains("\"licensePromoted\":true") && lc.contains("\"newLicenseLevel\":1"));
+
+        // 3) GET /api/story/catalog + GET /api/story/episode?chapter=chapter1&step=1
+        let st = String::from_utf8(raw_http_request(
+            addr,
+            &format!("GET /api/story/catalog HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nConnection: close\r\n\r\n"),
+        )).unwrap();
+        assert!(st.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(st.contains("\"totalEpisodes\":120") && st.contains("车手的诞生") && st.contains("不眠都市月光之城"));
+
+        let ep = String::from_utf8(raw_http_request(
+            addr,
+            &format!("GET /api/story/episode?chapter=chapter1&step=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nConnection: close\r\n\r\n"),
+        )).unwrap();
+        assert!(ep.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(ep.contains("初来乍到") && ep.contains("皮蛋") && ep.contains("\"bg\":\"vill5\""));
+
+        // 4) POST /api/story/complete
+        let sc_body = r#"{"chapterId":1,"stepId":1,"cleared":true,"timeMs":64200}"#;
+        let sc = String::from_utf8(raw_http_request(
+            addr,
+            &format!("POST /api/story/complete HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sc_body}", sc_body.len()),
+        )).unwrap();
+        assert!(sc.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(sc.contains("\"firstClear\":true") && sc.contains("\"storyStepsCleared\":1"));
+
+        // 5) Stitched panoramic PNGs, auto-cropped license badges & common story sprites
+        for url in [
+            "/api/campaign_asset/license_badge/0",
+            "/api/campaign_asset/license_badge/3",
+            "/api/campaign_asset/license_badge/6",
+            "/api/campaign_asset/story_banner/info1",
+            "/api/campaign_asset/story_map/chapter1",
+            "/api/campaign_asset/scene_bg/vill5",
+            "/api/campaign_asset/story_img/chapter3/dao01",
+            "/api/campaign_asset/story_img/chapter_moonhill/dao01",
+        ] {
+            let raw = raw_http_request(
+                addr,
+                &format!("GET {url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            );
+            let hend = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let hdr = String::from_utf8_lossy(&raw[..hend]);
+            assert!(hdr.starts_with("HTTP/1.1 200 OK\r\n"), "{url}: {hdr}");
+            assert!(hdr.contains("Content-Type: image/png"), "{url}: {hdr}");
+            let body = &raw[hend + 4..];
+            assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "{url} must return valid PNG");
+        }
 
         let _ = fs::remove_dir_all(base);
     }

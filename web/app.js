@@ -11,15 +11,19 @@ import init, {
   kr_web_mix_audio_into_buf,
   kr_web_note_raf_ts,
   kr_web_perf_snapshot,
+  kr_web_return_to_lobby,
   kr_web_room_connect,
   kr_web_room_disconnect,
   kr_web_room_ping_clock,
   kr_web_room_sync_stats,
+  kr_web_set_campaign_open,
   kr_web_set_msaa,
   kr_web_shop_error,
-} from "./pkg/kr_web.js?v=20261204-obf25";
+  kr_web_start_mission,
+} from "./pkg/kr_web.js?v=20261205-obf27";
+import { initCampaignUi } from "./campaign.js?v=20261205-obf27";
 
-const BUILD_VERSION = "20261204-obf25";
+const BUILD_VERSION = "20261205-obf27";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -369,6 +373,31 @@ let sessionBlockedReason = "";
 let ownsSessionClaim = false;
 let leaseRefreshTimer = null;
 let sessionToken = "";
+let campaignUi = null;
+
+function ensureCampaignUi() {
+  if (campaignUi) return campaignUi;
+  campaignUi = initCampaignUi({
+    getAuthToken: () => sessionToken,
+    getProfile: () => activeProfile,
+    isAudioMuted: () => audioMuted,
+    apiPostJson: (url, body) => apiPostJson(url, body),
+    applyProfile: (prof) => {
+      activeProfile = prof;
+      kr_web_apply_profile_json(JSON.stringify(prof));
+    },
+    startMission: (missionJson) => {
+      ensureWebAudio();
+      kr_web_start_mission(missionJson);
+    },
+    returnToLobby: () => kr_web_return_to_lobby(),
+    setCampaignOpen: (open) => kr_web_set_campaign_open(Boolean(open)),
+    showToast: (msg, sticky) => showToast(msg, sticky),
+  });
+  window.__krOpenCampaign = (kind) => campaignUi.open(kind);
+  return campaignUi;
+}
+ensureCampaignUi();
 let activeProfile = null;
 let audioCtx = null;
 let audioProcNode = null;
@@ -1332,6 +1361,7 @@ function connectRoomWebSocket(initialRoom = "") {
 }
 
 async function performSignOut() {
+  campaignUi?.closeAllToLobby?.();
   stopLoadingLeaseHeartbeat();
   sendTabByeBeacon();
   ownsSessionClaim = false;
@@ -1526,6 +1556,15 @@ function handleRustStatus(kind, payload) {
     connectRoomWebSocket("");
   } else if (kind === "sign_out") {
     performSignOut();
+  } else if (kind === "open_campaign") {
+    try {
+      const req = JSON.parse(payload);
+      campaignUi?.open?.(req.mode === "license" ? "license" : "story");
+    } catch (_) {
+      campaignUi?.open?.("story");
+    }
+  } else if (kind === "mission_hud") {
+    campaignUi?.handleMissionHud?.(payload);
   } else if (kind === "race_finished") {
     try {
       const req = JSON.parse(payload);

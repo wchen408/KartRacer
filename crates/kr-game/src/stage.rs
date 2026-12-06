@@ -15,6 +15,7 @@ use crate::items::{
     ActiveHazard, AiLevelTier, HazardKind, ItemKind, ItemSlotInventory, ItemTableConfig,
     RacerItemStatus, RankTier, WorldItemCube, load_ai_levels,
 };
+use crate::mission::{ActiveMission, MissionConfig, MissionKind, MissionOutcome};
 
 /// Team assignment matching KartRider Red (`0`) vs Blue (`1`) team rooms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -173,6 +174,25 @@ pub enum RaceEvent {
         rank: usize,
         time_ms: u32,
     },
+    MissionStart,
+    MissionCountdownTick(u8),
+    MissionCheckpoint {
+        bonus_ms: u32,
+    },
+    MissionTargetHit {
+        hits: u8,
+        needed: u8,
+    },
+    MissionCollision {
+        count: u32,
+        max: u32,
+    },
+    MissionPassed {
+        time_ms: u32,
+    },
+    MissionFailed {
+        reason: String,
+    },
     RaceOver,
 }
 
@@ -279,6 +299,8 @@ pub struct RaceConfig {
     pub ghost_is_server_record: bool,
     /// Persistent Personal Best finish time from the control-plane database (displayed in HUD `BEST`).
     pub db_best_time_ms: Option<u32>,
+    /// Optional Story Mode or Driver License mission specification (`None` = standard racing).
+    pub mission: Option<MissionConfig>,
 }
 
 impl Default for RaceConfig {
@@ -302,6 +324,7 @@ impl Default for RaceConfig {
             ghost_track: None,
             ghost_is_server_record: false,
             db_best_time_ms: None,
+            mission: None,
         }
     }
 }
@@ -425,6 +448,8 @@ pub struct RaceWorld {
     /// Per-kart engine/booster audio family from `kart/<folder>/param.bml` (`EngineSound`,
     /// e.g. `"lovelove1"`, `"cotton6"`, `"sweepi1"`, `"bike"`, fallback `"pro"`).
     pub engine_sound_family: String,
+    /// Optional active Story Mode or Driver License mission runtime state.
+    pub mission: Option<ActiveMission>,
 }
 
 impl RaceWorld {
@@ -506,34 +531,43 @@ impl RaceWorld {
         // Matching `GoCourse::init` (`0x774e62..0x774fa7`): use the primary course section's
         // starting waypoint (`wp0.pos - 0.5 * fwd`, `wp0.dir`, `Z`) instead of `ToDummy "start"`,
         // which may be rotated 180° or placed off the track road (`northeu_R01`, `forest_R02`, etc.).
-        let start_pose = course
-            .sections
-            .get(course.start_section)
-            .and_then(|first| {
-                let pos = first
-                    .waypoints
-                    .first()
-                    .copied()
-                    .or_else(|| (!first.portal_tris.is_empty()).then_some(first.portal_center))?;
-                let fwd = first
-                    .wp_dirs
-                    .first()
-                    .copied()
-                    .filter(|d| d.length_squared() > 0.01)
-                    .unwrap_or(first.portal_normal);
-                if fwd.length_squared() < 0.01 {
-                    return None;
-                }
-                let fwd = fwd.normalize();
-                Some(pose_from_pos_dir_up(
-                    "start",
-                    pos - fwd * 0.5,
-                    fwd,
-                    Vec3::Z,
-                ))
-            })
-            .or_else(|| track.primary_start().cloned())
-            .unwrap_or_else(|| pose_from_pos_dir_up("start", Vec3::Z * 1.2, Vec3::Y, Vec3::Z));
+        // Exception: enclosed 2-section practice plazas (`village_C005`) place `ToDummy "start"`
+        // inside the plaza while `wp0` sits behind the arena fence — prefer `ToDummy "start"` there!
+        let start_pose = if course.sections.len() <= 2 {
+            track.primary_start().cloned()
+        } else {
+            None
+        }
+        .or_else(|| {
+            course
+                .sections
+                .get(course.start_section)
+                .and_then(|first| {
+                    let pos = first
+                        .waypoints
+                        .first()
+                        .copied()
+                        .or_else(|| (!first.portal_tris.is_empty()).then_some(first.portal_center))?;
+                    let fwd = first
+                        .wp_dirs
+                        .first()
+                        .copied()
+                        .filter(|d| d.length_squared() > 0.01)
+                        .unwrap_or(first.portal_normal);
+                    if fwd.length_squared() < 0.01 {
+                        return None;
+                    }
+                    let fwd = fwd.normalize();
+                    Some(pose_from_pos_dir_up(
+                        "start",
+                        pos - fwd * 0.5,
+                        fwd,
+                        Vec3::Z,
+                    ))
+                })
+        })
+        .or_else(|| track.primary_start().cloned())
+        .unwrap_or_else(|| pose_from_pos_dir_up("start", Vec3::Z * 1.2, Vec3::Y, Vec3::Z));
 
         let mut spec = KartPhysSpec::from_kart_id(config.kart_id, config.speed_type)
             .or_else(|| KartPhysSpec::rider_school(config.speed_type))
@@ -564,33 +598,98 @@ impl RaceWorld {
             team_counts[rc.team.index()] += 1;
         }
         let mut next_grid_slot = 0usize;
-        for i in 0..config.ai_count {
-            while used_slots.contains(&next_grid_slot) {
-                next_grid_slot += 1;
+        let mission_rivals = config
+            .mission
+            .as_ref()
+            .map(|m| m.rivals.clone())
+            .unwrap_or_default();
+
+        if !mission_rivals.is_empty() {
+            for (i, mr) in mission_rivals.iter().enumerate() {
+                while used_slots.contains(&next_grid_slot) {
+                    next_grid_slot += 1;
+                }
+                used_slots.push(next_grid_slot);
+                let slot_pose = grid_slot_pose(&start_pose, next_grid_slot, Some(&track));
+                // Map mission `difficulty_pt` (`0..=200`) cleanly to AI cruise speed (`26..=62 m/s`).
+                let speed_ms = if mr.is_target_dummy {
+                    0.0
+                } else {
+                    (28.0 + (mr.difficulty_pt as f32) * 0.22).clamp(28.0, 62.0)
+                };
+                let rival_tier = AiLevelTier {
+                    min_pt: mr.difficulty_pt,
+                    max_pt: mr.difficulty_pt,
+                    difficulty: "mission".into(),
+                    min_interval_ms: 4500,
+                    max_interval_ms: 9500,
+                    speed: speed_ms,
+                    accel: (14.0 + (mr.difficulty_pt as f32) * 0.08).clamp(14.0, 30.0),
+                };
+                let mut ai = AiKart::spawn_at(
+                    ai_base + i,
+                    &mr.name,
+                    &slot_pose,
+                    &course,
+                    &rival_tier,
+                    start_delay,
+                );
+                ai.char_name = mr.char_name.clone();
+                ai.team = mr.team;
+                ai.is_stationary_target = mr.is_target_dummy;
+                let dummy_pos = mr.dummy_name.as_deref().and_then(|dn| {
+                    course
+                        .dummy_targets
+                        .iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(dn))
+                        .map(|(_, p)| *p)
+                });
+                if mr.start_lead_m > 0.5 || dummy_pos.is_some() {
+                    ai.place_for_mission(mr.start_lead_m, dummy_pos, &course, &track);
+                }
+                ai_karts.push(ai);
             }
-            used_slots.push(next_grid_slot);
-            let slot_pose = grid_slot_pose(&start_pose, next_grid_slot, Some(&track));
-            let name = ai_names.get(i).copied().unwrap_or("Bot");
-            let mut ai = AiKart::spawn_at(
-                ai_base + i,
-                name,
-                &slot_pose,
-                &course,
-                ai_tier,
-                start_delay,
-            );
-            // Balance Red vs Blue teams; ties break opposite the player first so 1v1 / 2v2 / 4v4 stay fair!
-            let assign_team = if team_counts[0] < team_counts[1] {
-                TeamId::Red
-            } else if team_counts[1] < team_counts[0] {
-                TeamId::Blue
-            } else {
-                config.player_team.other()
-            };
-            ai.team = assign_team;
-            team_counts[assign_team.index()] += 1;
-            ai_karts.push(ai);
+        } else {
+            for i in 0..config.ai_count {
+                while used_slots.contains(&next_grid_slot) {
+                    next_grid_slot += 1;
+                }
+                used_slots.push(next_grid_slot);
+                let slot_pose = grid_slot_pose(&start_pose, next_grid_slot, Some(&track));
+                let name = ai_names.get(i).copied().unwrap_or("Bot");
+                let mut ai = AiKart::spawn_at(
+                    ai_base + i,
+                    name,
+                    &slot_pose,
+                    &course,
+                    ai_tier,
+                    start_delay,
+                );
+                // Balance Red vs Blue teams; ties break opposite the player first so 1v1 / 2v2 / 4v4 stay fair!
+                let assign_team = if team_counts[0] < team_counts[1] {
+                    TeamId::Red
+                } else if team_counts[1] < team_counts[0] {
+                    TeamId::Blue
+                } else {
+                    config.player_team.other()
+                };
+                ai.team = assign_team;
+                team_counts[assign_team.index()] += 1;
+                ai_karts.push(ai);
+            }
         }
+
+        let mut player_inventory = ItemSlotInventory::new();
+        let active_mission = config.mission.clone().map(|mcfg| {
+            if let Some(i0) = mcfg.parsed_itemslot0() {
+                player_inventory.push_item(i0);
+            }
+            if let Some(i1) = mcfg.parsed_itemslot1() {
+                player_inventory.push_item(i1);
+            }
+            let total_dist = course.primary_loop_length * (total_laps.max(1) as f32);
+            ActiveMission::new(mcfg, total_dist)
+        });
 
         let phase = if config.skip_countdown {
             RacePhase::Racing
@@ -636,7 +735,7 @@ impl RaceWorld {
             player_prev_pos: player.pos,
             player,
             player_progress: prog,
-            player_inventory: ItemSlotInventory::new(),
+            player_inventory,
             player_status: RacerItemStatus::default(),
             player_finished: false,
             player_finish_ms: None,
@@ -676,6 +775,7 @@ impl RaceWorld {
             ghost_pose,
             pending_finished_ghost: None,
             engine_sound_family: default_engine_family,
+            mission: active_mission,
         })
     }
 
@@ -985,6 +1085,7 @@ impl RaceWorld {
         reset_trigger: bool,
     ) {
         let step_ms = dt_ms.max(1);
+        let tick_events_start = self.events.len();
         self.now_ms = self.now_ms.saturating_add(step_ms);
         self.bumped_last_step = false;
 
@@ -1094,6 +1195,22 @@ impl RaceWorld {
         }; 32];
         let mut ev_len = 0usize;
         let player_immobilized = self.player_status.is_immobilized(self.now_ms);
+        // Authentic KartRider WaterBomb / WaterFly bubble breakout: tapping Left/Right rapidly
+        // shaves 320ms off `trapped_until_ms` per key press (essential for L3 exam `0x23`!).
+        if can_move && self.now_ms < self.player_status.trapped_until_ms {
+            let mut breakout_taps = 0u32;
+            for ev in key_events {
+                if ev.down && matches!(ev.key, KartKey::Left | KartKey::Right) {
+                    breakout_taps = breakout_taps.saturating_add(1);
+                }
+            }
+            if breakout_taps > 0 {
+                self.player_status.trapped_until_ms = self
+                    .player_status
+                    .trapped_until_ms
+                    .saturating_sub(breakout_taps.saturating_mul(320));
+            }
+        }
         if player_immobilized
             && self.player.boost_kind != BoostKind::None
             && !self.player.boost_kind.is_sticky()
@@ -1255,8 +1372,15 @@ impl RaceWorld {
                 let fell_below_world =
                     !self.player.on_ground && self.player.pos.z < self.track.bounds_min.z - 8.0;
 
-                let mut trigger_auto_respawn =
-                    ce.hit_black_plane || ce.request_wrong_way_reset || hit_reset_surface || fell_below_world;
+        // If wrong-way auto-reset is disabled for a license drill (`wrongWayOff='true'`), ignore wrong-way resets.
+        let wrong_way_off = self
+            .mission
+            .as_ref()
+            .is_some_and(|m| m.config.wrong_way_off);
+        let mut trigger_auto_respawn = ce.hit_black_plane
+            || (!wrong_way_off && ce.request_wrong_way_reset)
+            || hit_reset_surface
+            || fell_below_world;
 
                 if !trigger_auto_respawn {
                     let cor_z = self.corridor_min_road_z(self.player_progress.section_id);
@@ -1495,6 +1619,400 @@ impl RaceWorld {
         }
 
         self.recompute_rankings();
+        if self.mission.is_some() {
+            self.step_mission(step_ms, tick_events_start, input);
+        }
+    }
+
+    /// Evaluates Story Mode & Driver License mission objectives, countdown timers, checkpoint refills,
+    /// delivery collision caps, chase/escape gaps, interactive license drills, and pass/fail state.
+    fn step_mission(&mut self, step_ms: u32, tick_events_start: usize, input: KartInput) {
+        let Some(mut m) = self.mission.take() else {
+            return;
+        };
+
+        // Emit MissionStart once racing begins.
+        if matches!(self.phase, RacePhase::Racing) && !m.mission_start_emitted {
+            m.mission_start_emitted = true;
+            self.events.push(RaceEvent::MissionStart);
+            if !m.config.objective_text.is_empty() {
+                let txt = m.config.objective_text.clone();
+                m.set_hint(txt, 3500);
+            }
+        }
+
+        if m.outcome != MissionOutcome::Active {
+            self.mission = Some(m);
+            return;
+        }
+
+        if !matches!(self.phase, RacePhase::Racing | RacePhase::FinishHold) {
+            self.mission = Some(m);
+            return;
+        }
+
+        m.elapsed_ms = self.elapsed_race_ms();
+
+        // Inspect events generated during this simulation tick.
+        let mut wall_hit_speed = 0.0f32;
+        let mut new_target_hits = 0u8;
+        for ev in &self.events[tick_events_start..] {
+            match ev {
+                RaceEvent::WallCrash {
+                    racer_idx: 0,
+                    impact_speed,
+                } => {
+                    wall_hit_speed = wall_hit_speed.max(*impact_speed);
+                }
+                RaceEvent::ItemPickedUp { racer_idx: 0, .. } => {
+                    m.items_picked_up = m.items_picked_up.saturating_add(1);
+                }
+                RaceEvent::ItemUsed { racer_idx: 0, .. } => {
+                    m.items_used = m.items_used.saturating_add(1);
+                }
+                RaceEvent::ItemHit {
+                    attacker_idx: 0,
+                    target_idx,
+                    blocked: false,
+                    ..
+                } if *target_idx != 0 => {
+                    new_target_hits = new_target_hits.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+
+        if new_target_hits > 0 {
+            m.target_hits = m.target_hits.saturating_add(new_target_hits);
+            self.events.push(RaceEvent::MissionTargetHit {
+                hits: m.target_hits,
+                needed: m.config.target_hits_needed,
+            });
+            if m.config.target_hits_needed > 0 {
+                m.set_hint(
+                    format!("命中目标 {} / {}！", m.target_hits, m.config.target_hits_needed),
+                    2400,
+                );
+                // On pure stationary target drills (`0x04` Missile Practice on `village_C005`),
+                // hitting all required targets immediately passes the exam!
+                if m.config.special_drill == "rocket_target"
+                    && m.target_hits >= m.config.target_hits_needed
+                {
+                    let ft = m.elapsed_ms;
+                    m.outcome = MissionOutcome::Passed;
+                    m.finish_time_ms = Some(ft);
+                    self.player_finished = true;
+                    self.player_finish_ms = Some(ft);
+                    self.player.is_locked = true;
+                    self.events.push(RaceEvent::MissionPassed { time_ms: ft });
+                    self.phase = RacePhase::FinishHold;
+                    self.finish_hold_until_ms = self.now_ms + 1600;
+                    self.mission = Some(m);
+                    return;
+                }
+            }
+        }
+
+        // 1. Countdown Timer (`TimeAttack`, `CheckPoint`, `Delivery`, `ItemSkill`).
+        if let Some(rem) = m.time_remaining_ms.as_mut() {
+            if !self.player_finished {
+                *rem = rem.saturating_sub(step_ms);
+                if *rem <= 10_000 && *rem > 0 {
+                    let sec = ((*rem + 999) / 1000) as u8;
+                    if sec < m.last_countdown_sec && sec >= 1 {
+                        m.last_countdown_sec = sec;
+                        self.events.push(RaceEvent::MissionCountdownTick(sec));
+                    }
+                }
+                if *rem == 0 {
+                    let reason = "时间耗尽，挑战失败！".to_string();
+                    m.outcome = MissionOutcome::Failed(reason.clone());
+                    m.finish_time_ms = Some(m.elapsed_ms);
+                    self.player.is_locked = true;
+                    self.events.push(RaceEvent::MissionFailed { reason });
+                    self.phase = RacePhase::Finished;
+                    self.events.push(RaceEvent::RaceOver);
+                    self.mission = Some(m);
+                    return;
+                }
+            }
+        }
+
+        // 2. CheckPoint bonus gates (`checkPoint.bml`).
+        if m.config.kind == MissionKind::CheckPoint && !self.player_finished {
+            let p_dist = self.player_progress.total_progress;
+            while m.checkpoint_idx < m.checkpoint_thresholds_m.len()
+                && p_dist >= m.checkpoint_thresholds_m[m.checkpoint_idx]
+            {
+                let bonus = m
+                    .config
+                    .checkpoint_bonuses_ms
+                    .get(m.checkpoint_idx)
+                    .copied()
+                    .unwrap_or(10_000);
+                if let Some(rem) = m.time_remaining_ms.as_mut() {
+                    *rem = rem.saturating_add(bonus);
+                    if *rem > 10_000 {
+                        m.last_countdown_sec = 11;
+                    }
+                }
+                m.last_bonus_ms = bonus;
+                m.last_bonus_at_ms = m.elapsed_ms;
+                m.checkpoint_idx += 1;
+                self.events.push(RaceEvent::MissionCheckpoint { bonus_ms: bonus });
+                m.set_hint(
+                    format!(
+                        "检查点 {}/{}！时间 +{:.1} 秒",
+                        m.checkpoint_idx,
+                        m.checkpoint_thresholds_m.len(),
+                        bonus as f32 * 0.001
+                    ),
+                    2200,
+                );
+            }
+        }
+
+        // 3. Delivery wall collision cap (`Delivery` in `drive.bml`).
+        if m.config.kind == MissionKind::Delivery && !self.player_finished && wall_hit_speed > 3.8 {
+            if m.elapsed_ms.saturating_sub(m.last_collision_ms) > 650 {
+                m.last_collision_ms = m.elapsed_ms;
+                m.collisions = m.collisions.saturating_add(1);
+                let max_c = m.config.max_collisions;
+                self.events.push(RaceEvent::MissionCollision {
+                    count: m.collisions,
+                    max: max_c,
+                });
+                if m.collisions > max_c {
+                    let reason = format!("碰撞次数超过上限 ({}/{})，快递任务失败！", m.collisions, max_c);
+                    m.outcome = MissionOutcome::Failed(reason.clone());
+                    m.finish_time_ms = Some(m.elapsed_ms);
+                    self.player.is_locked = true;
+                    self.events.push(RaceEvent::MissionFailed { reason });
+                    self.phase = RacePhase::Finished;
+                    self.events.push(RaceEvent::RaceOver);
+                    self.mission = Some(m);
+                    return;
+                } else {
+                    m.set_hint(format!("小心碰撞！已碰撞 {}/{}", m.collisions, max_c), 2000);
+                }
+            }
+        }
+
+        // 4. Escape & Tracing distance checks.
+        if matches!(m.config.kind, MissionKind::Escape | MissionKind::Tracing)
+            && !self.player_finished
+            && !self.ai_karts.is_empty()
+        {
+            let rival_prog = self.ai_karts[0].progress.total_progress;
+            let player_prog = self.player_progress.total_progress;
+            if m.config.kind == MissionKind::Escape {
+                let lead = player_prog - rival_prog;
+                m.rival_gap_m = Some(lead);
+                if m.elapsed_ms > 3_000 && lead < 1.5 {
+                    m.gap_violation_ms = m.gap_violation_ms.saturating_add(step_ms);
+                    if m.gap_violation_ms >= 2_600 {
+                        let reason = "被追击的对手赶上了！".to_string();
+                        m.outcome = MissionOutcome::Failed(reason.clone());
+                        m.finish_time_ms = Some(m.elapsed_ms);
+                        self.player.is_locked = true;
+                        self.events.push(RaceEvent::MissionFailed { reason });
+                        self.phase = RacePhase::Finished;
+                        self.events.push(RaceEvent::RaceOver);
+                        self.mission = Some(m);
+                        return;
+                    }
+                } else {
+                    m.gap_violation_ms = 0;
+                }
+            } else {
+                // Tracing: stay within `distance_m` of fleeing rival (catching/overtaking is great!).
+                let gap = (rival_prog - player_prog).max(0.0);
+                m.rival_gap_m = Some(gap);
+                let limit = m.config.distance_m.max(20.0);
+                if m.elapsed_ms > 3_500 && gap > limit * 1.4 {
+                    m.gap_violation_ms = m.gap_violation_ms.saturating_add(step_ms);
+                    if m.gap_violation_ms >= 3_500 {
+                        let reason = format!("被追踪目标甩开超过 {:.0}m！", limit);
+                        m.outcome = MissionOutcome::Failed(reason.clone());
+                        m.finish_time_ms = Some(m.elapsed_ms);
+                        self.player.is_locked = true;
+                        self.events.push(RaceEvent::MissionFailed { reason });
+                        self.phase = RacePhase::Finished;
+                        self.events.push(RaceEvent::RaceOver);
+                        self.mission = Some(m);
+                        return;
+                    }
+                } else {
+                    m.gap_violation_ms = 0;
+                }
+            }
+        }
+
+        // 5. Authentic Interactive Driver License Special Drills!
+        if !self.player_finished {
+            match m.config.special_drill.as_str() {
+                "basic_controls" => {
+                    // 0x00 Novice Driving Practice (`village_C005` plaza): verify all 4 core
+                    // controls (`↑` forward, `↓` reverse/brake, `←` left, `→` right) in any order!
+                    // Bitmask stored in `special_trigger_stage` (`bit 0=Up, 1=Down, 2=Left, 3=Right`).
+                    let mut mask = m.special_trigger_stage;
+                    if input.throttle > 0.5 && self.player.speed_kmh > 18.0 {
+                        mask |= 1 << 0;
+                    }
+                    if input.brake > 0.5 {
+                        mask |= 1 << 1;
+                    }
+                    if input.steer < -0.4 {
+                        mask |= 1 << 2;
+                    }
+                    if input.steer > 0.4 {
+                        mask |= 1 << 3;
+                    }
+                    if mask != m.special_trigger_stage {
+                        m.special_trigger_stage = mask;
+                        let done = mask.count_ones() as u8;
+                        m.target_hits = done;
+                        self.events.push(RaceEvent::MissionTargetHit {
+                            hits: done,
+                            needed: 4,
+                        });
+                        if done >= 4 {
+                            let ft = m.elapsed_ms;
+                            m.outcome = MissionOutcome::Passed;
+                            m.finish_time_ms = Some(ft);
+                            self.player_finished = true;
+                            self.player_finish_ms = Some(ft);
+                            self.player.is_locked = true;
+                            m.set_hint("基础驾驶全部完成！科目通过！", 2500);
+                            self.events.push(RaceEvent::MissionPassed { time_ms: ft });
+                            self.phase = RacePhase::FinishHold;
+                            self.finish_hold_until_ms = self.now_ms + 1600;
+                            self.mission = Some(m);
+                            return;
+                        } else {
+                            let next_tip = if (mask & 1) == 0 {
+                                "按 ↑ 向前加速"
+                            } else if (mask & 2) == 0 {
+                                "按 ↓ 体验刹车/后退"
+                            } else if (mask & 4) == 0 {
+                                "按 ← 向左转弯"
+                            } else {
+                                "按 → 向右转弯"
+                            };
+                            m.set_hint(format!("基础操控 {done}/4 · {next_tip}"), 3500);
+                        }
+                    } else if m.elapsed_ms < 250 {
+                        m.set_hint("基础驾驶练习：分别按下 ↑ ↓ ← → 四个方向键！", 4000);
+                    }
+                }
+                "shield_block" => {
+                    // 0x12 Shield Practice: telegraph missile warning at 1.8s, strike at 3.8s!
+                    if m.special_trigger_stage == 0 && m.elapsed_ms >= 1_800 {
+                        m.special_trigger_stage = 1;
+                        m.set_hint("导弹锁定警告！快按 Ctrl 开启护盾防御！", 2600);
+                    } else if m.special_trigger_stage == 1 && m.elapsed_ms >= 3_800 {
+                        m.special_trigger_stage = 2;
+                        let blocked = self.player_status.try_block_attack(self.now_ms);
+                        self.events.push(RaceEvent::ItemHit {
+                            attacker_idx: 0,
+                            target_idx: 0,
+                            item: ItemKind::Rocket,
+                            blocked,
+                        });
+                        if blocked {
+                            m.shield_blocked = true;
+                            m.set_hint("完美防御！全速冲过终点线！", 3000);
+                        } else {
+                            self.player_status.spin_until_ms = self.now_ms + 1100;
+                            self.damp_racer_velocity(0, 0.35, 3.0);
+                            m.set_hint("未及时防御！稳住方向冲向终点！", 2500);
+                        }
+                    }
+                }
+                "devil_run" => {
+                    // 0x21 & 0x41 Devil Practice: periodic authentic Devil inverted-steering pulses!
+                    let cycle = m.elapsed_ms / 8_500;
+                    if m.elapsed_ms >= 1_400 && (cycle as u8) + 1 > m.special_trigger_stage {
+                        m.special_trigger_stage = (cycle as u8) + 1;
+                        self.player_status.devil_until_ms = self.now_ms + 5_000;
+                        m.set_hint("大魔王生效中！左右方向已反转，保持平衡！", 3200);
+                    }
+                }
+                "waterbomb_escape" => {
+                    // 0x23 WaterBomb Escape: trap player at 2.2s so they tap Left/Right to escape!
+                    if m.special_trigger_stage == 0 && m.elapsed_ms >= 2_200 {
+                        m.special_trigger_stage = 1;
+                        self.player_status.trapped_until_ms = self.now_ms + 3_200;
+                        self.damp_racer_velocity(0, 0.15, 2.8);
+                        m.set_hint("陷入水泡！快速交替按 ← → 挣脱水炸弹！", 3600);
+                    } else if m.special_trigger_stage == 1
+                        && self.now_ms >= self.player_status.trapped_until_ms
+                    {
+                        m.special_trigger_stage = 2;
+                        m.set_hint("成功逃脱！全力冲向终点线！", 2600);
+                    }
+                }
+                "rocket_target" | "waterbomb_target" => {
+                    // Refill preloaded drill item if player missed so they can try again cleanly!
+                    if self.player_inventory.slots[0].is_none()
+                        && self.cubes.is_empty()
+                        && m.elapsed_ms >= 2_200
+                        && (m.elapsed_ms / 2_200) as u8 > m.special_trigger_stage
+                    {
+                        m.special_trigger_stage = (m.elapsed_ms / 2_200) as u8;
+                        if let Some(i0) = m.config.parsed_itemslot0() {
+                            self.player_inventory.push_item(i0);
+                            m.set_hint("已补充练习道具，瞄准靶标按 Ctrl 发射！", 1800);
+                        }
+                    }
+                }
+                "slot_changer" => {
+                    if m.special_trigger_stage == 0 && m.elapsed_ms >= 800 {
+                        m.special_trigger_stage = 1;
+                        m.set_hint("按 Alt/Tab 切换道具顺序，使用加速器冲过终点！", 3500);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 6. Evaluate Pass / Fail when player finishes (or rival wins first in Duel/KnockOut/Escape).
+        if self.player_finished {
+            let ft = self.player_finish_ms.unwrap_or(m.elapsed_ms);
+            m.finish_time_ms = Some(ft);
+            let rival_won_ahead = self
+                .ai_karts
+                .iter()
+                .any(|a| a.team != self.config.player_team && a.finished && a.finish_time_ms.unwrap_or(u32::MAX) < ft);
+            let fail_reason = match m.config.kind {
+                MissionKind::RivalDuel | MissionKind::KnockOut if rival_won_ahead => {
+                    Some("对手抢先冲过终点，再挑战一次吧！".to_string())
+                }
+                MissionKind::Escape if rival_won_ahead => {
+                    Some("追击者抢先冲线，逃脱失败！".to_string())
+                }
+                _ if m.config.target_hits_needed > 0
+                    && m.target_hits < m.config.target_hits_needed =>
+                {
+                    Some(format!(
+                        "目标命中不足 ({}/{})，请先用道具击中目标再冲线！",
+                        m.target_hits, m.config.target_hits_needed
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(reason) = fail_reason {
+                m.outcome = MissionOutcome::Failed(reason.clone());
+                self.events.push(RaceEvent::MissionFailed { reason });
+            } else {
+                m.outcome = MissionOutcome::Passed;
+                self.events.push(RaceEvent::MissionPassed { time_ms: ft });
+            }
+            // Snappy 1.8s celebration hold so the result ceremony arrives smoothly.
+            self.finish_hold_until_ms = self.now_ms + 1800;
+        }
+
+        self.mission = Some(m);
     }
 
     pub fn elapsed_race_ms(&self) -> u32 {
@@ -2045,7 +2563,16 @@ impl RaceWorld {
                     let rank = self.rank_of(r_idx);
                     let tier = RankTier::from_rank(rank, total);
                     let seed = self.next_rand();
-                    let rolled = self.item_tables.roll_item(team, tier, seed);
+                    let mission_cube_pool = self
+                        .mission
+                        .as_ref()
+                        .map(|m| m.config.parsed_cube_items())
+                        .filter(|v| !v.is_empty());
+                    let rolled = if let Some(pool) = mission_cube_pool {
+                        pool[(seed as usize) % pool.len()]
+                    } else {
+                        self.item_tables.roll_item(team, tier, seed)
+                    };
                     let pushed = if r_idx == 0 {
                         self.player_inventory.push_item(rolled)
                     } else if r_idx < remote_end {
@@ -2976,13 +3503,40 @@ impl RaceWorld {
                 } => {
                     // Authentic finish-line crossing audio (`FUN_0058f710`: `race_over` chime +
                     // `sound/bgm/main/game_win` / `game_lose` finish fanfare!).
-                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/race_over", 0.95, 0.0);
-                    let fanfare = if self.player_won_finish() {
-                        "sound/bgm/main/game_win"
-                    } else {
-                        "sound/bgm/main/game_lose"
-                    };
-                    if let Ok(clip) = bank.load(vfs, fanfare) {
+                    // Mission runs play `missionSuccess@zz` / `missionFail@zz` via MissionPassed/Failed.
+                    if self.mission.is_none() {
+                        let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/race_over", 0.95, 0.0);
+                        let fanfare = if self.player_won_finish() {
+                            "sound/bgm/main/game_win"
+                        } else {
+                            "sound/bgm/main/game_lose"
+                        };
+                        if let Ok(clip) = bank.load(vfs, fanfare) {
+                            mixer.play_bgm_once(clip, 0.52);
+                        }
+                    }
+                }
+                RaceEvent::MissionStart => {
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/mission_start", 0.9, 0.0);
+                }
+                RaceEvent::MissionCountdownTick(_) => {
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/mission_count", 0.85, 0.0);
+                }
+                RaceEvent::MissionCheckpoint { .. } | RaceEvent::MissionTargetHit { .. } => {
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/득점음", 0.9, 0.0);
+                }
+                RaceEvent::MissionCollision { .. } => {
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/실점음", 0.9, 0.0);
+                }
+                RaceEvent::MissionPassed { .. } => {
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/missionSuccess@zz", 0.95, 0.0);
+                    if let Ok(clip) = bank.load(vfs, "sound/bgm/main/game_win") {
+                        mixer.play_bgm_once(clip, 0.52);
+                    }
+                }
+                RaceEvent::MissionFailed { .. } => {
+                    let _ = kr_audio::trigger_cue(bank, vfs, mixer, "sound/fx/etc/missionFail@zz", 0.95, 0.0);
+                    if let Ok(clip) = bank.load(vfs, "sound/bgm/main/game_lose") {
                         mixer.play_bgm_once(clip, 0.52);
                     }
                 }

@@ -21,6 +21,8 @@ const AI_MAX_N2O_STOCK: u8 = 2;
 pub struct AiKart {
     pub index: usize,
     pub name: String,
+    pub char_name: String,
+    pub is_stationary_target: bool,
     pub team: TeamId,
     pub pos: Vec3,
     pub prev_pos: Vec3,
@@ -164,6 +166,8 @@ impl AiKart {
         Self {
             index,
             name: name.into(),
+            char_name: String::new(),
+            is_stationary_target: false,
             team: TeamId::Red,
             pos: start.pos,
             prev_pos: start.pos,
@@ -256,6 +260,69 @@ impl AiKart {
         self.last_computed_pos = self.pos;
         let avoid_push = desired_lat.clamp(-0.22, 0.22) * 1.8;
         self.bump_lane_avoid = (self.bump_lane_avoid + avoid_push).clamp(-2.0, 2.0);
+    }
+
+    /// Places a mission rival or target dummy `lead_m` ahead along the course spline (or at an
+    /// explicit `ToDummy` target position when `override_pos` is provided), snapped cleanly to
+    /// the drivable road surface.
+    pub fn place_for_mission(
+        &mut self,
+        lead_m: f32,
+        override_pos: Option<Vec3>,
+        course: &CourseGraph,
+        track: &TrackCollisionWorld,
+    ) {
+        let (pt, dir) = if let Some(p) = override_pos {
+            let (_, d) = course.sample_ahead(&self.progress, lead_m.max(10.0));
+            (p, d)
+        } else if lead_m > 0.5 {
+            course.sample_ahead(&self.progress, lead_m)
+        } else {
+            return;
+        };
+        let fwd = Vec3::new(dir.x, dir.y, 0.0).normalize_or(self.forward);
+        let up = Vec3::Z;
+        let right = fwd.cross(up).normalize_or(Vec3::X);
+        let snapped_z = track
+            .raycast_road_only_fast(
+                pt + Vec3::Z * 4.5,
+                Vec3::NEG_Z * 16.0,
+                false,
+                &mut self.ray_scratch,
+            )
+            .map(|h| h.point.z + 0.35)
+            .unwrap_or(pt.z + 0.35);
+        let final_pos = Vec3::new(pt.x, pt.y, snapped_z);
+        self.pos = final_pos;
+        self.prev_pos = final_pos;
+        self.last_computed_pos = final_pos;
+        self.smooth_z = snapped_z;
+        self.forward = fwd;
+        self.visual_forward = fwd;
+        self.rot = Mat3::from_cols(right, -fwd, up);
+        self.cur_lane = 0.0;
+        self.start_back_offset_m = 0.0;
+        // Advance course progress to match placed position so gap/rank math starts accurately.
+        if lead_m > 0.5 {
+            let mut rem = lead_m;
+            let mut sec_id = course.start_section;
+            let mut sec_s = 0.0f32;
+            for _ in 0..32 {
+                let sec = &course.sections[sec_id];
+                let left = (sec.length - sec_s).max(0.0);
+                if rem <= left || sec.nexts.is_empty() {
+                    sec_s = (sec_s + rem).min(sec.length);
+                    break;
+                }
+                rem -= left;
+                sec_id = sec.nexts[0];
+                sec_s = 0.0;
+            }
+            self.progress.section_id = sec_id;
+            self.progress.section_progress = sec_s;
+            self.progress.total_progress = lead_m;
+            self.progress.has_left_start = lead_m > 3.0;
+        }
     }
 
     pub fn trigger_boost(&mut self, duration_ms: u32, now_ms: u32, mul: f32) {
@@ -419,6 +486,12 @@ impl AiKart {
     ) {
         self.prev_pos = self.pos;
         let dt = (dt_ms as f32 * 0.001).clamp(1e-4, 0.1);
+        if self.is_stationary_target {
+            self.speed = 0.0;
+            self.velocity = Vec3::ZERO;
+            self.grounded = true;
+            return;
+        }
         if !can_move {
             self.stuck_since_ms = now_ms;
             self.stuck_pos = self.pos;

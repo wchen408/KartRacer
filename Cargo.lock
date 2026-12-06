@@ -1434,6 +1434,7 @@ dependencies = [
  "aes-gcm",
  "getrandom 0.2.17",
  "glam",
+ "image",
  "kr-audio",
  "kr-game",
  "kr-launcher",

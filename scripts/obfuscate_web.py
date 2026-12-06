@@ -335,13 +335,20 @@ def main() -> None:
     staged_glue = stage_dir / "glue_mangled.js"
     staged_glue.write_text(mangled_js, "utf-8")
 
-    # Stage `app.js` wired to `glue_mangled.js` so `esbuild` bundles & minifies everything into one file
+    # Stage `app.js` wired to `glue_mangled.js` & `web/campaign.js` so `esbuild` bundles & minifies everything into one file
     app_src = app_in.read_text("utf-8")
     app_patched = re.sub(
         r'from\s+["\']\./pkg/kr_web\.js(?:\?[^"\']*)?["\']',
         f'from "{staged_glue.resolve()}"',
         app_src,
     )
+    campaign_in = web_dir / "campaign.js"
+    if campaign_in.is_file():
+        app_patched = re.sub(
+            r'from\s+["\']\./campaign\.js(?:\?[^"\']*)?["\']',
+            f'from "{campaign_in.resolve()}"',
+            app_patched,
+        )
     staged_app = stage_dir / "app_entry.js"
     staged_app.write_text(app_patched, "utf-8")
 
