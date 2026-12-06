@@ -300,14 +300,14 @@ pub fn compile_scene(root: &ReObject, base_transform: Mat4) -> CompiledScene {
     }
 }
 
-struct SceneBuilder {
-    name: String,
-    batches: Vec<DrawBatch>,
-    toon_outlines: Vec<ToonOutlineBatch>,
-    dummies: Vec<DummyMarker>,
-    bounds_min: Vec3,
-    bounds_max: Vec3,
-    fog: Option<FogPropData>,
+pub(crate) struct SceneBuilder {
+    pub(crate) name: String,
+    pub(crate) batches: Vec<DrawBatch>,
+    pub(crate) toon_outlines: Vec<ToonOutlineBatch>,
+    pub(crate) dummies: Vec<DummyMarker>,
+    pub(crate) bounds_min: Vec3,
+    pub(crate) bounds_max: Vec3,
+    pub(crate) fog: Option<FogPropData>,
 }
 
 impl SceneBuilder {
@@ -462,7 +462,7 @@ impl SceneBuilder {
         }
     }
 
-    fn push_mesh(
+    pub(crate) fn push_mesh(
         &mut self,
         node: &ReNode,
         mesh: &MeshData,
@@ -531,7 +531,7 @@ impl SceneBuilder {
     /// - `data.aux_vecs2`: 3D normals
     /// - `data.normals`: 12B corners `[u16 unk, u16 normal_idx, f32 u, f32 v]`
     /// - `data.edges_or_faces`: 20B faces `[u16 corner0..2, u16 adj0..2, u16 pos0..2, u8 two_sided, u8 crease_flag]`
-    fn push_toon_rigid(
+    pub(crate) fn push_toon_rigid(
         &mut self,
         node: &ReNode,
         data: &ToonRigidData,
@@ -743,7 +743,7 @@ impl SceneBuilder {
 
     /// Compiles a `ReToonSkinned` character mesh (`36B` vertex = `pos3 + norm3 + b0:u16 + b1:u16 + w0:f32 + w1:f32`,
     /// `100B` bone = `inv_bind(3x4) + rest_local(3x4) + parent:i8`), optionally posed by `bone_world`.
-    fn push_toon_skinned(
+    pub(crate) fn push_toon_skinned(
         &mut self,
         node: &ReNode,
         data: &ToonSkinnedData,
@@ -937,6 +937,14 @@ pub fn eval_float_track(track: &KeyTrack, time_ms: f32) -> Option<f32> {
     }
     for k in track.keys.iter().skip(1) {
         if let Some(cur) = extract(k) {
+            if track.interp == 3 {
+                // Step/constant keyframe (`0x87dd40`): hold previous value until `time_ms >= cur.0`.
+                if time_ms < cur.0 {
+                    return Some(prev.1);
+                }
+                prev = cur;
+                continue;
+            }
             if time_ms <= cur.0 {
                 let span = (cur.0 - prev.0).max(1e-4);
                 let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
@@ -974,6 +982,13 @@ pub fn eval_vec3_track(track: &KeyTrack, time_ms: f32) -> Option<Vec3> {
     }
     for k in track.keys.iter().skip(1) {
         if let Some(cur) = extract(k) {
+            if track.interp == 3 {
+                if time_ms < cur.0 {
+                    return Some(prev.1);
+                }
+                prev = cur;
+                continue;
+            }
             if time_ms <= cur.0 {
                 let span = (cur.0 - prev.0).max(1e-4);
                 let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
@@ -1000,7 +1015,7 @@ pub fn eval_quat_track(track: &KeyTrack, time_ms: f32) -> Option<Quat> {
     }
     let extract = |k: &TontrollerKey| -> Option<(f32, Quat)> {
         match *k {
-            // KartRider stores quaternions as `[w, x, y, z]` (`CharSequence` `slot[0..23]`).
+            // KartRider stores quaternions as `[w, x, y, z]` (`CharSequence` `slot[0..23]`, `0x525340`).
             TontrollerKey::Quat { time, val } | TontrollerKey::QuatTcb { time, val, .. } => {
                 let q = Quat::from_xyzw(val[1], val[2], val[3], val[0]);
                 if q.is_finite() && q.length_squared() > 1e-6 {
@@ -1018,11 +1033,57 @@ pub fn eval_quat_track(track: &KeyTrack, time_ms: f32) -> Option<Quat> {
     }
     for k in track.keys.iter().skip(1) {
         if let Some(cur) = extract(k) {
+            if track.interp == 3 {
+                if time_ms < cur.0 {
+                    return Some(prev.1);
+                }
+                prev = cur;
+                continue;
+            }
             if time_ms <= cur.0 {
                 let span = (cur.0 - prev.0).max(1e-4);
                 let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
                 let q1 = if prev.1.dot(cur.1) < 0.0 { -cur.1 } else { cur.1 };
                 return Some(prev.1.slerp(q1, t).normalize());
+            }
+            prev = cur;
+        }
+    }
+    Some(prev.1)
+}
+
+pub fn eval_color_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> {
+    if track.keys.is_empty() {
+        return None;
+    }
+    let extract = |k: &TontrollerKey| -> Option<(f32, [f32; 4])> {
+        match *k {
+            TontrollerKey::Color { time, rgba, .. } => Some((time, unpack_d3d_color(rgba))),
+            _ => None,
+        }
+    };
+    let mut prev = extract(&track.keys[0])?;
+    if time_ms <= prev.0 {
+        return Some(prev.1);
+    }
+    for k in track.keys.iter().skip(1) {
+        if let Some(cur) = extract(k) {
+            if track.interp == 3 {
+                if time_ms < cur.0 {
+                    return Some(prev.1);
+                }
+                prev = cur;
+                continue;
+            }
+            if time_ms <= cur.0 {
+                let span = (cur.0 - prev.0).max(1e-4);
+                let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
+                return Some([
+                    prev.1[0] + (cur.1[0] - prev.1[0]) * t,
+                    prev.1[1] + (cur.1[1] - prev.1[1]) * t,
+                    prev.1[2] + (cur.1[2] - prev.1[2]) * t,
+                    prev.1[3] + (cur.1[3] - prev.1[3]) * t,
+                ]);
             }
             prev = cur;
         }
@@ -2434,7 +2495,7 @@ pub fn compile_kart_parts_with_transform(
     }
 }
 
-fn should_render_visual(node: &ReNode) -> bool {
+pub(crate) fn should_render_visual(node: &ReNode) -> bool {
     // `visual_flags`: bit 0 or 0x1 can mark hidden/helper visuals in some assets; inspect empirically.
     let _ = node.visual_flags;
     true
@@ -2468,7 +2529,7 @@ fn unpack_d3d_color(bgra: u32) -> [f32; 4] {
     [r, g, b, a]
 }
 
-fn apply_property(mat: &mut MaterialState, prop: &ReObject) {
+pub(crate) fn apply_property(mat: &mut MaterialState, prop: &ReObject) {
     match &prop.kind {
         ReObjectKind::TexProperty(tp) => {
             if tp.texture_name.is_some() {
@@ -2518,7 +2579,7 @@ fn apply_property(mat: &mut MaterialState, prop: &ReObject) {
 }
 
 /// Extract the local translation of a `ToMovableObject` root visual node, if present.
-fn movable_root_trans(obj: &ReObject) -> Option<[f32; 3]> {
+pub(crate) fn movable_root_trans(obj: &ReObject) -> Option<[f32; 3]> {
     match &obj.kind {
         ReObjectKind::Relement(n)
         | ReObjectKind::ReBillboard(n)
