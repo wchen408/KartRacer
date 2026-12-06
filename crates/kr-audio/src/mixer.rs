@@ -617,6 +617,13 @@ impl AudioMixer {
         }
     }
 
+    pub fn is_bgm_playing(&self) -> bool {
+        let Ok(g) = self.state.lock() else {
+            return false;
+        };
+        g.bgm.is_some()
+    }
+
     pub fn active_voice_count(&self) -> usize {
         let Ok(g) = self.state.lock() else {
             return 0;

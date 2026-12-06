@@ -3,9 +3,52 @@
 //!
 //! Zero external font or image dependencies — runs identically on native macOS Metal and WebAssembly.
 
-use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
+use std::sync::{Mutex, OnceLock};
+
+use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexId, UiTexMeta};
 use kr_render::tex::decode_image_bytes;
 use wgpu::{Device, Queue};
+
+use crate::cjk_font::{
+    cjk_slot, CJK_ATLAS_H, CJK_ATLAS_W, CJK_CELL_SZ, CJK_COLS, CJK_ROWS, KART_UI_CJK_CLEAN_PNG,
+};
+
+/// Maps `(ui_font_id, ui_font_clean_id)` -> `(cjk_outline_id, cjk_clean_id)` so every existing
+/// `draw_hd_text` / `draw_hd_text_center` / `draw_hd_text_right` call automatically renders
+/// Retina Simplified Chinese glyphs without changing a single call signature.
+static CJK_FONT_PAIRS: OnceLock<Mutex<Vec<(UiTexId, UiTexId, UiTexId, UiTexId)>>> = OnceLock::new();
+
+fn register_cjk_font_pair(
+    ui_font: UiTexId,
+    ui_clean: UiTexId,
+    cjk_outline: UiTexId,
+    cjk_clean: UiTexId,
+) {
+    let lock = CJK_FONT_PAIRS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut list) = lock.lock() {
+        list.retain(|e| e.0 != ui_font && e.1 != ui_clean);
+        list.push((ui_font, ui_clean, cjk_outline, cjk_clean));
+        if list.len() > 32 {
+            let excess = list.len() - 32;
+            list.drain(0..excess);
+        }
+    }
+}
+
+#[inline]
+fn resolve_cjk_font_id(font_id: UiTexId) -> Option<UiTexId> {
+    let lock = CJK_FONT_PAIRS.get()?;
+    let list = lock.lock().ok()?;
+    for &(u_out, u_cln, c_out, c_cln) in list.iter().rev() {
+        if font_id == u_out {
+            return Some(c_out);
+        }
+        if font_id == u_cln {
+            return Some(c_cln);
+        }
+    }
+    None
+}
 
 const FONT_COLS: u32 = 16;
 const FONT_ROWS: u32 = 4;
@@ -65,6 +108,10 @@ pub struct HdHudAssets {
     pub ui_font: UiTexMeta,
     /// Upright crisp clean KartRider UI bold font without outline (dark text on silver/white cards).
     pub ui_font_clean: UiTexMeta,
+    /// Retina PingFang SC outlined CJK UI font atlas (paired automatically with `ui_font`).
+    pub ui_font_cjk: UiTexMeta,
+    /// Retina PingFang SC clean CJK UI font atlas (paired automatically with `ui_font_clean`).
+    pub ui_font_cjk_clean: UiTexMeta,
     /// Glossy luminous sapphire-azure KartRider pill button.
     pub pill_blue: UiTexMeta,
     /// Glossy sky-cyan KartRider pill button (`SOLO RACE` & `SPEED SOLO` header pill).
@@ -143,6 +190,8 @@ impl HdHudAssets {
             font: meta,
             ui_font: meta,
             ui_font_clean: meta,
+            ui_font_cjk: meta,
+            ui_font_cjk_clean: meta,
             pill_blue: meta,
             pill_cyan: meta,
             pill_gold: meta,
@@ -229,13 +278,49 @@ impl HdHudAssets {
             &ui_clean_rgba,
         );
 
+        let cjk_dec = decode_image_bytes(KART_UI_CJK_CLEAN_PNG, "__hd_ui_cjk_clean__.png")
+            .expect("embedded kart_ui_cjk_clean.png valid");
+        let cjk_outlined_rgba = synthesize_outlined_cjk_font(
+            &cjk_dec.rgba8,
+            cjk_dec.width,
+            cjk_dec.height,
+            CJK_CELL_SZ,
+        );
+        let ui_font_cjk = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_ui_font_cjk__",
+            cjk_dec.width,
+            cjk_dec.height,
+            &cjk_outlined_rgba,
+        );
+        let mut cjk_clean_rgba = cjk_dec.rgba8;
+        prepare_clean_ui_font(&mut cjk_clean_rgba);
+        let ui_font_cjk_clean = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_ui_font_cjk_clean__",
+            cjk_dec.width,
+            cjk_dec.height,
+            &cjk_clean_rgba,
+        );
+        register_cjk_font_pair(
+            ui_font.id,
+            ui_font_clean.id,
+            ui_font_cjk.id,
+            ui_font_cjk_clean.id,
+        );
+
+        // Unified Login-Style Modern Architectural Button Palette:
+        // Steel-Navy Azure (`#3a5f8f -> #274469 -> #1e3554`), Motorsport Gold (`#e5be46 -> #cfa22b`),
+        // Brushed Login Chrome (`#eef3f8 -> #cbd5e1`), Muted Racing Crimson (`#cb4242 -> #821b1b`)!
         let pill_blue_rgba = rasterize_gloss_pill(
             256,
             96,
-            [0.24, 0.70, 1.00],
-            [0.09, 0.48, 0.94],
-            [0.05, 0.30, 0.76],
-            [0.04, 0.16, 0.42],
+            [0.26, 0.42, 0.62],
+            [0.18, 0.31, 0.48],
+            [0.13, 0.23, 0.37],
+            [0.09, 0.15, 0.25],
         );
         let pill_blue =
             ov.register_rgba_texture(dev, q, "__hd_pill_blue__", 256, 96, &pill_blue_rgba);
@@ -243,10 +328,10 @@ impl HdHudAssets {
         let pill_cyan_rgba = rasterize_gloss_pill(
             256,
             96,
-            [0.14, 0.78, 0.98],
-            [0.02, 0.56, 0.88],
-            [0.01, 0.38, 0.68],
-            [0.02, 0.18, 0.40],
+            [0.24, 0.48, 0.68],
+            [0.16, 0.36, 0.54],
+            [0.11, 0.27, 0.42],
+            [0.08, 0.18, 0.30],
         );
         let pill_cyan =
             ov.register_rgba_texture(dev, q, "__hd_pill_cyan__", 256, 96, &pill_cyan_rgba);
@@ -254,10 +339,10 @@ impl HdHudAssets {
         let pill_gold_rgba = rasterize_gloss_pill(
             256,
             96,
-            [0.98, 0.66, 0.14],
-            [0.92, 0.45, 0.04],
-            [0.76, 0.28, 0.02],
-            [0.34, 0.12, 0.02],
+            [0.83, 0.63, 0.14],
+            [0.72, 0.50, 0.08],
+            [0.58, 0.39, 0.04],
+            [0.36, 0.24, 0.03],
         );
         let pill_gold =
             ov.register_rgba_texture(dev, q, "__hd_pill_gold__", 256, 96, &pill_gold_rgba);
@@ -265,10 +350,10 @@ impl HdHudAssets {
         let pill_silver_rgba = rasterize_gloss_pill(
             256,
             96,
-            [1.00, 1.00, 1.00],
-            [0.93, 0.96, 0.99],
-            [0.82, 0.87, 0.94],
-            [0.26, 0.38, 0.56],
+            [0.95, 0.97, 0.99],
+            [0.87, 0.90, 0.94],
+            [0.79, 0.84, 0.89],
+            [0.28, 0.35, 0.44],
         );
         let pill_silver =
             ov.register_rgba_texture(dev, q, "__hd_pill_silver__", 256, 96, &pill_silver_rgba);
@@ -276,10 +361,10 @@ impl HdHudAssets {
         let pill_red_rgba = rasterize_gloss_pill(
             256,
             96,
-            [0.96, 0.32, 0.36],
-            [0.82, 0.13, 0.19],
-            [0.56, 0.05, 0.10],
-            [0.26, 0.03, 0.06],
+            [0.82, 0.27, 0.27],
+            [0.69, 0.18, 0.18],
+            [0.54, 0.12, 0.12],
+            [0.32, 0.08, 0.08],
         );
         let pill_red =
             ov.register_rgba_texture(dev, q, "__hd_pill_red__", 256, 96, &pill_red_rgba);
@@ -287,10 +372,10 @@ impl HdHudAssets {
         let pill_emerald_rgba = rasterize_gloss_pill(
             160,
             56,
-            [0.16, 0.78, 0.42],
-            [0.07, 0.58, 0.27],
-            [0.04, 0.42, 0.19],
-            [0.03, 0.22, 0.11],
+            [0.20, 0.56, 0.40],
+            [0.14, 0.44, 0.31],
+            [0.10, 0.34, 0.24],
+            [0.06, 0.22, 0.15],
         );
         let pill_emerald =
             ov.register_rgba_texture(dev, q, "__hd_pill_emerald__", 160, 56, &pill_emerald_rgba);
@@ -298,10 +383,10 @@ impl HdHudAssets {
         let pill_amber_tag_rgba = rasterize_gloss_pill(
             160,
             56,
-            [0.96, 0.66, 0.14],
-            [0.86, 0.46, 0.04],
-            [0.68, 0.30, 0.02],
-            [0.32, 0.14, 0.02],
+            [0.83, 0.62, 0.14],
+            [0.71, 0.49, 0.08],
+            [0.56, 0.37, 0.04],
+            [0.36, 0.24, 0.03],
         );
         let pill_amber_tag = ov.register_rgba_texture(
             dev,
@@ -323,11 +408,11 @@ impl HdHudAssets {
         let panel_well_light_rgba = rasterize_flat_rounded_card(
             256,
             256,
-            20.0,
+            5.0,
             2.2,
-            [0.94, 0.965, 0.995],
-            [0.90, 0.935, 0.985],
-            [0.70, 0.79, 0.90],
+            [0.92, 0.945, 0.97],
+            [0.86, 0.895, 0.935],
+            [0.34, 0.42, 0.52],
         );
         let panel_well_light = ov.register_rgba_texture(
             dev,
@@ -341,11 +426,11 @@ impl HdHudAssets {
         let slot_empty_rgba = rasterize_flat_rounded_card(
             256,
             128,
-            16.0,
-            2.0,
-            [0.865, 0.902, 0.960],
-            [0.840, 0.882, 0.948],
-            [0.74, 0.81, 0.91],
+            4.0,
+            1.8,
+            [0.82, 0.86, 0.905],
+            [0.78, 0.825, 0.878],
+            [0.54, 0.62, 0.71],
         );
         let slot_empty =
             ov.register_rgba_texture(dev, q, "__hd_slot_empty__", 256, 128, &slot_empty_rgba);
@@ -353,11 +438,11 @@ impl HdHudAssets {
         let panel_sapphire_rgba = rasterize_flat_rounded_card(
             256,
             256,
-            20.0,
+            5.0,
             2.6,
-            [0.145, 0.275, 0.535],
-            [0.095, 0.195, 0.405],
-            [0.065, 0.140, 0.305],
+            [0.165, 0.235, 0.330],
+            [0.125, 0.180, 0.255],
+            [0.20, 0.255, 0.333],
         );
         let panel_sapphire = ov.register_rgba_texture(
             dev,
@@ -461,10 +546,10 @@ impl HdHudAssets {
         let ready_badge_rgba = rasterize_gloss_pill(
             256,
             64,
-            [0.96, 0.66, 0.14],
-            [0.90, 0.44, 0.04],
-            [0.74, 0.27, 0.02],
-            [0.32, 0.12, 0.02],
+            [0.91, 0.76, 0.29],
+            [0.83, 0.65, 0.19],
+            [0.72, 0.54, 0.12],
+            [0.48, 0.35, 0.07],
         );
         let ready_badge =
             ov.register_rgba_texture(dev, q, "__hd_ready_badge__", 256, 64, &ready_badge_rgba);
@@ -549,6 +634,8 @@ impl HdHudAssets {
             font,
             ui_font,
             ui_font_clean,
+            ui_font_cjk,
+            ui_font_cjk_clean,
             pill_blue,
             pill_cyan,
             pill_gold,
@@ -1301,6 +1388,101 @@ fn synthesize_outlined_ui_font(clean_rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// Synthesizes a crisp dark-slate outlined + soft-shadowed Retina CJK UI atlas (`48x48` cells)
+/// directly from `kart_ui_cjk_clean.png` so white/gold Simplified Chinese text stays 100% legible
+/// on steel-navy headers and motorsport-gold buttons.
+fn synthesize_outlined_cjk_font(clean_rgba: &[u8], w: u32, h: u32, cell_sz: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for px in out.chunks_exact_mut(4) {
+        px[0] = 15;
+        px[1] = 23;
+        px[2] = 42;
+        px[3] = 0;
+    }
+    let mut ring_offsets: Vec<(i32, i32, f32)> = Vec::new();
+    let outline_r = 2.0f32;
+    for dy in -3..=3 {
+        for dx in -3..=3 {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            if d <= outline_r + 0.85 {
+                let wt = 1.0 - smoothstep(outline_r - 0.7, outline_r + 0.7, d);
+                if wt > 0.01 {
+                    ring_offsets.push((dx, dy, wt));
+                }
+            }
+        }
+    }
+    let cols = w / cell_sz;
+    let rows = h / cell_sz;
+    let cell_n = (cell_sz * cell_sz) as usize;
+    let mut alpha_cell = vec![0.0f32; cell_n];
+
+    for cy in 0..rows {
+        for cx in 0..cols {
+            let ox = cx * cell_sz;
+            let oy = cy * cell_sz;
+            let mut min_x = cell_sz as i32;
+            let mut max_x = -1i32;
+            let mut min_y = cell_sz as i32;
+            let mut max_y = -1i32;
+            for ly in 0..cell_sz {
+                let row_off = ((oy + ly) * w + ox) as usize;
+                let cell_off = (ly * cell_sz) as usize;
+                for lx in 0..cell_sz {
+                    let a = clean_rgba[(row_off + lx as usize) * 4 + 3] as f32 / 255.0;
+                    alpha_cell[cell_off + lx as usize] = a;
+                    if a > 0.01 {
+                        min_x = min_x.min(lx as i32);
+                        max_x = max_x.max(lx as i32);
+                        min_y = min_y.min(ly as i32);
+                        max_y = max_y.max(ly as i32);
+                    }
+                }
+            }
+            if max_x < min_x {
+                continue;
+            }
+            let x0 = (min_x - 3).max(1) as u32;
+            let x1 = (max_x + 4).min(cell_sz as i32 - 2) as u32;
+            let y0 = (min_y - 3).max(1) as u32;
+            let y1 = (max_y + 4).min(cell_sz as i32 - 2) as u32;
+            for ly in y0..=y1 {
+                for lx in x0..=x1 {
+                    let fill_a = alpha_cell[(ly * cell_sz + lx) as usize].powf(0.86);
+                    let mut out_a = 0.0f32;
+                    for &(dx, dy, wt) in &ring_offsets {
+                        let sx = lx as i32 + dx;
+                        let sy = ly as i32 + dy;
+                        if (0..cell_sz as i32).contains(&sx) && (0..cell_sz as i32).contains(&sy) {
+                            let s = alpha_cell[(sy as u32 * cell_sz + sx as u32) as usize] * wt;
+                            if s > out_a {
+                                out_a = s;
+                            }
+                        }
+                    }
+                    let sx = (lx as i32 - 1).clamp(0, cell_sz as i32 - 1) as u32;
+                    let sy = (ly as i32 - 2).clamp(0, cell_sz as i32 - 1) as u32;
+                    let shad_a = alpha_cell[(sy * cell_sz + sx) as usize] * 0.45;
+                    let mut px = [0.0f32; 4];
+                    if shad_a > 0.004 {
+                        blend_over(&mut px, [0.02, 0.05, 0.12, shad_a]);
+                    }
+                    if out_a > 0.004 {
+                        blend_over(&mut px, [0.06, 0.10, 0.18, (out_a * 0.88).min(0.88)]);
+                    }
+                    if fill_a > 0.004 {
+                        blend_over(&mut px, [1.0, 1.0, 1.0, fill_a]);
+                    }
+                    if px[3] > 0.003 {
+                        write_px(&mut out, w, ox + lx, oy + ly, px);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 #[inline]
 fn sd_rounded_box(px: f32, py: f32, hx: f32, hy: f32, r: f32) -> f32 {
     let qx = px.abs() - (hx - r);
@@ -1325,7 +1507,7 @@ fn rasterize_gloss_pill(
     let fh = h as f32;
     let hx = fw * 0.5 - 2.5;
     let hy = fh * 0.5 - 3.0;
-    let r = (hy * 0.72).min(34.0);
+    let r = 7.0f32;
     let border_w = 2.4f32;
 
     for y in 0..h {
@@ -1389,15 +1571,15 @@ fn rasterize_gloss_pill(
     buf
 }
 
-/// Frosted translucent royal-sapphire glass capsule for `LUCCI` and `RP` header chips.
+/// Crisp translucent steel-slate glass chip for `LUCCI` and `RP` header badges.
 fn rasterize_glass_pill(w: u32, h: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 2.0;
     let hy = fh * 0.5 - 2.0;
-    let r = hy;
-    let border_w = 2.0f32;
+    let r = 5.0f32;
+    let border_w = 1.8f32;
 
     for y in 0..h {
         let py = y as f32 + 0.5 - fh * 0.5;
@@ -1411,80 +1593,93 @@ fn rasterize_glass_pill(w: u32, h: u32) -> Vec<u8> {
             }
             let inner_a = 1.0 - smoothstep(-border_w - 0.7, -border_w + 0.7, d);
             let fill_rgb = [
-                lerp(0.20, 0.09, v),
-                lerp(0.35, 0.19, v),
-                lerp(0.62, 0.42, v),
+                lerp(0.14, 0.09, v),
+                lerp(0.21, 0.14, v),
+                lerp(0.31, 0.22, v),
             ];
-            let gloss = (1.0 - smoothstep(0.10, 0.42, v)) * 0.14;
+            let gloss = (1.0 - smoothstep(0.08, 0.35, v)) * 0.08;
             let rim_rgb = [
-                lerp(0.76, 0.44, v),
-                lerp(0.89, 0.64, v),
-                lerp(1.00, 0.88, v),
+                lerp(0.56, 0.36, v),
+                lerp(0.67, 0.46, v),
+                lerp(0.80, 0.58, v),
             ];
             let rgb = [
                 lerp(rim_rgb[0], clamp01(fill_rgb[0] + gloss), inner_a),
                 lerp(rim_rgb[1], clamp01(fill_rgb[1] + gloss), inner_a),
                 lerp(rim_rgb[2], clamp01(fill_rgb[2] + gloss), inner_a),
             ];
-            let alpha = outer_a * lerp(0.88, 0.74, inner_a);
+            let alpha = outer_a * lerp(0.92, 0.84, inner_a);
             write_px(&mut buf, w, x, y, [rgb[0], rgb[1], rgb[2], alpha]);
         }
     }
     buf
 }
 
-/// Deep Royal-Sapphire header bar with crisp top glass highlight and delicate cyan bottom rim.
+/// Login-style Architectural Steel-Navy header bar (`#223042 -> #2b3d54 -> #3a5578`)
+/// with subtle fading right-side checkered flag strip matching `.login-box-header`!
 fn rasterize_title_bar(w: u32, h: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 2.0;
     let hy = fh * 0.5 - 2.0;
-    let r = 16.0f32;
-    let border_w = 2.2f32;
+    let r = 4.0f32;
+    let border_w = 2.0f32;
 
     for y in 0..h {
         let py = y as f32 + 0.5 - fh * 0.5;
         let v = (y as f32 + 0.5) / fh;
         for x in 0..w {
             let px = x as f32 + 0.5 - fw * 0.5;
+            let u = (x as f32 + 0.5) / fw;
             let d = sd_rounded_box(px, py, hx, hy, r);
             let outer_a = 1.0 - smoothstep(-0.75, 0.85, d);
             if outer_a < 0.002 {
                 continue;
             }
             let inner_a = 1.0 - smoothstep(-border_w - 0.7, -border_w + 0.7, d);
-            // Rich Royal-Sapphire vertical gradient (#274B90 -> #1B3870 -> #122650)
-            let base = if v < 0.52 {
-                let t = smoothstep(0.04, 0.52, v);
+            // Horizontal steel-navy gradient matching `.login-box-header` (`#223042 -> #2b3d54 -> #3a5578`)
+            let mut base = if u < 0.65 {
+                let t = u / 0.65;
                 [
-                    lerp(0.180, 0.118, t),
-                    lerp(0.340, 0.232, t),
-                    lerp(0.620, 0.470, t),
+                    lerp(0.133, 0.169, t),
+                    lerp(0.188, 0.239, t),
+                    lerp(0.259, 0.329, t),
                 ]
             } else {
-                let t = smoothstep(0.52, 0.96, v);
+                let t = (u - 0.65) / 0.35;
                 [
-                    lerp(0.118, 0.075, t),
-                    lerp(0.232, 0.160, t),
-                    lerp(0.470, 0.355, t),
+                    lerp(0.169, 0.227, t),
+                    lerp(0.239, 0.333, t),
+                    lerp(0.329, 0.471, t),
                 ]
             };
-            // Subtle top specular sheen + delicate luminous cyan hairline near bottom edge
-            let top_sheen = (1.0 - smoothstep(0.06, 0.28, v)) * 0.14;
-            let top_rim = (1.0 - smoothstep(-border_w - 2.6, -border_w, d))
-                * (1.0 - smoothstep(0.14, 0.45, v))
-                * 0.28;
-            let bot_cyan = smoothstep(0.84, 0.94, v) * (1.0 - smoothstep(0.94, 0.99, v)) * 0.24;
+            // Subtle fading checkered flag pattern on right 46% (identical motif to Login Box & Loading Dock!)
+            if u > 0.54 {
+                let fade = smoothstep(0.54, 0.98, u) * 0.32;
+                let cell = 14.0f32;
+                let gx = (x as f32 / cell).floor() as i32;
+                let gy = (y as f32 / cell).floor() as i32;
+                let light = ((gx + gy) & 1) == 0;
+                let chk = if light {
+                    [0.886, 0.910, 0.941]
+                } else {
+                    [0.322, 0.510, 0.722]
+                };
+                base[0] = lerp(base[0], chk[0], fade);
+                base[1] = lerp(base[1], chk[1], fade);
+                base[2] = lerp(base[2], chk[2], fade);
+            }
+            let top_sheen = (1.0 - smoothstep(0.04, 0.22, v)) * 0.08;
             let fill = [
-                clamp01(lerp(base[0], 0.90, top_sheen + top_rim) + bot_cyan * 0.18),
-                clamp01(lerp(base[1], 0.95, top_sheen + top_rim) + bot_cyan * 0.68),
-                clamp01(lerp(base[2], 1.00, top_sheen + top_rim) + bot_cyan * 1.00),
+                clamp01(lerp(base[0], 0.92, top_sheen)),
+                clamp01(lerp(base[1], 0.95, top_sheen)),
+                clamp01(lerp(base[2], 1.00, top_sheen)),
             ];
             let rgb = [
-                lerp(0.055, fill[0], inner_a),
-                lerp(0.115, fill[1], inner_a),
-                lerp(0.245, fill[2], inner_a),
+                lerp(0.278, fill[0], inner_a),
+                lerp(0.333, fill[1], inner_a),
+                lerp(0.412, fill[2], inner_a),
             ];
             write_px(&mut buf, w, x, y, [rgb[0], rgb[1], rgb[2], outer_a]);
         }
@@ -1536,7 +1731,7 @@ fn rasterize_flat_rounded_card(
     buf
 }
 
-/// Clean unified rounded Hero showcase bay with luminous KartRider sky-blue sunburst rings AND
+/// Architectural Steel-Framed Hero showcase bay with luminous KartRider sky-blue sunburst rings AND
 /// a glowing cyan-white elliptical studio floor turntable ring right beneath the 3D kart!
 fn rasterize_hero_showcase(w: u32, h: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
@@ -1544,8 +1739,8 @@ fn rasterize_hero_showcase(w: u32, h: u32) -> Vec<u8> {
     let fh = h as f32;
     let hx = fw * 0.5 - 2.0;
     let hy = fh * 0.5 - 2.0;
-    let r = 18.0f32;
-    let border_w = 3.2f32;
+    let r = 6.0f32;
+    let border_w = 3.0f32;
 
     for y in 0..h {
         let py = y as f32 + 0.5 - fh * 0.5;
@@ -1570,11 +1765,11 @@ fn rasterize_hero_showcase(w: u32, h: u32) -> Vec<u8> {
             let mut sky_g = clamp01(lerp(0.70, 0.95, ring_s) + center_glow * 0.9);
             let mut sky_b = clamp01(lerp(0.96, 1.00, ring_s) + center_glow * 0.4);
 
-            // Studio floor sapphire depth fade below the kart (`ny > 0.70`)
+            // Studio floor steel-navy depth fade below the kart (`ny > 0.70`)
             let floor_t = smoothstep(0.68, 0.98, ny);
-            sky_r = lerp(sky_r, 0.09, floor_t * 0.82);
-            sky_g = lerp(sky_g, 0.24, floor_t * 0.78);
-            sky_b = lerp(sky_b, 0.48, floor_t * 0.72);
+            sky_r = lerp(sky_r, 0.11, floor_t * 0.84);
+            sky_g = lerp(sky_g, 0.20, floor_t * 0.80);
+            sky_b = lerp(sky_b, 0.34, floor_t * 0.76);
 
             // Luminous glowing cyan-white elliptical turntable bay directly under Dao & Cotton7!
             let ex = (nx - 0.50) / 0.405;
@@ -1603,12 +1798,12 @@ fn rasterize_hero_showcase(w: u32, h: u32) -> Vec<u8> {
             sky_g = clamp01(lerp(sky_g, 0.98, inner_ring));
             sky_b = clamp01(lerp(sky_b, 1.00, inner_ring));
 
-            // Crisp deep-sapphire frame with clean inner pearl-white hairline
-            let rim = 1.0 - smoothstep(-0.75, 0.75, d + 1.8);
+            // Crisp Login steel-slate frame (#334155) with subtle cool inner edge
+            let rim = 1.0 - smoothstep(-0.75, 0.75, d + 1.6);
             let outer_rgb = [
-                lerp(0.10, 0.82, rim),
-                lerp(0.21, 0.90, rim),
-                lerp(0.42, 0.99, rim),
+                lerp(0.200, 0.580, rim),
+                lerp(0.255, 0.675, rim),
+                lerp(0.333, 0.785, rim),
             ];
             let rgb = [
                 lerp(outer_rgb[0], sky_r, inner_a),
@@ -1621,15 +1816,15 @@ fn rasterize_hero_showcase(w: u32, h: u32) -> Vec<u8> {
     buf
 }
 
-/// Vector-crisp SDF luminous pearl-alabaster rounded KartRider dialog & main window shell.
+/// Vector-crisp Login-style brushed chrome dialog & main window shell (`#dce3ec -> #cbd5e1`, `#334155` border).
 fn rasterize_chrome_panel(w: u32, h: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 2.0;
     let hy = fh * 0.5 - 2.0;
-    let r = 22.0f32;
-    let border_w = 2.6f32;
+    let r = 5.0f32;
+    let border_w = 3.0f32;
 
     for y in 0..h {
         let py = y as f32 + 0.5 - fh * 0.5;
@@ -1642,22 +1837,14 @@ fn rasterize_chrome_panel(w: u32, h: u32) -> Vec<u8> {
                 continue;
             }
             let inner_a = 1.0 - smoothstep(-border_w - 0.75, -border_w + 0.75, d);
-            // Bright luminous cool pearl-alabaster gradient (#F5F9FF -> #E6EFFA)
-            let chrome = lerp(0.96, 0.895, v);
-            let top_bevel = (1.0 - smoothstep(-border_w - 4.0, -border_w, d))
-                * (1.0 - smoothstep(-border_w, -border_w + 0.8, d))
-                * (1.0 - smoothstep(-0.1, 0.4, py / fh));
-            let bot_bevel = (1.0 - smoothstep(-border_w - 4.0, -border_w, d))
-                * (1.0 - smoothstep(-border_w, -border_w + 0.8, d))
-                * smoothstep(0.0, 0.4, py / fh);
-            let bevel = top_bevel * 0.04 - bot_bevel * 0.05;
-            let c_r = (chrome + bevel).clamp(0.0, 1.0);
-            let c_g = (chrome + 0.016 + bevel).clamp(0.0, 1.0);
-            let c_b = (chrome + 0.038 + bevel).clamp(0.0, 1.0);
+            // Brushed Login Chrome gradient (#dce3ec -> #cbd5e1)
+            let c_r = lerp(0.875, 0.805, v);
+            let c_g = lerp(0.898, 0.838, v);
+            let c_b = lerp(0.928, 0.882, v);
             let rgb = [
-                lerp(0.11, c_r, inner_a),
-                lerp(0.20, c_g, inner_a),
-                lerp(0.37, c_b, inner_a),
+                lerp(0.200, c_r, inner_a),
+                lerp(0.255, c_g, inner_a),
+                lerp(0.333, c_b, inner_a),
             ];
             write_px(&mut buf, w, x, y, [rgb[0], rgb[1], rgb[2], outer_a]);
         }
@@ -1776,26 +1963,25 @@ fn rasterize_backdrop_sky(w: u32, h: u32) -> Vec<u8> {
     buf
 }
 
-/// Silky brushed cool pearl-silver vertical gradient strip for the slim bottom taskbar.
+/// Login-style brushed chrome bottom taskbar (`#dce3ec -> #cbd5e1` with crisp `#334155` border).
 fn rasterize_taskbar_chrome(w: u32, h: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fh = h as f32;
     for y in 0..h {
         let v = (y as f32 + 0.5) / fh;
         let rgb = if v < 0.055 {
-            [0.10, 0.20, 0.40]
+            [0.200, 0.255, 0.333]
         } else if v < 0.115 {
-            [0.98, 0.995, 1.00]
+            [0.955, 0.970, 0.990]
         } else if v < 0.94 {
             let t = smoothstep(0.115, 0.94, v);
-            let mid_sheen = (1.0 - smoothstep(0.32, 0.50, v)) * 0.03;
             [
-                clamp01(lerp(0.94, 0.85, t) + mid_sheen),
-                clamp01(lerp(0.96, 0.89, t) + mid_sheen),
-                clamp01(lerp(0.99, 0.94, t) + mid_sheen),
+                lerp(0.875, 0.795, t),
+                lerp(0.898, 0.835, t),
+                lerp(0.928, 0.880, t),
             ]
         } else {
-            [0.12, 0.20, 0.36]
+            [0.200, 0.255, 0.333]
         };
         for x in 0..w {
             write_px(&mut buf, w, x, y, [rgb[0], rgb[1], rgb[2], 0.98]);
@@ -1804,16 +1990,15 @@ fn rasterize_taskbar_chrome(w: u32, h: u32) -> Vec<u8> {
     buf
 }
 
-/// Sleek Sapphire-Mist Waiting Room rider slot card (`123:225` aspect at 2x = `246x450`).
-/// Crisp snow-white rounded card with a deep royal-sapphire top header strip (`y=0..26`),
-/// clean white name plate (`y=27..52`), and airy bright alabaster portrait stage!
+/// Login-style Architectural Waiting Room rider slot card (`123:225` aspect at 2x = `246x450`).
+/// Crisp reduced-radius card (`r = 5px`) with steel-navy header strip, silver nameplate, and clean stage!
 fn rasterize_rider_card(w: u32, h: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 2.5;
     let hy = fh * 0.5 - 3.0;
-    let r = 16.0f32;
+    let r = 5.0f32;
     let border_w = 2.4f32;
 
     for y in 0..h {
@@ -1823,67 +2008,66 @@ fn rasterize_rider_card(w: u32, h: u32) -> Vec<u8> {
             let px = x as f32 + 0.5 - fw * 0.5;
             let nx = (x as f32 + 0.5) / fw;
             let d = sd_rounded_box(px, py + 0.5, hx, hy, r);
-            let d_sh = sd_rounded_box(px, py - 2.4, hx - 0.5, hy - 0.5, r);
-            let sh_a = (1.0 - smoothstep(-1.0, 4.5, d_sh)) * 0.18;
+            let d_sh = sd_rounded_box(px, py - 2.2, hx - 0.5, hy - 0.5, r);
+            let sh_a = (1.0 - smoothstep(-1.0, 4.0, d_sh)) * 0.18;
             let outer_a = 1.0 - smoothstep(-0.75, 0.85, d);
             if outer_a < 0.002 && sh_a < 0.002 {
                 continue;
             }
             let mut out = [0.0f32; 4];
             if sh_a > 0.002 {
-                blend_over(&mut out, [0.05, 0.12, 0.28, sh_a]);
+                blend_over(&mut out, [0.06, 0.10, 0.18, sh_a]);
             }
             if outer_a > 0.002 {
                 let inner_a = 1.0 - smoothstep(-border_w - 0.75, -border_w + 0.75, d);
 
-                // Crisp snow-white to cool-mist body (#FFFFFF -> #EEF4FC)
+                // Crisp snow-white to cool brushed chrome body (#FAFBFD -> #E4EBF4)
                 let mut fill = [
-                    lerp(0.992, 0.935, ny),
+                    lerp(0.985, 0.895, ny),
+                    lerp(0.990, 0.922, ny),
                     lerp(0.996, 0.955, ny),
-                    lerp(1.000, 0.985, ny),
                 ];
 
-                // Deep Royal-Sapphire top header strip (`ny < 0.118`, holds Host badge or Kick X!)
+                // Login Steel-Navy top header strip (`ny < 0.118`)
                 if ny < 0.124 {
                     let cap_t = clamp01(ny / 0.118);
                     let cap_mask = 1.0 - smoothstep(0.114, 0.123, ny);
-                    let sheen = (1.0 - smoothstep(0.0, 0.35, cap_t)) * 0.12;
                     let cap_col = [
-                        clamp01(lerp(0.165, 0.095, cap_t) + sheen * 0.5),
-                        clamp01(lerp(0.315, 0.200, cap_t) + sheen * 0.7),
-                        clamp01(lerp(0.585, 0.415, cap_t) + sheen),
+                        lerp(0.208, 0.133, cap_t),
+                        lerp(0.329, 0.188, cap_t),
+                        lerp(0.486, 0.259, cap_t),
                     ];
                     fill[0] = lerp(fill[0], cap_col[0], cap_mask);
                     fill[1] = lerp(fill[1], cap_col[1], cap_mask);
                     fill[2] = lerp(fill[2], cap_col[2], cap_mask);
                 }
 
-                // Subtle luminous cyan hairline right under the royal-sapphire header strip
+                // Crisp steel hairline right under header strip
                 let sep_a = 1.0 - smoothstep(0.0, 0.005, (ny - 0.120).abs());
                 if sep_a > 0.01 {
-                    fill[0] = lerp(fill[0], 0.42, sep_a * 0.55);
-                    fill[1] = lerp(fill[1], 0.72, sep_a * 0.55);
-                    fill[2] = lerp(fill[2], 0.98, sep_a * 0.55);
+                    fill[0] = lerp(fill[0], 0.28, sep_a * 0.65);
+                    fill[1] = lerp(fill[1], 0.34, sep_a * 0.65);
+                    fill[2] = lerp(fill[2], 0.42, sep_a * 0.65);
                 }
 
-                // Crisp white name-plate capsule (`ny in 0.132..0.236`, aligns with `ry+31..50`)
+                // Crisp rectangular name-plate (`ny in 0.132..0.236`, r = 3px)
                 let d_plate = sd_rounded_box(
                     (nx - 0.5) * fw,
                     (ny - 0.180) * fh,
                     fw * 0.440,
                     fh * 0.050,
-                    6.0,
+                    3.0,
                 );
                 let plate_rim = 1.0 - smoothstep(-0.6, 0.8, d_plate - 1.3);
                 let plate_in = 1.0 - smoothstep(-0.7, 0.7, d_plate);
                 if plate_rim > 0.004 {
-                    fill[0] = lerp(fill[0], 0.76, plate_rim);
-                    fill[1] = lerp(fill[1], 0.83, plate_rim);
-                    fill[2] = lerp(fill[2], 0.92, plate_rim);
+                    fill[0] = lerp(fill[0], 0.58, plate_rim);
+                    fill[1] = lerp(fill[1], 0.64, plate_rim);
+                    fill[2] = lerp(fill[2], 0.72, plate_rim);
                 }
                 if plate_in > 0.004 {
-                    fill[0] = lerp(fill[0], 0.995, plate_in);
-                    fill[1] = lerp(fill[1], 0.998, plate_in);
+                    fill[0] = lerp(fill[0], 0.992, plate_in);
+                    fill[1] = lerp(fill[1], 0.996, plate_in);
                     fill[2] = lerp(fill[2], 1.000, plate_in);
                 }
 
@@ -1896,11 +2080,11 @@ fn rasterize_rider_card(w: u32, h: u32) -> Vec<u8> {
                     fill[2] = clamp01(fill[2] + glow * 0.5);
                 }
 
-                // Crisp royal-sapphire outer border
+                // Crisp Login steel-slate outer border (#334155)
                 let rgb = [
-                    lerp(0.11, fill[0], inner_a),
-                    lerp(0.22, fill[1], inner_a),
-                    lerp(0.42, fill[2], inner_a),
+                    lerp(0.200, fill[0], inner_a),
+                    lerp(0.255, fill[1], inner_a),
+                    lerp(0.333, fill[2], inner_a),
                 ];
                 blend_over(&mut out, [rgb[0], rgb[1], rgb[2], outer_a]);
             }
@@ -1910,15 +2094,14 @@ fn rasterize_rider_card(w: u32, h: u32) -> Vec<u8> {
     buf
 }
 
-/// Deep Royal-Sapphire Waiting Room track showcase card (`299:225` aspect at 2x = `598x450`).
-/// Seamless royal-sapphire frame & header (`VILLAGE_R01 • 2L **`) with recessed dark viewport!
+/// Login-style Architectural Steel-Navy Waiting Room track showcase card (`299:225` aspect at 2x = `598x450`).
 fn rasterize_track_card(w: u32, h: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 2.5;
     let hy = fh * 0.5 - 3.0;
-    let r = 18.0f32;
+    let r = 6.0f32;
     let border_w = 2.6f32;
 
     for y in 0..h {
@@ -1928,52 +2111,52 @@ fn rasterize_track_card(w: u32, h: u32) -> Vec<u8> {
             let px = x as f32 + 0.5 - fw * 0.5;
             let nx = (x as f32 + 0.5) / fw;
             let d = sd_rounded_box(px, py + 0.5, hx, hy, r);
-            let d_sh = sd_rounded_box(px, py - 2.6, hx - 0.5, hy - 0.5, r);
-            let sh_a = (1.0 - smoothstep(-1.0, 4.5, d_sh)) * 0.22;
+            let d_sh = sd_rounded_box(px, py - 2.4, hx - 0.5, hy - 0.5, r);
+            let sh_a = (1.0 - smoothstep(-1.0, 4.0, d_sh)) * 0.22;
             let outer_a = 1.0 - smoothstep(-0.75, 0.85, d);
             if outer_a < 0.002 && sh_a < 0.002 {
                 continue;
             }
             let mut out = [0.0f32; 4];
             if sh_a > 0.002 {
-                blend_over(&mut out, [0.04, 0.10, 0.24, sh_a]);
+                blend_over(&mut out, [0.06, 0.10, 0.18, sh_a]);
             }
             if outer_a > 0.002 {
                 let inner_a = 1.0 - smoothstep(-border_w - 0.75, -border_w + 0.75, d);
 
-                // Deep Royal-Sapphire vertical gradient matching top header bar
-                let top_sheen = (1.0 - smoothstep(0.01, 0.14, ny)) * 0.12;
+                // Login Steel-Navy gradient (#223042 -> #2b3d54 -> #3a5578)
+                let top_sheen = (1.0 - smoothstep(0.01, 0.14, ny)) * 0.08;
                 let mut fill = [
-                    clamp01(lerp(0.165, 0.095, ny) + top_sheen * 0.5),
-                    clamp01(lerp(0.315, 0.195, ny) + top_sheen * 0.7),
-                    clamp01(lerp(0.585, 0.405, ny) + top_sheen),
+                    clamp01(lerp(0.169, 0.125, ny) + top_sheen * 0.5),
+                    clamp01(lerp(0.245, 0.182, ny) + top_sheen * 0.6),
+                    clamp01(lerp(0.355, 0.258, ny) + top_sheen * 0.8),
                 ];
 
-                // Recessed track preview viewport (`ny in 0.175..0.968`) with crisp cyan-slate hairline rim
+                // Recessed track preview viewport (`ny in 0.175..0.968`, crisp r = 3px)
                 let d_view = sd_rounded_box(
                     (nx - 0.5) * fw,
                     (ny - 0.572) * fh,
                     fw * 0.478,
                     fh * 0.394,
-                    9.0,
+                    3.0,
                 );
                 let v_rim = 1.0 - smoothstep(-0.7, 0.8, d_view - 1.8);
                 let v_in = 1.0 - smoothstep(-0.7, 0.7, d_view);
                 if v_rim > 0.004 {
-                    fill[0] = lerp(fill[0], 0.34, v_rim * 0.65);
-                    fill[1] = lerp(fill[1], 0.62, v_rim * 0.65);
-                    fill[2] = lerp(fill[2], 0.92, v_rim * 0.65);
+                    fill[0] = lerp(fill[0], 0.42, v_rim * 0.65);
+                    fill[1] = lerp(fill[1], 0.54, v_rim * 0.65);
+                    fill[2] = lerp(fill[2], 0.68, v_rim * 0.65);
                 }
                 if v_in > 0.004 {
-                    fill[0] = lerp(fill[0], 0.05, v_in);
+                    fill[0] = lerp(fill[0], 0.07, v_in);
                     fill[1] = lerp(fill[1], 0.11, v_in);
-                    fill[2] = lerp(fill[2], 0.22, v_in);
+                    fill[2] = lerp(fill[2], 0.18, v_in);
                 }
 
                 let rgb = [
-                    lerp(0.065, fill[0], inner_a),
-                    lerp(0.135, fill[1], inner_a),
-                    lerp(0.285, fill[2], inner_a),
+                    lerp(0.133, fill[0], inner_a),
+                    lerp(0.188, fill[1], inner_a),
+                    lerp(0.259, fill[2], inner_a),
                 ];
                 blend_over(&mut out, [rgb[0], rgb[1], rgb[2], outer_a]);
             }
@@ -1983,32 +2166,32 @@ fn rasterize_track_card(w: u32, h: u32) -> Vec<u8> {
     buf
 }
 
-/// Sleek Sapphire-Mist elevated Snow-White Lobby room directory card (`254:78` at 2x = `508x156`).
-/// Luminous Azure header (`Speed`) or Vibrant Golden-Tangerine header (`Item`) + pure white body + glossy CTA chip!
+/// Architectural Login-style Lobby room directory card (`254:78` at 2x = `508x156`).
+/// Steel-Navy header (`Speed`) or Motorsport-Gold header (`Item`) + crisp white-chrome body + architectural CTA chip!
 fn rasterize_lobby_room_card(w: u32, h: u32, is_item: bool) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 3.0;
     let hy = fh * 0.5 - 3.5;
-    let r = 16.0f32;
+    let r = 5.0f32;
     let border_w = 2.2f32;
 
     let (top_a, top_b, badge_a, badge_b, badge_rim) = if is_item {
         (
-            [1.00, 0.66, 0.14],
-            [0.86, 0.39, 0.04],
-            [1.00, 0.72, 0.18],
-            [0.88, 0.42, 0.04],
-            [0.44, 0.18, 0.02],
+            [0.898, 0.745, 0.275],
+            [0.780, 0.596, 0.145],
+            [0.898, 0.745, 0.275],
+            [0.780, 0.596, 0.145],
+            [0.540, 0.400, 0.080],
         )
     } else {
         (
-            [0.18, 0.64, 1.00],
-            [0.06, 0.40, 0.88],
-            [0.24, 0.68, 1.00],
-            [0.07, 0.42, 0.90],
-            [0.05, 0.20, 0.50],
+            [0.227, 0.349, 0.510],
+            [0.133, 0.220, 0.337],
+            [0.245, 0.388, 0.575],
+            [0.145, 0.245, 0.380],
+            [0.118, 0.161, 0.231],
         )
     };
 
@@ -2019,38 +2202,38 @@ fn rasterize_lobby_room_card(w: u32, h: u32, is_item: bool) -> Vec<u8> {
             let px = x as f32 + 0.5 - fw * 0.5;
             let nx = (x as f32 + 0.5) / fw;
             let d = sd_rounded_box(px, py + 0.8, hx, hy, r);
-            let d_sh = sd_rounded_box(px, py - 2.6, hx - 0.5, hy - 0.5, r);
-            let sh_a = (1.0 - smoothstep(-1.0, 5.0, d_sh)) * 0.18;
+            let d_sh = sd_rounded_box(px, py - 2.2, hx - 0.5, hy - 0.5, r);
+            let sh_a = (1.0 - smoothstep(-1.0, 4.0, d_sh)) * 0.16;
             let outer_a = 1.0 - smoothstep(-0.75, 0.85, d);
             if outer_a < 0.002 && sh_a < 0.002 {
                 continue;
             }
             let mut out = [0.0f32; 4];
             if sh_a > 0.002 {
-                blend_over(&mut out, [0.06, 0.14, 0.30, sh_a]);
+                blend_over(&mut out, [0.06, 0.10, 0.18, sh_a]);
             }
             if outer_a > 0.002 {
                 let inner_a = 1.0 - smoothstep(-border_w - 0.75, -border_w + 0.75, d);
 
-                // Pure crisp snow-white elevated card body (#FFFFFF -> #F4F8FE)
+                // Crisp snow-white to brushed silver card body (#F9FBFD -> #E6ECF4)
                 let mut fill = [
-                    lerp(1.000, 0.955, ny),
-                    lerp(1.000, 0.972, ny),
-                    lerp(1.000, 0.996, ny),
+                    lerp(0.985, 0.905, ny),
+                    lerp(0.990, 0.928, ny),
+                    lerp(0.996, 0.958, ny),
                 ];
 
-                // Top glossy vibrant room header strip (`ny in 0.07..0.48`)
+                // Top architectural room header strip (`ny in 0.07..0.48`, r = 3px)
                 let d_top = sd_rounded_box(
                     (nx - 0.5) * fw,
                     (ny - 0.275) * fh,
                     fw * 0.464,
                     fh * 0.202,
-                    9.0,
+                    3.0,
                 );
                 let top_in = 1.0 - smoothstep(-0.7, 0.7, d_top);
                 if top_in > 0.004 {
                     let tt = clamp01((ny - 0.07) / 0.41);
-                    let sheen = (1.0 - smoothstep(0.14, 0.40, tt)) * 0.20;
+                    let sheen = (1.0 - smoothstep(0.14, 0.36, tt)) * 0.10;
                     let c = [
                         lerp(lerp(top_a[0], top_b[0], tt), 1.0, sheen),
                         lerp(lerp(top_a[1], top_b[1], tt), 1.0, sheen),
@@ -2061,15 +2244,15 @@ fn rasterize_lobby_room_card(w: u32, h: u32, is_item: bool) -> Vec<u8> {
                     fill[2] = lerp(fill[2], c[2], top_in);
                 }
 
-                // Bottom-right sleek glossy CTA arrow/diamond chip (`nx in 0.81..0.962, ny in 0.53..0.89`)
+                // Bottom-right sleek architectural CTA arrow/diamond chip (`r = 3px`)
                 let d_chip = sd_rounded_box(
                     (nx - 0.886) * fw,
                     (ny - 0.710) * fh,
                     fw * 0.074,
                     fh * 0.174,
-                    9.0,
+                    3.0,
                 );
-                let chip_rim = 1.0 - smoothstep(-0.6, 0.8, d_chip - 1.8);
+                let chip_rim = 1.0 - smoothstep(-0.6, 0.8, d_chip - 1.6);
                 let chip_in = 1.0 - smoothstep(-0.7, 0.7, d_chip);
                 if chip_rim > 0.004 {
                     fill[0] = lerp(fill[0], badge_rim[0], chip_rim);
@@ -2078,20 +2261,17 @@ fn rasterize_lobby_room_card(w: u32, h: u32, is_item: bool) -> Vec<u8> {
                 }
                 if chip_in > 0.004 {
                     let ct = clamp01((ny - 0.53) / 0.36);
-                    let csheen = (1.0 - smoothstep(0.10, 0.42, ct)) * 0.22;
+                    let csheen = (1.0 - smoothstep(0.10, 0.38, ct)) * 0.12;
                     let mut cc = [
                         lerp(lerp(badge_a[0], badge_b[0], ct), 1.0, csheen),
                         lerp(lerp(badge_a[1], badge_b[1], ct), 1.0, csheen),
                         lerp(lerp(badge_a[2], badge_b[2], ct), 1.0, csheen),
                     ];
-                    // Vector glyph inside the chip: double speed chevron (`>>`) or mystery box diamond
                     let lx = (nx - 0.886) / 0.074;
                     let ly = (ny - 0.710) / 0.174;
                     let d_sym = if is_item {
-                        // Crisp centered diamond icon
                         (lx.abs() * 0.82 + ly.abs() * 0.82 - 0.44).abs() - 0.115
                     } else {
-                        // Crisp racing speed chevrons `>>`
                         let c1 = dist_segment(lx, ly, -0.34, -0.36, -0.04, 0.0)
                             .min(dist_segment(lx, ly, -0.04, 0.0, -0.34, 0.36));
                         let c2 = dist_segment(lx, ly, 0.06, -0.36, 0.36, 0.0)
@@ -2107,11 +2287,11 @@ fn rasterize_lobby_room_card(w: u32, h: u32, is_item: bool) -> Vec<u8> {
                     fill[2] = lerp(fill[2], cc[2], chip_in);
                 }
 
-                // Clean cool sapphire-slate card border
+                // Crisp Login steel-slate card border (#475569)
                 let rgb = [
-                    lerp(0.62, fill[0], inner_a),
-                    lerp(0.72, fill[1], inner_a),
-                    lerp(0.86, fill[2], inner_a),
+                    lerp(0.32, fill[0], inner_a),
+                    lerp(0.39, fill[1], inner_a),
+                    lerp(0.49, fill[2], inner_a),
                 ];
                 blend_over(&mut out, [rgb[0], rgb[1], rgb[2], outer_a]);
             }
@@ -2121,21 +2301,21 @@ fn rasterize_lobby_room_card(w: u32, h: u32, is_item: bool) -> Vec<u8> {
     buf
 }
 
-/// Sleek Sapphire-Mist Garage / Kart Picker showcase card (`204:120` at 2x = `408x240`).
-/// Crisp snow-white studio card with deep royal-sapphire header (or vibrant golden-tangerine when active!).
+/// Architectural Login-style Garage / Store showcase card (`204:120` at 2x = `408x240`).
+/// Crisp reduced-radius card (`r = 5px`) with Steel-Navy header (or Motorsport-Gold when active!).
 fn rasterize_garage_card(w: u32, h: u32, active: bool) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 2.0;
     let hy = fh * 0.5 - 2.0;
-    let r = 15.0f32;
-    let border_w = if active { 4.2f32 } else { 2.4f32 };
+    let r = 5.0f32;
+    let border_w = if active { 4.0f32 } else { 2.4f32 };
 
     let border_rgb = if active {
-        [0.98, 0.58, 0.08]
+        [0.812, 0.635, 0.169]
     } else {
-        [0.14, 0.27, 0.50]
+        [0.200, 0.255, 0.333]
     };
 
     for y in 0..h {
@@ -2151,38 +2331,38 @@ fn rasterize_garage_card(w: u32, h: u32, active: bool) -> Vec<u8> {
             }
             let inner_a = 1.0 - smoothstep(-border_w - 0.75, -border_w + 0.75, d);
 
-            // Bright crisp snow-white / warm-cream studio interior
+            // Bright crisp studio interior (#FAFBFD -> #E8EEF5, warm gold-ivory when active)
             let rad = (((nx - 0.5) * 1.2).powi(2) + ((ny - 0.52) * 1.4).powi(2)).sqrt();
-            let glow = (1.0 - smoothstep(0.0, 0.75, rad)) * 0.06;
+            let glow = (1.0 - smoothstep(0.0, 0.75, rad)) * 0.05;
             let mut fill = if active {
                 [
-                    clamp01(lerp(1.00, 0.98, ny) + glow * 0.3),
-                    clamp01(lerp(0.99, 0.94, ny) + glow * 0.3),
-                    clamp01(lerp(0.94, 0.86, ny) + glow * 0.2),
+                    clamp01(lerp(0.995, 0.965, ny) + glow * 0.3),
+                    clamp01(lerp(0.985, 0.935, ny) + glow * 0.3),
+                    clamp01(lerp(0.935, 0.855, ny) + glow * 0.2),
                 ]
             } else {
                 [
-                    clamp01(lerp(0.99, 0.92, ny) + glow),
-                    clamp01(lerp(0.995, 0.95, ny) + glow),
-                    clamp01(lerp(1.00, 0.99, ny) + glow * 0.5),
+                    clamp01(lerp(0.985, 0.905, ny) + glow),
+                    clamp01(lerp(0.990, 0.930, ny) + glow),
+                    clamp01(lerp(0.996, 0.962, ny) + glow * 0.5),
                 ]
             };
 
-            // Deep royal-sapphire (or warm tangerine when active) integrated top header bar (`ny < 0.255`)
+            // Login Steel-Navy (or Motorsport-Gold when active) integrated top header bar (`ny < 0.255`)
             if ny < 0.262 {
                 let ht = clamp01(ny / 0.255);
                 let hmask = 1.0 - smoothstep(0.248, 0.260, ny);
                 let hcol = if active {
                     [
-                        lerp(0.99, 0.86, ht),
-                        lerp(0.62, 0.38, ht),
-                        lerp(0.14, 0.04, ht),
+                        lerp(0.898, 0.780, ht),
+                        lerp(0.745, 0.596, ht),
+                        lerp(0.275, 0.145, ht),
                     ]
                 } else {
                     [
-                        lerp(0.17, 0.10, ht),
-                        lerp(0.32, 0.20, ht),
-                        lerp(0.59, 0.42, ht),
+                        lerp(0.215, 0.133, ht),
+                        lerp(0.335, 0.188, ht),
+                        lerp(0.490, 0.259, ht),
                     ]
                 };
                 fill[0] = lerp(fill[0], hcol[0], hmask);
@@ -2194,8 +2374,8 @@ fn rasterize_garage_card(w: u32, h: u32, active: bool) -> Vec<u8> {
             let ped_x = (nx - 0.5) / 0.31;
             let ped_y = (ny - 0.66) / 0.085;
             let ped_d = (ped_x * ped_x + ped_y * ped_y).sqrt();
-            let ped_ring = (1.0 - smoothstep(0.05, 0.26, (ped_d - 0.88).abs())) * 0.22;
-            let ped_a = (1.0 - smoothstep(0.35, 1.0, ped_d)) * 0.12;
+            let ped_ring = (1.0 - smoothstep(0.05, 0.26, (ped_d - 0.88).abs())) * 0.20;
+            let ped_a = (1.0 - smoothstep(0.35, 1.0, ped_d)) * 0.11;
             fill[0] = lerp(fill[0], 0.36, ped_a + ped_ring * 0.4);
             fill[1] = lerp(fill[1], 0.72, ped_a + ped_ring * 0.8);
             fill[2] = lerp(fill[2], 0.96, ped_a + ped_ring);
@@ -3269,14 +3449,21 @@ pub fn measure_hd_text(height_px: f32, text: &str) -> f32 {
 pub fn measure_hd_text_for(font: UiTexMeta, height_px: f32, text: &str) -> f32 {
     if is_kart_ui_font(font) {
         text.chars()
-            .map(|ch| kart_ui_advance_ratio(ch) * height_px)
+            .map(|ch| {
+                if ch as u32 > 0x7E {
+                    cjk_slot(ch).map(|(_, adv)| adv).unwrap_or(0.86) * height_px
+                } else {
+                    kart_ui_advance_ratio(ch) * height_px
+                }
+            })
             .sum()
     } else {
         measure_hd_text(height_px, text)
     }
 }
 
-/// Emits Retina-crisp text quads using either Nexon's official KartRider UI atlas or the italic racing banner font.
+/// Emits Retina-crisp text quads using Nexon's official KartRider UI atlas (ASCII) seamlessly
+/// paired with the Retina PingFang SC CJK atlas (Simplified Chinese), or the italic racing banner font.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_hd_text(
     quads: &mut Vec<UiQuad>,
@@ -3293,6 +3480,11 @@ pub fn draw_hd_text(
     } else {
         (FONT_COLS, FONT_ROWS, FONT_W, FONT_H)
     };
+    let cjk_tex_id = if is_ui {
+        resolve_cjk_font_id(font.id)
+    } else {
+        None
+    };
     let mut cx = x;
     let sy = y.round();
     let cell_u = 1.0 / cols as f32;
@@ -3300,7 +3492,36 @@ pub fn draw_hd_text(
     let pad_u = if is_ui { 2.0 } else { 0.5 } / atlas_w as f32;
     let pad_v = if is_ui { 2.0 } else { 0.5 } / atlas_h as f32;
 
+    let cjk_cell_u = 1.0 / CJK_COLS as f32;
+    let cjk_cell_v = 1.0 / CJK_ROWS as f32;
+    let cjk_pad_u = 1.0 / CJK_ATLAS_W as f32;
+    let cjk_pad_v = 1.0 / CJK_ATLAS_H as f32;
+
     for ch in text.chars() {
+        if is_ui && ch as u32 > 0x7E {
+            if let (Some(cjk_id), Some((slot, adv_ratio))) = (cjk_tex_id, cjk_slot(ch)) {
+                let adv = adv_ratio * height_px;
+                let col = slot % CJK_COLS;
+                let row = slot / CJK_COLS;
+                let u0 = col as f32 * cjk_cell_u + cjk_pad_u;
+                let v0 = row as f32 * cjk_cell_v + cjk_pad_v;
+                let u1 = (col + 1) as f32 * cjk_cell_u - cjk_pad_u;
+                let v1 = (row + 1) as f32 * cjk_cell_v - cjk_pad_v;
+                let gsz = height_px * 1.06;
+                let gx = cx + (adv - gsz) * 0.5;
+                quads.push(UiQuad::sprite(
+                    cjk_id,
+                    gx,
+                    sy - height_px * 0.04,
+                    gsz,
+                    gsz,
+                    [u0, v0, u1, v1],
+                    color,
+                ));
+                cx += adv;
+                continue;
+            }
+        }
         let (slot_opt, adv_ratio) = if is_ui {
             (kart_ui_slot(ch), kart_ui_advance_ratio(ch))
         } else {

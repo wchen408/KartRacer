@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>KartRider</title>
-  <link rel="stylesheet" href="./styles.css?v=20261205-obf27" />
+  <title>跑跑卡丁车 · KartRider</title>
+  <link rel="stylesheet" href="./styles.css?v=20261205-obf29" />
 </head>
 <body>
   <main class="stage-viewport">
@@ -14,7 +14,7 @@
         <img
           id="race-transition-img"
           class="race-transition-img"
-          src="./assets/race-load-1.jpg?v=20261205-obf27"
+          src="./assets/race-load-1.jpg?v=20261205-obf29"
           width="1200"
           height="896"
           alt=""
@@ -24,12 +24,12 @@
           <div class="race-transition-pill">
             <span id="race-transition-track" class="race-transition-track">VILLAGE_R01</span>
             <span class="race-transition-sep">•</span>
-            <span id="race-transition-mode" class="race-transition-mode">SPEED SOLO</span>
+            <span id="race-transition-mode" class="race-transition-mode">个人竞速</span>
           </div>
         </div>
         <div class="race-transition-dock">
           <div class="race-transition-dock-hdr">
-            <span class="race-transition-dock-title">LOADING RACE CIRCUIT</span>
+            <span id="race-transition-dock-title" class="race-transition-dock-title">正在加载赛道</span>
             <span id="race-transition-pct" class="race-transition-pct">18%</span>
             <svg class="race-transition-checker" viewBox="0 0 212 38" preserveAspectRatio="none" aria-hidden="true">
               <defs>
@@ -55,7 +55,7 @@
             <div class="progress-track">
               <div id="race-transition-fill" class="progress-fill" style="width: 14%"></div>
             </div>
-            <p id="race-transition-step" class="race-transition-step">Preparing race grid &amp; checking track assets...</p>
+            <p id="race-transition-step" class="race-transition-step">正在准备发车格与赛道资源...</p>
           </div>
         </div>
       </div>
@@ -69,15 +69,25 @@
       <div class="login-scene">
         <img
           class="login-bg-img"
-          src="./assets/login-bg.jpg?v=20261205-obf27"
+          src="./assets/login-bg.jpg?v=20261205-obf29"
           width="1376"
           height="768"
           alt=""
           draggable="false"
         />
         <form id="login-form" class="login-box" autocomplete="off">
-          <div class="login-box-header" aria-hidden="true">
-            <svg class="login-header-checker" viewBox="0 0 212 38" preserveAspectRatio="none">
+          <div class="login-box-header">
+            <div class="login-lang-switch" id="login-lang-switch" role="radiogroup" aria-label="Language">
+              <label class="lang-radio-opt">
+                <input type="radio" name="kr-lang" id="lang-radio-zh" value="zh" checked />
+                <span>中文</span>
+              </label>
+              <label class="lang-radio-opt">
+                <input type="radio" name="kr-lang" id="lang-radio-en" value="en" />
+                <span>EN</span>
+              </label>
+            </div>
+            <svg class="login-header-checker" viewBox="0 0 212 38" preserveAspectRatio="none" aria-hidden="true">
               <defs>
                 <pattern id="uiChecker" width="16" height="16" patternUnits="userSpaceOnUse">
                   <rect width="8" height="8" fill="#5282b8" fill-opacity="0.55" />
@@ -94,31 +104,31 @@
                   <rect x="0" y="0" width="212" height="38" fill="url(#checkerFade)" />
                 </mask>
               </defs>
-              <rect x="0" y="0" width="212" height="38" fill="url(#uiChecker)" mask="url(#checkerMask)" />
+              <rect width="212" height="38" fill="url(#uiChecker)" mask="url(#checkerMask)" />
             </svg>
           </div>
 
           <div class="login-box-body">
             <div class="login-field-group">
-              <label class="field-label" for="login-username">RIDER NAME</label>
-              <input id="login-username" class="field-input" type="text" maxlength="16" placeholder="Name" required />
+              <label id="login-lbl-user" class="field-label" for="login-username">车手昵称</label>
+              <input id="login-username" class="field-input" type="text" maxlength="16" placeholder="请输入昵称" required />
             </div>
 
             <div class="login-field-group">
-              <label class="field-label" for="login-password">PASSWORD</label>
-              <input id="login-password" class="field-input" type="password" maxlength="64" placeholder="Optional" />
+              <label id="login-lbl-pass" class="field-label" for="login-password">登录密码</label>
+              <input id="login-password" class="field-input" type="password" maxlength="64" placeholder="选填" />
             </div>
 
             <p id="login-error" class="login-error hidden"></p>
 
             <div class="login-action-area">
-              <button id="login-submit" class="login-btn" type="submit">PLAY</button>
+              <button id="login-submit" class="login-btn" type="submit">进入游戏</button>
 
               <div id="login-progress" class="login-progress hidden" aria-live="polite">
                 <div class="progress-track">
                   <div id="progress-fill" class="progress-fill" style="width: 4%"></div>
                 </div>
-                <p id="status-line" class="boot-status">Connecting...</p>
+                <p id="status-line" class="boot-status">正在连接...</p>
               </div>
             </div>
           </div>
@@ -127,6 +137,6 @@
     </div>
   </main>
 
-  <script type="module" src="./dist/app.min.js?v=20261205-obf27"></script>
+  <script type="module" src="./dist/app.min.js?v=20261205-obf29"></script>
 </body>
 </html>
