@@ -210,6 +210,9 @@ pub struct CourseGraph {
     /// not listed in `<course>` XML (e.g. `ice_R01`'s 3-way ice tunnels `RoadObj02/04/08/10/11`),
     /// so off-track auto-recovery never falsely respawns karts driving inside valid tunnels/shortcuts.
     pub aux_road_points: Vec<Vec3>,
+    /// Named `ToDummy` anchor positions (`target0..target4`, `iron`, `target_brodi`, `portal0`, etc.)
+    /// parsed from `track.1s`, used by License Exam target/flag drills and Story triggers.
+    pub dummy_targets: Vec<(String, Vec3)>,
 }
 
 impl CourseGraph {
@@ -222,6 +225,7 @@ impl CourseGraph {
         let mut roads: HashMap<String, (u8, Vec<ToRoadSection>)> = HashMap::new();
         let mut course_xml: Option<&ReXmlNode> = None;
         let mut black_planes = Vec::new();
+        let mut dummy_targets = Vec::new();
 
         for obj in objects {
             match &obj.kind {
@@ -258,6 +262,11 @@ impl CourseGraph {
                             name: name.clone(),
                             tris: [[p0, p1, p2], [p0, p2, p3]],
                         });
+                    }
+                }
+                ReObjectKind::ToDummy { name, trans, .. } => {
+                    if !name.is_empty() {
+                        dummy_targets.push((name.clone(), Vec3::from_array(*trans)));
                     }
                 }
                 _ => {}
@@ -414,6 +423,7 @@ impl CourseGraph {
             total_laps,
             black_planes,
             aux_road_points,
+            dummy_targets,
         })
     }
 
@@ -631,7 +641,10 @@ impl CourseGraph {
                 // Crossed start/finish without completing the track circuit: reject lap gain.
                 state.lap_sector_mask = 0;
             }
-        } else if is_final && state.lap == self.total_laps && state.lap_sector_mask == 0b111 {
+        } else if is_final
+            && state.lap == self.total_laps
+            && (state.lap_sector_mask == 0b111 || self.sections.len() <= 4)
+        {
             let prev_lap = state.lap;
             state.lap += 1;
             state.highest_lap_reached = state.highest_lap_reached.max(state.lap);
@@ -1091,6 +1104,8 @@ fn build_road_slice(
         raw_secs
             .iter()
             .position(|s| s.name.eq_ignore_ascii_case(f_name))
+    } else if flag == 0 && e_name.eq_ignore_ascii_case("end") {
+        Some(end_i)
     } else {
         None
     };

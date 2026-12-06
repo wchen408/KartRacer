@@ -15,8 +15,9 @@ pub use ghost::{
     GHOST_FLAG_TRANSFORMED, GHOST_SAMPLE_INTERVAL_MS, GhostPose, GhostSample, GhostTrack,
 };
 pub use models::{
-    GloveRank, PlayerProfile, PlayerTrackBest, RaceRunRecord, STARTER_CHARS, STARTER_KART_IDS,
-    STARTER_LUCCI, SubmitRunReq, SubmitRunResp, TrackLeaderboard, TrackLeaderboardEntry,
+    GloveRank, LicenseCompleteResp, LicenseProgressRow, PlayerProfile, PlayerTrackBest,
+    RaceRunRecord, STARTER_CHARS, STARTER_KART_IDS, STARTER_LUCCI, StoryCompleteResp,
+    StoryProgressRow, SubmitRunReq, SubmitRunResp, TrackLeaderboard, TrackLeaderboardEntry,
     char_shop_price, compute_race_rewards, escape_json, glove_rank_for_rp, json_bool, json_i64,
     json_str, json_u32_array, kart_shop_price,
 };

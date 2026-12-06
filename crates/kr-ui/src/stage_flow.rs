@@ -890,7 +890,18 @@ impl KartRiderSession {
             return;
         }
         let track_id = self.world.config.track_id.clone();
-        if let Some(path) = self.resolve_track_bgm_path(&track_id) {
+        let mission_bgm = self.world.mission.as_ref().and_then(|m| {
+            if m.config.source_kind == "license" {
+                let slot = ((m.config.tier.saturating_sub(1)) % 3) + 1;
+                self.bank
+                    .resolve_path(&format!("sound/bgm/single/single_0{slot}"))
+                    .or_else(|| self.bank.resolve_path("sound/bgm/single/single_01"))
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        });
+        if let Some(path) = mission_bgm.or_else(|| self.resolve_track_bgm_path(&track_id)) {
             if let Ok(clip) = self.bank.load(&self.vfs, &path) {
                 self.mixer.play_bgm(clip, 0.45);
                 self.active_bgm = ActiveBgmState::Track(track_id);
@@ -941,6 +952,65 @@ impl KartRiderSession {
     /// Returns manifest `.rho` filenames needed for `cfg` (track, theme, BGM, and all seated
     /// characters — local player, remote room peers, and active Time Attack ghost) that are not
     /// yet mounted in `vfs`.
+    /// Builds a ready-to-launch [`RaceConfig`] from a Story Mode or Driver License [`kr_game::MissionConfig`].
+    pub fn race_config_from_mission(&self, mcfg: kr_game::MissionConfig) -> RaceConfig {
+        let mode = match mcfg.game_type.as_str() {
+            "item" => {
+                if mcfg.special_drill == "team_item" {
+                    GameMode::ItemTeam
+                } else {
+                    GameMode::ItemIndi
+                }
+            }
+            "speed" => GameMode::SpeedIndi,
+            _ => GameMode::TimeAttack,
+        };
+        let kart_id = mcfg
+            .fixed_kart_id
+            .unwrap_or_else(|| self.menu.current_kart_id());
+        let valid_kart_folder = |folder: &str| -> bool {
+            self.vfs
+                .contains(&format!("KartRider/kart/{folder}/model.1s"))
+                || self.vfs.contains(&format!("kart/{folder}/model.1s"))
+                || self.kart_catalog.by_folder(folder).is_some()
+        };
+        let kart_folder = mcfg
+            .fixed_kart_folder
+            .as_deref()
+            .filter(|kf| valid_kart_folder(kf))
+            .map(str::to_string)
+            .or_else(|| {
+                mcfg.fixed_kart_id.and_then(|kid| {
+                    self.kart_catalog
+                        .by_id(kid)
+                        .map(|e| e.folder.clone())
+                        .or_else(|| valid_kart_folder("practice0").then(|| "practice0".to_string()))
+                })
+            })
+            .or_else(|| Some(self.menu.current_kart_dir().to_string()));
+        RaceConfig {
+            track_id: mcfg.track_id.clone(),
+            mode,
+            speed_type: mcfg.speed_type,
+            kart_id,
+            kart_folder,
+            kart_override: None,
+            ai_count: mcfg.rivals.len(),
+            ai_difficulty_pt: 85,
+            laps_override: Some(mcfg.laps.max(1)),
+            skip_countdown: false,
+            local_slot: 0,
+            player_team: kr_game::TeamId::Red,
+            player_name: self.menu.rider_name.clone(),
+            char_name: self.menu.current_char_name().to_string(),
+            remote_racers: Vec::new(),
+            ghost_track: None,
+            ghost_is_server_record: false,
+            db_best_time_ms: None,
+            mission: Some(mcfg),
+        }
+    }
+
     pub fn missing_packs_for_race(&self, cfg: &RaceConfig) -> Vec<String> {
         let mut needed = self.missing_packs_for_track(&cfg.track_id);
         let mut char_names: Vec<&str> = Vec::new();
@@ -955,6 +1025,23 @@ impl KartRiderSession {
         if let Some(ref gt) = cfg.ghost_track {
             if !gt.char_name.is_empty() {
                 char_names.push(gt.char_name.as_str());
+            }
+        }
+        if let Some(ref m) = cfg.mission {
+            for r in &m.rivals {
+                if !r.char_name.is_empty() {
+                    char_names.push(r.char_name.as_str());
+                }
+            }
+            for extra_pack in ["sound_bgm_single.rho"] {
+                for arch in &self.vfs.manifest().archives {
+                    if arch.file_name.eq_ignore_ascii_case(extra_pack)
+                        && !self.vfs.has_pack(&arch.file_name)
+                        && !needed.iter().any(|x| x.eq_ignore_ascii_case(&arch.file_name))
+                    {
+                        needed.push(arch.file_name.clone());
+                    }
+                }
             }
         }
         for ch in char_names {
@@ -1456,8 +1543,10 @@ impl KartRiderSession {
             .kart_folder
             .clone()
             .unwrap_or_else(|| self.menu.current_kart_dir().to_string());
-        self.menu.select_track_id(&cfg.track_id);
-        self.menu.select_kart_folder(&player_dir);
+        if cfg.mission.is_none() {
+            self.menu.select_track_id(&cfg.track_id);
+            self.menu.select_kart_folder(&player_dir);
+        }
 
         // Merge any user per-kart JSON overrides (`--kart-config` / `kart_config.json`) cleanly!
         if let Some(mut table_ov) = self.kart_config_table.resolve(cfg.kart_id, &player_dir) {
@@ -1852,9 +1941,14 @@ impl KartRiderSession {
         let mut ai_anim = Vec::with_capacity(self.world.ai_karts.len());
         for i in 0..self.world.ai_karts.len() {
             let kdir = &ai_palette[i % ai_palette.len()];
-            let ch = ai_chars[i % ai_chars.len()];
+            let ch = if !self.world.ai_karts[i].char_name.is_empty() {
+                self.world.ai_karts[i].char_name.as_str()
+            } else {
+                ai_chars[i % ai_chars.len()]
+            };
             let (rig, crig) = push_rig(&self.vfs, kdir, ch, false, true, &mut owned_scenes)
-                .or_else(|_| push_rig(&self.vfs, &player_dir, ch, false, true, &mut owned_scenes))?;
+                .or_else(|_| push_rig(&self.vfs, &player_dir, ch, false, true, &mut owned_scenes))
+                .or_else(|_| push_rig(&self.vfs, &player_dir, "bazzi", false, true, &mut owned_scenes))?;
             self.kart_z_lifts.push(rig.z_lift);
             ai_groups.push(rig.body_group);
             ai_rigs.push(rig);

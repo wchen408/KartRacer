@@ -8,7 +8,8 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::models::{
-    PlayerProfile, PlayerTrackBest, RaceRunRecord, STARTER_CHARS, STARTER_KART_IDS, STARTER_LUCCI,
+    LicenseCompleteResp, LicenseProgressRow, PlayerProfile, PlayerTrackBest, RaceRunRecord,
+    STARTER_CHARS, STARTER_KART_IDS, STARTER_LUCCI, StoryCompleteResp, StoryProgressRow,
     SubmitRunReq, SubmitRunResp, TrackLeaderboard, TrackLeaderboardEntry, char_shop_price,
     compute_race_rewards, kart_shop_price,
 };
@@ -355,6 +356,32 @@ pub trait PlayerStore: Send + Sync {
         speed_type: u8,
         target: &str,
     ) -> Result<Option<(i64, Vec<u8>)>, String>;
+    fn list_license_progress(&self, token: &str) -> Result<Vec<LicenseProgressRow>, String>;
+    #[allow(clippy::too_many_arguments)]
+    fn record_license_result(
+        &self,
+        token: &str,
+        exam_id: &str,
+        passed: bool,
+        time_ms: u32,
+        grant_license_level: u8,
+        reward_lucci: u32,
+        reward_rp: u32,
+        reward_kart_id: Option<i16>,
+    ) -> Result<LicenseCompleteResp, String>;
+    fn list_story_progress(&self, token: &str) -> Result<Vec<StoryProgressRow>, String>;
+    #[allow(clippy::too_many_arguments)]
+    fn record_story_result(
+        &self,
+        token: &str,
+        chapter_id: u8,
+        step_id: u8,
+        chapter_total_steps: u8,
+        cleared: bool,
+        time_ms: u32,
+        reward_lucci: u32,
+        reward_rp: u32,
+    ) -> Result<StoryCompleteResp, String>;
 }
 
 pub struct SqliteStore {
@@ -444,8 +471,45 @@ impl SqliteStore {
                  updated_at   INTEGER NOT NULL,
                  PRIMARY KEY (player_id, track_id, speed_type)
              );
-             CREATE INDEX IF NOT EXISTS idx_records_board ON track_records(track_id, speed_type, best_time_ms ASC);",
+             CREATE INDEX IF NOT EXISTS idx_records_board ON track_records(track_id, speed_type, best_time_ms ASC);
+
+             CREATE TABLE IF NOT EXISTS license_progress (
+                 player_id        INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+                 exam_id          TEXT NOT NULL,
+                 passed           INTEGER NOT NULL DEFAULT 0,
+                 best_time_ms     INTEGER,
+                 attempts         INTEGER NOT NULL DEFAULT 0,
+                 first_cleared_at INTEGER,
+                 updated_at       INTEGER NOT NULL,
+                 PRIMARY KEY (player_id, exam_id)
+             );
+
+             CREATE TABLE IF NOT EXISTS story_progress (
+                 player_id        INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+                 chapter_id       INTEGER NOT NULL,
+                 step_id          INTEGER NOT NULL,
+                 cleared          INTEGER NOT NULL DEFAULT 0,
+                 best_time_ms     INTEGER,
+                 attempts         INTEGER NOT NULL DEFAULT 0,
+                 first_cleared_at INTEGER,
+                 updated_at       INTEGER NOT NULL,
+                 PRIMARY KEY (player_id, chapter_id, step_id)
+             );",
         )?;
+        // Non-destructive column migration for existing DBs: add `players.license_level`.
+        let mut has_license_col = false;
+        {
+            let mut pr = db.prepare("PRAGMA table_info(players)")?;
+            while pr.step_row()? {
+                if pr.col_str(1).eq_ignore_ascii_case("license_level") {
+                    has_license_col = true;
+                    break;
+                }
+            }
+        }
+        if !has_license_col {
+            db.exec("ALTER TABLE players ADD COLUMN license_level INTEGER NOT NULL DEFAULT 0;")?;
+        }
         Ok(Self {
             db: Mutex::new(db),
             unlock_all,
@@ -454,7 +518,7 @@ impl SqliteStore {
 
     fn load_profile_locked(&self, db: &RawDb, player_id: i64) -> Result<PlayerProfile, String> {
         let mut st = db.prepare(
-            "SELECT id, username, pass_hash, lucci, rp, equipped_kart_id, equipped_kart_folder, equipped_char
+            "SELECT id, username, pass_hash, lucci, rp, equipped_kart_id, equipped_kart_folder, equipped_char, license_level
              FROM players WHERE id = ?1",
         )?;
         st.bind_i64(1, player_id)?;
@@ -469,7 +533,31 @@ impl SqliteStore {
         let equipped_kart_id = st.col_i64(5) as i16;
         let equipped_kart_folder = st.col_str(6);
         let equipped_char = st.col_str(7);
+        let license_level = st.col_i64(8).clamp(0, 6) as u8;
         drop(st);
+
+        let license_exams_cleared = {
+            let mut cnt = db.prepare(
+                "SELECT COUNT(*) FROM license_progress WHERE player_id = ?1 AND passed != 0",
+            )?;
+            cnt.bind_i64(1, player_id)?;
+            if cnt.step_row()? {
+                cnt.col_i64(0).max(0) as u32
+            } else {
+                0
+            }
+        };
+        let story_steps_cleared = {
+            let mut cnt = db.prepare(
+                "SELECT COUNT(*) FROM story_progress WHERE player_id = ?1 AND cleared != 0",
+            )?;
+            cnt.bind_i64(1, player_id)?;
+            if cnt.step_row()? {
+                cnt.col_i64(0).max(0) as u32
+            } else {
+                0
+            }
+        };
 
         let mut owned_karts: Vec<i16> = STARTER_KART_IDS.to_vec();
         let mut owned_chars: Vec<String> = STARTER_CHARS.iter().map(|s| (*s).to_string()).collect();
@@ -524,6 +612,9 @@ impl SqliteStore {
             has_password,
             lucci,
             rp,
+            license_level,
+            license_exams_cleared,
+            story_steps_cleared,
             equipped_kart_id,
             equipped_kart_folder,
             equipped_char,
@@ -1142,6 +1233,358 @@ impl PlayerStore for SqliteStore {
         }
         Ok(None)
     }
+
+    fn list_license_progress(&self, token: &str) -> Result<Vec<LicenseProgressRow>, String> {
+        let db = self.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let Some(pid) = self.resolve_player_id_locked(&db, token)? else {
+            return Ok(Vec::new());
+        };
+        let mut st = db.prepare(
+            "SELECT exam_id, passed, best_time_ms, attempts FROM license_progress WHERE player_id = ?1",
+        )?;
+        st.bind_i64(1, pid)?;
+        let mut out = Vec::new();
+        while st.step_row()? {
+            let best_time_ms = unsafe {
+                if sqlite3_column_type(st.ptr, 2) == SQLITE_NULL {
+                    None
+                } else {
+                    Some(st.col_i64(2).max(0) as u32)
+                }
+            };
+            out.push(LicenseProgressRow {
+                exam_id: st.col_str(0),
+                passed: st.col_i64(1) != 0,
+                best_time_ms,
+                attempts: st.col_i64(3).max(0) as u32,
+            });
+        }
+        Ok(out)
+    }
+
+    fn record_license_result(
+        &self,
+        token: &str,
+        exam_id: &str,
+        passed: bool,
+        time_ms: u32,
+        grant_license_level: u8,
+        reward_lucci: u32,
+        reward_rp: u32,
+        reward_kart_id: Option<i16>,
+    ) -> Result<LicenseCompleteResp, String> {
+        let db = self.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let pid = self
+            .resolve_player_id_locked(&db, token)?
+            .ok_or_else(|| "unauthorized session".to_string())?;
+        let now = unix_now_secs();
+        let exam_key = exam_id.trim().to_ascii_lowercase();
+
+        let (prev_passed, prev_best, prev_attempts): (bool, Option<u32>, u32) = {
+            let mut st = db.prepare(
+                "SELECT passed, best_time_ms, attempts FROM license_progress WHERE player_id = ?1 AND exam_id = ?2",
+            )?;
+            st.bind_i64(1, pid)?;
+            st.bind_str(2, &exam_key)?;
+            if st.step_row()? {
+                let best = unsafe {
+                    if sqlite3_column_type(st.ptr, 1) == SQLITE_NULL {
+                        None
+                    } else {
+                        Some(st.col_i64(1).max(0) as u32)
+                    }
+                };
+                (st.col_i64(0) != 0, best, st.col_i64(2).max(0) as u32)
+            } else {
+                (false, None, 0)
+            }
+        };
+
+        let first_clear = passed && !prev_passed;
+        let new_passed = prev_passed || passed;
+        let (new_best, is_new_best) = if passed && time_ms > 0 {
+            match prev_best {
+                Some(old) if time_ms < old => (Some(time_ms), true),
+                Some(old) => (Some(old), false),
+                None => (Some(time_ms), true),
+            }
+        } else {
+            (prev_best, false)
+        };
+        let new_attempts = prev_attempts.saturating_add(1);
+
+        {
+            let mut up = db.prepare(
+                "INSERT INTO license_progress (player_id, exam_id, passed, best_time_ms, attempts, first_cleared_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(player_id, exam_id) DO UPDATE SET
+                    passed = CASE WHEN excluded.passed != 0 THEN 1 ELSE license_progress.passed END,
+                    best_time_ms = COALESCE(excluded.best_time_ms, license_progress.best_time_ms),
+                    attempts = excluded.attempts,
+                    first_cleared_at = COALESCE(license_progress.first_cleared_at, excluded.first_cleared_at),
+                    updated_at = excluded.updated_at",
+            )?;
+            up.bind_i64(1, pid)?;
+            up.bind_str(2, &exam_key)?;
+            up.bind_i64(3, if new_passed { 1 } else { 0 })?;
+            match new_best {
+                Some(b) => up.bind_i64(4, b as i64)?,
+                None => up.bind_null(4)?,
+            }
+            up.bind_i64(5, new_attempts as i64)?;
+            if first_clear {
+                up.bind_i64(6, now)?;
+            } else {
+                up.bind_null(6)?;
+            }
+            up.bind_i64(7, now)?;
+            up.exec_done()?;
+        }
+
+        // First clear grants full authentic reward; repeat clears grant modest practice bonus.
+        let lucci_delta = if first_clear {
+            reward_lucci
+        } else if passed {
+            (reward_lucci / 5).max(50)
+        } else {
+            0
+        };
+        let rp_delta = if first_clear {
+            reward_rp
+        } else if passed {
+            (reward_rp / 4).max(15)
+        } else {
+            0
+        };
+
+        let old_license: u8 = {
+            let mut st = db.prepare("SELECT license_level FROM players WHERE id = ?1")?;
+            st.bind_i64(1, pid)?;
+            if st.step_row()? {
+                st.col_i64(0).clamp(0, 6) as u8
+            } else {
+                0
+            }
+        };
+        let new_license_level = if passed && grant_license_level > old_license {
+            grant_license_level.min(6)
+        } else {
+            old_license
+        };
+        let license_promoted = new_license_level > old_license;
+
+        if lucci_delta > 0 || rp_delta > 0 || license_promoted {
+            let mut upd = db.prepare(
+                "UPDATE players SET lucci = lucci + ?1, rp = rp + ?2, license_level = ?3, last_seen_at = ?4 WHERE id = ?5",
+            )?;
+            upd.bind_i64(1, lucci_delta as i64)?;
+            upd.bind_i64(2, rp_delta as i64)?;
+            upd.bind_i64(3, new_license_level as i64)?;
+            upd.bind_i64(4, now)?;
+            upd.bind_i64(5, pid)?;
+            upd.exec_done()?;
+        }
+
+        let mut reward_kart_granted = None;
+        if first_clear {
+            if let Some(kid) = reward_kart_id {
+                let mut ins = db.prepare(
+                    "INSERT OR IGNORE INTO player_inventory (player_id, item_kind, item_key, acquired_at)
+                     VALUES (?1, 'kart', ?2, ?3)",
+                )?;
+                ins.bind_i64(1, pid)?;
+                ins.bind_str(2, &kid.to_string())?;
+                ins.bind_i64(3, now)?;
+                ins.exec_done()?;
+                reward_kart_granted = Some(kid);
+            }
+        }
+
+        let profile = self.load_profile_locked(&db, pid)?;
+        Ok(LicenseCompleteResp {
+            first_clear,
+            passed,
+            license_promoted,
+            new_license_level,
+            lucci_delta,
+            rp_delta,
+            best_time_ms: new_best,
+            is_new_best,
+            reward_kart_granted,
+            profile,
+        })
+    }
+
+    fn list_story_progress(&self, token: &str) -> Result<Vec<StoryProgressRow>, String> {
+        let db = self.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let Some(pid) = self.resolve_player_id_locked(&db, token)? else {
+            return Ok(Vec::new());
+        };
+        let mut st = db.prepare(
+            "SELECT chapter_id, step_id, cleared, best_time_ms, attempts FROM story_progress WHERE player_id = ?1",
+        )?;
+        st.bind_i64(1, pid)?;
+        let mut out = Vec::new();
+        while st.step_row()? {
+            let best_time_ms = unsafe {
+                if sqlite3_column_type(st.ptr, 3) == SQLITE_NULL {
+                    None
+                } else {
+                    Some(st.col_i64(3).max(0) as u32)
+                }
+            };
+            out.push(StoryProgressRow {
+                chapter_id: st.col_i64(0).clamp(0, 255) as u8,
+                step_id: st.col_i64(1).clamp(0, 255) as u8,
+                cleared: st.col_i64(2) != 0,
+                best_time_ms,
+                attempts: st.col_i64(4).max(0) as u32,
+            });
+        }
+        Ok(out)
+    }
+
+    fn record_story_result(
+        &self,
+        token: &str,
+        chapter_id: u8,
+        step_id: u8,
+        chapter_total_steps: u8,
+        cleared: bool,
+        time_ms: u32,
+        reward_lucci: u32,
+        reward_rp: u32,
+    ) -> Result<StoryCompleteResp, String> {
+        let db = self.db.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let pid = self
+            .resolve_player_id_locked(&db, token)?
+            .ok_or_else(|| "unauthorized session".to_string())?;
+        let now = unix_now_secs();
+
+        let (prev_cleared, prev_best, prev_attempts): (bool, Option<u32>, u32) = {
+            let mut st = db.prepare(
+                "SELECT cleared, best_time_ms, attempts FROM story_progress WHERE player_id = ?1 AND chapter_id = ?2 AND step_id = ?3",
+            )?;
+            st.bind_i64(1, pid)?;
+            st.bind_i64(2, chapter_id as i64)?;
+            st.bind_i64(3, step_id as i64)?;
+            if st.step_row()? {
+                let best = unsafe {
+                    if sqlite3_column_type(st.ptr, 1) == SQLITE_NULL {
+                        None
+                    } else {
+                        Some(st.col_i64(1).max(0) as u32)
+                    }
+                };
+                (st.col_i64(0) != 0, best, st.col_i64(2).max(0) as u32)
+            } else {
+                (false, None, 0)
+            }
+        };
+
+        let prev_chapter_clears: u8 = {
+            let mut st = db.prepare(
+                "SELECT COUNT(*) FROM story_progress WHERE player_id = ?1 AND chapter_id = ?2 AND cleared != 0",
+            )?;
+            st.bind_i64(1, pid)?;
+            st.bind_i64(2, chapter_id as i64)?;
+            if st.step_row()? {
+                st.col_i64(0).clamp(0, 255) as u8
+            } else {
+                0
+            }
+        };
+
+        let first_clear = cleared && !prev_cleared;
+        let new_cleared = prev_cleared || cleared;
+        let (new_best, is_new_best) = if cleared && time_ms > 0 {
+            match prev_best {
+                Some(old) if time_ms < old => (Some(time_ms), true),
+                Some(old) => (Some(old), false),
+                None => (Some(time_ms), true),
+            }
+        } else {
+            (prev_best, false)
+        };
+        let new_attempts = prev_attempts.saturating_add(1);
+
+        {
+            let mut up = db.prepare(
+                "INSERT INTO story_progress (player_id, chapter_id, step_id, cleared, best_time_ms, attempts, first_cleared_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(player_id, chapter_id, step_id) DO UPDATE SET
+                    cleared = CASE WHEN excluded.cleared != 0 THEN 1 ELSE story_progress.cleared END,
+                    best_time_ms = COALESCE(excluded.best_time_ms, story_progress.best_time_ms),
+                    attempts = excluded.attempts,
+                    first_cleared_at = COALESCE(story_progress.first_cleared_at, excluded.first_cleared_at),
+                    updated_at = excluded.updated_at",
+            )?;
+            up.bind_i64(1, pid)?;
+            up.bind_i64(2, chapter_id as i64)?;
+            up.bind_i64(3, step_id as i64)?;
+            up.bind_i64(4, if new_cleared { 1 } else { 0 })?;
+            match new_best {
+                Some(b) => up.bind_i64(5, b as i64)?,
+                None => up.bind_null(5)?,
+            }
+            up.bind_i64(6, new_attempts as i64)?;
+            if first_clear {
+                up.bind_i64(7, now)?;
+            } else {
+                up.bind_null(7)?;
+            }
+            up.bind_i64(8, now)?;
+            up.exec_done()?;
+        }
+
+        let new_chapter_clears = prev_chapter_clears.saturating_add(if first_clear { 1 } else { 0 });
+        let chapter_newly_cleared = first_clear
+            && chapter_total_steps > 0
+            && prev_chapter_clears < chapter_total_steps
+            && new_chapter_clears >= chapter_total_steps;
+
+        let mut lucci_delta = if first_clear {
+            reward_lucci
+        } else if cleared {
+            (reward_lucci / 4).max(60)
+        } else {
+            0
+        };
+        let mut rp_delta = if first_clear {
+            reward_rp
+        } else if cleared {
+            (reward_rp / 4).max(20)
+        } else {
+            0
+        };
+        if chapter_newly_cleared {
+            lucci_delta = lucci_delta.saturating_add(2_000);
+            rp_delta = rp_delta.saturating_add(300);
+        }
+
+        if lucci_delta > 0 || rp_delta > 0 {
+            let mut upd = db.prepare(
+                "UPDATE players SET lucci = lucci + ?1, rp = rp + ?2, last_seen_at = ?3 WHERE id = ?4",
+            )?;
+            upd.bind_i64(1, lucci_delta as i64)?;
+            upd.bind_i64(2, rp_delta as i64)?;
+            upd.bind_i64(3, now)?;
+            upd.bind_i64(4, pid)?;
+            upd.exec_done()?;
+        }
+
+        let profile = self.load_profile_locked(&db, pid)?;
+        Ok(StoryCompleteResp {
+            first_clear,
+            cleared,
+            chapter_newly_cleared,
+            lucci_delta,
+            rp_delta,
+            best_time_ms: new_best,
+            is_new_best,
+            profile,
+        })
+    }
 }
 
 fn normalize_username(raw: &str) -> Result<String, String> {
@@ -1338,5 +1781,74 @@ mod tests {
         assert_eq!(wr_id, sub_bob.run_id);
         assert_eq!(GhostTrack::decode_compressed(&pb_blob).unwrap().samples.len(), 2);
         assert_eq!(GhostTrack::decode_compressed(&wr_blob).unwrap().samples.len(), 2);
+    }
+
+    #[test]
+    fn license_and_story_persistence_and_idempotent_rewards() {
+        let store = SqliteStore::open_in_memory(false).expect("open mem db");
+        let dao = store.login_or_register("DaoPro", None).expect("login");
+        assert_eq!(dao.profile.license_level, 0);
+        assert_eq!(dao.profile.license_exams_cleared, 0);
+        assert_eq!(dao.profile.story_steps_cleared, 0);
+
+        // Failed exam records attempt but awards 0 Lucci and does not promote license.
+        let f1 = store
+            .record_license_result(&dao.token, "0x05", false, 0, 1, 1050, 200, None)
+            .expect("record fail");
+        assert!(!f1.passed);
+        assert!(!f1.first_clear);
+        assert!(!f1.license_promoted);
+        assert_eq!(f1.lucci_delta, 0);
+        assert_eq!(f1.profile.license_level, 0);
+
+        // Passing 0x05 promotes license 0 -> 1 (Novice) and awards full reward.
+        let p1 = store
+            .record_license_result(&dao.token, "0x05", true, 54_200, 1, 1050, 200, Some(2))
+            .expect("record pass");
+        assert!(p1.first_clear);
+        assert!(p1.license_promoted);
+        assert_eq!(p1.new_license_level, 1);
+        assert_eq!(p1.lucci_delta, 1050);
+        assert_eq!(p1.best_time_ms, Some(54_200));
+        assert!(p1.is_new_best);
+        assert_eq!(p1.reward_kart_granted, Some(2));
+        assert!(p1.profile.owned_karts.contains(&2));
+        assert_eq!(p1.profile.license_level, 1);
+        assert_eq!(p1.profile.license_exams_cleared, 1);
+
+        // Repeat faster pass is idempotent (small practice bonus, beats best_time_ms, no double promotion).
+        let p2 = store
+            .record_license_result(&dao.token, "0x05", true, 51_800, 1, 1050, 200, Some(2))
+            .expect("record repeat");
+        assert!(!p2.first_clear);
+        assert!(!p2.license_promoted);
+        assert!(p2.is_new_best);
+        assert_eq!(p2.best_time_ms, Some(51_800));
+        assert_eq!(p2.lucci_delta, 210);
+        assert_eq!(p2.reward_kart_granted, None);
+
+        // Story episode clear & chapter completion bonus!
+        let s1 = store
+            .record_story_result(&dao.token, 1, 1, 2, true, 72_500, 350, 75)
+            .expect("story 1-1");
+        assert!(s1.first_clear);
+        assert!(!s1.chapter_newly_cleared);
+        assert_eq!(s1.lucci_delta, 350);
+        assert_eq!(s1.profile.story_steps_cleared, 1);
+
+        let s2 = store
+            .record_story_result(&dao.token, 1, 2, 2, true, 68_100, 400, 80)
+            .expect("story 1-2");
+        assert!(s2.first_clear);
+        assert!(s2.chapter_newly_cleared);
+        assert_eq!(s2.lucci_delta, 2_400, "chapter clear awards +2000 bonus Lucci");
+        assert_eq!(s2.rp_delta, 380, "chapter clear awards +300 bonus RP");
+        assert_eq!(s2.profile.story_steps_cleared, 2);
+
+        // Profile JSON roundtrip preserves licenseLevel & campaign clear counts.
+        let rt = PlayerProfile::from_json(&s2.profile.to_json()).expect("roundtrip");
+        assert_eq!(rt.license_level, 1);
+        assert_eq!(rt.license_exams_cleared, 1);
+        assert_eq!(rt.story_steps_cleared, 2);
     }
 }

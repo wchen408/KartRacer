@@ -1158,6 +1158,24 @@ impl App {
                 sess.menu.room_snapshot = None;
                 sess.menu.screen = MenuScreen::Room;
             }
+            MenuAction::OpenStoryMode => {
+                let story = kr_game::StoryCatalog::load(&sess.vfs);
+                if let Some(st) = story.step(1, 1) {
+                    let cfg = sess.race_config_from_mission(st.mission.clone());
+                    let aspect = sess.camera.aspect;
+                    sess.menu.open = false;
+                    let _ = sess.reload_race(gpu, cfg, aspect);
+                }
+            }
+            MenuAction::OpenLicenseExam => {
+                let lic = kr_game::LicenseCatalog::load(&sess.vfs);
+                if let Some(ex) = lic.exams.first() {
+                    let cfg = sess.race_config_from_mission(ex.to_mission_config());
+                    let aspect = sess.camera.aspect;
+                    sess.menu.open = false;
+                    let _ = sess.reload_race(gpu, cfg, aspect);
+                }
+            }
             MenuAction::UpdateSettings(settings) => {
                 sess.ensure_menu_preview(gpu);
                 if let Some(ws) = self.ws_client.as_mut() {

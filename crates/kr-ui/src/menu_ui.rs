@@ -105,6 +105,8 @@ pub enum MenuAction {
     LeaveRoom,
     RefreshRooms,
     QuickSolo,
+    OpenStoryMode,
+    OpenLicenseExam,
     UpdateSettings(RoomSettings),
     UpdateMember {
         name: Option<String>,
@@ -146,6 +148,8 @@ enum MenuHitAction {
     CreateRoom,
     OpenJoinCode,
     QuickSolo,
+    OpenStoryMode,
+    OpenLicenseExam,
     RefreshRooms,
     ReconnectServer,
     SignOut,
@@ -1222,6 +1226,14 @@ impl MenuState {
                 self.modal = RoomModal::None;
                 self.screen = MenuScreen::Room;
                 Some(MenuAction::QuickSolo)
+            }
+            MenuHitAction::OpenStoryMode => {
+                self.modal = RoomModal::None;
+                Some(MenuAction::OpenStoryMode)
+            }
+            MenuHitAction::OpenLicenseExam => {
+                self.modal = RoomModal::None;
+                Some(MenuAction::OpenLicenseExam)
             }
             MenuHitAction::RefreshRooms => Some(MenuAction::RefreshRooms),
             MenuHitAction::ReconnectServer => {
@@ -2543,11 +2555,11 @@ fn build_lobby_screen(
         vp,
         18.0,
         50.0,
-        144.0,
+        104.0,
         32.0,
         tex.hd.pill_gold,
-        "+ CREATE ROOM",
-        11.2,
+        "+ CREATE",
+        10.6,
         None,
         MenuHitAction::CreateRoom,
     );
@@ -2557,14 +2569,14 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        170.0,
+        128.0,
         50.0,
-        122.0,
+        76.0,
         32.0,
         tex.hd.pill_blue,
-        "JOIN CODE",
-        11.2,
-        Some(tex.hd.icon_key),
+        "JOIN",
+        10.6,
+        None,
         MenuHitAction::OpenJoinCode,
     );
     draw_pill_button(
@@ -2573,15 +2585,47 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        300.0,
+        210.0,
         50.0,
-        122.0,
+        76.0,
         32.0,
         tex.hd.pill_cyan,
-        "SOLO RACE",
-        11.2,
-        Some(tex.hd.icon_flag),
+        "SOLO",
+        10.6,
+        None,
         MenuHitAction::QuickSolo,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        292.0,
+        50.0,
+        104.0,
+        32.0,
+        tex.hd.pill_emerald,
+        "STORY",
+        10.8,
+        Some(tex.hd.icon_flag),
+        MenuHitAction::OpenStoryMode,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        402.0,
+        50.0,
+        106.0,
+        32.0,
+        tex.hd.pill_gold,
+        "LICENSE",
+        10.8,
+        Some(tex.hd.icon_key),
+        MenuHitAction::OpenLicenseExam,
     );
     if menu.server_connected {
         draw_pill_button(
@@ -2590,13 +2634,13 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            430.0,
+            514.0,
             50.0,
-            118.0,
+            34.0,
             32.0,
             tex.hd.pill_silver,
-            "REFRESH",
-            11.2,
+            "",
+            10.0,
             Some(tex.hd.icon_refresh),
             MenuHitAction::RefreshRooms,
         );
@@ -2607,13 +2651,13 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            430.0,
+            514.0,
             50.0,
-            118.0,
+            34.0,
             32.0,
-            tex.hd.pill_gold,
-            "RECONNECT",
-            11.0,
+            tex.hd.pill_amber_tag,
+            "!",
+            12.0,
             None,
             MenuHitAction::ReconnectServer,
         );
@@ -3044,13 +3088,15 @@ fn build_lobby_screen(
         &trunc_str(&menu.rider_name.to_ascii_uppercase(), 12),
         [1.0, 1.0, 1.0, 1.0],
     );
-    let rank_line = format!("LV.{} {}", my_glove.level, my_glove.label);
+    let lic_lvl = menu.profile.as_ref().map(|p| p.license_level).unwrap_or(0);
+    let lic_short = kr_game::license_tier_short_en(lic_lvl);
+    let rank_line = format!("LV.{} {} | {}", my_glove.level, trunc_str(my_glove.label, 8), lic_short);
     draw_hd_text(
         q,
         tex.hd.ui_font,
         vp.x(st_x + 39.0),
         vp.y(st_y + 22.0),
-        vp.l(9.5),
+        vp.l(8.8),
         &rank_line,
         [1.0, 0.88, 0.44, 1.0],
     );
@@ -3252,7 +3298,7 @@ fn build_lobby_screen(
     } else if let Some(ref note) = menu.status_notice {
         note.clone()
     } else {
-        "HOST A ROOM FOR FRIENDS, JOIN BY CODE, OR RACE SOLO TO EARN LUCCI & RP"
+        "HOST A ROOM, PLAY STORY MODE, OR EARN DRIVER LICENSES FOR LUCCI & RP"
             .to_string()
     };
     let info_col = if menu.status_error.is_some() {
