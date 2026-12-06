@@ -542,7 +542,7 @@ body {
 }
 
 /* ============================================================================
-   MODERN ARCHITECTURAL STEEL-CHROME & MOTORSPORT-GOLD (80%-SCALE IMAGE-FIRST)
+   MODERN ARCHITECTURAL STEEL-CHROME & MOTORSPORT-GOLD (~100% PROPORTIONAL SCALE)
    Unified visual system matching `.login-box` & `.race-transition-dock`
    ============================================================================ */
 
@@ -550,6 +550,7 @@ body {
   position: absolute;
   inset: 0;
   z-index: 18;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   background: linear-gradient(180deg, #1b283a 0%, #111b2a 100%);
@@ -603,15 +604,15 @@ body {
   50% { background: #dc2626; transform: scale(1.03); }
 }
 
-/* Shared Login-Style Checkered Steel-Navy Top Header (Compact 80%-Scale) */
+/* Shared Login-Style Checkered Steel-Navy Top Header */
 .cmp-header {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 40px;
-  padding: 5px 12px;
+  gap: clamp(8px, 0.9cqw, 14px);
+  min-height: clamp(46px, 4.4cqw, 58px);
+  padding: clamp(6px, 0.6cqw, 9px) clamp(14px, 1.4cqw, 20px);
   background: linear-gradient(90deg, #223042 0%, #2b3d54 65%, #3a5578 100%);
   border-bottom: 2px solid #475569;
   box-shadow: 0 3px 12px rgba(5, 10, 18, 0.42);
@@ -621,8 +622,8 @@ body {
 }
 
 .cmp-header-compact {
-  min-height: 36px;
-  padding: 4px 10px;
+  min-height: clamp(42px, 4.0cqw, 52px);
+  padding: clamp(5px, 0.5cqw, 8px) clamp(12px, 1.2cqw, 18px);
 }
 
 .cmp-header-checker {
@@ -643,7 +644,7 @@ body {
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: clamp(8px, 0.8cqw, 12px);
   min-width: 0;
 }
 
@@ -652,27 +653,27 @@ body {
 }
 
 .cmp-emblem {
-  width: 28px;
-  height: 28px;
+  width: clamp(32px, 3.0cqw, 40px);
+  height: clamp(32px, 3.0cqw, 40px);
   object-fit: contain;
   flex-shrink: 0;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
 }
 
 .cmp-emblem-sm {
-  width: 22px;
-  height: 22px;
+  width: clamp(26px, 2.5cqw, 34px);
+  height: clamp(26px, 2.5cqw, 34px);
 }
 
 .cmp-title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 0px;
+  gap: 1px;
   min-width: 0;
 }
 
 .cmp-title {
-  font-size: 13.5px;
+  font-size: clamp(15px, 1.45cqw, 20px);
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #f8fafc;
@@ -683,7 +684,7 @@ body {
 }
 
 .cmp-subtitle {
-  font-size: 10px;
+  font-size: clamp(11px, 1.05cqw, 14px);
   color: #cbd5e1;
   font-weight: 600;
   white-space: nowrap;
@@ -694,20 +695,20 @@ body {
 .cmp-stat-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
+  gap: 5px;
+  padding: clamp(4px, 0.35cqw, 6px) clamp(9px, 0.9cqw, 13px);
   border-radius: 2px;
   background: rgba(15, 23, 42, 0.65);
   border: 1px solid rgba(148, 163, 184, 0.42);
-  font-size: 11px;
+  font-size: clamp(12px, 1.15cqw, 15px);
   font-weight: 700;
   color: #e2e8f0;
   white-space: nowrap;
 }
 
 .cmp-stat-chip img {
-  width: 14px;
-  height: 14px;
+  width: clamp(16px, 1.45cqw, 20px);
+  height: clamp(16px, 1.45cqw, 20px);
   object-fit: contain;
 }
 
@@ -721,14 +722,14 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 27px;
-  padding: 0 11px;
+  gap: 6px;
+  height: clamp(31px, 2.95cqw, 39px);
+  padding: 0 clamp(12px, 1.25cqw, 17px);
   border-radius: 2px;
   border: 1.5px solid #1e293b;
   background: linear-gradient(180deg, #35547c 0%, #223856 100%);
   color: #ffffff;
-  font-size: 11.5px;
+  font-size: clamp(12.5px, 1.18cqw, 16px);
   font-weight: 800;
   letter-spacing: 0.04em;
   cursor: pointer;
@@ -775,32 +776,32 @@ body {
 }
 
 .cmp-btn-lg {
-  height: 31px;
-  padding: 0 16px;
-  font-size: 12.5px;
+  height: clamp(36px, 3.45cqw, 46px);
+  padding: 0 clamp(18px, 1.75cqw, 24px);
+  font-size: clamp(14px, 1.32cqw, 18px);
   border-radius: 2px;
 }
 
-/* Compact Architectural Icon & Status Chips */
+/* Architectural Icon & Status Chips */
 .cmp-icon-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
+  gap: 5px;
+  height: clamp(26px, 2.4cqw, 32px);
+  padding: 0 clamp(8px, 0.85cqw, 12px);
   border-radius: 2px;
   background: #f1f5f9;
   border: 1px solid #94a3b8;
   color: #1e293b;
-  font-size: 10.5px;
+  font-size: clamp(11.5px, 1.08cqw, 14.5px);
   font-weight: 800;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .cmp-icon-chip img {
-  width: 14px;
-  height: 14px;
+  width: clamp(16px, 1.45cqw, 20px);
+  height: clamp(16px, 1.45cqw, 20px);
   object-fit: contain;
   flex-shrink: 0;
 }
@@ -814,9 +815,9 @@ body {
 .cmp-chip {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5px;
+  padding: 2px clamp(6px, 0.55cqw, 8px);
   border-radius: 2px;
-  font-size: 9.5px;
+  font-size: clamp(10.5px, 0.98cqw, 13px);
   font-weight: 800;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -850,7 +851,7 @@ body {
 .cmp-prog-track {
   position: relative;
   width: 100%;
-  height: 8px;
+  height: clamp(9px, 0.88cqw, 12px);
   border-radius: 1px;
   background: linear-gradient(180deg, #243245 0%, #334155 100%);
   border: 1px solid #475569;
@@ -873,11 +874,11 @@ body {
 }
 
 /* ============================================================================
-   DRIVER LICENSE ACADEMY (Compact 33% List + 67% Visual Showcase)
+   DRIVER LICENSE ACADEMY (Proportional 35% List + 65% Visual Showcase)
    ============================================================================ */
 
 .lic-badge-mini {
-  height: 26px;
+  height: clamp(30px, 2.85cqw, 38px);
   width: auto;
   border-radius: 2px;
   border: 1px solid rgba(148, 163, 184, 0.45);
@@ -892,8 +893,8 @@ body {
 
 .lic-tabs {
   display: flex;
-  gap: 5px;
-  padding: 6px 10px;
+  gap: clamp(6px, 0.65cqw, 10px);
+  padding: clamp(7px, 0.7cqw, 10px) clamp(12px, 1.25cqw, 18px);
   background: #172334;
   border-bottom: 1.5px solid #334155;
   flex-shrink: 0;
@@ -904,9 +905,9 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px;
+  gap: 7px;
+  height: clamp(33px, 3.1cqw, 42px);
+  padding: 0 10px;
   border-radius: 2px;
   border: 1.5px solid #475569;
   background: linear-gradient(180deg, #27384e 0%, #1d2c3f 100%);
@@ -928,14 +929,14 @@ body {
 }
 
 .lic-tab-name {
-  font-size: 11.5px;
+  font-size: clamp(13px, 1.24cqw, 16.5px);
   font-weight: 800;
 }
 
 .lic-tab-prog {
-  font-size: 10px;
+  font-size: clamp(11px, 1.02cqw, 13.5px);
   font-weight: 800;
-  padding: 1px 5px;
+  padding: 2px 7px;
   border-radius: 2px;
   background: rgba(15, 23, 42, 0.35);
 }
@@ -954,9 +955,9 @@ body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(215px, 33%) 1fr;
-  gap: 8px;
-  padding: 8px 10px 9px;
+  grid-template-columns: minmax(255px, 35%) 1fr;
+  gap: clamp(9px, 0.95cqw, 14px);
+  padding: clamp(9px, 0.95cqw, 14px) clamp(12px, 1.25cqw, 18px) clamp(10px, 1.0cqw, 15px);
 }
 
 .lic-list-panel,
@@ -972,7 +973,7 @@ body {
 }
 
 .lic-panel-hdr {
-  padding: 6px 10px;
+  padding: clamp(7px, 0.7cqw, 10px) clamp(11px, 1.1cqw, 15px);
   background: linear-gradient(90deg, #223042 0%, #2b3d54 70%, #35547c 100%);
   border-bottom: 1.5px solid #475569;
   color: #f8fafc;
@@ -980,7 +981,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: clamp(13px, 1.24cqw, 16.5px);
   font-weight: 800;
   flex-shrink: 0;
 }
@@ -993,24 +994,24 @@ body {
 
 .lic-panel-hdr-meta {
   color: #fde047;
-  font-size: 10.5px;
+  font-size: clamp(11.5px, 1.08cqw, 14.5px);
   flex-shrink: 0;
 }
 
 .lic-list-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 6px;
+  padding: clamp(7px, 0.7cqw, 10px);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: clamp(5px, 0.5cqw, 7px);
 }
 
 .lic-card {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 7px;
+  gap: clamp(8px, 0.85cqw, 12px);
+  padding: clamp(7px, 0.72cqw, 11px) clamp(9px, 0.9cqw, 13px);
   border-radius: 2px;
   border: 1.5px solid #94a3b8;
   background: #f8fafc;
@@ -1038,15 +1039,15 @@ body {
 }
 
 .lic-card-num {
-  width: 24px;
-  height: 24px;
+  width: clamp(28px, 2.65cqw, 35px);
+  height: clamp(28px, 2.65cqw, 35px);
   border-radius: 2px;
   background: linear-gradient(180deg, #35547c 0%, #223856 100%);
   color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: clamp(12.5px, 1.18cqw, 15.5px);
   font-weight: 900;
   flex-shrink: 0;
 }
@@ -1066,12 +1067,12 @@ body {
 }
 
 .lic-card-title {
-  font-size: 11.5px;
+  font-size: clamp(13px, 1.22cqw, 16px);
   font-weight: 800;
   color: #0f172a;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1083,23 +1084,23 @@ body {
 }
 
 .lic-card-meta {
-  margin-top: 2px;
-  font-size: 10px;
+  margin-top: 3px;
+  font-size: clamp(11px, 1.02cqw, 13.5px);
   color: #475569;
   font-weight: 700;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 
 /* Right Detail Panel — Image-First Visual Showcase (4:3 Minimap + Spec Sheet | Full-Height Slides) */
 .lic-detail-main {
   flex: 1;
   min-height: 0;
-  padding: 8px 10px;
+  padding: clamp(9px, 0.9cqw, 13px) clamp(11px, 1.1cqw, 15px);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: clamp(8px, 0.8cqw, 11px);
   overflow: hidden;
 }
 
@@ -1107,19 +1108,19 @@ body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(175px, 37%) 1fr;
-  gap: 8px;
+  grid-template-columns: minmax(195px, 39%) 1fr;
+  gap: clamp(9px, 0.9cqw, 13px);
   align-items: stretch;
 }
 
 .lic-showcase-noslides {
-  grid-template-columns: 1fr minmax(195px, 38%);
+  grid-template-columns: 1fr minmax(220px, 40%);
 }
 
 .lic-left-col {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: clamp(8px, 0.8cqw, 11px);
   min-height: 0;
 }
 
@@ -1131,7 +1132,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4px;
+  padding: 5px;
   min-height: 0;
 }
 
@@ -1157,11 +1158,11 @@ body {
   background: #f8fafc;
   border: 1.5px solid #94a3b8;
   border-radius: 2px;
-  padding: 7px 8px;
+  padding: clamp(8px, 0.85cqw, 12px) clamp(9px, 0.95cqw, 13px);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 5px;
+  gap: clamp(6px, 0.6cqw, 8px);
   min-height: 0;
   overflow-y: auto;
 }
@@ -1173,22 +1174,22 @@ body {
   border: 1px solid #cbd5e1;
   border-left: 3px solid #35547c;
   border-radius: 2px;
-  padding: 6px 8px;
+  padding: clamp(7px, 0.7cqw, 10px) clamp(9px, 0.9cqw, 12px);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .lic-spec-obj-hdr {
-  font-size: 9.5px;
+  font-size: clamp(10.5px, 0.98cqw, 13px);
   font-weight: 900;
   letter-spacing: 0.05em;
   color: #35547c;
 }
 
 .lic-spec-obj-txt {
-  font-size: 11px;
-  line-height: 1.48;
+  font-size: clamp(12px, 1.14cqw, 15px);
+  line-height: 1.5;
   font-weight: 700;
   color: #1e293b;
 }
@@ -1196,12 +1197,12 @@ body {
 .lic-spec-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
+  gap: 7px;
+  padding: clamp(5px, 0.48cqw, 7px) clamp(7px, 0.75cqw, 10px);
   border-radius: 2px;
   background: #eef3f8;
   border: 1px solid #cbd5e1;
-  font-size: 10.5px;
+  font-size: clamp(11.5px, 1.08cqw, 14.5px);
 }
 
 .lic-spec-row.lic-spec-kart {
@@ -1214,8 +1215,8 @@ body {
 }
 
 .lic-spec-row img {
-  width: 14px;
-  height: 14px;
+  width: clamp(16px, 1.45cqw, 20px);
+  height: clamp(16px, 1.45cqw, 20px);
   object-fit: contain;
   flex-shrink: 0;
 }
@@ -1270,31 +1271,31 @@ body {
   background: #f8fafc;
   border: 1.5px solid #94a3b8;
   border-radius: 2px;
-  padding: 6px 9px;
-  font-size: 11.5px;
-  line-height: 1.42;
+  padding: clamp(7px, 0.7cqw, 10px) clamp(10px, 1.0cqw, 14px);
+  font-size: clamp(12.5px, 1.18cqw, 15.5px);
+  line-height: 1.46;
   color: #1e293b;
   font-weight: 700;
   flex-shrink: 0;
-  max-height: 54px;
+  max-height: clamp(64px, 6.4cqw, 88px);
   overflow-y: auto;
 }
 
 .lic-detail-footer {
-  padding: 7px 10px;
+  padding: clamp(8px, 0.85cqw, 12px) clamp(11px, 1.1cqw, 15px);
   background: linear-gradient(180deg, #cfd9e5 0%, #c0ccd9 100%);
   border-top: 1.5px solid #94a3b8;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
 .lic-footer-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 /* Dao Coaching Tips Modal (Login Steel-Chrome Style) */
@@ -1307,11 +1308,11 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
+  padding: 16px;
 }
 
 .tip-modal {
-  width: min(620px, 94%);
+  width: min(740px, 94%);
   background: linear-gradient(180deg, #dce3ec 0%, #cbd5e1 100%);
   border: 3px solid #334155;
   border-radius: 3px;
@@ -1321,18 +1322,18 @@ body {
 }
 
 .tip-modal-body {
-  padding: 10px 12px 12px;
+  padding: clamp(12px, 1.2cqw, 16px) clamp(14px, 1.4cqw, 20px) clamp(14px, 1.4cqw, 18px);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: clamp(10px, 1.0cqw, 14px);
 }
 
 .tip-imgs {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 8px;
+  gap: 12px;
+  padding: 10px;
   background: #142032;
   border: 2px solid #475569;
   border-radius: 2px;
@@ -1343,7 +1344,7 @@ body {
 }
 
 .tip-imgs img {
-  height: 176px;
+  height: clamp(190px, 19cqw, 250px);
   width: auto;
   max-width: 100%;
   object-fit: contain;
@@ -1355,23 +1356,23 @@ body {
 .tip-coach-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   background: #f8fafc;
   border: 1.5px solid #94a3b8;
   border-radius: 2px;
-  padding: 8px 10px;
+  padding: clamp(9px, 0.95cqw, 13px) clamp(11px, 1.15cqw, 16px);
 }
 
 .tip-coach-row img {
-  width: 56px;
-  height: 56px;
+  width: clamp(64px, 6.0cqw, 82px);
+  height: clamp(64px, 6.0cqw, 82px);
   object-fit: contain;
   flex-shrink: 0;
 }
 
 .tip-coach-text {
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: clamp(13.5px, 1.28cqw, 17px);
+  line-height: 1.54;
   font-weight: 700;
   color: #1e293b;
   white-space: pre-line;
@@ -1384,17 +1385,17 @@ body {
 }
 
 /* ============================================================================
-   STORY MODE — 80%-SCALE IMAGE-FIRST 6-CHAPTER GALLERY (NO PROSE WALLS!)
+   STORY MODE — PROPORTIONAL IMAGE-FIRST 6-CHAPTER GALLERY
    ============================================================================ */
 
 .story-chapters-grid {
   flex: 1;
   min-height: 0;
-  padding: 8px 10px 9px;
+  padding: clamp(9px, 0.95cqw, 14px) clamp(12px, 1.25cqw, 18px) clamp(10px, 1.0cqw, 15px);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: clamp(9px, 0.95cqw, 14px);
   overflow: hidden;
 }
 
@@ -1478,15 +1479,15 @@ body {
 
 .story-ch-badge {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: 7px;
+  left: 7px;
   z-index: 3;
-  padding: 2px 7px;
+  padding: 3px 9px;
   border-radius: 2px;
   background: rgba(24, 37, 54, 0.90);
   border: 1px solid #e5be46;
   color: #fde047;
-  font-size: 10px;
+  font-size: clamp(11.5px, 1.08cqw, 14.5px);
   font-weight: 800;
   letter-spacing: 0.04em;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
@@ -1494,15 +1495,15 @@ body {
 
 .story-ch-stamp {
   position: absolute;
-  bottom: 6px;
-  left: 6px;
+  bottom: 7px;
+  left: 7px;
   z-index: 3;
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: 2px;
   background: rgba(15, 23, 42, 0.84);
   border: 1px solid rgba(148, 163, 184, 0.55);
   color: #f8fafc;
-  font-size: 10px;
+  font-size: clamp(11px, 1.02cqw, 14px);
   font-weight: 800;
 }
 
@@ -1512,13 +1513,13 @@ body {
   color: #ffffff;
 }
 
-/* Compact 42px Login-Chrome Footer (Title + Striped Gold Progress Bar only!) */
+/* Crisp Login-Chrome Footer (Title + Striped Gold Progress Bar) */
 .story-ch-footer {
-  padding: 5px 9px 6px;
+  padding: clamp(6px, 0.65cqw, 10px) clamp(10px, 1.05cqw, 15px) clamp(7px, 0.7cqw, 11px);
   border-top: 1.5px solid #475569;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
@@ -1526,11 +1527,11 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 
 .story-ch-title {
-  font-size: 12.5px;
+  font-size: clamp(14.5px, 1.38cqw, 18.5px);
   font-weight: 900;
   color: #1e293b;
   white-space: nowrap;
@@ -1539,14 +1540,14 @@ body {
 }
 
 .story-ch-prog-txt {
-  font-size: 10.5px;
+  font-size: clamp(12px, 1.12cqw, 15px);
   font-weight: 800;
   color: #334155;
   flex-shrink: 0;
 }
 
 /* ============================================================================
-   STORY OVERWORLD ADVENTURE MAP (~79% MAP VIEWPORT + SLEEK 72px DOCK)
+   STORY OVERWORLD ADVENTURE MAP (ZOOMED-IN NODES & COMFORTABLE DOCK)
    ============================================================================ */
 
 .story-map-layout {
@@ -1554,8 +1555,8 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 7px 9px 8px;
-  gap: 7px;
+  padding: clamp(8px, 0.85cqw, 12px) clamp(10px, 1.1cqw, 15px) clamp(9px, 0.9cqw, 13px);
+  gap: clamp(8px, 0.85cqw, 12px);
 }
 
 .story-map-viewport {
@@ -1610,13 +1611,13 @@ body {
 .story-node {
   position: absolute;
   transform: translate(-50%, -50%);
-  width: 30px;
-  height: 30px;
+  width: clamp(36px, 3.45cqw, 46px);
+  height: clamp(36px, 3.45cqw, 46px);
   border-radius: 50%;
-  border: 2px solid #f8fafc;
+  border: 2.5px solid #f8fafc;
   background: linear-gradient(180deg, #35547c 0%, #1d314d 100%);
   color: #ffffff;
-  font-size: 11.5px;
+  font-size: clamp(13.5px, 1.28cqw, 17px);
   font-weight: 900;
   display: flex;
   align-items: center;
@@ -1666,13 +1667,13 @@ body {
   position: absolute;
   top: -5px;
   right: -5px;
-  width: 15px;
-  height: 15px;
+  width: clamp(18px, 1.65cqw, 22px);
+  height: clamp(18px, 1.65cqw, 22px);
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 8.5px;
+  font-size: clamp(10px, 0.92cqw, 12px);
   line-height: 1;
   border: 1.5px solid #ffffff;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
@@ -1685,7 +1686,7 @@ body {
 
 .story-dao-avatar {
   position: absolute;
-  width: 44px;
+  width: clamp(54px, 5.2cqw, 70px);
   height: auto;
   pointer-events: none;
   z-index: 8;
@@ -1693,14 +1694,14 @@ body {
   animation: krBob 1.3s ease-in-out infinite;
 }
 
-/* Optional floating Synopsis Popover (only shown when player clicks the tiny `i` button!) */
+/* Optional floating Synopsis Popover (only shown when player clicks the `i` button) */
 .story-synopsis-pop {
   position: sticky;
-  left: 10px;
-  bottom: 10px;
+  left: 12px;
+  bottom: 12px;
   z-index: 10;
-  width: min(380px, calc(100% - 20px));
-  margin: -120px 0 10px 10px;
+  width: min(440px, calc(100% - 24px));
+  margin: -135px 0 12px 12px;
   background: linear-gradient(180deg, rgba(220, 227, 236, 0.97) 0%, rgba(203, 213, 225, 0.98) 100%);
   border: 2px solid #334155;
   border-radius: 3px;
@@ -1712,10 +1713,10 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 9px;
+  padding: 5px 11px;
   background: #223042;
   color: #fde047;
-  font-size: 11px;
+  font-size: clamp(12.5px, 1.15cqw, 15px);
   font-weight: 800;
 }
 
@@ -1724,9 +1725,9 @@ body {
   background: transparent;
   color: #cbd5e1;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 800;
-  padding: 0 3px;
+  padding: 0 4px;
 }
 
 .story-pop-close:hover {
@@ -1734,25 +1735,25 @@ body {
 }
 
 .story-synopsis-pop-txt {
-  padding: 7px 10px;
-  font-size: 11.5px;
-  line-height: 1.48;
+  padding: 9px 12px;
+  font-size: clamp(13px, 1.22cqw, 16px);
+  line-height: 1.5;
   color: #1e293b;
   font-weight: 600;
   white-space: pre-line;
 }
 
-/* Compact Single-Strip Horizontal Episode Briefing Dock (~66px tall, matching `.race-transition-dock`) */
+/* Horizontal Episode Briefing Dock */
 .story-briefing-dock {
   background: linear-gradient(180deg, #dce3ec 0%, #cbd5e1 100%);
   border: 2px solid #334155;
   border-top: 3px solid #223042;
   border-radius: 3px;
-  padding: 7px 11px;
+  padding: clamp(9px, 0.9cqw, 13px) clamp(13px, 1.3cqw, 18px);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: clamp(10px, 1.1cqw, 16px);
   box-shadow: 0 6px 18px rgba(4, 10, 20, 0.42);
   flex-shrink: 0;
 }
@@ -1762,29 +1763,29 @@ body {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .story-dock-top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .story-ep-num {
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: 2px;
   background: #223042;
   color: #fde047;
-  font-size: 10.5px;
+  font-size: clamp(12px, 1.12cqw, 15px);
   font-weight: 900;
   letter-spacing: 0.03em;
   flex-shrink: 0;
 }
 
 .story-ep-name {
-  font-size: 13.5px;
+  font-size: clamp(15.5px, 1.48cqw, 20px);
   font-weight: 900;
   color: #0f172a;
   white-space: nowrap;
@@ -1793,13 +1794,13 @@ body {
 }
 
 .story-info-btn {
-  width: 18px;
-  height: 18px;
+  width: clamp(22px, 2.0cqw, 27px);
+  height: clamp(22px, 2.0cqw, 27px);
   border-radius: 2px;
   border: 1px solid #64748b;
   background: #eef3f8;
   color: #334155;
-  font-size: 10.5px;
+  font-size: clamp(12px, 1.1cqw, 14.5px);
   font-weight: 900;
   font-style: italic;
   cursor: pointer;
@@ -1820,25 +1821,25 @@ body {
 .story-dock-chips {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: nowrap;
   overflow: hidden;
 }
 
 .story-dock-obj {
-  font-size: 11px;
+  font-size: clamp(12.5px, 1.15cqw, 15.5px);
   font-weight: 700;
   color: #334155;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-left: 3px;
+  margin-left: 4px;
 }
 
 .story-dock-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -1902,12 +1903,12 @@ body {
 }
 
 .vn-chapter-chip {
-  padding: 4px 10px;
+  padding: 5px 12px;
   border-radius: 2px;
   background: rgba(24, 37, 54, 0.86);
   border: 1.5px solid #475569;
   color: #f1f5f9;
-  font-size: 11px;
+  font-size: clamp(12.5px, 1.18cqw, 16px);
   font-weight: 800;
   letter-spacing: 0.03em;
 }
@@ -1921,10 +1922,10 @@ body {
 
 .vn-char {
   position: absolute;
-  bottom: 108px;
+  bottom: clamp(122px, 11.5cqw, 154px);
   transform: translateX(-50%);
-  max-height: 65%;
-  max-width: 36%;
+  max-height: 67%;
+  max-width: 40%;
   object-fit: contain;
   filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.56));
   transition: left 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
@@ -1932,11 +1933,11 @@ body {
 
 .vn-dialogue-deck {
   position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 10px;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
   z-index: 8;
-  padding: 14px 16px 9px;
+  padding: clamp(16px, 1.5cqw, 22px) clamp(18px, 1.8cqw, 24px) clamp(11px, 1.1cqw, 15px);
   border-radius: 3px;
   background: linear-gradient(180deg, rgba(26, 39, 57, 0.93) 0%, rgba(17, 26, 40, 0.96) 100%);
   backdrop-filter: blur(6px);
@@ -1944,7 +1945,7 @@ body {
   border-top: 2px solid #64748b;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
   color: #f8fafc;
-  min-height: 88px;
+  min-height: clamp(104px, 10cqw, 136px);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1952,23 +1953,23 @@ body {
 
 .vn-speaker-plate {
   position: absolute;
-  top: -13px;
-  left: 12px;
-  padding: 2px 12px;
+  top: clamp(-16px, -1.5cqw, -13px);
+  left: 14px;
+  padding: 3px 15px;
   border-radius: 2px;
   background: linear-gradient(180deg, #ecc448 0%, #cf981c 100%);
   border: 1.5px solid #9a6d0d;
   color: #1f1400;
   text-shadow: 0 1px 0 rgba(255, 248, 210, 0.55);
-  font-size: 12px;
+  font-size: clamp(13.5px, 1.3cqw, 17.5px);
   font-weight: 900;
   letter-spacing: 0.03em;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
 }
 
 .vn-text {
-  font-size: 13.5px;
-  line-height: 1.54;
+  font-size: clamp(15.5px, 1.48cqw, 20px);
+  line-height: 1.56;
   font-weight: 600;
   color: #f1f5f9;
   white-space: pre-line;
@@ -1979,36 +1980,36 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 6px;
-  font-size: 10.5px;
+  margin-top: 8px;
+  font-size: clamp(12px, 1.1cqw, 14.5px);
   color: #cbd5e1;
   font-weight: 700;
 }
 
 /* ============================================================================
-   IN-RACE FLOATING MISSION HUD BAR (Compact Steel-Navy Architectural Strip)
+   IN-RACE FLOATING MISSION HUD BAR
    ============================================================================ */
 
 .mission-hud {
   position: absolute;
-  top: 6px;
+  top: 8px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 14;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   pointer-events: none;
   font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  max-width: 62%;
+  max-width: 68%;
 }
 
 .mhud-pill {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 8px;
+  gap: 9px;
+  padding: 6px 11px;
   border-radius: 3px;
   background: linear-gradient(180deg, rgba(34, 48, 66, 0.92) 0%, rgba(22, 33, 48, 0.95) 100%);
   border: 1.5px solid #64748b;
@@ -2020,8 +2021,8 @@ body {
 }
 
 .mhud-icon {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   object-fit: contain;
   flex-shrink: 0;
 }
@@ -2029,40 +2030,40 @@ body {
 .mhud-title-col {
   display: flex;
   flex-direction: column;
-  gap: 0px;
+  gap: 1px;
   min-width: 0;
 }
 
 .mhud-title {
-  font-size: 11.5px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #ffffff;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 160px;
+  max-width: 210px;
 }
 
 .mhud-obj {
-  font-size: 9.5px;
+  font-size: 11px;
   color: #cbd5e1;
   font-weight: 600;
-  max-width: 165px;
+  max-width: 220px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .mhud-timer {
-  padding: 2px 7px;
+  padding: 3px 9px;
   border-radius: 2px;
   background: #1d3557;
   border: 1px solid #64748b;
-  font-size: 13px;
+  font-size: 15.5px;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
   color: #fde047;
-  min-width: 68px;
+  min-width: 78px;
   text-align: center;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2075,12 +2076,12 @@ body {
 }
 
 .mhud-metric {
-  padding: 2px 7px;
+  padding: 3px 9px;
   border-radius: 2px;
   background: rgba(229, 190, 70, 0.18);
   border: 1px solid #cfa22b;
   color: #fde047;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 800;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2093,12 +2094,12 @@ body {
 }
 
 .mhud-mini-btn {
-  padding: 3px 7px;
+  padding: 4px 9px;
   border-radius: 2px;
   border: 1px solid #64748b;
   background: linear-gradient(180deg, #35547c 0%, #223856 100%);
   color: #f8fafc;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 800;
   cursor: pointer;
   font-family: inherit;
@@ -2115,12 +2116,12 @@ body {
 }
 
 .mhud-hint {
-  padding: 4px 12px;
+  padding: 6px 15px;
   border-radius: 2px;
   background: rgba(24, 37, 54, 0.94);
   border: 1.5px solid #e5be46;
   color: #fef9c3;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 800;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
 }
@@ -2138,13 +2139,13 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 18px;
   font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   animation: krFadeIn 0.2s ease;
 }
 
 .mres-card {
-  width: min(490px, 94%);
+  width: min(580px, 94%);
   background: linear-gradient(180deg, #dce3ec 0%, #cbd5e1 100%);
   border: 3px solid #334155;
   border-radius: 3px;
@@ -2163,7 +2164,7 @@ body {
 
 .mres-banner {
   position: relative;
-  padding: 13px 18px;
+  padding: 16px 22px;
   text-align: center;
   color: #ffffff;
   background: linear-gradient(90deg, #223042 0%, #2b3d54 65%, #3a5578 100%);
@@ -2183,7 +2184,7 @@ body {
 .mres-verdict {
   position: relative;
   z-index: 1;
-  font-size: 21px;
+  font-size: 26px;
   font-weight: 900;
   letter-spacing: 0.06em;
   color: #fde047;
@@ -2197,17 +2198,17 @@ body {
 .mres-sub {
   position: relative;
   z-index: 1;
-  margin-top: 2px;
-  font-size: 11.5px;
+  margin-top: 3px;
+  font-size: 13.5px;
   font-weight: 700;
   color: #e2e8f0;
 }
 
 .mres-body {
-  padding: 12px 16px 14px;
+  padding: 16px 20px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .mres-license-ceremony {
@@ -2215,8 +2216,8 @@ body {
   overflow: hidden;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 9px 12px;
+  gap: 14px;
+  padding: 11px 15px;
   border-radius: 2px;
   background: linear-gradient(90deg, #223042 0%, #35547c 100%);
   border: 2px solid #e5be46;
@@ -2235,48 +2236,48 @@ body {
 }
 
 .mres-license-ceremony img {
-  height: 44px;
+  height: 54px;
   width: auto;
   border-radius: 2px;
   object-fit: contain;
 }
 
 .mres-ceremony-title {
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 900;
   color: #fde047;
 }
 
 .mres-ceremony-sub {
-  font-size: 11px;
+  font-size: 12.5px;
   color: #cbd5e1;
-  margin-top: 2px;
+  margin-top: 3px;
 }
 
 .mres-stats-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 7px;
+  gap: 9px;
 }
 
 .mres-stat-box {
   background: #f8fafc;
   border: 1.5px solid #94a3b8;
   border-radius: 2px;
-  padding: 7px 8px;
+  padding: 9px 10px;
   text-align: center;
 }
 
 .mres-stat-lbl {
-  font-size: 10px;
+  font-size: 11.5px;
   color: #475569;
   font-weight: 800;
   letter-spacing: 0.04em;
 }
 
 .mres-stat-val {
-  margin-top: 2px;
-  font-size: 15px;
+  margin-top: 3px;
+  font-size: 18px;
   font-weight: 900;
   color: #0f172a;
 }
@@ -2288,9 +2289,9 @@ body {
   background: #f8fafc;
   border: 1.5px solid #94a3b8;
   border-radius: 2px;
-  padding: 8px 11px;
-  font-size: 12px;
-  line-height: 1.48;
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.5;
   color: #1e293b;
   font-weight: 700;
   text-align: center;
@@ -2300,7 +2301,7 @@ body {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 7px;
+  gap: 9px;
 }
 
 /* Smooth episode-to-episode transition stage (matches Login steel-chrome box) */
@@ -2315,19 +2316,19 @@ body {
 }
 
 .story-loading-card {
-  width: min(380px, 86%);
+  width: min(440px, 88%);
   background: linear-gradient(180deg, #f8fafc 0%, #e4edf7 100%);
   border: 2px solid #2b6cb0;
   border-radius: 3px;
   box-shadow: 0 18px 44px rgba(5, 14, 30, 0.65), inset 0 1px 0 #ffffff;
-  padding: 18px 20px 16px;
+  padding: 22px 24px 20px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .story-loading-title {
-  font-size: 13px;
+  font-size: 15.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
   color: #163a66;
