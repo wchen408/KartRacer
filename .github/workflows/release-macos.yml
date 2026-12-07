@@ -111,34 +111,41 @@ jobs:
           AUTHOR: ${{ steps.meta.outputs.author }}
           SUBJECT: ${{ steps.meta.outputs.subject }}
         run: |
-          ARM_SIZE="$(ls -lh dist/KartRider-RS-macos-arm64.dmg | awk '{print $5}')"
-          X64_SIZE="$(ls -lh dist/KartRider-RS-macos-x86_64.dmg | awk '{print $5}')"
-          CHECKSUMS="$(cat dist/SHA256SUMS.txt)"
+          export ARM_SIZE="$(ls -lh dist/KartRider-RS-macos-arm64.dmg | awk '{print $5}')"
+          export X64_SIZE="$(ls -lh dist/KartRider-RS-macos-x86_64.dmg | awk '{print $5}')"
 
-          cat > dist/release-notes.md <<EOF
-          ## KartRider-RS — Native macOS Metal Build (`${SHORT_SHA}`)
-
-          Play directly via macOS **Metal** for tear-free native GPU rendering without Chrome/Firefox overhead. All 702 game asset packs are bundled inside the app.
-
-          ### Downloads
-          | Mac Architecture | File | Size |
-          | --- | --- | --- |
-          | **Apple Silicon (M1 / M2 / M3 / M4)** | `KartRider-RS-macos-arm64.dmg` | ${ARM_SIZE} |
-          | **Intel (x86_64)** | `KartRider-RS-macos-x86_64.dmg` | ${X64_SIZE} |
-
-          ### Install & First Launch
-          1. Open the `.dmg` and drag **KartRider-RS.app** into **Applications**.
-          2. Because builds are ad-hoc signed, on first launch **Right-click → Open → Open** (or run `xattr -cr /Applications/KartRider-RS.app` in Terminal).
-
-          ### Commit Details
-          - **Branch:** `main`
-          - **Commit:** `${SHORT_SHA}` — ${SUBJECT} *(by ${AUTHOR})*
-
-          ### SHA-256 Checksums
-          ```text
-          ${CHECKSUMS}
-          ```
-          EOF
+          python3 - <<'PYEOF'
+          import os, pathlib
+          bt = chr(96)
+          fence = bt * 3
+          checksums = pathlib.Path("dist/SHA256SUMS.txt").read_text().strip()
+          notes = "\n".join([
+              f"## KartRider-RS — Native macOS Metal Build ({bt}{os.environ['SHORT_SHA']}{bt})",
+              "",
+              "Play directly via macOS **Metal** for tear-free native GPU rendering without Chrome/Firefox overhead. All 702 game asset packs are bundled inside the app.",
+              "",
+              "### Downloads",
+              "| Mac Architecture | File | Size |",
+              "| --- | --- | --- |",
+              f"| **Apple Silicon (M1 / M2 / M3 / M4)** | {bt}KartRider-RS-macos-arm64.dmg{bt} | {os.environ['ARM_SIZE']} |",
+              f"| **Intel (x86_64)** | {bt}KartRider-RS-macos-x86_64.dmg{bt} | {os.environ['X64_SIZE']} |",
+              "",
+              "### Install & First Launch",
+              f"1. Open the {bt}.dmg{bt} and drag **KartRider-RS.app** into **Applications**.",
+              f"2. Because builds are ad-hoc signed, on first launch **Right-click -> Open -> Open** (or run {bt}xattr -cr /Applications/KartRider-RS.app{bt} in Terminal).",
+              "",
+              "### Commit Details",
+              f"- **Branch:** {bt}main{bt}",
+              f"- **Commit:** {bt}{os.environ['SHORT_SHA']}{bt} — {os.environ['SUBJECT']} *(by {os.environ['AUTHOR']})*",
+              "",
+              "### SHA-256 Checksums",
+              f"{fence}text",
+              checksums,
+              fence,
+              "",
+          ])
+          pathlib.Path("dist/release-notes.md").write_text(notes, encoding="utf-8")
+          PYEOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
