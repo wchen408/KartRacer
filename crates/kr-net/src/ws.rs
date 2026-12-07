@@ -24,6 +24,32 @@ pub fn websocket_accept_key(client_key: &str) -> String {
     base64_encode(&sha1_digest(&combined))
 }
 
+/// Pre-encodes an unmasked server->client RFC 6455 WebSocket frame into a single contiguous buffer
+/// for zero-copy `Arc<Vec<u8>>` fan-out across async client writer tasks.
+pub fn encode_server_ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let len = payload.len();
+    let header_len = if len <= 125 {
+        2
+    } else if len <= 65535 {
+        4
+    } else {
+        10
+    };
+    let mut out = Vec::with_capacity(header_len + len);
+    out.push(0x80u8 | (opcode & 0x0f));
+    if len <= 125 {
+        out.push(len as u8);
+    } else if len <= 65535 {
+        out.push(126);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        out.push(127);
+        out.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    out.extend_from_slice(payload);
+    out
+}
+
 /// Writes an unmasked (server->client) or masked (client->server) RFC 6455 frame.
 pub fn write_ws_frame(
     writer: &mut impl Write,
@@ -244,11 +270,27 @@ impl WsConn {
     }
 
     /// Reads all currently queued WebSocket messages without blocking.
-    /// Returns `Ok(None)` when no more messages are buffered and socket returns `WouldBlock`.
+    /// Returns `Ok(true)` if the peer closed the connection cleanly or sent a Close frame.
     pub fn try_read_messages(&mut self, out: &mut Vec<WsMessage>) -> io::Result<bool> {
         let mut tmp = [0u8; 8192];
         let mut closed_eof = false;
         loop {
+            while let Some((consumed, msg)) =
+                decode_one_frame(&self.rx_buf, self.expect_masked_incoming)?
+            {
+                self.rx_buf.drain(..consumed);
+                let is_close = matches!(msg, WsMessage::Close);
+                out.push(msg);
+                if is_close {
+                    return Ok(true);
+                }
+            }
+            if self.rx_buf.len() > MAX_WS_PAYLOAD * 4 {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "WS receive buffer overflow",
+                ));
+            }
             match self.stream.read(&mut tmp) {
                 Ok(0) => {
                     closed_eof = true;
@@ -256,25 +298,10 @@ impl WsConn {
                 }
                 Ok(n) => {
                     self.rx_buf.extend_from_slice(&tmp[..n]);
-                    if self.rx_buf.len() > MAX_WS_PAYLOAD * 4 {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidData,
-                            "WS receive buffer overflow",
-                        ));
-                    }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
-            }
-        }
-
-        while let Some((consumed, msg)) = decode_one_frame(&self.rx_buf, self.expect_masked_incoming)? {
-            self.rx_buf.drain(..consumed);
-            let is_close = matches!(msg, WsMessage::Close);
-            out.push(msg);
-            if is_close {
-                return Ok(true);
             }
         }
         Ok(closed_eof)
@@ -288,7 +315,9 @@ pub fn take_reader_buffer(reader: BufReader<TcpStream>) -> (TcpStream, Vec<u8>) 
     (stream, buffered)
 }
 
-fn decode_one_frame(buf: &[u8], require_mask: bool) -> io::Result<Option<(usize, WsMessage)>> {
+/// Decodes one complete RFC 6455 frame from `buf`, returning `Ok(Some((bytes_consumed, msg)))`
+/// when a full frame is present or `Ok(None)` when more bytes are needed.
+pub fn decode_one_frame(buf: &[u8], require_mask: bool) -> io::Result<Option<(usize, WsMessage)>> {
     if buf.len() < 2 {
         return Ok(None);
     }
