@@ -4,6 +4,29 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf48] — 2026-12-07 — Authentic 3-Stage WaterBomb Animations, `200 m` Throw & 5× Floating Water Balloon on Captain Lodumani (`0x11`)
+
+### Summary
+Disassembled `kartrider_unpacked.exe` (`GoItemWaterBomb::ctor` `0x746b40`, `use` `0x746d15`, `onCollision` `0x747c60`, `onStateChange` `0x7486b0`, `onUpdate` `0x7490a0`, `GoItem` `"firedkart"` attachment `0x7a5c8c`, and `ChallengeItemStage::setScale(5.0f)` `0x739dde`) and fixed all animation, texture, throw-distance, and balloon-trapping bugs in Junior Driver's License Lesson `0x11` (**水炸弹练习**, `village_C108`) as well as all Item & WaterBomb Escape (`0x23`) modes:
+
+1. **Exact `200.0 m` Throw Distance, Persistent `1000 ms` Dome & Target Pass-Through** ([crates/kr-game/src/course.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/course.rs), [crates/kr-game/src/items.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/items.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs)):
+   - Updated `WaterBomb` forward cast distance from `48.0 m` to the exact original **`200.0 m`** (`0x746bb4`, with `CourseGraph::sample_ahead` section-walk cap raised from `8` -> `64`) so casting from the painted red/yellow `"Ctrl"` zone (`event:waterbomb`) on `village_C108` lands dead-center on Captain Lodumani (`target0`).
+   - Replaced single-hit hazard deletion on `WaterBomb`/`TimeBomb` with a per-racer `hit_mask` so the erupting `Set` water dome remains alive for its full **`1000 ms`** duration (`0x747c60`), emitting `RaceEvent::WaterBombDetonate` (`sound/fx/item/waterBomb/set`) on the `Use` -> `Set` transition.
+   - Skipped knocked-out stationary mission targets (`is_stationary_target && target_hit_done`) in `resolve_kart_bumps` so players can drive smoothly beneath floating Captain Lodumani to cross the finish line.
+2. **Authentic 3-Stage Animated `.1s` WaterBomb Pipeline & `KartRider/itemwaterBomb` Texture Fix** ([crates/kr-render/src/track_anim.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-render/src/track_anim.rs), [crates/kr-ui/src/stage_flow.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/stage_flow.rs)):
+   - Fixed the VFS texture search path bug (`item.rho` stores WaterBomb textures under **`KartRider/itemwaterBomb/`** without a slash between `item` and `waterBomb`, which previously fell back to mismatched textures).
+   - Preserved `"firedkart"` attachment bones and static-transform `ReBillboard` nodes in `compile_animated_scene`, propagated parent scale into camera-facing `ReBillboard` quads, and added zero-allocation `TrackAnimator::eval_node_world_by_name`.
+   - Replaced the static pulsing `item00.1s` pool with all three native animated pools:
+     - **Stage 1 `Use` (`1000 ms`, `item/waterBomb/item00.1s`)**: `0..500 ms` luminous swirling blue water orb launching straight up off the kart hood (`launch_pos + fwd * (2.0 + dt * 0.02)` per `0x749110`), then `500..1000 ms` teleporting to `drop_pos` for the falling water orb, vertical streaks, and darkening ground shadow (`물풍선_그림바`).
+     - **Stage 2 `Set` (`1000 ms`, `item/waterBomb/item01.1s`)**: `12 m`-tall translucent rippling blue water dome (`water_돔` / `water_돔1`), ground ripple (`물폭탄파장01`), and spinning splash ring (`물폭탄-줄`).
+     - **Stage 3 `Affect` (`2000 ms`, `item/waterBomb/fired02.1s`)**: Floating translucent blue water balloon (`즐물방울03/04/05`) mounting trapped karts (`1.0×`) and Captain Lodumani (`5.0×` scale per `0x739dde`, canceling scale on the rider per `0x7a5d5e`) onto the animated `"firedkart"` bone, popping at `1800..2000 ms` into 10 camera-facing water droplets (`물벼락01-1`) and ending immediately on rapid `←/→` breakout in `0x23`.
+3. **Verification**:
+   - All `kr-game` license unit tests (including new `license_0x11_waterbomb_hits_target0_from_ctrl_zone_and_keeps_dome_alive`) and `kr-render` `track_anim` tests pass.
+   - 1080p headless capture (`verify_license_0x11_waterbomb_3stage_animations_1080p`) verified all 5 stages side-by-side against official slide `assets/campaign_hd/challenge_img/11/02.jpg`.
+   - Verified live in Chrome WebGPU (`20261206-obf48`, `60 FPS | 0.63 ms`, `0` console errors) on Junior Driver's License Lesson `0x11` (`水炸弹练习`): WaterBomb launches from the `"Ctrl"` zone, erupts into the blue dome, lifts Captain Lodumani inside the `5×` translucent blue water balloon (`命中目标 1/1!`), and completes `科目通过` (`00:07.68`) at the finish line.
+
+---
+
 ## [20261206-obf47] — 2026-12-07 — Authentic 3D-Tracked Missile Aiming, Corkscrew Rocket Flight & 3D Impact Explosions
 
 ### Summary

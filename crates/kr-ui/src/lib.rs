@@ -1748,4 +1748,99 @@ mod tests {
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &p2);
         assert!(p2.exists());
     }
+
+    #[test]
+    #[ignore]
+    fn verify_license_0x11_waterbomb_3stage_animations_1080p() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let catalog = kr_game::LicenseCatalog::load(&vfs);
+        let ex11 = catalog.get("0x11").expect("0x11");
+        let m11 = ex11.to_mission_config();
+        let cfg11 = RaceConfig {
+            track_id: m11.track_id.clone(),
+            mode: GameMode::ItemIndi,
+            speed_type: m11.speed_type,
+            kart_id: 0,
+            kart_folder: m11.fixed_kart_folder.clone(),
+            laps_override: Some(m11.laps),
+            skip_countdown: true,
+            mission: Some(m11),
+            ..Default::default()
+        };
+        let gpu = KrGpu::new_headless();
+        let mut session =
+            KartRiderSession::boot(&gpu, Arc::clone(&vfs), None, cfg11, CLASSIC_ASPECT, false)
+                .expect("boot 0x11");
+        let out_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        let target_pos = session.world.ai_karts[0].pos;
+        let mut drive = InputState::default();
+        drive.set_throttle_bit(1, true);
+        let step_centered = |sess: &mut KartRiderSession, drv: &mut InputState, g: &KrGpu| {
+            let lat_err = target_pos.y - sess.world.player.pos.y;
+            let cmd = lat_err * 0.08 - sess.world.player.forward.y * 2.5;
+            drv.set_right_bit(1, cmd > 0.04);
+            drv.set_left_bit(1, cmd < -0.04);
+            sess.step_frame(20, *drv, g);
+            drv.clear_events();
+        };
+        let mut cast_done = false;
+        for _ in 0..260 {
+            let dist = (target_pos - session.world.player.pos).dot(session.world.player.forward);
+            if !cast_done && dist <= 203.0 {
+                drive.set_item_bit(2, true);
+                step_centered(&mut session, &mut drive, &gpu);
+                drive.set_item_bit(2, false);
+                cast_done = true;
+                break;
+            }
+            step_centered(&mut session, &mut drive, &gpu);
+        }
+        assert!(cast_done, "must reach CTRL zone on village_C108");
+        assert_eq!(session.world.hazards.len(), 1);
+
+        // 1) Stage 1a — Launch (+120 ms): blue water orb launching straight up off player hood!
+        for _ in 0..6 {
+            step_centered(&mut session, &mut drive, &gpu);
+        }
+        let p_launch = out_dir.join("verify_license_11_wb_01_launch.png");
+        session.capture_png(&gpu, 1920, 1080, &p_launch);
+
+        // 2) Stage 1b — Skyfall (+880 ms): falling water orb & ground shadow over Captain Lodumani!
+        for _ in 0..38 {
+            step_centered(&mut session, &mut drive, &gpu);
+        }
+        let p_fall = out_dir.join("verify_license_11_wb_02_skyfall.png");
+        session.capture_png(&gpu, 1920, 1080, &p_fall);
+
+        // 3) Stage 2 + 3 — Water Dome + 5x Floating Water Balloon around Captain Lodumani (+1560 ms)!
+        //    Matches official guide slide `assets/campaign_hd/challenge_img/11/02.jpg`!
+        for _ in 0..34 {
+            step_centered(&mut session, &mut drive, &gpu);
+        }
+        assert!(session.world.ai_karts[0].target_hit_done);
+        let p_dome = out_dir.join("verify_license_11_wb_03_dome_and_balloon.png");
+        session.capture_png(&gpu, 1920, 1080, &p_dome);
+
+        // 4) Coast/brake briefly to frame the 5x floating balloon + pop droplets right in front of camera!
+        drive.set_throttle_bit(1, false);
+        drive.set_brake_bit(1, true);
+        for _ in 0..40 {
+            step_centered(&mut session, &mut drive, &gpu);
+        }
+        let p_close = out_dir.join("verify_license_11_wb_04_balloon_closeup.png");
+        session.capture_png(&gpu, 1920, 1080, &p_close);
+
+        // 5) Balloon pop droplets (+2880 ms = 1880 ms into Affect)!
+        for _ in 0..26 {
+            step_centered(&mut session, &mut drive, &gpu);
+        }
+        let p_pop = out_dir.join("verify_license_11_wb_05_balloon_pop.png");
+        session.capture_png(&gpu, 1920, 1080, &p_pop);
+    }
 }
