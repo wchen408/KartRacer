@@ -143,6 +143,12 @@ pub enum RaceEvent {
         item: ItemKind,
         blocked: bool,
     },
+    /// `WaterBomb` / `TimeBomb` transitioned from `Use` (`1000 ms` sky launch/fall) into `Set`
+    /// (`1000 ms` erupting ground water dome, `GoItemWaterBomb::onStateChange` `0x74871f`).
+    WaterBombDetonate {
+        pos: Vec3,
+        kind: ItemKind,
+    },
     /// Player began holding `Ctrl` to aim a targeted item (`Rocket` / `Magnet`, `0x65aba0` / `0x65fc00`).
     ItemAimStart {
         item: ItemKind,
@@ -2313,16 +2319,26 @@ impl RaceWorld {
                     {
                         m.special_trigger_stage = 1;
                         for k in 0..5u32 {
-                            let (pt, _) =
+                            let (pt, dir) =
                                 self.course.sample_ahead(&self.player_progress, 18.0 + k as f32 * 9.0);
+                            let act = self.now_ms + 250 + k * 100;
                             self.hazards.push(ActiveHazard {
                                 kind: HazardKind::WaterBomb,
                                 owner_idx: usize::MAX,
                                 pos: pt,
+                                launch_pos: pt,
+                                launch_fwd: dir,
+                                drop_fwd: dir,
                                 radius: 9.0,
-                                activate_at_ms: self.now_ms + 250 + k * 100,
-                                expires_at_ms: self.now_ms + 4_500,
+                                // Start halfway through `item00.1s` so the falling orb plummets from the sky
+                                // directly onto the track ahead of the player before bursting into `item01.1s`!
+                                launched_at_ms: act.saturating_sub(1_000),
+                                activate_at_ms: act,
+                                expires_at_ms: act + 1_200,
                                 triggered: false,
+                                detonated: false,
+                                hit_mask: 0,
+                                balloon_scale: 1.0,
                             });
                         }
                         m.set_hint("水炸弹来袭！陷入水泡时请快速交替按 ← → 挣脱！", 3600);
@@ -2411,14 +2427,22 @@ impl RaceWorld {
                         self.triggered_road_zones.push(cur_tag);
                         // Drop a timed water bomb on Red teammate so player protects team with Angel!
                         if let Some(ally) = self.ai_karts.iter().find(|a| a.team == self.config.player_team) {
+                            let drop_pt = ally.pos + ally.forward * 14.0;
                             self.hazards.push(ActiveHazard {
                                 kind: HazardKind::TimeBomb,
                                 owner_idx: usize::MAX,
-                                pos: ally.pos + ally.forward * 14.0,
+                                pos: drop_pt,
+                                launch_pos: drop_pt,
+                                launch_fwd: ally.forward,
+                                drop_fwd: ally.forward,
                                 radius: 12.0,
-                                activate_at_ms: self.now_ms + 1_100,
-                                expires_at_ms: self.now_ms + 3_500,
+                                launched_at_ms: self.now_ms,
+                                activate_at_ms: self.now_ms + 1_000,
+                                expires_at_ms: self.now_ms + 2_000,
                                 triggered: false,
+                                detonated: false,
+                                hit_mask: 0,
+                                balloon_scale: 1.0,
                             });
                         }
                         m.set_hint("自爆水炸弹警报！快按 Ctrl 施放天使保护红队！", 3000);
@@ -3598,25 +3622,41 @@ impl RaceWorld {
                 }
             }
             ItemKind::Banana => {
+                let drop_pos = caster_pos - caster_fwd * 2.5;
                 self.hazards.push(ActiveHazard {
                     kind: HazardKind::Banana,
                     owner_idx: caster_idx,
-                    pos: caster_pos - caster_fwd * 2.5,
+                    pos: drop_pos,
+                    launch_pos: drop_pos,
+                    launch_fwd: caster_fwd,
+                    drop_fwd: caster_fwd,
                     radius: spec.size.max(2.0),
+                    launched_at_ms: now,
                     activate_at_ms: now + spec.use_ms,
                     expires_at_ms: now + spec.use_ms + spec.set_ms,
                     triggered: false,
+                    detonated: false,
+                    hit_mask: 0,
+                    balloon_scale: 1.0,
                 });
             }
             ItemKind::Cloud => {
+                let drop_pos = caster_pos - caster_fwd * 4.0;
                 self.hazards.push(ActiveHazard {
                     kind: HazardKind::Cloud,
                     owner_idx: caster_idx,
-                    pos: caster_pos - caster_fwd * 4.0,
+                    pos: drop_pos,
+                    launch_pos: drop_pos,
+                    launch_fwd: caster_fwd,
+                    drop_fwd: caster_fwd,
                     radius: 8.0,
+                    launched_at_ms: now,
                     activate_at_ms: now + spec.use_ms,
                     expires_at_ms: now + spec.use_ms + spec.set_ms,
                     triggered: false,
+                    detonated: false,
+                    hit_mask: 0,
+                    balloon_scale: 1.0,
                 });
             }
             ItemKind::WaterBomb | ItemKind::TimeBomb => {
@@ -3627,18 +3667,30 @@ impl RaceWorld {
                 } else {
                     self.ai_karts[caster_idx - remote_end].progress.clone()
                 };
-                let (mut drop_pt, _) = self.course.sample_ahead(&prog, 48.0);
-                // On `0x11` WaterBomb Practice (`village_C108`), snap onto `target0` when fired within authentic range (`22..82 m`).
-                if caster_idx == 0
+                // Authentic `GoItemWaterBomb::ctor` (`0x746bb4`: `0x43480000 = 200.0f` ahead along road spline).
+                let throw_dist = if kind == ItemKind::WaterBomb {
+                    200.0
+                } else {
+                    48.0
+                };
+                let (mut drop_pt, drop_dir) = self.course.sample_ahead(&prog, throw_dist);
+                let is_0x11_wb = caster_idx == 0
                     && kind == ItemKind::WaterBomb
                     && self
                         .mission
                         .as_ref()
-                        .is_some_and(|m| m.config.special_drill == "waterbomb_target")
-                {
-                    if let Some(t) = self.ai_karts.iter().find(|a| a.is_stationary_target && !a.target_hit_done) {
+                        .is_some_and(|m| m.config.special_drill == "waterbomb_target");
+                // On `0x11` WaterBomb Practice (`village_C108`), `event:waterbomb` spans `x=590..572`
+                // (`220..202 m` ahead of `target0`) and the painted "CTRL" road mark sits at `x=567..573`
+                // (`196..203 m` ahead). Gently snap onto `target0` anywhere across that marked window.
+                if is_0x11_wb {
+                    if let Some(t) = self
+                        .ai_karts
+                        .iter()
+                        .find(|a| a.is_stationary_target && !a.target_hit_done)
+                    {
                         let d = (t.pos - caster_pos).dot(caster_fwd);
-                        if (22.0..=82.0).contains(&d) {
+                        if (185.0..=222.0).contains(&d) {
                             drop_pt = t.pos;
                         }
                     }
@@ -3651,10 +3703,19 @@ impl RaceWorld {
                     },
                     owner_idx: caster_idx,
                     pos: drop_pt,
+                    launch_pos: caster_pos + caster_fwd * 2.0,
+                    launch_fwd: caster_fwd,
+                    drop_fwd: drop_dir,
                     radius: spec.size.max(10.0),
-                    activate_at_ms: now + spec.use_ms.min(850),
-                    expires_at_ms: now + spec.use_ms.min(850) + spec.set_ms,
+                    launched_at_ms: now,
+                    activate_at_ms: now + spec.use_ms,
+                    expires_at_ms: now + spec.use_ms + spec.set_ms,
                     triggered: false,
+                    detonated: false,
+                    hit_mask: 0,
+                    // `ChallengeItemStage` (`0x739dde`: `push 0x40a00000` = `5.0f`) scales `fired02.1s`
+                    // 5.0x around the 8 m Captain Lodumani (`target.1s`) target!
+                    balloon_scale: if is_0x11_wb { 5.0 } else { 1.0 },
                 });
             }
             ItemKind::Rocket | ItemKind::WaterFly => {
@@ -3739,10 +3800,20 @@ impl RaceWorld {
         let player_team = self.config.player_team;
         let remote_len = self.remote_karts.len();
         let mut hits: Vec<(usize, usize, HazardKind)> = Vec::new();
+        let mut detonations: Vec<(Vec3, ItemKind)> = Vec::new();
 
         for h in &mut self.hazards {
             if h.triggered || now < h.activate_at_ms || now >= h.expires_at_ms {
                 continue;
+            }
+            if !h.detonated && matches!(h.kind, HazardKind::WaterBomb | HazardKind::TimeBomb) {
+                h.detonated = true;
+                let item_k = if h.kind == HazardKind::WaterBomb {
+                    ItemKind::WaterBomb
+                } else {
+                    ItemKind::TimeBomb
+                };
+                detonations.push((h.pos, item_k));
             }
             let owner_team = if h.owner_idx == usize::MAX {
                 player_team.other()
@@ -3757,15 +3828,18 @@ impl RaceWorld {
                     .unwrap_or(player_team.other())
             };
             for r_idx in 0..total {
-                let (rpos, rteam) = if r_idx == 0 {
-                    (self.player.pos, player_team)
+                let (rpos, rteam, already_hit_target) = if r_idx == 0 {
+                    (self.player.pos, player_team, false)
                 } else if r_idx <= remote_len {
                     let rk = &self.remote_karts[r_idx - 1];
-                    (rk.net.pos, rk.team)
+                    (rk.net.pos, rk.team, false)
                 } else {
                     let ai = &self.ai_karts[r_idx - 1 - remote_len];
-                    (ai.pos, ai.team)
+                    (ai.pos, ai.team, ai.is_stationary_target && ai.target_hit_done)
                 };
+                if already_hit_target {
+                    continue;
+                }
                 if (rpos - h.pos).length_squared() <= h.radius * h.radius {
                     let is_friendly = is_team_mode && owner_team == rteam;
                     match h.kind {
@@ -3777,9 +3851,12 @@ impl RaceWorld {
                             }
                         }
                         HazardKind::WaterBomb | HazardKind::TimeBomb => {
-                            if !is_friendly {
+                            // `GoItemWaterBomb::onCollision` (`0x747c60`): dome stays alive for its
+                            // full `1000 ms` `Set` duration and traps each victim once via `hit_mask`.
+                            let bit = 1u64 << (r_idx.min(63));
+                            if !is_friendly && (h.hit_mask & bit) == 0 {
+                                h.hit_mask |= bit;
                                 hits.push((h.owner_idx, r_idx, h.kind));
-                                h.triggered = true;
                             }
                         }
                         HazardKind::Cloud => {
@@ -3790,6 +3867,10 @@ impl RaceWorld {
                     }
                 }
             }
+        }
+
+        for (pos, kind) in detonations {
+            self.events.push(RaceEvent::WaterBombDetonate { pos, kind });
         }
 
         for (owner_idx, target_idx, kind) in hits {
@@ -3914,6 +3995,9 @@ impl RaceWorld {
 
         // 2) Local Player vs AI Karts (`FUN_0067dd60` 1.1x AI box + `GoAiKart::onCollide` `0x511f60`)
         for ai in &mut self.ai_karts {
+            if ai.is_stationary_target && ai.target_hit_done {
+                continue;
+            }
             let ai_vel = if ai.velocity.length_squared() > 0.25 {
                 ai.velocity
             } else {
@@ -3959,6 +4043,9 @@ impl RaceWorld {
             }
             let r_right = r.net.rot.x_axis;
             for ai in &mut self.ai_karts {
+                if ai.is_stationary_target && ai.target_hit_done {
+                    continue;
+                }
                 if (r.net.pos.z - ai.pos.z).abs() >= 1.85 {
                     continue;
                 }
@@ -3985,7 +4072,13 @@ impl RaceWorld {
         // 4) AI vs AI Bouncing Traffic (`GoAiKart::onCollide` `0x511f60` with `base_kick = 15.0`)
         let ai_len = self.ai_karts.len();
         for i in 0..ai_len {
+            if self.ai_karts[i].is_stationary_target && self.ai_karts[i].target_hit_done {
+                continue;
+            }
             for j in (i + 1)..ai_len {
+                if self.ai_karts[j].is_stationary_target && self.ai_karts[j].target_hit_done {
+                    continue;
+                }
                 let pos_i = self.ai_karts[i].pos;
                 let pos_j = self.ai_karts[j].pos;
                 if (pos_i.z - pos_j.z).abs() >= 1.85 {
@@ -4623,6 +4716,20 @@ impl RaceWorld {
                         _ => "sound/fx/item/rocket/ontarget",
                     };
                     let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.90, 0.0);
+                }
+                RaceEvent::WaterBombDetonate { pos, .. } => {
+                    let dist = pos.distance(self.player.pos);
+                    if dist <= 280.0 {
+                        let gain = (0.92 * (1.0 - dist / 340.0)).clamp(0.45, 0.92);
+                        let _ = kr_audio::trigger_cue(
+                            bank,
+                            vfs,
+                            mixer,
+                            "sound/fx/item/waterBomb/set",
+                            gain,
+                            0.0,
+                        );
+                    }
                 }
                 RaceEvent::ItemHit {
                     attacker_idx,

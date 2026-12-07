@@ -614,11 +614,31 @@ pub enum HazardKind {
 pub struct ActiveHazard {
     pub kind: HazardKind,
     pub owner_idx: usize,
+    /// Landing / active world position (`drop_pos` for `WaterBomb` / `TimeBomb`).
     pub pos: Vec3,
+    /// Launch origin for `WaterBomb` (`caster_pos + caster_fwd * 2.0`, `0x746d24`).
+    pub launch_pos: Vec3,
+    /// Caster forward heading during the `0..500 ms` upward launch (`0x749110`).
+    pub launch_fwd: Vec3,
+    /// Road forward tangent at `pos` for aligning the `500..1000 ms` fall & `Set` water dome.
+    pub drop_fwd: Vec3,
     pub radius: f32,
+    /// Timestamp when the item was cast (`Use` phase start).
+    pub launched_at_ms: u32,
+    /// Timestamp when `Use` transitions into `Set` (ground water dome eruption).
     pub activate_at_ms: u32,
+    /// Timestamp when `Set` expires.
     pub expires_at_ms: u32,
+    /// Consumed flag for single-victim hazards (`Banana`).
     pub triggered: bool,
+    /// True once `WaterBomb` / `TimeBomb` entered `Set` and emitted `WaterBombDetonate` SFX.
+    pub detonated: bool,
+    /// Per-racer hit bitmask so `WaterBomb` `Set` dome (`1000 ms`) traps each victim once while
+    /// remaining alive for its full duration (`GoItemWaterBomb::onCollision`, `0x747c60`).
+    pub hit_mask: u64,
+    /// Custom `fired02.1s` balloon scale (`5.0` on `ChallengeItemStage` `0x11` per `0x739dde`,
+    /// `1.0` for standard kart traps).
+    pub balloon_scale: f32,
 }
 
 /// Quick helper to read `etc/aiLevel@kr.xml` `AiLevelList` tier thresholds.

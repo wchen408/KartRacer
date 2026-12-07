@@ -258,14 +258,22 @@ mod tests {
 
         // Place an active WaterBomb near AI and verify hazard triggers trap.
         let target_pos = world.ai_karts[0].pos;
+        let target_fwd = world.ai_karts[0].forward;
         world.hazards.push(ActiveHazard {
             kind: HazardKind::WaterBomb,
             owner_idx: 0,
             pos: target_pos,
+            launch_pos: target_pos,
+            launch_fwd: target_fwd,
+            drop_fwd: target_fwd,
             radius: 10.0,
+            launched_at_ms: world.now_ms,
             activate_at_ms: world.now_ms,
             expires_at_ms: world.now_ms + 5000,
             triggered: false,
+            detonated: false,
+            hit_mask: 0,
+            balloon_scale: 1.0,
         });
         world.step(20, KartInput::default(), false, false);
         assert!(world.ai_karts[0].status.is_immobilized(world.now_ms));
@@ -3471,5 +3479,135 @@ mod tests {
         w31.player.pos = mag_cube;
         w31.step(20, KartInput::default(), false, false);
         assert_eq!(w31.player_inventory.slots[0], Some(ItemKind::Magnet));
+    }
+
+    #[test]
+    fn license_0x11_waterbomb_hits_target0_from_ctrl_zone_and_keeps_dome_alive() {
+        let data = data_dir();
+        if !data.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(&data).expect("mount data");
+        let license_cat = LicenseCatalog::load(&vfs);
+        let ex11 = license_cat.get("0x11").expect("0x11").to_mission_config();
+        assert_eq!(ex11.track_id, "village_C108");
+        assert_eq!(ex11.special_drill, "waterbomb_target");
+        assert_eq!(ex11.target_hits_needed, 1);
+
+        let mut w = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: ex11.track_id.clone(),
+                mode: GameMode::ItemIndi,
+                speed_type: ex11.speed_type,
+                kart_id: 0,
+                laps_override: Some(ex11.laps),
+                skip_countdown: true,
+                mission: Some(ex11),
+                ..Default::default()
+            },
+        )
+        .expect("spawn 0x11 village_C108");
+
+        assert_eq!(w.ai_karts.len(), 1);
+        assert!(w.ai_karts[0].is_stationary_target);
+        assert_eq!(w.ai_karts[0].target_model_name.as_deref(), Some("target"));
+        assert_eq!(w.player_inventory.slots[0], Some(ItemKind::WaterBomb));
+        let target_pos = w.ai_karts[0].pos;
+
+        // Drive forward until we enter the authentic `event:waterbomb` zone (~200 m before Lodumani),
+        // then press Ctrl to cast WaterBomb.
+        let gas = KartInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+        let mut cast_at_ms = None;
+        for _ in 0..250 {
+            let dist = (target_pos - w.player.pos).dot(w.player.forward);
+            let cast_now = cast_at_ms.is_none() && dist <= 205.0;
+            w.step_with_events_and_hold(20, gas, &[], cast_now, cast_now, false, false);
+            let _ = w.drain_events();
+            if cast_now {
+                cast_at_ms = Some(w.now_ms);
+                break;
+            }
+        }
+        let cast_ms = cast_at_ms.expect("player must reach 200 m CTRL launch zone on village_C108");
+        assert_eq!(w.hazards.len(), 1, "casting WaterBomb must spawn 1 active hazard");
+        let h = &w.hazards[0];
+        assert_eq!(h.kind, HazardKind::WaterBomb);
+        assert!(
+            h.pos.distance(target_pos) < 5.0,
+            "200 m WaterBomb from CTRL zone must land on Captain Lodumani: h.pos={:?} target={:?}",
+            h.pos,
+            target_pos
+        );
+        assert_eq!(h.activate_at_ms, cast_ms + 1000, "Use phase must last exact 1000 ms");
+        assert_eq!(h.expires_at_ms, cast_ms + 2000, "Set dome must last exact 1000 ms");
+        assert!((h.balloon_scale - 5.0).abs() < 0.01, "0x11 balloon scale must be 5.0x (0x739dde)");
+
+        // Step through Use (1000 ms) into Set detonation (+1000..+2000 ms):
+        // verify WaterBombDetonate fires, Lodumani is trapped for 2000 ms, target_hits == 1,
+        // AND the Set dome remains alive (`hazards.len() == 1`, not deleted on first hit!).
+        let mut saw_detonate = false;
+        let mut saw_hit = false;
+        let mut dome_alive_after_hit = false;
+        for _ in 0..60 {
+            w.step(20, gas, false, false);
+            for ev in w.drain_events() {
+                if matches!(ev, RaceEvent::WaterBombDetonate { kind: ItemKind::WaterBomb, .. }) {
+                    saw_detonate = true;
+                }
+                if matches!(
+                    ev,
+                    RaceEvent::ItemHit {
+                        attacker_idx: 0,
+                        target_idx: 1,
+                        item: ItemKind::WaterBomb,
+                        blocked: false
+                    }
+                ) {
+                    saw_hit = true;
+                    dome_alive_after_hit = w
+                        .hazards
+                        .iter()
+                        .any(|hz| hz.kind == HazardKind::WaterBomb && !hz.triggered && hz.detonated);
+                }
+            }
+        }
+        assert!(saw_detonate, "WaterBomb must emit WaterBombDetonate at Use->Set (+1000 ms)");
+        assert!(saw_hit, "WaterBomb dome must trap Captain Lodumani (target_idx = 1)");
+        assert!(
+            dome_alive_after_hit,
+            "WaterBomb Set dome must remain alive for its full 1000 ms after trapping target0"
+        );
+        assert!(w.ai_karts[0].target_hit_done);
+        assert!(
+            w.now_ms < w.ai_karts[0].status.trapped_until_ms,
+            "Captain Lodumani must remain trapped inside 2000 ms water balloon"
+        );
+        assert_eq!(w.mission.as_ref().unwrap().target_hits, 1);
+
+        // Drive across finish line (keeping centered along `y = 180.0` straightaway) -> Mission Passed!
+        for _ in 0..300 {
+            let lat_err = target_pos.y - w.player.pos.y;
+            let steer = (lat_err * 0.08 - w.player.forward.y * 2.5).clamp(-0.5, 0.5);
+            w.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    steer,
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+            let _ = w.drain_events();
+            if w.player_finished {
+                break;
+            }
+        }
+        assert!(w.player_finished, "player must finish village_C108");
+        assert_eq!(w.mission.as_ref().unwrap().outcome, MissionOutcome::Passed);
     }
 }

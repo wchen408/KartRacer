@@ -384,13 +384,16 @@ impl TrackAnimator {
                 if let Some((cam_eye, cam_up)) = cam_eye_up {
                     let base_m = parent_m * node.pre_xf;
                     let world_pos = base_m.transform_point3(Vec3::from_array(trans));
+                    let sx = base_m.x_axis.truncate().length().max(1e-4) * scale[0];
+                    let sy = base_m.y_axis.truncate().length().max(1e-4) * scale[1];
+                    let sz = base_m.z_axis.truncate().length().max(1e-4) * scale[2];
                     let to_cam = (cam_eye - world_pos).normalize_or(Vec3::Y);
                     let right = cam_up.cross(to_cam).normalize_or(Vec3::X);
                     let up = to_cam.cross(right).normalize_or(Vec3::Z);
                     Mat4::from_cols(
-                        (right * scale[0]).extend(0.0),
-                        (up * scale[1]).extend(0.0),
-                        (to_cam * scale[2]).extend(0.0),
+                        (right * sx).extend(0.0),
+                        (up * sy).extend(0.0),
+                        (to_cam * sz).extend(0.0),
                         world_pos.extend(1.0),
                     )
                 } else {
@@ -435,6 +438,55 @@ impl TrackAnimator {
                 gpu_scene.set_group_tint(queue, grp, tint);
             }
         }
+    }
+
+    /// Returns the world transform of a named animated/attachment node (e.g. `"firedkart"` in
+    /// `item/waterBomb/fired02.1s`) from the most recent `apply` / `apply_with_parent` evaluation.
+    pub fn node_world_by_name(&self, name: &str) -> Option<Mat4> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .find(|(_, n)| n.name.eq_ignore_ascii_case(name))
+            .and_then(|(i, _)| {
+                self.node_worlds_scratch
+                    .get(i)
+                    .and_then(|&(m, vis)| vis.then_some(m))
+            })
+    }
+
+    /// Pure-math evaluation of a named non-billboard node's world transform under `parent_world`
+    /// at `elapsed_ms` (zero allocations; used to mount trapped karts and targets onto `"firedkart"`
+    /// in `item/waterBomb/fired02.1s` before camera finalization).
+    pub fn eval_node_world_by_name(
+        &self,
+        name: &str,
+        parent_world: Mat4,
+        elapsed_ms: f32,
+    ) -> Option<Mat4> {
+        let idx = self
+            .nodes
+            .iter()
+            .position(|n| n.name.eq_ignore_ascii_case(name))?;
+        let mut chain = [0usize; 32];
+        let mut len = 0usize;
+        let mut cur = Some(idx);
+        while let Some(ci) = cur {
+            if len >= chain.len() {
+                break;
+            }
+            chain[len] = ci;
+            len += 1;
+            cur = self.nodes[ci].parent;
+        }
+        let mut world = parent_world;
+        for k in (0..len).rev() {
+            let (loc, vis) = self.nodes[chain[k]].eval_local(elapsed_ms);
+            if !vis || !loc.is_finite() {
+                return None;
+            }
+            world *= loc;
+        }
+        world.is_finite().then_some(world)
     }
 
     /// Evaluates node world transforms/visibility at `elapsed_ms` for headless inspection & tests.
@@ -539,6 +591,21 @@ pub fn compile_animated_scene(root: &ReObject, base_transform: Mat4) -> Compiled
         group.local_idx = dynamic_scenes.len();
         dynamic_scenes.push(sc);
         live_groups.push(group);
+    }
+
+    // Keep named attachment bones (such as `"firedkart"` in `item/waterBomb/fired02.1s`) alive
+    // alongside their ancestor chain even when they carry no direct geometry of their own.
+    for (idx, node) in compiler.nodes.iter().enumerate() {
+        if node.name.eq_ignore_ascii_case("firedkart") {
+            let mut cur = Some(idx);
+            while let Some(ci) = cur {
+                if node_used[ci] {
+                    break;
+                }
+                node_used[ci] = true;
+                cur = compiler.nodes[ci].parent;
+            }
+        }
     }
 
     // Compact `nodes` to only nodes that actually drive live geometry (keeping topological order!).
@@ -979,8 +1046,9 @@ impl AnimatedSceneCompiler {
         inherited_anim: &Rc<InheritedAnimMat>,
         is_billboard: bool,
     ) -> Option<(Mat4, Mat4, Option<usize>, Rc<MaterialState>, Rc<InheritedAnimMat>)> {
+        let is_attach_bone = node.name.eq_ignore_ascii_case("firedkart");
         let has_any_prop = node.properties.iter().any(Option::is_some);
-        if !has_any_prop {
+        if !has_any_prop && !is_billboard && !is_attach_bone {
             let rest_local = local_matrix(node.rot_3x3, node.trans, node.scale);
             return Some((
                 local_xf * rest_local,
@@ -1145,7 +1213,7 @@ impl AnimatedSceneCompiler {
         let mat_rc = Rc::new(mat);
         let anim_rc = Rc::new(anim_mat);
 
-        if prs_anim.is_some() || vis_anim.is_some() {
+        if prs_anim.is_some() || vis_anim.is_some() || is_billboard || is_attach_bone {
             let new_idx = self.nodes.len();
             self.nodes.push(TrackAnimNode {
                 name: node.name.clone(),

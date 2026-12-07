@@ -78,6 +78,37 @@ struct ActiveRocketExplosion {
     duration_ms: u32,
 }
 
+/// Active native 3D floating water balloon trap (`item/waterBomb/fired02.1s`, `2000 ms` `Affect`
+/// state per `GoItemWaterBomb::onStateChange` `0x7487eb`). Lifts the trapped target/kart via its
+/// `"firedkart"` animated bone while scaling the balloon `5.0x` on `0x11` (`0x739dde`) and `1.0x`
+/// on regular karts.
+#[derive(Debug, Clone, Copy)]
+struct ActiveWaterBalloon {
+    target_idx: usize,
+    is_stationary_target: bool,
+    anchor_pos: Vec3,
+    anchor_rot: Mat3,
+    scale: f32,
+    started_at_ms: u32,
+    duration_ms: u32,
+}
+
+#[inline]
+fn level_horizontal_rot(rot: Mat3) -> Mat3 {
+    let col2 = Vec3::Z;
+    let col1 = Vec3::new(rot.y_axis.x, rot.y_axis.y, 0.0).normalize_or(-Vec3::Y);
+    let col0 = col1.cross(col2).normalize_or(Vec3::X);
+    Mat3::from_cols(col0, col1, col2)
+}
+
+#[inline]
+fn level_rot_from_forward(fwd: Vec3) -> Mat3 {
+    let col2 = Vec3::Z;
+    let col1 = Vec3::new(-fwd.x, -fwd.y, 0.0).normalize_or(-Vec3::Y);
+    let col0 = col1.cross(col2).normalize_or(Vec3::X);
+    Mat3::from_cols(col0, col1, col2)
+}
+
 /// Maximum discrete press/release transitions buffered per frame (`0x5aa680` DirectInput FIFO = 32).
 const MAX_KEY_EVENTS: usize = 32;
 
@@ -501,8 +532,13 @@ pub struct KartRiderSession {
     active_explosions: Vec<ActiveRocketExplosion>,
     /// Latest interpolated 3D camera + crosshair target anchors for `build_overlay_quads_into`.
     last_hud_cam_ctx: Option<HudCameraContext>,
-    /// Pool of 3D WaterBomb / TimeBomb spheres (`item/waterBomb/item00.1s`).
-    pub waterbomb_groups: Vec<usize>,
+    /// Pool of animated 3D WaterBomb launch/skyfall orbs (`item/waterBomb/item00.1s`, `Use` `1000 ms`).
+    wb_launch_slots: Vec<AnimatedPropSlot>,
+    /// Pool of animated 3D WaterBomb erupting water domes (`item/waterBomb/item01.1s`, `Set` `1000 ms`).
+    wb_dome_slots: Vec<AnimatedPropSlot>,
+    /// Pool of animated 3D WaterBomb/WaterFly floating water balloons (`item/waterBomb/fired02.1s`, `Affect` `2000 ms`).
+    wb_balloon_slots: Vec<AnimatedPropSlot>,
+    active_water_balloons: Vec<ActiveWaterBalloon>,
     /// 3D Red Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
     pub flag_group: Option<usize>,
     pub flag_zone_group: Option<usize>,
@@ -795,7 +831,10 @@ impl KartRiderSession {
             explosion_slots: Vec::new(),
             active_explosions: Vec::with_capacity(4),
             last_hud_cam_ctx: None,
-            waterbomb_groups: Vec::new(),
+            wb_launch_slots: Vec::new(),
+            wb_dome_slots: Vec::new(),
+            wb_balloon_slots: Vec::new(),
+            active_water_balloons: Vec::with_capacity(8),
             flag_group: None,
             flag_zone_group: None,
             target_dummy_groups: Vec::new(),
@@ -2310,19 +2349,39 @@ impl KartRiderSession {
             })
             .collect();
 
-        let wb_start = owned_scenes.len();
+        let mut wb_launch_slots = Vec::new();
+        let mut wb_dome_slots = Vec::new();
+        let mut wb_balloon_slots = Vec::new();
         if cfg.mode.is_item_mode() {
-            if let Some((wb_sc, _)) = load_vfs_1s_prop(&self.vfs, "item/waterBomb/item00.1s") {
-                let wb_dirs = vec![
-                    "KartRider/item/waterBomb".to_string(),
-                    "item/waterBomb".to_string(),
-                ];
-                for _ in 0..6 {
-                    owned_scenes.push((wb_sc.clone(), None, None, wb_dirs.clone()));
-                }
-            }
+            // In `item.rho`, WaterBomb textures live under `KartRider/itemwaterBomb/` (no slash
+            // between `item` and `waterBomb`), so list it first before fallback paths!
+            let wb_dirs = vec![
+                "KartRider/itemwaterBomb".to_string(),
+                "KartRider/item/waterBomb".to_string(),
+                "item/waterBomb".to_string(),
+            ];
+            wb_launch_slots = push_animated_prop_slots(
+                &self.vfs,
+                "item/waterBomb/item00.1s",
+                &wb_dirs,
+                6,
+                &mut owned_scenes,
+            );
+            wb_dome_slots = push_animated_prop_slots(
+                &self.vfs,
+                "item/waterBomb/item01.1s",
+                &wb_dirs,
+                6,
+                &mut owned_scenes,
+            );
+            wb_balloon_slots = push_animated_prop_slots(
+                &self.vfs,
+                "item/waterBomb/fired02.1s",
+                &wb_dirs,
+                8,
+                &mut owned_scenes,
+            );
         }
-        let waterbomb_groups: Vec<usize> = (wb_start..owned_scenes.len()).collect();
 
         // Authentic 3D Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
         let mut flag_group = None;
@@ -2499,7 +2558,10 @@ impl KartRiderSession {
         self.explosion_slots = explosion_slots;
         self.active_explosions.clear();
         self.last_hud_cam_ctx = None;
-        self.waterbomb_groups = waterbomb_groups;
+        self.wb_launch_slots = wb_launch_slots;
+        self.wb_dome_slots = wb_dome_slots;
+        self.wb_balloon_slots = wb_balloon_slots;
+        self.active_water_balloons.clear();
         self.flag_group = flag_group;
         self.flag_zone_group = flag_zone_group;
         for slot in &self.missile_slots {
@@ -2508,8 +2570,14 @@ impl KartRiderSession {
         for slot in &self.explosion_slots {
             slot.set_visible(&mut self.gpu_scene, false);
         }
-        for &wgrp in &self.waterbomb_groups {
-            self.gpu_scene.set_group_visible(wgrp, false);
+        for slot in &self.wb_launch_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
+        }
+        for slot in &self.wb_dome_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
+        }
+        for slot in &self.wb_balloon_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
         }
         for (i, td) in target_dummy_groups.iter().enumerate() {
             if td.is_some() {
@@ -2719,28 +2787,91 @@ impl KartRiderSession {
     }
 
     fn spawn_visual_fx_from_events(&mut self) {
-        if self.explosion_slots.is_empty() || self.events_scratch.is_empty() {
+        if self.events_scratch.is_empty()
+            || (self.explosion_slots.is_empty() && self.wb_balloon_slots.is_empty())
+        {
             return;
         }
         let now_ms = self.world.now_ms;
+        let total = self.world.total_racers();
+        let ai_base = self.world.ai_base();
         for ev in &self.events_scratch {
-            if let RaceEvent::ItemHit {
-                target_idx,
-                item: kr_game::ItemKind::Rocket,
-                blocked: false,
-                ..
-            } = *ev
-            {
-                if target_idx < self.world.total_racers() {
-                    if self.active_explosions.len() >= self.explosion_slots.len() {
-                        self.active_explosions.remove(0);
+            match *ev {
+                RaceEvent::ItemHit {
+                    target_idx,
+                    item: kr_game::ItemKind::Rocket,
+                    blocked: false,
+                    ..
+                } => {
+                    if target_idx < total && !self.explosion_slots.is_empty() {
+                        if self.active_explosions.len() >= self.explosion_slots.len() {
+                            self.active_explosions.remove(0);
+                        }
+                        self.active_explosions.push(ActiveRocketExplosion {
+                            pos: self.world.racer_pos(target_idx),
+                            started_at_ms: now_ms,
+                            duration_ms: 1500,
+                        });
                     }
-                    self.active_explosions.push(ActiveRocketExplosion {
-                        pos: self.world.racer_pos(target_idx),
-                        started_at_ms: now_ms,
-                        duration_ms: 1500,
-                    });
                 }
+                RaceEvent::ItemHit {
+                    target_idx,
+                    item:
+                        kr_game::ItemKind::WaterBomb
+                        | kr_game::ItemKind::TimeBomb
+                        | kr_game::ItemKind::WaterFly,
+                    blocked: false,
+                    ..
+                } => {
+                    if target_idx < total && !self.wb_balloon_slots.is_empty() {
+                        let (anchor_pos, anchor_rot, is_stationary_target, scale) =
+                            if target_idx == 0 {
+                                (
+                                    self.world.player.pos,
+                                    level_rot_from_forward(self.world.player.forward),
+                                    false,
+                                    1.0,
+                                )
+                            } else if target_idx < ai_base {
+                                let r = &self.world.remote_karts[target_idx - 1];
+                                (
+                                    r.net.pos,
+                                    level_rot_from_forward(r.net.forward),
+                                    false,
+                                    1.0,
+                                )
+                            } else {
+                                let ai = &self.world.ai_karts[target_idx - ai_base];
+                                if ai.is_stationary_target {
+                                    // `ChallengeItemStage` (`0x739dde`: `setScale(5.0f)`) wraps
+                                    // the 8 m Captain Lodumani (`target.1s`) in a 5x water balloon!
+                                    (ai.pos, level_horizontal_rot(ai.rot), true, 5.0)
+                                } else {
+                                    (
+                                        ai.pos,
+                                        level_rot_from_forward(ai.visual_forward),
+                                        false,
+                                        1.0,
+                                    )
+                                }
+                            };
+                        self.active_water_balloons
+                            .retain(|b| b.target_idx != target_idx);
+                        if self.active_water_balloons.len() >= self.wb_balloon_slots.len() {
+                            self.active_water_balloons.remove(0);
+                        }
+                        self.active_water_balloons.push(ActiveWaterBalloon {
+                            target_idx,
+                            is_stationary_target,
+                            anchor_pos,
+                            anchor_rot,
+                            scale,
+                            started_at_ms: now_ms,
+                            duration_ms: 2000,
+                        });
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -2840,7 +2971,10 @@ impl KartRiderSession {
             ref mut explosion_slots,
             ref mut active_explosions,
             ref mut last_hud_cam_ctx,
-            ref waterbomb_groups,
+            ref mut wb_launch_slots,
+            ref mut wb_dome_slots,
+            ref mut wb_balloon_slots,
+            ref mut active_water_balloons,
             flag_group,
             flag_zone_group,
             ref target_dummy_groups,
@@ -2884,12 +3018,103 @@ impl KartRiderSession {
             None => p_curr_pose,
         };
 
+        // Pre-evaluate active floating water balloons (`item/waterBomb/fired02.1s`, `Affect` `2000 ms`)
+        // to obtain each trapped target/kart's exact `"firedkart"` rigid pose before syncing kart rigs
+        // (`GoItemWaterBomb::onStateChange` `0x7487eb` + `GoItem::attach` `0x7a5c8c`).
+        let now_ms = world.now_ms;
+        let ai_base = world.ai_base();
+        active_water_balloons.retain(|b| {
+            if now_ms >= b.started_at_ms.saturating_add(b.duration_ms) {
+                return false;
+            }
+            if b.is_stationary_target {
+                return true;
+            }
+            // End balloon immediately if the trapped racer broke out early via rapid ←/→ taps (`0x23`)!
+            if b.target_idx == 0 {
+                now_ms < world.player_status.trapped_until_ms
+            } else if b.target_idx < ai_base {
+                world
+                    .remote_karts
+                    .get(b.target_idx - 1)
+                    .is_some_and(|r| now_ms < r.status.trapped_until_ms)
+            } else {
+                world
+                    .ai_karts
+                    .get(b.target_idx - ai_base)
+                    .is_some_and(|a| now_ms < a.status.trapped_until_ms)
+            }
+        });
+        let mut balloon_fk: [Option<(usize, Vec3, Quat)>; 8] = [None; 8];
+        for (bi, b) in active_water_balloons.iter_mut().enumerate().take(8) {
+            if !b.is_stationary_target {
+                if b.target_idx == 0 {
+                    b.anchor_pos = p_pose.pos;
+                    b.anchor_rot = level_rot_from_forward(p_pose.forward);
+                } else if b.target_idx < ai_base {
+                    if let Some(r) = world.remote_karts.get(b.target_idx - 1) {
+                        let curr = KartRenderPose {
+                            pos: r.net.pos,
+                            forward: r.net.forward,
+                            up: r.net.up,
+                        };
+                        let pose = prev_remote_poses
+                            .get(b.target_idx - 1)
+                            .copied()
+                            .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
+                        b.anchor_pos = pose.pos;
+                        b.anchor_rot = level_rot_from_forward(pose.forward);
+                    }
+                } else if let Some(ai) = world.ai_karts.get(b.target_idx - ai_base) {
+                    let curr = KartRenderPose {
+                        pos: ai.pos,
+                        forward: ai.visual_forward,
+                        up: ai.rot.z_axis.normalize_or(Vec3::Z),
+                    };
+                    let pose = prev_ai_poses
+                        .get(b.target_idx - ai_base)
+                        .copied()
+                        .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
+                    b.anchor_pos = pose.pos;
+                    b.anchor_rot = level_rot_from_forward(pose.forward);
+                }
+            }
+            if let Some(slot) = wb_balloon_slots.get(bi) {
+                let elapsed_ms = ((now_ms.saturating_sub(b.started_at_ms)) as f32
+                    - (1.0 - alpha) * 2.0)
+                    .max(0.0);
+                let parent_m = Mat4::from_translation(b.anchor_pos)
+                    * Mat4::from_mat3(b.anchor_rot)
+                    * Mat4::from_scale(Vec3::splat(b.scale));
+                if let Some(fk_world) =
+                    slot.animator
+                        .eval_node_world_by_name("firedkart", parent_m, elapsed_ms)
+                {
+                    // Cancels `b.scale` (`1.0 / scale` per `0x7a5d5e`) so trapped targets keep 1.0x size!
+                    let (_, fk_rot, fk_pos) = fk_world.to_scale_rotation_translation();
+                    balloon_fk[bi] = Some((b.target_idx, fk_pos, fk_rot));
+                }
+            }
+        }
+        let lookup_trapped = |racer_idx: usize| -> Option<(Vec3, Quat)> {
+            balloon_fk
+                .iter()
+                .flatten()
+                .find(|&&(idx, _, _)| idx == racer_idx)
+                .map(|&(_, p, q)| (p, q))
+        };
+
         // 1) Update Player Kart + Contact Shadow + Transforming Booster Modules + Live Skinned Dao +
         //    Native Additive Exhaust Flames + Drift Sparks + Persistent Skid Marks & Drift Smoke
         if let Some(rig) = player_rig.as_ref() {
             let p = &world.player;
             let up = p_pose.up.normalize_or(Vec3::Z);
-            let base_mat = kart_model_matrix(p_pose.pos + up * rig.z_lift, p_pose.forward, up);
+            let base_mat = if let Some((fk_pos, fk_rot)) = lookup_trapped(0) {
+                Mat4::from_rotation_translation(fk_rot, fk_pos)
+                    * Mat4::from_translation(Vec3::Z * rig.z_lift)
+            } else {
+                kart_model_matrix(p_pose.pos + up * rig.z_lift, p_pose.forward, up)
+            };
 
             // Chassis already inherits `GoPlayKart`'s authentic physical roll (`p.up`) via `base_mat`;
             // add only subtle engine vibration & boost/brake nose pitch (no double roll!).
@@ -3257,6 +3482,16 @@ impl KartRiderSession {
                 };
                 let pitch_rad = if r.net.is_boosting { 0.05 } else { 0.0 };
                 let won = r.finished && world.rank_of(1 + i) == 0;
+                let (r_pos, r_fwd, r_up) = if let Some((fk_pos, fk_rot)) = lookup_trapped(1 + i) {
+                    let fm = Mat3::from_quat(fk_rot);
+                    (
+                        fk_pos,
+                        (-fm.y_axis).normalize_or(pose.forward),
+                        fm.z_axis.normalize_or(Vec3::Z),
+                    )
+                } else {
+                    (pose.pos, pose.forward, pose.up)
+                };
                 Self::sync_opponent_rig(
                     gpu_scene,
                     queue,
@@ -3269,9 +3504,9 @@ impl KartRiderSession {
                     skid_dirty,
                     smoke_puffs,
                     heart_particles,
-                    pose.pos,
-                    pose.forward,
-                    pose.up,
+                    r_pos,
+                    r_fwd,
+                    r_up,
                     speed_ms,
                     steer_rad,
                     roll_rad,
@@ -3294,20 +3529,26 @@ impl KartRiderSession {
                 );
             }
         }
-        let ai_base = world.ai_base();
         for (i, ai) in world.ai_karts.iter().enumerate() {
             // Native 3D stationary target dummy (`target2.1s`, `target.1s`, `iron.1s`, `scaver.1s`, `brodi.1s`)
             if let Some(Some((tgrp, tz_lift))) = target_dummy_groups.get(i) {
                 if let Some(rig) = ai_rigs.get(i) {
                     set_rig_visible(gpu_scene, rig, false);
                 }
-                let visible = !ai.target_hit_done;
+                let trapped_xf = lookup_trapped(ai_base + i);
+                let visible = !ai.target_hit_done || trapped_xf.is_some();
                 gpu_scene.set_group_visible(*tgrp, visible);
                 if visible {
                     // Exact `ChallengeItemStage::spawnTarget` (`0x739aa7`) orientation: `ai.rot` carries
-                    // the native `ToDummy.rot_3x3` basis (`-col1` faces player in `target2.1s`).
-                    let m = Mat4::from_translation(ai.pos + Vec3::Z * *tz_lift)
-                        * Mat4::from_mat3(ai.rot);
+                    // the native `ToDummy.rot_3x3` basis; while trapped in a WaterBomb (`0x11`), mount
+                    // Captain Lodumani at 1.0x scale onto `fired02.1s`'s `"firedkart"` bone (`0x7a5c8c`)!
+                    let m = if let Some((fk_pos, fk_rot)) = trapped_xf {
+                        Mat4::from_rotation_translation(fk_rot, fk_pos)
+                            * Mat4::from_translation(Vec3::Z * *tz_lift)
+                    } else {
+                        Mat4::from_translation(ai.pos + Vec3::Z * *tz_lift)
+                            * Mat4::from_mat3(ai.rot)
+                    };
                     gpu_scene.set_group_transform(queue, *tgrp, m);
                 }
                 continue;
@@ -3326,6 +3567,17 @@ impl KartRiderSession {
                 let ai_boost = ai.is_boosting(now_ms);
                 let ai_boost_kind = ai.active_boost_kind(now_ms);
                 let won = ai.finished && world.rank_of(ai_base + i) == 0;
+                let (a_pos, a_fwd, a_up) =
+                    if let Some((fk_pos, fk_rot)) = lookup_trapped(ai_base + i) {
+                        let fm = Mat3::from_quat(fk_rot);
+                        (
+                            fk_pos,
+                            (-fm.y_axis).normalize_or(pose.forward),
+                            fm.z_axis.normalize_or(Vec3::Z),
+                        )
+                    } else {
+                        (pose.pos, pose.forward, pose.up)
+                    };
                 Self::sync_opponent_rig(
                     gpu_scene,
                     queue,
@@ -3338,9 +3590,9 @@ impl KartRiderSession {
                     skid_dirty,
                     smoke_puffs,
                     heart_particles,
-                    pose.pos,
-                    pose.forward,
-                    pose.up,
+                    a_pos,
+                    a_fwd,
+                    a_up,
                     ai.speed,
                     ai.visual_steer_rad,
                     ai.visual_body_roll_rad,
@@ -3465,25 +3717,6 @@ impl KartRiderSession {
             } else {
                 slot.set_visible(gpu_scene, false);
             }
-        }
-
-        // 3d) Live 3D WaterBomb / TimeBomb Spheres (`item/waterBomb/item00.1s`)
-        let mut wb_slot = 0usize;
-        for h in &world.hazards {
-            if matches!(h.kind, kr_game::HazardKind::WaterBomb | kr_game::HazardKind::TimeBomb)
-                && wb_slot < waterbomb_groups.len()
-            {
-                let grp = waterbomb_groups[wb_slot];
-                gpu_scene.set_group_visible(grp, true);
-                let pulse = 1.0 + 0.14 * (t_sec * 8.0).sin();
-                let m = Mat4::from_translation(h.pos + Vec3::Z * 1.4)
-                    * Mat4::from_scale(Vec3::splat(pulse));
-                gpu_scene.set_group_transform(queue, grp, m);
-                wb_slot += 1;
-            }
-        }
-        for &grp in &waterbomb_groups[wb_slot..] {
-            gpu_scene.set_group_visible(grp, false);
         }
 
         // 3e) 3D Flag & Scoring Zone Beacon (`0x26` `village_C113`, `item/teamFlag/{RedFlag,zoneFlag}.1s`)
@@ -3675,6 +3908,94 @@ impl KartRiderSession {
                     queue,
                     gpu_scene,
                     Mat4::from_translation(exp.pos),
+                    Some((camera.eye, camera.up)),
+                    elapsed_ms,
+                );
+            } else {
+                slot.set_visible(gpu_scene, false);
+            }
+        }
+
+        // 4a1) Live 3-Stage Authentic 3D WaterBomb Animations (`GoItemWaterBomb` `0x746b40..0x749175`):
+        //      - Stage 1 `Use` (`item/waterBomb/item00.1s`, `1000 ms`): `0..500 ms` upward hood launch
+        //        (`launch_pos + launch_fwd * elapsed*0.02`), `500..1000 ms` skyfall + target shadow at `drop_pos`
+        //      - Stage 2 `Set` (`item/waterBomb/item01.1s`, `1000 ms`): erupting 12 m blue water dome
+        //      - Stage 3 `Affect` (`item/waterBomb/fired02.1s`, `2000 ms`): floating water balloon + pop droplets
+        //      Updated after camera finalization so all `ReBillboard` glows/droplets face `camera.eye`!
+        let mut launch_slot = 0usize;
+        let mut dome_slot = 0usize;
+        for h in &world.hazards {
+            if !matches!(
+                h.kind,
+                kr_game::HazardKind::WaterBomb | kr_game::HazardKind::TimeBomb
+            ) {
+                continue;
+            }
+            if now_ms < h.activate_at_ms {
+                if let Some(slot) = wb_launch_slots.get_mut(launch_slot) {
+                    let total_use_ms =
+                        h.activate_at_ms.saturating_sub(h.launched_at_ms).max(1) as f32;
+                    let elapsed_ms = ((now_ms.saturating_sub(h.launched_at_ms)) as f32
+                        - (1.0 - alpha) * 2.0)
+                        .clamp(0.0, total_use_ms);
+                    let (root_pos, root_rot) = if elapsed_ms <= total_use_ms * 0.5 {
+                        // Exact `GoItemWaterBomb::use` (`0x746d24`: `launch_pos = caster + fwd*2`) +
+                        // `GoItemWaterBomb::onUpdate` (`0x749110..0x74915c`: `launch_pos + fwd*(2 + dt*0.02)`).
+                        (
+                            h.launch_pos + h.launch_fwd * (2.0 + elapsed_ms * 0.02),
+                            level_rot_from_forward(h.launch_fwd),
+                        )
+                    } else {
+                        (h.pos, level_rot_from_forward(h.drop_fwd))
+                    };
+                    let parent_m =
+                        Mat4::from_translation(root_pos) * Mat4::from_mat3(root_rot);
+                    let anim_ms = (elapsed_ms / total_use_ms) * 1000.0;
+                    slot.apply(
+                        queue,
+                        gpu_scene,
+                        parent_m,
+                        Some((camera.eye, camera.up)),
+                        anim_ms,
+                    );
+                    launch_slot += 1;
+                }
+            } else if now_ms < h.expires_at_ms {
+                if let Some(slot) = wb_dome_slots.get_mut(dome_slot) {
+                    let elapsed_ms = ((now_ms.saturating_sub(h.activate_at_ms)) as f32
+                        - (1.0 - alpha) * 2.0)
+                        .max(0.0);
+                    let parent_m = Mat4::from_translation(h.pos)
+                        * Mat4::from_mat3(level_rot_from_forward(h.drop_fwd));
+                    slot.apply(
+                        queue,
+                        gpu_scene,
+                        parent_m,
+                        Some((camera.eye, camera.up)),
+                        elapsed_ms,
+                    );
+                    dome_slot += 1;
+                }
+            }
+        }
+        for slot in &mut wb_launch_slots[launch_slot..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut wb_dome_slots[dome_slot..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for (i, slot) in wb_balloon_slots.iter_mut().enumerate() {
+            if let Some(b) = active_water_balloons.get(i) {
+                let elapsed_ms = ((now_ms.saturating_sub(b.started_at_ms)) as f32
+                    - (1.0 - alpha) * 2.0)
+                    .max(0.0);
+                let parent_m = Mat4::from_translation(b.anchor_pos)
+                    * Mat4::from_mat3(b.anchor_rot)
+                    * Mat4::from_scale(Vec3::splat(b.scale));
+                slot.apply(
+                    queue,
+                    gpu_scene,
+                    parent_m,
                     Some((camera.eye, camera.up)),
                     elapsed_ms,
                 );
@@ -5109,9 +5430,16 @@ impl KartRiderSession {
             slot.set_visible(&mut self.gpu_scene, false);
         }
         self.active_explosions.clear();
-        for &wgrp in &self.waterbomb_groups {
-            self.gpu_scene.set_group_visible(wgrp, false);
+        for slot in &self.wb_launch_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
         }
+        for slot in &self.wb_dome_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
+        }
+        for slot in &self.wb_balloon_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
+        }
+        self.active_water_balloons.clear();
         if let Some(grp) = self.flag_group {
             self.gpu_scene.set_group_visible(grp, false);
         }

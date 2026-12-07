@@ -870,7 +870,7 @@ impl CourseGraph {
         let mut sec_idx = progress.section_id.min(self.sections.len() - 1);
         let mut local_s = progress.section_progress.max(0.0);
         let mut rem = lookahead_m.max(0.0);
-        for _ in 0..8 {
+        for _ in 0..64 {
             let sec = &self.sections[sec_idx];
             let left_in_sec = (sec.length - local_s).max(0.0);
             if rem <= left_in_sec || sec.nexts.is_empty() {
