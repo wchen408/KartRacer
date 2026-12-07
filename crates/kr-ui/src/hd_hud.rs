@@ -63,6 +63,8 @@ const UI_FONT_W: u32 = UI_FONT_COLS * UI_CELL_SZ; // 2048
 const UI_FONT_H: u32 = UI_FONT_ROWS * UI_CELL_SZ; // 768
 
 static KART_UI_CLEAN_PNG: &[u8] = include_bytes!("../assets/kart_ui_clean.png");
+static KART_LOCK_BADGE_PNG: &[u8] = include_bytes!("../assets/kart_lock_badge.png");
+static KART_BUY_COIN_PNG: &[u8] = include_bytes!("../assets/kart_buy_coin.png");
 static KART_RACE_BANNER_PNG: &[u8] = include_bytes!("../assets/kart_race_banner.png");
 
 /// CoreText-measured proportional advance widths (`advance / 128px cell`) for ASCII `0x20..=0x7E`
@@ -152,9 +154,16 @@ pub struct HdHudAssets {
     pub lobby_slot_speed: UiTexMeta,
     /// Retina vector Lobby Item Room directory card (`254:78` aspect at 2x).
     pub lobby_slot_item: UiTexMeta,
-    /// Retina vector Garage / Kart Picker card (`204:120` aspect at 2x) & gold active/hover variant.
+    /// Retina vector Garage / Kart Picker card (`204:120` aspect at 2x), gold active, & grayed-out locked variant.
     pub garage_card: UiTexMeta,
     pub garage_card_active: UiTexMeta,
+    pub garage_card_locked: UiTexMeta,
+    /// Frosted cool-slate disabled pill button for locked / unowned garage actions.
+    pub pill_disabled: UiTexMeta,
+    /// Nano Banana glossy steel-sapphire padlock badge for unowned garage karts.
+    pub kart_lock_badge: UiTexMeta,
+    /// Nano Banana glossy Motorsport-Gold Lucci coin badge for Purchase buttons.
+    pub kart_buy_coin: UiTexMeta,
     /// Metallic brushed silver-blue circular pit-ring emblem for empty `OPEN` Waiting Room slots.
     pub open_silhouette: UiTexMeta,
     /// Glossy emerald-green Host checkmark badge (`bossTag` Retina redraw).
@@ -214,6 +223,10 @@ impl HdHudAssets {
             lobby_slot_item: meta,
             garage_card: meta,
             garage_card_active: meta,
+            garage_card_locked: meta,
+            pill_disabled: meta,
+            kart_lock_badge: meta,
+            kart_buy_coin: meta,
             open_silhouette: meta,
             host_badge: meta,
             ready_badge: meta,
@@ -515,11 +528,11 @@ impl HdHudAssets {
             &lobby_item_rgba,
         );
 
-        let garage_card_rgba = rasterize_garage_card(408, 240, false);
+        let garage_card_rgba = rasterize_garage_card(408, 240, GarageCardVariant::Owned);
         let garage_card =
             ov.register_rgba_texture(dev, q, "__hd_garage_card__", 408, 240, &garage_card_rgba);
 
-        let garage_active_rgba = rasterize_garage_card(408, 240, true);
+        let garage_active_rgba = rasterize_garage_card(408, 240, GarageCardVariant::Active);
         let garage_card_active = ov.register_rgba_texture(
             dev,
             q,
@@ -527,6 +540,55 @@ impl HdHudAssets {
             408,
             240,
             &garage_active_rgba,
+        );
+
+        let garage_locked_rgba = rasterize_garage_card(408, 240, GarageCardVariant::Locked);
+        let garage_card_locked = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_garage_card_locked__",
+            408,
+            240,
+            &garage_locked_rgba,
+        );
+
+        let pill_disabled_rgba = rasterize_gloss_pill(
+            256,
+            64,
+            [0.64, 0.68, 0.74],
+            [0.54, 0.58, 0.64],
+            [0.46, 0.50, 0.56],
+            [0.37, 0.41, 0.48],
+        );
+        let pill_disabled = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_pill_disabled__",
+            256,
+            64,
+            &pill_disabled_rgba,
+        );
+
+        let lock_dec = decode_image_bytes(KART_LOCK_BADGE_PNG, "__hd_kart_lock_badge__.png")
+            .expect("embedded kart_lock_badge.png valid");
+        let kart_lock_badge = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_kart_lock_badge__",
+            lock_dec.width,
+            lock_dec.height,
+            &lock_dec.rgba8,
+        );
+
+        let buy_coin_dec = decode_image_bytes(KART_BUY_COIN_PNG, "__hd_kart_buy_coin__.png")
+            .expect("embedded kart_buy_coin.png valid");
+        let kart_buy_coin = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_kart_buy_coin__",
+            buy_coin_dec.width,
+            buy_coin_dec.height,
+            &buy_coin_dec.rgba8,
         );
 
         let open_sil_rgba = rasterize_open_silhouette(160, 160);
@@ -658,6 +720,10 @@ impl HdHudAssets {
             lobby_slot_item,
             garage_card,
             garage_card_active,
+            garage_card_locked,
+            pill_disabled,
+            kart_lock_badge,
+            kart_buy_coin,
             open_silhouette,
             host_badge,
             ready_badge,
@@ -2301,21 +2367,32 @@ fn rasterize_lobby_room_card(w: u32, h: u32, is_item: bool) -> Vec<u8> {
     buf
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GarageCardVariant {
+    Owned,
+    Active,
+    Locked,
+}
+
 /// Architectural Login-style Garage / Store showcase card (`204:120` at 2x = `408x240`).
-/// Crisp reduced-radius card (`r = 5px`) with Steel-Navy header (or Motorsport-Gold when active!).
-fn rasterize_garage_card(w: u32, h: u32, active: bool) -> Vec<u8> {
+/// Crisp reduced-radius card (`r = 5px`) with Steel-Navy header (Owned), Motorsport-Gold (Active),
+/// or frosted brushed Cool-Slate (Locked / Unowned).
+fn rasterize_garage_card(w: u32, h: u32, variant: GarageCardVariant) -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let fw = w as f32;
     let fh = h as f32;
     let hx = fw * 0.5 - 2.0;
     let hy = fh * 0.5 - 2.0;
     let r = 5.0f32;
-    let border_w = if active { 4.0f32 } else { 2.4f32 };
+    let border_w = match variant {
+        GarageCardVariant::Active => 4.0f32,
+        GarageCardVariant::Owned | GarageCardVariant::Locked => 2.4f32,
+    };
 
-    let border_rgb = if active {
-        [0.812, 0.635, 0.169]
-    } else {
-        [0.200, 0.255, 0.333]
+    let border_rgb = match variant {
+        GarageCardVariant::Active => [0.812, 0.635, 0.169],
+        GarageCardVariant::Owned => [0.200, 0.255, 0.333],
+        GarageCardVariant::Locked => [0.515, 0.555, 0.615],
     };
 
     for y in 0..h {
@@ -2331,54 +2408,68 @@ fn rasterize_garage_card(w: u32, h: u32, active: bool) -> Vec<u8> {
             }
             let inner_a = 1.0 - smoothstep(-border_w - 0.75, -border_w + 0.75, d);
 
-            // Bright crisp studio interior (#FAFBFD -> #E8EEF5, warm gold-ivory when active)
+            // Studio interior: bright ivory-gold (Active), crisp studio white (Owned), frosted cool-gray (Locked)
             let rad = (((nx - 0.5) * 1.2).powi(2) + ((ny - 0.52) * 1.4).powi(2)).sqrt();
             let glow = (1.0 - smoothstep(0.0, 0.75, rad)) * 0.05;
-            let mut fill = if active {
-                [
+            let mut fill = match variant {
+                GarageCardVariant::Active => [
                     clamp01(lerp(0.995, 0.965, ny) + glow * 0.3),
                     clamp01(lerp(0.985, 0.935, ny) + glow * 0.3),
                     clamp01(lerp(0.935, 0.855, ny) + glow * 0.2),
-                ]
-            } else {
-                [
+                ],
+                GarageCardVariant::Owned => [
                     clamp01(lerp(0.985, 0.905, ny) + glow),
                     clamp01(lerp(0.990, 0.930, ny) + glow),
                     clamp01(lerp(0.996, 0.962, ny) + glow * 0.5),
-                ]
+                ],
+                GarageCardVariant::Locked => [
+                    clamp01(lerp(0.865, 0.785, ny) + glow * 0.25),
+                    clamp01(lerp(0.880, 0.805, ny) + glow * 0.25),
+                    clamp01(lerp(0.905, 0.835, ny) + glow * 0.25),
+                ],
             };
 
-            // Login Steel-Navy (or Motorsport-Gold when active) integrated top header bar (`ny < 0.255`)
+            // Integrated top header bar (`ny < 0.255`)
             if ny < 0.262 {
                 let ht = clamp01(ny / 0.255);
                 let hmask = 1.0 - smoothstep(0.248, 0.260, ny);
-                let hcol = if active {
-                    [
+                let hcol = match variant {
+                    GarageCardVariant::Active => [
                         lerp(0.898, 0.780, ht),
                         lerp(0.745, 0.596, ht),
                         lerp(0.275, 0.145, ht),
-                    ]
-                } else {
-                    [
+                    ],
+                    GarageCardVariant::Owned => [
                         lerp(0.215, 0.133, ht),
                         lerp(0.335, 0.188, ht),
                         lerp(0.490, 0.259, ht),
-                    ]
+                    ],
+                    GarageCardVariant::Locked => [
+                        lerp(0.445, 0.340, ht),
+                        lerp(0.485, 0.375, ht),
+                        lerp(0.545, 0.425, ht),
+                    ],
                 };
                 fill[0] = lerp(fill[0], hcol[0], hmask);
                 fill[1] = lerp(fill[1], hcol[1], hmask);
                 fill[2] = lerp(fill[2], hcol[2], hmask);
             }
 
-            // Soft cyan-tinted elliptical studio turntable glow beneath the 3D kart
+            // Soft elliptical studio turntable glow beneath the 3D kart (muted neutral slate when locked)
             let ped_x = (nx - 0.5) / 0.31;
             let ped_y = (ny - 0.66) / 0.085;
             let ped_d = (ped_x * ped_x + ped_y * ped_y).sqrt();
             let ped_ring = (1.0 - smoothstep(0.05, 0.26, (ped_d - 0.88).abs())) * 0.20;
             let ped_a = (1.0 - smoothstep(0.35, 1.0, ped_d)) * 0.11;
-            fill[0] = lerp(fill[0], 0.36, ped_a + ped_ring * 0.4);
-            fill[1] = lerp(fill[1], 0.72, ped_a + ped_ring * 0.8);
-            fill[2] = lerp(fill[2], 0.96, ped_a + ped_ring);
+            if variant == GarageCardVariant::Locked {
+                fill[0] = lerp(fill[0], 0.56, ped_a + ped_ring * 0.35);
+                fill[1] = lerp(fill[1], 0.60, ped_a + ped_ring * 0.35);
+                fill[2] = lerp(fill[2], 0.66, ped_a + ped_ring * 0.35);
+            } else {
+                fill[0] = lerp(fill[0], 0.36, ped_a + ped_ring * 0.4);
+                fill[1] = lerp(fill[1], 0.72, ped_a + ped_ring * 0.8);
+                fill[2] = lerp(fill[2], 0.96, ped_a + ped_ring);
+            }
 
             let rgb = [
                 lerp(border_rgb[0], fill[0], inner_a),

@@ -301,6 +301,24 @@ mod tests {
         assert_eq!(s2.to_kart_input().steer, 1.0);
         s2.set_right(false);
         assert_eq!(s2.to_kart_input().steer, 0.0);
+
+        // Same-frame `<16 ms` `点拉` / recovery re-tap (`Left UP` -> `Left DOWN` in one frame)
+        // must preserve BOTH chronological events and recover steering from `0.0` -> `-1.0`!
+        let mut s3 = InputState::default();
+        s3.set_left(true);
+        s3.set_right(true);
+        s3.set_right(false); // 0x836cba neutral drop while Left still held
+        s3.clear_events();
+        assert_eq!(s3.to_kart_input().steer, 0.0);
+        // Quick re-tap Left within one frame:
+        s3.set_left(false);
+        s3.set_left(true);
+        assert_eq!(s3.to_kart_input().steer, -1.0);
+        assert_eq!(s3.events().len(), 2);
+        assert_eq!(s3.events()[0].key, kr_physics::KartKey::Left);
+        assert!(!s3.events()[0].down);
+        assert_eq!(s3.events()[1].key, kr_physics::KartKey::Left);
+        assert!(s3.events()[1].down);
     }
 
     #[test]
@@ -1544,5 +1562,64 @@ mod tests {
         let coins_png = out_dir.join("verify_license_05_lucci_coins.png");
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &coins_png);
         assert!(coins_png.exists());
+    }
+
+    #[test]
+    fn renders_kart_picker_owned_and_locked_pages_cleanly() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let cfg = RaceConfig {
+            track_id: "village_R01".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 3,
+            kart_id: 114,
+            ai_count: 0,
+            skip_countdown: true,
+            ..Default::default()
+        };
+        let mut session =
+            KartRiderSession::boot(&gpu, Arc::clone(&vfs), None, cfg, CLASSIC_ASPECT, false)
+                .expect("boot");
+        session.menu.open = true;
+        session.menu.screen = crate::menu_ui::MenuScreen::Room;
+        let prof = kr_store::PlayerProfile {
+            id: 42,
+            username: "PopKartPro".into(),
+            has_password: false,
+            lucci: 5500, // Enough to afford mid-tier karts (gold BUY) while higher-tier show muted BUY
+            rp: 1200,
+            license_level: 4,
+            license_exams_cleared: 0,
+            story_steps_cleared: 0,
+            equipped_kart_id: 114,
+            equipped_kart_folder: "cotton7".into(),
+            equipped_char: "dao".into(),
+            owned_karts: vec![114, 150, 293, 353], // 4 owned -> slots 0..3 bright, slots 4..8 locked!
+            owned_chars: vec!["dao".into()],
+            unlock_all: false,
+            records: Vec::new(),
+        };
+        session.menu.apply_profile(prof);
+        session.menu.modal = crate::menu_ui::RoomModal::KartPicker;
+        session.menu.kart_page = 0;
+        session.ensure_menu_preview(&gpu);
+
+        let out_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&out_dir);
+        let p1 = out_dir.join("kr_kart_picker_p1_owned.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &p1);
+        assert!(p1.exists());
+
+        // Page 2: unowned locked karts with grayed-out button + glossy Purchase button!
+        session.menu.kart_page = 1;
+        session.menu.status_error = Some("未拥有 · 点击购买解锁".into());
+        session.ensure_menu_preview(&gpu);
+        let p2 = out_dir.join("kr_kart_picker_p2_locked.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &p2);
+        assert!(p2.exists());
     }
 }

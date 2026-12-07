@@ -1653,7 +1653,8 @@ mod wasm_app {
                 backend_name: "initializing",
                 input: InputState::default(),
                 touch_input: InputState::default(),
-                last_input_sab_seq: 0,
+                last_input_sab_read_idx: 0,
+                last_input_sab_resync_gen: 0,
                 last_input_sab_ui_active: true,
                 boot_instant: Instant::now(),
                 last_tick: Instant::now(),
@@ -2532,7 +2533,8 @@ mod wasm_app {
         backend_name: &'static str,
         input: InputState,
         touch_input: InputState,
-        last_input_sab_seq: i32,
+        last_input_sab_read_idx: i32,
+        last_input_sab_resync_gen: i32,
         last_input_sab_ui_active: bool,
         boot_instant: Instant,
         last_tick: Instant,
@@ -3799,6 +3801,41 @@ mod wasm_app {
             }
         }
 
+        #[inline]
+        fn apply_sab_key_bit(input: &mut InputState, bit: u32, down: bool) {
+            match bit {
+                0 => input.set_throttle_bit(1, down),
+                1 => input.set_throttle_bit(2, down),
+                2 => input.set_brake_bit(1, down),
+                3 => input.set_brake_bit(2, down),
+                4 => input.set_left_bit(1, down),
+                5 => input.set_left_bit(2, down),
+                6 => input.set_right_bit(1, down),
+                7 => input.set_right_bit(2, down),
+                8 => input.set_drift_bit(1, down),
+                9 => input.set_drift_bit(2, down),
+                10 => input.set_item_bit(1, down),
+                11 => input.set_item_bit(2, down),
+                12 => input.set_item_bit(4, down),
+                13 => input.reset = down,
+                _ => {}
+            }
+        }
+
+        fn seed_input_from_sab_mask(&mut self, bits: u32, steer_dir: i8) {
+            self.input = InputState::default();
+            for bit in 0..=13u32 {
+                if (bits & (1u32 << bit)) != 0 {
+                    Self::apply_sab_key_bit(&mut self.input, bit, true);
+                }
+            }
+            if self.input.left || self.input.right {
+                self.input.last_steer_dir = steer_dir.clamp(-1, 1);
+            }
+            // Seeding held keys across UI->Race entry should not emit phantom transition events.
+            self.input.clear_events();
+        }
+
         fn poll_input_sab(&mut self) {
             INPUT_SAB.with(|cell| {
                 let borrow = cell.borrow();
@@ -3813,37 +3850,51 @@ mod wasm_app {
                     self.last_input_sab_ui_active = ui_active;
                     let _ = js_sys::Atomics::store(sab, 3, if ui_active { 1 } else { 0 });
                     if !ui_active {
-                        // Force immediate re-sample on race entry so keys already held at GO apply!
-                        self.last_input_sab_seq = -1;
+                        // Entering active racing: snap ring cursor to current producer head and
+                        // seed `self.input` cleanly from held keys + lastSteerDir so keys held
+                        // through countdown/GO engage immediately without phantom replay!
+                        let write_idx = js_sys::Atomics::load(sab, 2).unwrap_or(0);
+                        let resync_gen = js_sys::Atomics::load(sab, 5).unwrap_or(0);
+                        let bits = js_sys::Atomics::load(sab, 0).unwrap_or(0) as u32;
+                        let steer_dir = js_sys::Atomics::load(sab, 1).unwrap_or(0) as i8;
+                        self.last_input_sab_read_idx = write_idx;
+                        self.last_input_sab_resync_gen = resync_gen;
+                        let _ = js_sys::Atomics::store(sab, 4, write_idx);
+                        self.seed_input_from_sab_mask(bits, steer_dir);
                     }
                 }
                 if ui_active {
                     return;
                 }
-                let seq = js_sys::Atomics::load(sab, 2).unwrap_or(0);
-                if seq == self.last_input_sab_seq {
+                let resync_gen = js_sys::Atomics::load(sab, 5).unwrap_or(0);
+                if resync_gen != self.last_input_sab_resync_gen {
+                    self.last_input_sab_resync_gen = resync_gen;
+                    let write_idx = js_sys::Atomics::load(sab, 2).unwrap_or(0);
+                    self.last_input_sab_read_idx = write_idx;
+                    let _ = js_sys::Atomics::store(sab, 4, write_idx);
+                    self.input = InputState::default();
                     return;
                 }
-                self.last_input_sab_seq = seq;
-                let bits = js_sys::Atomics::load(sab, 0).unwrap_or(0) as u32;
-                let steer_dir = js_sys::Atomics::load(sab, 1).unwrap_or(0) as i8;
-                self.input.set_throttle_bit(1, (bits & (1 << 0)) != 0);
-                self.input.set_throttle_bit(2, (bits & (1 << 1)) != 0);
-                self.input.set_brake_bit(1, (bits & (1 << 2)) != 0);
-                self.input.set_brake_bit(2, (bits & (1 << 3)) != 0);
-                self.input.set_left_bit(1, (bits & (1 << 4)) != 0);
-                self.input.set_left_bit(2, (bits & (1 << 5)) != 0);
-                self.input.set_right_bit(1, (bits & (1 << 6)) != 0);
-                self.input.set_right_bit(2, (bits & (1 << 7)) != 0);
-                if self.input.left && self.input.right && (steer_dir == -1 || steer_dir == 1) {
-                    self.input.last_steer_dir = steer_dir;
+                let write_idx = js_sys::Atomics::load(sab, 2).unwrap_or(0);
+                let pending = write_idx.wrapping_sub(self.last_input_sab_read_idx);
+                if pending == 0 {
+                    return;
                 }
-                self.input.set_drift_bit(1, (bits & (1 << 8)) != 0);
-                self.input.set_drift_bit(2, (bits & (1 << 9)) != 0);
-                self.input.set_item_bit(1, (bits & (1 << 10)) != 0);
-                self.input.set_item_bit(2, (bits & (1 << 11)) != 0);
-                self.input.set_item_bit(4, (bits & (1 << 12)) != 0);
-                self.input.reset = (bits & (1 << 13)) != 0;
+                if pending < 0 || pending > 32 {
+                    self.last_input_sab_read_idx = write_idx.wrapping_sub(32);
+                }
+                // Replay every non-repeat make/break transition in EXACT chronological order
+                // (mirroring `kartrider_unpacked.exe` `0x5aa680` DirectInput 32-entry event FIFO!).
+                // Preserves sub-frame `<16 ms` taps (`点拉`/`小喷`/`点漂`) and prevents Left/Right ordering bugs!
+                while self.last_input_sab_read_idx != write_idx {
+                    let slot = 8 + (self.last_input_sab_read_idx & 31) as u32;
+                    let ev = js_sys::Atomics::load(sab, slot).unwrap_or(0) as u32;
+                    self.last_input_sab_read_idx = self.last_input_sab_read_idx.wrapping_add(1);
+                    let bit = ev >> 1;
+                    let down = (ev & 1) != 0;
+                    Self::apply_sab_key_bit(&mut self.input, bit, down);
+                }
+                let _ = js_sys::Atomics::store(sab, 4, self.last_input_sab_read_idx);
             });
         }
 

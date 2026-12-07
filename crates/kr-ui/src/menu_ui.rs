@@ -202,6 +202,7 @@ enum MenuHitAction {
     NextThemePage,
     PickTrack(String),
     PickKart(usize),
+    BuyKartBtn(usize),
     PickChar(usize),
     PickSpeedChannel(u8),
     PrevPage,
@@ -930,14 +931,45 @@ impl MenuState {
         out
     }
 
+    /// Returns `self.karts` indices sorted for the Garage / Kart Picker modal:
+    /// 1. Currently equipped kart first (slot 0 on Page 1),
+    /// 2. All other owned karts next (preserving original catalog order),
+    /// 3. All unowned karts pushed to later pages (preserving original catalog order).
+    pub fn sorted_kart_indices(&self) -> Vec<usize> {
+        let mut owned_other = Vec::with_capacity(self.karts.len());
+        let mut unowned = Vec::with_capacity(self.karts.len());
+        let mut out = Vec::with_capacity(self.karts.len());
+        if self.kart_idx < self.karts.len() {
+            out.push(self.kart_idx);
+        }
+        for (i, k) in self.karts.iter().enumerate() {
+            if i == self.kart_idx {
+                continue;
+            }
+            if self.owns_kart(k.kart_id) {
+                owned_other.push(i);
+            } else {
+                unowned.push(i);
+            }
+        }
+        out.extend(owned_other);
+        out.extend(unowned);
+        out
+    }
+
     /// Returns the kart folders needing standalone 3D previews (`KartPicker` 3x3 page).
     pub fn visible_preview_kart_dirs(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.modal == RoomModal::KartPicker {
-            let start = self.kart_page * 9;
-            for k in self.karts.iter().skip(start).take(9) {
-                if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&k.folder)) {
-                    out.push(k.folder.clone());
+            let sorted = self.sorted_kart_indices();
+            let total_pages = (sorted.len().max(1) + 8) / 9;
+            let cur_page = self.kart_page.min(total_pages - 1);
+            let start = cur_page * 9;
+            for &idx in sorted.iter().skip(start).take(9) {
+                if let Some(k) = self.karts.get(idx) {
+                    if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&k.folder)) {
+                        out.push(k.folder.clone());
+                    }
                 }
             }
         }
@@ -1581,7 +1613,11 @@ impl MenuState {
                 None
             }
             MenuHitAction::OpenKartPicker => {
-                self.kart_page = self.kart_idx / 9;
+                let sorted = self.sorted_kart_indices();
+                let pos = sorted.iter().position(|&i| i == self.kart_idx).unwrap_or(0);
+                self.kart_page = pos / 9;
+                self.status_error = None;
+                self.status_notice = None;
                 self.audio_popup_open = false;
                 self.modal = RoomModal::KartPicker;
                 None
@@ -1740,10 +1776,15 @@ impl MenuState {
             MenuHitAction::PickKart(idx) => {
                 if let Some(k) = self.karts.get(idx).cloned() {
                     if !self.owns_kart(k.kart_id) {
-                        return Some(MenuAction::BuyKart {
-                            kart_id: k.kart_id,
-                            kart_folder: k.folder,
-                        });
+                        self.status_error = Some(
+                            tr(
+                                self.lang_zh,
+                                "未拥有 · 点击购买解锁",
+                                "NOT OWNED · CLICK BUY TO UNLOCK",
+                            )
+                            .into(),
+                        );
+                        return None;
                     }
                     self.kart_idx = idx;
                 }
@@ -1756,6 +1797,29 @@ impl MenuState {
                     ready: None,
                     team: None,
                 })
+            }
+            MenuHitAction::BuyKartBtn(idx) => {
+                if let Some(k) = self.karts.get(idx).cloned() {
+                    if !self.owns_kart(k.kart_id) {
+                        self.status_error = None;
+                        return Some(MenuAction::BuyKart {
+                            kart_id: k.kart_id,
+                            kart_folder: k.folder,
+                        });
+                    }
+                    // Already owned (e.g. just purchased): equip immediately
+                    self.kart_idx = idx;
+                    self.modal = RoomModal::None;
+                    return Some(MenuAction::UpdateMember {
+                        name: None,
+                        kart_id: Some(self.current_kart_id()),
+                        kart_folder: Some(self.current_kart_dir().to_string()),
+                        char_name: None,
+                        ready: None,
+                        team: None,
+                    });
+                }
+                None
             }
             MenuHitAction::PickChar(idx) => {
                 if let Some(ch) = self.characters.get(idx).cloned() {
@@ -5593,30 +5657,50 @@ fn build_kart_picker_modal(
         [1.0, 1.0, 1.0, 1.0],
     );
     let zh = menu.lang_zh;
-    let title = format!(
-        "{} ({}) · {} {}",
-        tr(zh, "赛车车库与商店", "MY GARAGE & SHOP"),
-        menu.karts.len(),
-        tr(zh, "金币", "LUCCI"),
-        menu.lucci
-    );
+    let sorted = menu.sorted_kart_indices();
+    let owned_count = if menu.profile.is_some() {
+        menu.karts.iter().filter(|k| menu.owns_kart(k.kart_id)).count()
+    } else {
+        menu.karts.len()
+    };
+    let title = if menu.profile.is_some() {
+        format!(
+            "{} ({} {}/{}) · {} {}",
+            tr(zh, "赛车车库与商店", "MY GARAGE & SHOP"),
+            tr(zh, "已拥有", "OWNED"),
+            owned_count,
+            menu.karts.len(),
+            tr(zh, "金币", "LUCCI"),
+            menu.lucci
+        )
+    } else {
+        format!(
+            "{} ({}) · {} {}",
+            tr(zh, "赛车车库与商店", "MY GARAGE & SHOP"),
+            menu.karts.len(),
+            tr(zh, "金币", "LUCCI"),
+            menu.lucci
+        )
+    };
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
         vp.x(mx + mw * 0.5),
         vp.y(my + 19.5),
-        vp.l(14.0),
+        vp.l(13.6),
         &title,
         [1.0, 1.0, 1.0, 1.0],
     );
 
-    let total_pages = (menu.karts.len().max(1) + 8) / 9;
+    let total_pages = (sorted.len().max(1) + 8) / 9;
     let cur_page = menu.kart_page.min(total_pages - 1);
     let start = cur_page * 9;
     let cw = 204.0;
     let ch = 120.0;
     for slot in 0..9usize {
-        let idx = start + slot;
+        let Some(&idx) = sorted.get(start + slot) else {
+            break;
+        };
         let Some(k) = menu.karts.get(idx).cloned() else {
             break;
         };
@@ -5625,17 +5709,26 @@ fn build_kart_picker_modal(
         let cx = mx + 20.0 + col as f32 * (cw + 12.0);
         let cy = my + 56.0 + row as f32 * (ch + 10.0);
         let is_cur = idx == menu.kart_idx;
+        let owned = menu.owns_kart(k.kart_id);
         let action = MenuHitAction::PickKart(idx);
+        let buy_action = MenuHitAction::BuyKartBtn(idx);
         let hovered = menu.hover_action.as_ref() == Some(&action);
-        let tint = if hovered && !is_cur {
-            [1.04, 1.06, 1.10, 1.0]
+        let buy_hovered = menu.hover_action.as_ref() == Some(&buy_action);
+        let (gc, card_tint) = if is_cur {
+            (tex.hd.garage_card_active, [1.0, 1.0, 1.0, 1.0])
+        } else if !owned {
+            (
+                tex.hd.garage_card_locked,
+                if buy_hovered {
+                    [1.03, 1.04, 1.06, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                },
+            )
+        } else if hovered {
+            (tex.hd.garage_card_active, [1.04, 1.06, 1.10, 1.0])
         } else {
-            [1.0, 1.0, 1.0, 1.0]
-        };
-        let gc = if is_cur || hovered {
-            tex.hd.garage_card_active
-        } else {
-            tex.hd.garage_card
+            (tex.hd.garage_card, [1.0, 1.0, 1.0, 1.0])
         };
         q.push(UiQuad::sprite(
             gc.id,
@@ -5644,19 +5737,42 @@ fn build_kart_picker_modal(
             vp.l(cw),
             vp.l(ch),
             [0.0, 0.0, 1.0, 1.0],
-            tint,
+            card_tint,
         ));
         let kname = kart_display_name_for_id(k.kart_id, &k.folder, zh);
+        let name_cx = if owned { cx + cw * 0.5 } else { cx + cw * 0.5 - 6.0 };
+        let name_tint = if owned {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            [0.86, 0.89, 0.94, 0.96]
+        };
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
-            vp.x(cx + cw * 0.5),
+            vp.x(name_cx),
             vp.y(cy + 8.5),
-            vp.l(11.8),
-            &trunc_str(&kname, 14),
-            [1.0, 1.0, 1.0, 1.0],
+            vp.l(11.6),
+            &trunc_str(&kname, if owned { 14 } else { 12 }),
+            name_tint,
         );
+        // Nano Banana metallic padlock emblem tucked into the header corner of unowned karts
+        if !owned {
+            q.push(UiQuad::sprite(
+                tex.hd.kart_lock_badge.id,
+                vp.x(cx + cw - 22.0),
+                vp.y(cy + 5.5),
+                vp.l(16.0),
+                vp.l(16.0),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 0.95],
+            ));
+        }
         // Genuine 3D kart preview inside each Garage card (`stage_flow.rs` renders `kart:<folder>` on demand)
+        let preview_tint = if owned {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            [0.64, 0.67, 0.73, 0.56]
+        };
         let kart_key = format!("kart:{}", k.folder.to_ascii_lowercase());
         if let Some(&prev) = tex.previews.get(&kart_key) {
             let box_w = 124.0;
@@ -5670,11 +5786,11 @@ fn build_kart_picker_modal(
             q.push(UiQuad::sprite(
                 prev.id,
                 vp.x(cx + (cw - pw) * 0.5),
-                vp.y(cy + 30.0 + (box_h - ph) * 0.5),
+                vp.y(cy + 29.5 + (box_h - ph) * 0.5),
                 vp.l(pw),
                 vp.l(ph),
                 [0.0, 0.0, 1.0, 1.0],
-                [1.0, 1.0, 1.0, 1.0],
+                preview_tint,
             ));
         } else if let Some(ic) = tex.icon_kart {
             q.push(UiQuad::sprite(
@@ -5684,7 +5800,7 @@ fn build_kart_picker_modal(
                 vp.l(44.0),
                 vp.l(38.0),
                 [0.0, 0.0, 1.0, 1.0],
-                [1.0, 1.0, 1.0, 1.0],
+                preview_tint,
             ));
         }
         // Bilingual Kart Store description line right under preview
@@ -5693,20 +5809,28 @@ fn build_kart_picker_modal(
             q,
             tex.hd.ui_font_clean,
             vp.x(cx + cw * 0.5),
-            vp.y(cy + 83.0),
-            vp.l(9.0),
+            vp.y(cy + 81.5),
+            vp.l(8.8),
             kdesc,
-            [0.20, 0.29, 0.42, 1.0],
+            if owned {
+                [0.20, 0.29, 0.42, 1.0]
+            } else {
+                [0.40, 0.45, 0.52, 0.92]
+            },
         );
-        let owned = menu.owns_kart(k.kart_id);
+        // Base card hitbox (pushed BEFORE the Purchase button hitbox so the Purchase button takes priority!)
+        hits.push(UiHitBox {
+            rect: vp.rect(cx, cy, cw, ch),
+            action,
+        });
         if is_cur {
             draw_nine_slice(
                 q,
                 tex.hd.ready_badge,
-                vp.x(cx + cw * 0.5 - 39.0),
-                vp.y(cy + 95.5),
-                vp.l(78.0),
-                vp.l(18.0),
+                vp.x(cx + cw * 0.5 - 40.0),
+                vp.y(cy + 94.5),
+                vp.l(80.0),
+                vp.l(19.0),
                 vp.l(8.0),
                 vp.l(7.0),
                 [1.0, 1.0, 1.0, 1.0],
@@ -5715,53 +5839,167 @@ fn build_kart_picker_modal(
                 q,
                 tex.hd.ui_font,
                 vp.x(cx + cw * 0.5),
-                vp.y(cy + 98.2),
+                vp.y(cy + 98.0),
                 vp.l(9.5),
                 tr(zh, "已装备", "EQUIPPED"),
                 [1.0, 1.0, 1.0, 1.0],
             );
         } else if !owned {
             let price = kr_store::kart_shop_price(k.kart_id, &k.folder);
-            let tag = if zh {
-                format!("购买 {price} 金币")
+            let can_afford = menu.lucci >= price;
+
+            // 1) Left grayed-out disabled pill button (`未拥有` / `LOCKED`)
+            let lock_x = cx + 8.0;
+            let lock_y = cy + 94.0;
+            let lock_w = 72.0;
+            let lock_h = 19.5;
+            draw_nine_slice(
+                q,
+                tex.hd.pill_disabled,
+                vp.x(lock_x),
+                vp.y(lock_y),
+                vp.l(lock_w),
+                vp.l(lock_h),
+                vp.l(8.0),
+                vp.l(7.0),
+                [0.95, 0.96, 0.98, 0.96],
+            );
+            q.push(UiQuad::sprite(
+                tex.hd.kart_lock_badge.id,
+                vp.x(lock_x + 9.0),
+                vp.y(lock_y + 4.0),
+                vp.l(11.5),
+                vp.l(11.5),
+                [0.0, 0.0, 1.0, 1.0],
+                [0.90, 0.92, 0.96, 0.90],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(lock_x + 44.5),
+                vp.y(lock_y + 4.4),
+                vp.l(8.8),
+                tr(zh, "未拥有", "LOCKED"),
+                [0.86, 0.89, 0.94, 0.92],
+            );
+
+            // 2) Right glossy Purchase button (`购买 {price}` / `BUY {price}`) with Nano Banana coin prop
+            let buy_x = cx + 85.0;
+            let buy_y = cy + 94.0;
+            let buy_w = 111.0;
+            let buy_h = 19.5;
+            let (buy_pill, buy_tint, buy_text_col) = if can_afford {
+                (
+                    tex.hd.ready_badge,
+                    if buy_hovered {
+                        [1.10, 1.10, 1.04, 1.0]
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    },
+                    [1.0, 1.0, 1.0, 1.0],
+                )
             } else {
-                format!("BUY {price} L")
+                (
+                    tex.hd.pill_blue,
+                    if buy_hovered {
+                        [0.94, 0.97, 1.04, 1.0]
+                    } else {
+                        [0.80, 0.84, 0.92, 0.96]
+                    },
+                    [1.0, 0.93, 0.58, 0.96],
+                )
             };
             draw_nine_slice(
                 q,
-                tex.hd.pill_blue,
-                vp.x(cx + cw * 0.5 - 46.0),
-                vp.y(cy + 95.5),
-                vp.l(92.0),
-                vp.l(18.0),
+                buy_pill,
+                vp.x(buy_x),
+                vp.y(buy_y),
+                vp.l(buy_w),
+                vp.l(buy_h),
                 vp.l(8.0),
                 vp.l(7.0),
-                [1.0, 1.0, 1.0, 1.0],
+                buy_tint,
+            );
+            let buy_tag = if zh {
+                format!("购买 {price}")
+            } else {
+                format!("BUY {price}")
+            };
+            let coin_sz = 12.5;
+            let text_w = measure_hd_text_for(tex.hd.ui_font, 9.0, &buy_tag);
+            let group_w = coin_sz + 4.0 + text_w;
+            let group_x = buy_x + (buy_w - group_w) * 0.5;
+            q.push(UiQuad::sprite(
+                tex.hd.kart_buy_coin.id,
+                vp.x(group_x),
+                vp.y(buy_y + 3.5),
+                vp.l(coin_sz),
+                vp.l(coin_sz),
+                [0.0, 0.0, 1.0, 1.0],
+                if can_afford {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    [0.88, 0.88, 0.92, 0.90]
+                },
+            ));
+            draw_hd_text(
+                q,
+                tex.hd.ui_font,
+                vp.x(group_x + coin_sz + 4.0),
+                vp.y(buy_y + 4.3),
+                vp.l(9.0),
+                &buy_tag,
+                buy_text_col,
+            );
+            hits.push(UiHitBox {
+                rect: vp.rect(buy_x, buy_y, buy_w, buy_h),
+                action: buy_action,
+            });
+        } else if menu.profile.is_some() {
+            draw_nine_slice(
+                q,
+                tex.hd.pill_emerald,
+                vp.x(cx + cw * 0.5 - 38.0),
+                vp.y(cy + 94.5),
+                vp.l(76.0),
+                vp.l(18.5),
+                vp.l(8.0),
+                vp.l(7.0),
+                [0.95, 1.0, 0.97, 0.95],
             );
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font,
                 vp.x(cx + cw * 0.5),
-                vp.y(cy + 98.8),
+                vp.y(cy + 98.0),
                 vp.l(9.2),
-                &tag,
-                [1.0, 0.94, 0.54, 1.0],
-            );
-        } else if menu.profile.is_some() {
-            draw_hd_text_center(
-                q,
-                tex.hd.ui_font_clean,
-                vp.x(cx + cw * 0.5),
-                vp.y(cy + 98.5),
-                vp.l(9.5),
                 tr(zh, "已拥有", "OWNED"),
-                [0.10, 0.50, 0.28, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
             );
         }
-        hits.push(UiHitBox {
-            rect: vp.rect(cx, cy, cw, ch),
-            action,
-        });
+    }
+
+    // Inline status feedback (e.g. locked prompt, insufficient Lucci, or purchasing progress)
+    if let Some(ref err) = menu.status_error {
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(mx + 20.0),
+            vp.y(my + mh - 34.5),
+            vp.l(9.5),
+            &trunc_str(err, 22),
+            [0.78, 0.16, 0.16, 1.0],
+        );
+    } else if let Some(ref note) = menu.status_notice {
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(mx + 20.0),
+            vp.y(my + mh - 34.5),
+            vp.l(9.5),
+            &trunc_str(note, 22),
+            [0.10, 0.42, 0.72, 1.0],
+        );
     }
 
     draw_pill_button(
@@ -7009,6 +7247,82 @@ mod tests {
         assert_eq!(
             menu.dispatch_hit(MenuHitAction::SendChatButton),
             Some(MenuAction::RequestDomChatSubmit)
+        );
+    }
+
+    #[test]
+    fn kart_picker_sorts_owned_first_and_separates_buy_button() {
+        let catalog = TrackCatalog::default();
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).expect("vfs");
+        let karts = KartCatalog::load(&vfs);
+        let mut menu = MenuState::from_catalog(&catalog, &karts, None);
+        // Simulate a rider owning 3 karts (including one far down the catalog like bike20 = 293!)
+        let prof = kr_store::PlayerProfile {
+            id: 7,
+            username: "GarageTester".into(),
+            has_password: false,
+            lucci: 5000,
+            rp: 0,
+            license_level: 4,
+            license_exams_cleared: 0,
+            story_steps_cleared: 0,
+            equipped_kart_id: 293,
+            equipped_kart_folder: "bike20".into(),
+            equipped_char: "dao".into(),
+            owned_karts: vec![114, 150, 293],
+            owned_chars: vec!["dao".into()],
+            unlock_all: false,
+            records: Vec::new(),
+        };
+        menu.apply_profile(prof);
+
+        let sorted = menu.sorted_kart_indices();
+        assert_eq!(sorted.len(), menu.karts.len());
+        let owned_count = menu.karts.iter().filter(|k| menu.owns_kart(k.kart_id)).count();
+        assert!(owned_count >= 3 && owned_count < menu.karts.len());
+        // Slot 0 MUST be the equipped kart (bike20 = 293), and ALL owned karts precede ALL unowned karts!
+        assert_eq!(menu.karts[sorted[0]].kart_id, 293);
+        for &idx in &sorted[..owned_count] {
+            assert!(
+                menu.owns_kart(menu.karts[idx].kart_id),
+                "unowned kart {} appeared before owned boundary!",
+                menu.karts[idx].folder
+            );
+        }
+        // Every remaining kart MUST be unowned (pushed to later positions/pages)!
+        for &idx in &sorted[owned_count..] {
+            assert!(
+                !menu.owns_kart(menu.karts[idx].kart_id),
+                "owned kart {} leaked after unowned boundary!",
+                menu.karts[idx].folder
+            );
+        }
+
+        // OpenKartPicker lands on Page 0 and visible_preview_kart_dirs follows sorted order!
+        menu.dispatch_hit(MenuHitAction::OpenKartPicker);
+        assert_eq!(menu.modal, RoomModal::KartPicker);
+        assert_eq!(menu.kart_page, 0);
+        let vis = menu.visible_preview_kart_dirs();
+        assert_eq!(vis.first().map(|s| s.as_str()), Some("bike20"));
+
+        // Clicking an unowned card body (`PickKart`) does NOT accidentally buy; it sets status_error!
+        let unowned_idx = sorted[owned_count];
+        let unowned_id = menu.karts[unowned_idx].kart_id;
+        let unowned_folder = menu.karts[unowned_idx].folder.clone();
+        assert_eq!(menu.dispatch_hit(MenuHitAction::PickKart(unowned_idx)), None);
+        assert!(menu.status_error.is_some());
+
+        // Clicking the dedicated Purchase button (`BuyKartBtn`) emits `MenuAction::BuyKart`!
+        assert_eq!(
+            menu.dispatch_hit(MenuHitAction::BuyKartBtn(unowned_idx)),
+            Some(MenuAction::BuyKart {
+                kart_id: unowned_id,
+                kart_folder: unowned_folder,
+            })
         );
     }
 }
