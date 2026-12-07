@@ -95,6 +95,7 @@ pub fn default_data_dir() -> PathBuf {
             Path::new("assets/packs"),
             Path::new("Resources/assets/packs"),
             Path::new("data"),
+            Path::new("Resources/data"),
         ] {
             let p = base.join(rel);
             if p.join("aaa.pk").is_file() {

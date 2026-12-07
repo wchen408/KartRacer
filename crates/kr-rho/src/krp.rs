@@ -24,7 +24,7 @@ use std::fs::File;
 #[cfg(all(not(target_arch = "wasm32"), unix))]
 use std::os::unix::fs::FileExt;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
 
@@ -43,8 +43,12 @@ struct KrpEntry {
 
 #[derive(Debug)]
 enum KrpBacking {
+    /// Ephemeral file handle used only while reading the header/index during `open()`.
     #[cfg(not(target_arch = "wasm32"))]
     File(File),
+    /// On-demand path backing (0 persistent FDs — safe under macOS LaunchServices `NOFILE=256`).
+    #[cfg(not(target_arch = "wasm32"))]
+    Path(PathBuf),
     Memory(Vec<u8>),
 }
 
@@ -60,6 +64,20 @@ impl KrpBacking {
             KrpBacking::File(file) => {
                 use std::io::{Seek, SeekFrom};
                 let mut f = file.try_clone()?;
+                f.seek(SeekFrom::Start(offset))?;
+                f.read_exact(buf)?;
+                Ok(())
+            }
+            #[cfg(all(not(target_arch = "wasm32"), unix))]
+            KrpBacking::Path(path) => {
+                let file = File::open(path)?;
+                file.read_exact_at(buf, offset)?;
+                Ok(())
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+            KrpBacking::Path(path) => {
+                use std::io::{Seek, SeekFrom};
+                let mut f = File::open(path)?;
                 f.seek(SeekFrom::Start(offset))?;
                 f.read_exact(buf)?;
                 Ok(())
@@ -125,9 +143,12 @@ pub struct KrpArchive {
 impl KrpArchive {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: impl AsRef<Path>, key: u32) -> Result<Self, RhoError> {
-        let file = File::open(path)?;
+        let path_buf = path.as_ref().to_path_buf();
+        let file = File::open(&path_buf)?;
         let file_len = file.metadata()?.len();
-        Self::parse_backing(KrpBacking::File(file), file_len, key)
+        let mut archive = Self::parse_backing(KrpBacking::File(file), file_len, key)?;
+        archive.backing = KrpBacking::Path(path_buf);
+        Ok(archive)
     }
 
     pub fn from_bytes(bytes: Vec<u8>, key: u32) -> Result<Self, RhoError> {
