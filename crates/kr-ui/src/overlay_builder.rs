@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
-use kr_game::{GameMode, ItemKind, RacePhase, RaceWorld, RacerSummary, TeamId};
+use kr_game::{
+    GameMode, ItemKind, MissionKind, MissionOutcome, RacePhase, RaceWorld, RacerSummary, TeamId,
+};
 use kr_physics::N2oSlotKind;
 use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
 use kr_rho::Vfs;
@@ -1776,41 +1778,601 @@ pub fn build_race_hud_quads_with_summaries(
         }
     }
 
-    // Native HUD Lucci Coin progress pill when track contains collectible `ToLucci` coins (`0x05` `village_C101`).
-    // Placed cleanly at top-left under the rank strip so it never collides with `.mission-hud` at top-center!
-    if !world.luccis.is_empty() && !player_sum.finished {
+    // Native WebGPU Story / Driver License Mission HUD pill (zero 20 Hz DOM mutations over
+    // `<canvas>`, unlocking hardware Direct Scanout in Story & License modes too!).
+    if world
+        .mission
+        .as_ref()
+        .is_some_and(|m| m.outcome == MissionOutcome::Active)
+    {
+        append_mission_hud_quads(world, tex, vw, vh, q);
+    } else if !world.luccis.is_empty() && !player_sum.finished {
+        // Fallback Lucci Coin progress pill when track contains collectible `ToLucci` coins
+        // outside an active mission.
         let collected = world.luccis.iter().filter(|c| c.collected).count();
         let total = world.luccis.len();
-        let req = world
-            .mission
-            .as_ref()
-            .map(|m| m.coins_required as usize)
-            .unwrap_or(0);
         let mut cbuf = StackStr::<48>::new();
-        if req > 0 {
-            let _ = write!(cbuf, "COINS {collected}/{total} (GOAL {req})");
-        } else {
-            let _ = write!(cbuf, "COINS {collected}/{total}");
-        }
+        let _ = write!(cbuf, "COINS {collected}/{total}");
         let th = 20.0 * scale;
         let tw = measure_hd_text_for(tex.hd.ui_font, th, cbuf.as_str());
         let px = 24.0 * scale;
         let py = 118.0 * scale;
         let pw = tw + 28.0 * scale;
         let ph = th + 12.0 * scale;
-        let met = req > 0 && collected >= req;
-        let bg = if met {
-            [0.08, 0.34, 0.16, 0.88]
+        q.push(UiQuad::rect(px, py, pw, ph, [0.10, 0.12, 0.22, 0.84]));
+        draw_hd_text(
+            q,
+            tex.hd.ui_font,
+            px + 14.0 * scale,
+            py + 6.0 * scale,
+            th,
+            cbuf.as_str(),
+            [1.0, 0.86, 0.24, 1.0],
+        );
+    }
+}
+
+/// Interactive button actions on the native WebGPU in-race Story/License Mission HUD pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissionHudAction {
+    Retry,
+    Exit,
+}
+
+#[inline]
+fn mission_hud_rect_contains(r: [f32; 4], x: f32, y: f32) -> bool {
+    x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
+}
+
+struct MissionHudGeometry {
+    pill: [f32; 4],
+    title_x: f32,
+    title_y: f32,
+    title_h: f32,
+    obj_y: f32,
+    obj_h: f32,
+    timer_rect: Option<[f32; 4]>,
+    metric_rect: Option<[f32; 4]>,
+    retry_rect: [f32; 4],
+    exit_rect: [f32; 4],
+    btn_h_text: f32,
+    scale: f32,
+}
+
+fn format_mission_hud_strings(
+    world: &RaceWorld,
+    zh: bool,
+    title_out: &mut StackStr<96>,
+    obj_out: &mut StackStr<128>,
+    timer_out: &mut StackStr<24>,
+    metric_out: &mut StackStr<96>,
+    hint_out: &mut StackStr<160>,
+) -> (bool, bool, bool) {
+    let Some(m) = world.mission.as_ref() else {
+        return (false, false, false);
+    };
+    let raw_title = if m.config.title.is_empty() {
+        m.config.kind.label_cn()
+    } else {
+        m.config.title.as_str()
+    };
+    let _ = write!(title_out, "{raw_title}");
+    if !m.config.objective_text.is_empty() {
+        let _ = write!(obj_out, "{}", m.config.objective_text);
+    }
+
+    let mut low_time = false;
+    let has_timer = if let Some(rem) = m.time_remaining_ms {
+        let mins = rem / 60_000;
+        let secs = (rem / 1000) % 60;
+        let cs = (rem % 1000) / 10;
+        let _ = write!(timer_out, "{mins:02}:{secs:02}.{cs:02}");
+        low_time = rem <= 10_000;
+        true
+    } else {
+        false
+    };
+
+    let mut metric_warn = false;
+    if m.coins_total > 0 {
+        let met = m.coins_required > 0 && m.coins_collected >= m.coins_required;
+        if zh {
+            if m.coins_required > 0 {
+                let _ = write!(
+                    metric_out,
+                    "金币 {}/{} (达标 {}){}",
+                    m.coins_collected,
+                    m.coins_total,
+                    m.coins_required,
+                    if met { " ✓" } else { "" }
+                );
+            } else {
+                let _ = write!(metric_out, "金币 {}/{}", m.coins_collected, m.coins_total);
+            }
+        } else if m.coins_required > 0 {
+            let _ = write!(
+                metric_out,
+                "COINS {}/{} (GOAL {}){}",
+                m.coins_collected,
+                m.coins_total,
+                m.coins_required,
+                if met { " ✓" } else { "" }
+            );
         } else {
-            [0.10, 0.12, 0.22, 0.84]
-        };
-        let fg = if met {
-            [0.52, 1.0, 0.62, 1.0]
+            let _ = write!(metric_out, "COINS {}/{}", m.coins_collected, m.coins_total);
+        }
+        metric_warn = m.coins_required > 0 && m.coins_collected < m.coins_required;
+    } else if m.aim_active {
+        if m.aim_lock_state == 2 {
+            let _ = write!(
+                metric_out,
+                "{}",
+                if zh { "已锁定！松开 Ctrl 发射" } else { "LOCKED! RELEASE CTRL" }
+            );
+            metric_warn = true;
+        } else if m.aim_lock_state == 1 {
+            let _ = write!(
+                metric_out,
+                "{}",
+                if zh { "接近锁定... 继续瞄准" } else { "IN RANGE... HOLD CTRL" }
+            );
         } else {
-            [1.0, 0.86, 0.24, 1.0]
+            let _ = write!(
+                metric_out,
+                "{}",
+                if zh { "瞄准中... 按住 Ctrl" } else { "AIMING... HOLD CTRL" }
+            );
+        }
+    } else if m.incoming_alert {
+        let _ = write!(
+            metric_out,
+            "{}",
+            if zh { "攻击来袭！快按 Ctrl 防御" } else { "INCOMING! PRESS CTRL SHIELD" }
+        );
+        metric_warn = true;
+    } else if m.config.target_hits_needed > 0 {
+        let lbl = if m.config.kind == MissionKind::DrivePractice {
+            if zh { "操控" } else { "KEYS" }
+        } else if zh {
+            "目标"
+        } else {
+            "HITS"
         };
-        q.push(UiQuad::rect(px, py, pw, ph, bg));
-        draw_hd_text(q, tex.hd.ui_font, px + 14.0 * scale, py + 6.0 * scale, th, cbuf.as_str(), fg);
+        let _ = write!(metric_out, "{lbl} {}/{}", m.target_hits, m.config.target_hits_needed);
+    } else if m.config.special_drill == "item_pickup" {
+        let _ = write!(
+            metric_out,
+            "{}",
+            if m.items_picked_up > 0 {
+                if zh { "道具箱 ✓" } else { "CUBE ✓" }
+            } else if zh {
+                "道具箱 0/1"
+            } else {
+                "CUBE 0/1"
+            }
+        );
+    } else if m.config.special_drill == "booster_use" {
+        let _ = write!(
+            metric_out,
+            "{}",
+            if m.items_used > 0 {
+                if zh { "加速 ✓" } else { "BOOST ✓" }
+            } else if zh {
+                "加速 0/1"
+            } else {
+                "BOOST 0/1"
+            }
+        );
+    } else if m.config.special_drill == "shield_block" {
+        let _ = write!(
+            metric_out,
+            "{}",
+            if m.shield_blocked {
+                if zh { "护盾防御 ✓" } else { "SHIELD ✓" }
+            } else if zh {
+                "等待攻击防御"
+            } else {
+                "BLOCK ATTACK"
+            }
+        );
+    } else if m.config.special_drill == "drift_boost_req" {
+        let _ = write!(
+            metric_out,
+            "{}",
+            if m.drift_boost_used {
+                if zh { "漂移加速 ✓" } else { "DRIFT N2O ✓" }
+            } else if zh {
+                "漂移集气加速 0/1"
+            } else {
+                "DRIFT N2O 0/1"
+            }
+        );
+    } else if m.config.kind == MissionKind::Delivery {
+        let lbl = if zh { "碰撞" } else { "HITS" };
+        let _ = write!(metric_out, "{lbl} {}/{}", m.collisions, m.config.max_collisions);
+        metric_warn = m.collisions >= m.config.max_collisions;
+    } else if m.config.kind == MissionKind::CheckPoint && !m.checkpoint_thresholds_m.is_empty() {
+        let lbl = if zh { "检查点" } else { "CP" };
+        let _ = write!(
+            metric_out,
+            "{lbl} {}/{}",
+            m.checkpoint_idx,
+            m.checkpoint_thresholds_m.len()
+        );
+    } else if m.config.kind == MissionKind::Escape {
+        if let Some(gap) = m.rival_gap_m {
+            let lbl = if zh { "领先" } else { "LEAD" };
+            let sign = if gap >= 0.0 { "+" } else { "" };
+            let _ = write!(metric_out, "{lbl} {sign}{gap:.1}m");
+            metric_warn = gap < m.config.distance_m;
+        }
+    } else if m.config.kind == MissionKind::Tracing {
+        if let Some(gap) = m.rival_gap_m {
+            let lbl = if zh { "距离" } else { "GAP" };
+            let _ = write!(metric_out, "{lbl} {gap:.1}m/{:.0}m", m.config.distance_m);
+            metric_warn = gap > m.config.distance_m;
+        }
+    }
+
+    if let Some(h) = m.active_hint() {
+        let _ = write!(hint_out, "{h}");
+    }
+    (has_timer, low_time, metric_warn)
+}
+
+fn compute_mission_hud_geometry(
+    tex: &UiTextures,
+    vw: f32,
+    vh: f32,
+    zh: bool,
+    title: &str,
+    obj: &str,
+    timer: &str,
+    metric: &str,
+) -> MissionHudGeometry {
+    let scale = (vh / 1080.0).max(0.5);
+    let pad_x = 16.0 * scale;
+    let gap = 12.0 * scale;
+    let title_h = 19.0 * scale;
+    let obj_h = 14.5 * scale;
+    let timer_h = 20.0 * scale;
+    let metric_h = 16.5 * scale;
+    let btn_h_text = 15.5 * scale;
+
+    let title_w = measure_hd_text_for(tex.hd.ui_font, title_h, title);
+    let obj_w = if obj.is_empty() {
+        0.0
+    } else {
+        measure_hd_text_for(tex.hd.ui_font_clean, obj_h, obj)
+    };
+    let text_col_w = title_w.max(obj_w).clamp(110.0 * scale, 340.0 * scale);
+
+    let timer_w = if timer.is_empty() {
+        0.0
+    } else {
+        measure_hd_text_for(tex.hd.ui_font, timer_h, timer) + 18.0 * scale
+    };
+    let metric_w = if metric.is_empty() {
+        0.0
+    } else {
+        measure_hd_text_for(tex.hd.ui_font, metric_h, metric) + 20.0 * scale
+    };
+    let retry_lbl = if zh { "重来" } else { "RETRY" };
+    let exit_lbl = if zh { "退出" } else { "EXIT" };
+    let retry_w = measure_hd_text_for(tex.hd.ui_font, btn_h_text, retry_lbl) + 22.0 * scale;
+    let exit_w = measure_hd_text_for(tex.hd.ui_font, btn_h_text, exit_lbl) + 22.0 * scale;
+
+    let mut content_w = pad_x + text_col_w;
+    if timer_w > 0.0 {
+        content_w += gap + timer_w;
+    }
+    if metric_w > 0.0 {
+        content_w += gap + metric_w;
+    }
+    content_w += gap + retry_w + 8.0 * scale + exit_w + pad_x;
+
+    let max_pill_w = vw * 0.72;
+    let pill_w = content_w.min(max_pill_w);
+    let pill_h = if obj.is_empty() {
+        44.0 * scale
+    } else {
+        52.0 * scale
+    };
+    let pill_x = (vw - pill_w) * 0.5;
+    let pill_y = 12.0 * scale;
+
+    let mut cur_x = pill_x + pad_x;
+    let title_x = cur_x;
+    let title_y = if obj.is_empty() {
+        pill_y + (pill_h - title_h) * 0.5
+    } else {
+        pill_y + 7.0 * scale
+    };
+    let obj_y = pill_y + 29.0 * scale;
+    cur_x += text_col_w;
+
+    let badge_h = 30.0 * scale;
+    let badge_y = pill_y + (pill_h - badge_h) * 0.5;
+
+    let timer_rect = if timer_w > 0.0 {
+        cur_x += gap;
+        let r = [cur_x, badge_y, timer_w, badge_h];
+        cur_x += timer_w;
+        Some(r)
+    } else {
+        None
+    };
+
+    let metric_rect = if metric_w > 0.0 {
+        cur_x += gap;
+        let r = [cur_x, badge_y, metric_w, badge_h];
+        cur_x += metric_w;
+        Some(r)
+    } else {
+        None
+    };
+
+    let btn_h = 30.0 * scale;
+    let btn_y = pill_y + (pill_h - btn_h) * 0.5;
+    let exit_x = (pill_x + pill_w - pad_x - exit_w).max(cur_x + gap + retry_w + 8.0 * scale);
+    let retry_x = exit_x - 8.0 * scale - retry_w;
+
+    MissionHudGeometry {
+        pill: [pill_x, pill_y, pill_w, pill_h],
+        title_x,
+        title_y,
+        title_h,
+        obj_y,
+        obj_h,
+        timer_rect,
+        metric_rect,
+        retry_rect: [retry_x, btn_y, retry_w, btn_h],
+        exit_rect: [exit_x, btn_y, exit_w, btn_h],
+        btn_h_text,
+        scale,
+    }
+}
+
+/// Hit-tests pointer clicks against the native WebGPU in-race Mission HUD (`RETRY` / `EXIT`).
+pub fn mission_hud_hit_test(
+    world: &RaceWorld,
+    tex: &UiTextures,
+    vw: f32,
+    vh: f32,
+    px: f32,
+    py: f32,
+) -> Option<MissionHudAction> {
+    if !world
+        .mission
+        .as_ref()
+        .is_some_and(|m| m.outcome == MissionOutcome::Active)
+    {
+        return None;
+    }
+    let zh = crate::ui_i18n::hud_lang_zh();
+    let mut title = StackStr::<96>::new();
+    let mut obj = StackStr::<128>::new();
+    let mut timer = StackStr::<24>::new();
+    let mut metric = StackStr::<96>::new();
+    let mut hint = StackStr::<160>::new();
+    format_mission_hud_strings(
+        world,
+        zh,
+        &mut title,
+        &mut obj,
+        &mut timer,
+        &mut metric,
+        &mut hint,
+    );
+    let g = compute_mission_hud_geometry(
+        tex,
+        vw,
+        vh,
+        zh,
+        title.as_str(),
+        obj.as_str(),
+        timer.as_str(),
+        metric.as_str(),
+    );
+    if mission_hud_rect_contains(g.retry_rect, px, py) {
+        return Some(MissionHudAction::Retry);
+    }
+    if mission_hud_rect_contains(g.exit_rect, px, py) {
+        return Some(MissionHudAction::Exit);
+    }
+    None
+}
+
+fn append_mission_hud_quads(
+    world: &RaceWorld,
+    tex: &UiTextures,
+    vw: f32,
+    vh: f32,
+    q: &mut Vec<UiQuad>,
+) {
+    let zh = crate::ui_i18n::hud_lang_zh();
+    let mut title = StackStr::<96>::new();
+    let mut obj = StackStr::<128>::new();
+    let mut timer = StackStr::<24>::new();
+    let mut metric = StackStr::<96>::new();
+    let mut hint = StackStr::<160>::new();
+    let (_has_timer, low_time, metric_warn) = format_mission_hud_strings(
+        world,
+        zh,
+        &mut title,
+        &mut obj,
+        &mut timer,
+        &mut metric,
+        &mut hint,
+    );
+    let g = compute_mission_hud_geometry(
+        tex,
+        vw,
+        vh,
+        zh,
+        title.as_str(),
+        obj.as_str(),
+        timer.as_str(),
+        metric.as_str(),
+    );
+    let s = g.scale;
+    let [px, py, pw, ph] = g.pill;
+
+    // Steel-chrome translucent frame (matching `.mhud-pill` without DOM backdrop-filter cost!)
+    let b = (2.0 * s).max(1.0);
+    q.push(UiQuad::rect(
+        px - b,
+        py - b,
+        pw + 2.0 * b,
+        ph + 2.0 * b,
+        [0.42, 0.72, 0.98, 0.78],
+    ));
+    q.push(UiQuad::rect(px, py, pw, ph, [0.05, 0.11, 0.25, 0.88]));
+    // Top specular highlight bar
+    q.push(UiQuad::rect(
+        px,
+        py,
+        pw,
+        (2.0 * s).max(1.0),
+        [0.74, 0.90, 1.0, 0.55],
+    ));
+
+    // Title & Objective
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        g.title_x,
+        g.title_y,
+        g.title_h,
+        title.as_str(),
+        [1.0, 0.92, 0.42, 1.0],
+    );
+    if !obj.as_str().is_empty() {
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            g.title_x,
+            g.obj_y,
+            g.obj_h,
+            obj.as_str(),
+            [0.84, 0.93, 1.0, 0.95],
+        );
+    }
+
+    // Countdown timer pill
+    if let Some([tx, ty, tw, th]) = g.timer_rect {
+        let tbg = if low_time {
+            [0.52, 0.08, 0.12, 0.94]
+        } else {
+            [0.08, 0.19, 0.40, 0.92]
+        };
+        let tborder = if low_time {
+            [1.0, 0.36, 0.36, 0.95]
+        } else {
+            [0.48, 0.78, 1.0, 0.70]
+        };
+        let tfg = if low_time {
+            [1.0, 0.42, 0.42, 1.0]
+        } else {
+            [1.0, 0.94, 0.48, 1.0]
+        };
+        q.push(UiQuad::rect(tx - 1.0, ty - 1.0, tw + 2.0, th + 2.0, tborder));
+        q.push(UiQuad::rect(tx, ty, tw, th, tbg));
+        let fh = 20.0 * s;
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            tx + tw * 0.5,
+            ty + (th - fh) * 0.5,
+            fh,
+            timer.as_str(),
+            tfg,
+        );
+    }
+
+    // Dynamic metric badge (coins / missile lock / hits / checkpoints / gap)
+    if let Some([mx, my, mw, mh]) = g.metric_rect {
+        let mbg = if metric_warn {
+            [0.52, 0.16, 0.08, 0.94]
+        } else {
+            [0.09, 0.25, 0.48, 0.92]
+        };
+        let mborder = if metric_warn {
+            [1.0, 0.62, 0.26, 0.95]
+        } else {
+            [0.45, 0.82, 1.0, 0.75]
+        };
+        let mfg = if metric_warn {
+            [1.0, 0.84, 0.36, 1.0]
+        } else {
+            [0.62, 0.96, 1.0, 1.0]
+        };
+        q.push(UiQuad::rect(mx - 1.0, my - 1.0, mw + 2.0, mh + 2.0, mborder));
+        q.push(UiQuad::rect(mx, my, mw, mh, mbg));
+        let fh = 16.5 * s;
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            mx + mw * 0.5,
+            my + (mh - fh) * 0.5,
+            fh,
+            metric.as_str(),
+            mfg,
+        );
+    }
+
+    // Interactive RETRY & EXIT mini buttons
+    let [rx, ry, rw, rh] = g.retry_rect;
+    q.push(UiQuad::rect(rx - 1.0, ry - 1.0, rw + 2.0, rh + 2.0, [0.48, 0.78, 1.0, 0.85]));
+    q.push(UiQuad::rect(rx, ry, rw, rh, [0.12, 0.34, 0.68, 0.94]));
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        rx + rw * 0.5,
+        ry + (rh - g.btn_h_text) * 0.5,
+        g.btn_h_text,
+        if zh { "重来" } else { "RETRY" },
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    let [ex, ey, ew, eh] = g.exit_rect;
+    q.push(UiQuad::rect(ex - 1.0, ey - 1.0, ew + 2.0, eh + 2.0, [1.0, 0.52, 0.52, 0.85]));
+    q.push(UiQuad::rect(ex, ey, ew, eh, [0.64, 0.14, 0.18, 0.94]));
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        ex + ew * 0.5,
+        ey + (eh - g.btn_h_text) * 0.5,
+        g.btn_h_text,
+        if zh { "退出" } else { "EXIT" },
+        [1.0, 1.0, 1.0, 1.0],
+    );
+
+    // Optional live hint toast directly under the top-center pill
+    if !hint.as_str().is_empty() {
+        let hh = 18.0 * s;
+        let htw = measure_hd_text_for(tex.hd.ui_font, hh, hint.as_str());
+        let hbw = (htw + 28.0 * s).min(vw * 0.76);
+        let hbh = hh + 12.0 * s;
+        let hbx = (vw - hbw) * 0.5;
+        let hby = py + ph + 8.0 * s;
+        q.push(UiQuad::rect(
+            hbx - 1.5,
+            hby - 1.5,
+            hbw + 3.0,
+            hbh + 3.0,
+            [1.0, 0.82, 0.28, 0.88],
+        ));
+        q.push(UiQuad::rect(hbx, hby, hbw, hbh, [0.06, 0.10, 0.20, 0.90]));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            hbx + hbw * 0.5,
+            hby + (hbh - hh) * 0.5,
+            hh,
+            hint.as_str(),
+            [1.0, 0.95, 0.62, 1.0],
+        );
     }
 }
 

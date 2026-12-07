@@ -41,12 +41,18 @@ class KrAudioRingProcessor extends AudioWorkletProcessor {
       const start = r & this.mask;
       const first = Math.min(toRead, this.capacity - start);
       if (outR) {
-        outL.set(this.ringL.subarray(start, start + first), 0);
-        outR.set(this.ringR.subarray(start, start + first), 0);
+        // Allocation-free direct indexed copy (avoids per-quantum `.subarray()` heap objects on
+        // the real-time audio thread).
+        const rL = this.ringL;
+        const rR = this.ringR;
+        for (let i = 0; i < first; i++) {
+          outL[i] = rL[start + i];
+          outR[i] = rR[start + i];
+        }
         const rem = toRead - first;
-        if (rem > 0) {
-          outL.set(this.ringL.subarray(0, rem), first);
-          outR.set(this.ringR.subarray(0, rem), first);
+        for (let i = 0; i < rem; i++) {
+          outL[first + i] = rL[i];
+          outR[first + i] = rR[i];
         }
       } else {
         // Mono output device fallback (e.g., Bluetooth HFP headset profile on macOS):

@@ -27,7 +27,8 @@ import init, {
 } from "./pkg/kr_web.js?v=20261206-obf42";
 import { initCampaignUi } from "./campaign.js?v=20261206-obf42";
 
-const BUILD_VERSION = "20261206-obf42";
+const BUILD_VERSION = "20261206-perf1b";
+const diagEnabled = new URLSearchParams(window.location.search).get("diag") === "1";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -504,16 +505,18 @@ function ensureCampaignUi() {
       overlapDetected: Boolean(wasmBgmActive && campaignAudio.bgmPlaying),
     };
   };
-  let lastAudioDiagStr = "";
-  setInterval(() => {
-    try {
-      const s = JSON.stringify(window.__krAudioOverlapDiag());
-      if (s !== lastAudioDiagStr) {
-        lastAudioDiagStr = s;
-        document.body.dataset.krAudioDiag = s;
-      }
-    } catch (_) {}
-  }, 200);
+  if (diagEnabled) {
+    let lastAudioDiagStr = "";
+    setInterval(() => {
+      try {
+        const s = JSON.stringify(window.__krAudioOverlapDiag());
+        if (s !== lastAudioDiagStr) {
+          lastAudioDiagStr = s;
+          document.body.dataset.krAudioDiag = s;
+        }
+      } catch (_) {}
+    }, 200);
+  }
   return campaignUi;
 }
 ensureCampaignUi();
@@ -560,7 +563,6 @@ const audioStats = {
   analyserPeak: 0,
   lastError: "",
 };
-const diagEnabled = new URLSearchParams(window.location.search).get("diag") === "1";
 const diagState = {
   gpuInfo: null,
   lastRafTs: 0,
@@ -571,6 +573,9 @@ const diagState = {
   gpuDoneMs: [],
   longTasks: 0,
   maxLongTaskMs: 0,
+  wbCalls: 0,
+  subCalls: 0,
+  domMut: 0,
 };
 
 // Feed exact browser compositor `requestAnimationFrame(ts)` timestamps into Rust (`kr-web`)
@@ -636,8 +641,14 @@ if (diagEnabled) {
         ad.requestDevice = async (d) => {
           const dev = await origDev(d);
           const origSub = dev.queue.submit.bind(dev.queue);
+          const origWb = dev.queue.writeBuffer.bind(dev.queue);
           let submitSeq = 0;
+          dev.queue.writeBuffer = (...args) => {
+            diagState.wbCalls += 1;
+            return origWb(...args);
+          };
           dev.queue.submit = (cbs) => {
+            diagState.subCalls += 1;
             const sampleGpu = (submitSeq++ & 3) === 0;
             const t0 = sampleGpu ? performance.now() : 0;
             origSub(cbs);
@@ -666,10 +677,27 @@ if (diagEnabled) {
 
   const diagEl = document.createElement("div");
   diagEl.style.cssText =
-    "position:fixed;left:8px;top:8px;z-index:9999;padding:6px 10px;border-radius:6px;" +
+    "position:fixed;left:8px;bottom:30px;z-index:9999;padding:6px 10px;border-radius:6px;" +
     "background:rgba(4,10,24,0.86);color:#7dd3fc;font:11px/1.35 ui-monospace,Menlo,monospace;" +
     "pointer-events:none;white-space:pre;border:1px solid rgba(56,189,248,0.45);";
   document.body.appendChild(diagEl);
+
+  try {
+    new MutationObserver((records) => {
+      for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
+        const tgt = rec.target;
+        if (tgt === diagEl || (tgt && diagEl.contains(tgt))) continue;
+        if (rec.type === "attributes" && rec.attributeName === "data-kr-audio-diag") continue;
+        diagState.domMut += 1;
+      }
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    });
+  } catch (_) {}
 
   const summarize = (arr) => {
     if (!arr.length) return null;
@@ -703,6 +731,10 @@ if (diagEnabled) {
         audioStats.analyserPeak = +ap.toFixed(4);
       } catch (_) {}
     }
+    const framesN = Math.max(1, diagState.rafDts.length);
+    const wbPerFrame = +(diagState.wbCalls / framesN).toFixed(2);
+    const subPerFrame = +(diagState.subCalls / framesN).toFixed(2);
+    const domMut = diagState.domMut;
     const payload = {
       build: BUILD_VERSION,
       ua: navigator.userAgent.slice(0, 120),
@@ -711,6 +743,9 @@ if (diagEnabled) {
       isolated: Boolean(self.crossOriginIsolated),
       gpu: diagState.gpuInfo,
       rust,
+      wbPerFrame,
+      subPerFrame,
+      domMut,
       rafDt: summarize(diagState.rafDts),
       wallDt: summarize(diagState.wallDts),
       workMs: summarize(diagState.workMs),
@@ -740,15 +775,18 @@ if (diagEnabled) {
     diagState.gpuDoneMs = [];
     diagState.longTasks = 0;
     diagState.maxLongTaskMs = 0;
+    diagState.wbCalls = 0;
+    diagState.subCalls = 0;
+    diagState.domMut = 0;
 
     if (rust && payload.rafDt) {
       const gd = payload.gpuDoneMs
         ? `gpuDone p50=${payload.gpuDoneMs.p50} p95=${payload.gpuDoneMs.p95} max=${payload.gpuDoneMs.max}ms`
         : "gpuDone=n/a";
       diagEl.textContent =
-        `[${BUILD_VERSION}] ${rust.backend} MSAA=${rust.msaa} ${rust.w}x${rust.h} dpr=${payload.dpr} | ${rust.fps} FPS (lock ${rust.pacerHz || "?"}Hz rafTs=${rust.rafTs ? 1 : 0}) | ${payload.gpu?.vendor || "?"}/${payload.gpu?.arch || "?"}\n` +
-        `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30}) | work max=${payload.workMs?.max}ms\n` +
-        `${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | aud=${payload.audio.mode}/${payload.audio.state} v=${payload.audio.voices} cb=${payload.audio.cb} wnz=${payload.audio.wnz} pk=${payload.audio.peak}/${payload.audio.aPeak} ur=${payload.audio.underruns}`;
+        `[${BUILD_VERSION}] ${rust.backend} MSAA=${rust.msaa} ${rust.w}x${rust.h} dpr=${payload.dpr} | ${rust.fps} FPS (lock ${rust.pacerHz || "?"}Hz rafTs=${rust.rafTs ? 1 : 0}) | wb=${wbPerFrame}/f sub=${subPerFrame}/f dom=${domMut}\n` +
+        `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30}) | wallMax=${payload.wallDt?.max}ms | work p50=${payload.workMs?.p50} max=${payload.workMs?.max}ms\n` +
+        `${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | aud=${payload.audio.mode}/${payload.audio.state} v=${payload.audio.voices} ur=${payload.audio.underruns}`;
     }
     fetch("/api/diag", {
       method: "POST",
@@ -930,41 +968,54 @@ function mixZeroCopyInto(dstL, dstR, frames, sampleRate, leadUs) {
 }
 
 function pumpAudioRing() {
-  lastRafTickMs = performance.now();
   if (
     audioMode !== "worklet" ||
-    !audioCtx ||
-    audioCtx.state !== "running" ||
     !audioRingCtrl ||
-    !wasmReady
+    !wasmReady ||
+    !audioCtx ||
+    audioCtx.state !== "running"
   ) {
+    lastRafTickMs = performance.now();
     return;
   }
   const r = Atomics.load(audioRingCtrl, 0);
   const w = Atomics.load(audioRingCtrl, 1);
   const queued = (w - r) | 0;
-  const cb = Atomics.load(audioRingCtrl, 3) >>> 0;
-  audioStats.state = audioCtx.state;
-  audioStats.callbacks = cb;
-  audioStats.underruns = Atomics.load(audioRingCtrl, 2) >>> 0;
-  audioStats.workletNonZero = Atomics.load(audioRingCtrl, 4) >>> 0;
-  audioStats.outChannels = Atomics.load(audioRingCtrl, 5) | 0;
-  audioStats.muted = audioMuted;
-  if (cb !== audioWorkletLastCb) {
-    audioWorkletLastCb = cb;
-    audioWorkletLastCbAtMs = lastRafTickMs;
-  }
-
   const freeSpace = AUDIO_RING_CAPACITY - queued;
   const targetNeed = AUDIO_RING_TARGET_FILL - queued;
   if (targetNeed < AUDIO_RING_REFILL_STEP || freeSpace < 128) {
+    // Fast-path early exit BEFORE touching `performance.now()` or crossing into WASM!
+    if (diagEnabled) {
+      audioStats.state = audioCtx.state;
+      audioStats.callbacks = Atomics.load(audioRingCtrl, 3) >>> 0;
+      audioStats.underruns = Atomics.load(audioRingCtrl, 2) >>> 0;
+      audioStats.workletNonZero = Atomics.load(audioRingCtrl, 4) >>> 0;
+      audioStats.outChannels = Atomics.load(audioRingCtrl, 5) | 0;
+      audioStats.muted = audioMuted;
+    }
     return;
   }
+  const now = performance.now();
+  lastRafTickMs = now;
+  const cb = Atomics.load(audioRingCtrl, 3) >>> 0;
+  if (cb !== audioWorkletLastCb) {
+    audioWorkletLastCb = cb;
+    audioWorkletLastCbAtMs = now;
+  }
+  if (diagEnabled) {
+    audioStats.state = audioCtx.state;
+    audioStats.callbacks = cb;
+    audioStats.underruns = Atomics.load(audioRingCtrl, 2) >>> 0;
+    audioStats.workletNonZero = Atomics.load(audioRingCtrl, 4) >>> 0;
+    audioStats.outChannels = Atomics.load(audioRingCtrl, 5) | 0;
+    audioStats.muted = audioMuted;
+  }
+
   const frames = Math.min(targetNeed, freeSpace) & ~63;
   if (frames <= 0) {
     return;
   }
-  lastAudioPumpMs = performance.now();
+  lastAudioPumpMs = now;
 
   if (audioMuted) {
     const start = w & AUDIO_RING_MASK;
@@ -977,7 +1028,9 @@ function pumpAudioRing() {
       audioRingR.fill(0, 0, rem);
     }
     Atomics.store(audioRingCtrl, 1, (w + frames) | 0);
-    audioStats.activeVoices = kr_web_audio_voice_count();
+    if (diagEnabled) {
+      audioStats.activeVoices = kr_web_audio_voice_count();
+    }
     return;
   }
 
@@ -1004,14 +1057,20 @@ function pumpAudioRing() {
       audioStats.peak = pk;
     }
 
+    // Allocation-free indexed copy (eliminates 2-4 temporary `.subarray()` Float32Array objects/refill)
     const start = w & AUDIO_RING_MASK;
     const first = Math.min(frames, AUDIO_RING_CAPACITY - start);
-    audioRingL.set(cachedWasmF32.subarray(offL, offL + first), start);
-    audioRingR.set(cachedWasmF32.subarray(offR, offR + first), start);
+    const src = cachedWasmF32;
+    const dstL = audioRingL;
+    const dstR = audioRingR;
+    for (let i = 0; i < first; i++) {
+      dstL[start + i] = src[offL + i];
+      dstR[start + i] = src[offR + i];
+    }
     const rem = frames - first;
-    if (rem > 0) {
-      audioRingL.set(cachedWasmF32.subarray(offL + first, offL + frames), 0);
-      audioRingR.set(cachedWasmF32.subarray(offR + first, offR + frames), 0);
+    for (let i = 0; i < rem; i++) {
+      dstL[i] = src[offL + first + i];
+      dstR[i] = src[offR + first + i];
     }
     Atomics.store(audioRingCtrl, 1, (w + frames) | 0);
     if (voices > 0) {
@@ -1798,6 +1857,8 @@ function handleRustStatus(kind, payload) {
     }
   } else if (kind === "mission_hud") {
     campaignUi?.handleMissionHud?.(payload);
+  } else if (kind === "mission_action") {
+    campaignUi?.handleMissionAction?.(payload);
   } else if (kind === "race_finished") {
     try {
       const req = JSON.parse(payload);
@@ -2059,6 +2120,7 @@ async function bootGameWithProfile(profile) {
     if (sessionBlocked) return;
     setBootStatus(t("正在进入繁荣山丘...", "Entering Boom Hill..."), 96);
     gameRunning = true;
+    syncBackgroundWatchdog();
     const initialLic = Number(activeProfile?.licenseLevel || 0);
     const initialUnlockAll = !!activeProfile?.unlockAll;
     const initialSpeed = initialUnlockAll ? 3 : initialLic >= 5 ? 5 : initialLic >= 4 ? 3 : 0;
@@ -2409,10 +2471,11 @@ window.addEventListener("pageshow", () => {
   tabByeSent = false;
 });
 
-// Keep clock sync, audio ring & worklet health alive before RAF starts or if the browser pauses
-// RAF in a background tab. While racing in the foreground, `room_post_step` & `pumpAudioRing`
-// drive both inside the single VSync frame loop with zero extra timer contention!
-setInterval(() => {
+// Visibility-aware watchdog: completely DISARM the 25 ms timer during active foreground racing
+// so zero JS timers contend with the VSync rAF frame loop! Only arm a 50 ms background keep-alive
+// before rAF starts or when the tab is hidden (`visibilitychange`), plus a quiet 1000 ms safety net.
+let bgWatchdogTimer = null;
+function runWatchdogTick() {
   const now = performance.now();
   if (wasmReady && wsConnected && (!gameRunning || now - lastRafTickMs > 120)) {
     try {
@@ -2423,6 +2486,27 @@ setInterval(() => {
   if (audioMode === "worklet" && now - lastAudioPumpMs > 25) {
     pumpAudioRing();
   }
-}, 25);
+}
+function syncBackgroundWatchdog() {
+  const needFastKeepAlive = document.hidden || !gameRunning;
+  if (needFastKeepAlive && !bgWatchdogTimer) {
+    bgWatchdogTimer = setInterval(runWatchdogTick, 50);
+  } else if (!needFastKeepAlive && bgWatchdogTimer) {
+    clearInterval(bgWatchdogTimer);
+    bgWatchdogTimer = null;
+  }
+}
+document.addEventListener("visibilitychange", syncBackgroundWatchdog);
+syncBackgroundWatchdog();
+setInterval(() => {
+  if (!bgWatchdogTimer) {
+    const now = performance.now();
+    if (now - lastRafTickMs > 500 || (audioMode === "worklet" && now - lastAudioPumpMs > 500)) {
+      runWatchdogTick();
+    } else if (audioMode === "worklet" && audioCtx && audioCtx.state === "running") {
+      checkWorkletHealth();
+    }
+  }
+}, 1000);
 
 initAuthGate();

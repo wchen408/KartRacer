@@ -430,7 +430,7 @@ mod wasm_app {
     use kr_rho::Vfs;
     use kr_ui::menu_ui::{MenuAction, MenuScreen, RoomModal};
     use kr_ui::stage_flow::{
-        InputState, KartRiderSession, PodiumAction, missing_packs_for_track_in_vfs,
+        InputState, KartRiderSession, MissionHudAction, PodiumAction, missing_packs_for_track_in_vfs,
     };
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
@@ -3545,21 +3545,17 @@ mod wasm_app {
                     || self.loading_packs;
                 if let Some(ref mission) = sess.world.mission {
                     if !sess.menu.open && !mission_transitioning {
+                        // Active in-race Mission HUD is rendered natively in WebGPU `OverlayRenderer`
+                        // (zero 20 Hz DOM mutations over `<canvas>`). Emit JSON ONLY once when the
+                        // mission ends so the DOM Result / License Issuance modal opens cleanly.
                         let finished_now = mission.outcome != kr_game::MissionOutcome::Active;
-                        let now_m = sess.world.now_ms;
-                        let should_emit = (finished_now && !self.mission_result_emitted)
-                            || (!finished_now
-                                && now_m.saturating_sub(self.mission_hud_last_emit_ms) >= 50);
-                        if should_emit {
-                            self.mission_hud_last_emit_ms = now_m;
-                            if finished_now {
-                                self.mission_result_emitted = true;
-                                self.campaign_overlay_open = true;
-                                self.input = InputState::default();
-                                sess.mixer.stop_engine();
-                                sess.mixer.stop_drift();
-                                sess.mixer.stop_booster();
-                            }
+                        if finished_now && !self.mission_result_emitted {
+                            self.mission_result_emitted = true;
+                            self.campaign_overlay_open = true;
+                            self.input = InputState::default();
+                            sess.mixer.stop_engine();
+                            sess.mixer.stop_drift();
+                            sess.mixer.stop_booster();
                             emit_status(&self.on_status, "mission_hud", &mission.to_hud_json());
                         }
                     }
@@ -4302,7 +4298,16 @@ mod wasm_app {
                     }
                     self.left_mouse_down = true;
                     let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
+                    let (vp_w, vp_h) = self
+                        .surface_cfg
+                        .as_ref()
+                        .map(|c| {
+                            let (_, _, w, h) = fit_classic_4_3_viewport(c.width, c.height);
+                            (w as f32, h as f32)
+                        })
+                        .unwrap_or((1280.0, 960.0));
                     let mut podium_act = None;
+                    let mut mission_hud_act = None;
                     let act = if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                         if sess.is_award_podium_open() {
                             podium_act = sess.podium_pointer_click(mx, my);
@@ -4314,12 +4319,22 @@ mod wasm_app {
                             }
                             a
                         } else {
+                            mission_hud_act = sess.mission_hud_click(mx, my, vp_w, vp_h);
                             None
                         }
                     } else {
                         None
                     };
-                    if let Some(pa) = podium_act {
+                    if let Some(ma) = mission_hud_act {
+                        match ma {
+                            MissionHudAction::Retry => {
+                                emit_status(&self.on_status, "mission_action", "retry");
+                            }
+                            MissionHudAction::Exit => {
+                                emit_status(&self.on_status, "mission_action", "exit");
+                            }
+                        }
+                    } else if let Some(pa) = podium_act {
                         match pa {
                             PodiumAction::BackToRoom => {
                                 self.input = InputState::default();
