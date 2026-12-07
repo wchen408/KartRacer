@@ -70,7 +70,11 @@ fi
 echo "[1/5] Verified Mach-O binary ($ACTUAL_ARCHS): $BINARY"
 
 STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kartrider-dmg-${ARCH}.XXXXXX")"
+VERIFY_MNT=""
 cleanup() {
+  if [[ -n "$VERIFY_MNT" && -d "$VERIFY_MNT" ]]; then
+    hdiutil detach "$VERIFY_MNT" -force >/dev/null 2>&1 || true
+  fi
   rm -rf "$STAGE_ROOT"
 }
 trap cleanup EXIT
@@ -85,33 +89,9 @@ RESOURCES="$CONTENTS/Resources"
 mkdir -p "$MACOS_DIR" "$RESOURCES" "$(dirname "$OUTPUT")"
 
 echo "[2/5] Assembling $APP_NAME bundle..."
-cp -f "$BINARY" "$MACOS_DIR/kartrider-bin"
-chmod 755 "$MACOS_DIR/kartrider-bin"
-
-# Launcher script ensures Finder-launched app gets KR_DATA_DIR + writable CWD
-cat > "$MACOS_DIR/KartRider-RS" <<'EOF'
-#!/bin/bash
-set -euo pipefail
-
-CONTENTS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-RESOURCES_DIR="$CONTENTS_DIR/Resources"
-APP_SUPPORT="$HOME/Library/Application Support/KartRider-RS"
-
-mkdir -p "$APP_SUPPORT"
-export KR_DATA_DIR="$RESOURCES_DIR/assets/packs"
-cd "$APP_SUPPORT"
-
-# Strip legacy macOS LaunchServices -psn_* argument if present
-ARGS=()
-for arg in "$@"; do
-  case "$arg" in
-    -psn_*) ;;
-    *) ARGS+=("$arg") ;;
-  esac
-done
-
-exec "$CONTENTS_DIR/MacOS/kartrider-bin" "${ARGS[@]+"${ARGS[@]}"}"
-EOF
+# Install the native Mach-O binary directly as CFBundleExecutable (no bash wrapper script)
+# so macOS Gatekeeper sees a proper signed Mach-O app bundle instead of a generic script bundle.
+cp -f "$BINARY" "$MACOS_DIR/KartRider-RS"
 chmod 755 "$MACOS_DIR/KartRider-RS"
 
 # Copy self-contained game assets (702 packs in assets/packs + HD campaign artwork)
@@ -120,6 +100,24 @@ if [[ ! -f "$ROOT_DIR/assets/packs/aaa.pk" ]]; then
   exit 1
 fi
 cp -R "$ROOT_DIR/assets" "$RESOURCES/assets"
+
+# Fail fast if any non-ASCII filename exists inside the bundle: HFS+ DMG creation decomposes
+# UTF-8 to NFD, which invalidates APFS NFC `_CodeSignature/CodeResources` sealed hashes.
+NON_ASCII="$(python3 - "$APP_DIR" <<'PYEOF'
+import os, sys
+bad = []
+for r, ds, fs in os.walk(sys.argv[1]):
+    for name in ds + fs:
+        if any(ord(c) > 127 for c in name):
+            bad.append(os.path.join(r, name))
+print("\n".join(bad))
+PYEOF
+)"
+if [[ -n "$NON_ASCII" ]]; then
+  echo "Error: non-ASCII filenames inside app bundle break DMG codesign verification:" >&2
+  echo "$NON_ASCII" >&2
+  exit 1
+fi
 
 # Generate native Retina AppIcon.icns from web/assets/favicon-512.png
 ICON_SRC="$ROOT_DIR/web/assets/favicon-512.png"
@@ -174,13 +172,13 @@ cat > "$CONTENTS/Info.plist" <<EOF
 EOF
 
 echo "[3/5] Signing $APP_NAME (identity: $SIGN_IDENTITY)..."
+xattr -cr "$APP_DIR" 2>/dev/null || true
 SIGN_FLAGS=(--force --sign "$SIGN_IDENTITY")
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   SIGN_FLAGS+=(--options runtime --timestamp)
 fi
-codesign "${SIGN_FLAGS[@]}" "$MACOS_DIR/kartrider-bin"
-codesign "${SIGN_FLAGS[@]}" --deep "$APP_DIR"
-codesign --verify --deep --strict "$APP_DIR"
+codesign "${SIGN_FLAGS[@]}" "$APP_DIR"
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
 echo "[4/5] Creating macOS disk image ($OUTPUT)..."
 ln -s /Applications "$DMG_STAGE/Applications"
@@ -195,10 +193,11 @@ INSTALL
 
 FIRST LAUNCH (macOS Gatekeeper)
 Because this build is ad-hoc signed rather than notarized with a paid Apple
-Developer ID, macOS may show an "unidentified developer" prompt on first launch:
-  - Option A: Right-click (or Control-click) KartRider-RS.app in Applications -> Open -> Open.
-  - Option B: Run once in Terminal:
-      xattr -cr /Applications/KartRider-RS.app
+Developer ID, macOS may block the first launch from a downloaded DMG:
+  - Option A: Run once in Terminal:
+      xattr -cr /Applications/KartRider-RS.app && open /Applications/KartRider-RS.app
+  - Option B: Double-click KartRider-RS.app, then open
+      System Settings -> Privacy & Security -> "Open Anyway".
 
 ONLINE MULTIPLAYER (OPTIONAL CLI LAUNCH)
 You can also launch with custom flags from Terminal, e.g.:
@@ -214,7 +213,12 @@ hdiutil create \
   -imagekey zlib-level=1 \
   "$OUTPUT"
 
-echo "[5/5] Verifying DMG integrity..."
+echo "[5/5] Verifying DMG integrity & mounted bundle code signature..."
 hdiutil verify "$OUTPUT"
+VERIFY_MNT="$STAGE_ROOT/verify_mnt"
+mkdir -p "$VERIFY_MNT"
+hdiutil attach "$OUTPUT" -nobrowse -readonly -mountpoint "$VERIFY_MNT" >/dev/null
+codesign --verify --deep --strict --verbose=2 "$VERIFY_MNT/$APP_NAME"
+hdiutil detach "$VERIFY_MNT" -force >/dev/null || true
 ls -lh "$OUTPUT"
 shasum -a 256 "$OUTPUT"

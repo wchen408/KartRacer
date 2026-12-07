@@ -496,6 +496,19 @@ fn resolve_campaign_asset(
             } else {
                 format!("{sub}.png")
             };
+            // Map Korean portrait names (NFC & NFD) to pure-ASCII filenames in `assets/campaign_hd`
+            // so macOS HFS+/APFS DMG packaging never hits Unicode normalization codesign mismatches.
+            let ascii_hd_name = match fname.as_str() {
+                "\u{B2E4}\u{C624}_02.png" | "\u{1103}\u{1161}\u{110B}\u{1169}_02.png" => {
+                    Some("dao_02.png")
+                }
+                _ => None,
+            };
+            if let Some(mapped) = ascii_hd_name {
+                if let Some(hd) = read_campaign_hd(&["scene_char", mapped]) {
+                    return Some(hd);
+                }
+            }
             if let Some(hd) = read_campaign_hd(&["scene_char", &fname]) {
                 return Some(hd);
             }
