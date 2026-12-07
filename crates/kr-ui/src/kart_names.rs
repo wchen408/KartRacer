@@ -857,3 +857,158 @@ pub fn lookup_kart_name_by_folder(folder: &str, zh: bool) -> Option<&'static str
         .ok()
         .map(|idx| if zh { KART_NAMES_BY_FOLDER[idx].1 } else { KART_NAMES_BY_FOLDER[idx].2 })
 }
+
+/// Returns `true` when `token` appears in uppercase ASCII/UTF-8 `text` as a standalone
+/// engine-generation marker (e.g. `"SR"`, `"Z7"`, `"PRO"`, `"R4"`, `"G3"`, `"E2"`, `"C1"`, `"HT"`)
+/// rather than embedded inside an unrelated English word (`"PROTO"`, `"SPRINT"`, `"KNIGHT"`).
+fn has_gen_token(text: &str, token: &str, allow_variant_suffix: bool) -> bool {
+    let up = text.to_ascii_uppercase();
+    let bytes = up.as_bytes();
+    let tbytes = token.as_bytes();
+    let tlen = tbytes.len();
+    if tlen == 0 || bytes.len() < tlen {
+        return false;
+    }
+    let mut start = 0usize;
+    while let Some(rel) = up[start..].find(token) {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let after_pos = pos + tlen;
+        let after_ok = if after_pos >= bytes.len() {
+            true
+        } else {
+            let next = bytes[after_pos];
+            if !next.is_ascii_alphanumeric() {
+                true
+            } else if allow_variant_suffix {
+                let tail = &up[after_pos..];
+                // Recognize standard KartRider variant suffixes glued directly onto engine names:
+                // e.g. `SRX-9`, `Z7GT`, `Z7N`, `Z7E`, `PRO-G`, `SRSE`, `SRLE`, `SRXE`, `SRPC`.
+                let multi = ["GT", "SE", "LE", "XE", "X9", "PC"];
+                let multi_ok = multi.iter().any(|suf| {
+                    tail.starts_with(suf)
+                        && tail
+                            .as_bytes()
+                            .get(suf.len())
+                            .is_none_or(|b| !b.is_ascii_alphanumeric())
+                });
+                let single_ok = matches!(next, b'X' | b'N' | b'W' | b'E' | b'B' | b'S' | b'Z' | b'T' | b'A')
+                    && tail
+                        .as_bytes()
+                        .get(1)
+                        .is_none_or(|b| !b.is_ascii_alphanumeric());
+                multi_ok || single_ok
+            } else {
+                false
+            }
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn detect_engine_gen_from_text(text: &str) -> Option<u8> {
+    // Check highest-to-lowest generation tokens so e.g. "Z7" beats any earlier token.
+    const TOKENS: &[(u8, &str, bool)] = &[
+        (12, "V1", false),
+        (11, "X", false),
+        (9, "NEW", false),
+        (8, "HT", false),
+        (7, "Z7", true),
+        (6, "SR", true),
+        (5, "PRO", true),
+        (4, "R4", true),
+        (3, "G3", true),
+        (2, "E2", true),
+        (1, "C1", true),
+    ];
+    for &(engine_gen, tok, allow_suf) in TOKENS {
+        // Avoid false positives on single-letter "X" suffixes like "CokePlay PRO-X" / "MINI PRO-X"
+        if tok == "X" {
+            continue;
+        }
+        if has_gen_token(text, tok, allow_suf) {
+            return Some(engine_gen);
+        }
+    }
+    None
+}
+
+/// Resolves a kart's canonical KartRider engine generation number:
+/// `1=C1`, `2=E2`, `3=G3`, `4=R4`, `5=PRO`, `6=SR`, `7=Z7`, `8=HT`, `9=NEW`, `10=9`, `11=X`, `12=V1`
+/// (and `0` for unclassified special karts like `dummyBox`).
+///
+/// Official PopKart CN/EN display name generation markers take precedence over raw `itemTable.xml`
+/// `grade` values to correct the ~21 Nexon XML typos (e.g. `超级南瓜车 Z7`, `黄金捍卫者SR`, `魔力花篮车 E2`).
+pub fn kart_engine_gen(kart_id: i16, folder: &str, xml_grade: u8) -> u8 {
+    if let Some(cn) = lookup_kart_name_by_id(kart_id, true) {
+        if let Some(g) = detect_engine_gen_from_text(cn) {
+            return g;
+        }
+    }
+    if let Some(en) = lookup_kart_name_by_id(kart_id, false) {
+        if let Some(g) = detect_engine_gen_from_text(en) {
+            return g;
+        }
+    }
+    if xml_grade > 0 {
+        return xml_grade;
+    }
+    if let Some(g) = detect_engine_gen_from_text(folder) {
+        return g;
+    }
+    0
+}
+
+/// Chronological sort key for engine generations (`C1=1 < E2=2 < G3=3 < R4=4 < PRO=5 < SR=6 < Z7=7 < HT=8 < ...`),
+/// placing unclassified special karts (`engine_gen == 0`) cleanly at the very end (`u8::MAX`).
+#[inline]
+pub fn kart_engine_gen_sort_key(engine_gen: u8) -> u8 {
+    if engine_gen == 0 {
+        u8::MAX
+    } else {
+        engine_gen
+    }
+}
+
+/// Short display badge label for a kart engine generation.
+#[inline]
+pub fn kart_engine_gen_label(engine_gen: u8) -> &'static str {
+    match engine_gen {
+        1 => "C1",
+        2 => "E2",
+        3 => "G3",
+        4 => "R4",
+        5 => "PRO",
+        6 => "SR",
+        7 => "Z7",
+        8 => "HT",
+        9 => "NEW",
+        10 => "9",
+        11 => "X",
+        12 => "V1",
+        _ => "SP",
+    }
+}
+
+/// Distinct visual pill color per engine generation (desaturated cool slate when unowned).
+#[inline]
+pub fn kart_engine_gen_badge_color(engine_gen: u8, owned: bool) -> [f32; 4] {
+    if !owned {
+        return [0.34, 0.39, 0.46, 0.90];
+    }
+    match engine_gen {
+        1 => [0.40, 0.50, 0.62, 0.94], // C1: steel slate
+        2 => [0.14, 0.60, 0.46, 0.94], // E2: emerald teal
+        3 => [0.16, 0.48, 0.86, 0.95], // G3: cobalt blue
+        4 => [0.48, 0.30, 0.86, 0.95], // R4: royal violet
+        5 => [0.88, 0.46, 0.10, 0.96], // PRO: fiery orange
+        6 => [0.84, 0.16, 0.40, 0.96], // SR: crimson magenta
+        7 => [0.86, 0.62, 0.06, 0.98], // Z7: radiant gold
+        8..=12 => [0.08, 0.68, 0.88, 0.98], // HT / NEW / 9 / X / V1: diamond cyan
+        _ => [0.36, 0.44, 0.56, 0.92],
+    }
+}

@@ -1740,13 +1740,22 @@ mod tests {
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &p1);
         assert!(p1.exists());
 
-        // Page 2: unowned locked karts with grayed-out button + glossy Purchase button!
+        // Page 2: unowned locked karts sorted by engine generation (C1 -> E2 -> G3 -> ...)
         session.menu.kart_page = 1;
         session.menu.status_error = Some("未拥有 · 点击购买解锁".into());
         session.ensure_menu_preview(&gpu);
         let p2 = out_dir.join("kr_kart_picker_p2_locked.png");
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &p2);
         assert!(p2.exists());
+
+        // Z7 Engine Generation filter tab (owned Z7 first in color, unowned Z7 in grayscale)
+        session.menu.kart_gen_filter = Some(7);
+        session.menu.kart_page = 0;
+        session.menu.status_error = None;
+        session.ensure_menu_preview(&gpu);
+        let p3 = out_dir.join("kr_kart_picker_z7_tab.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &p3);
+        assert!(p3.exists());
     }
 
     #[test]

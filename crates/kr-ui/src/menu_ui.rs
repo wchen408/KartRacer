@@ -21,6 +21,9 @@ use crate::hd_hud::{
     draw_hd_text, draw_hd_text_center, draw_hd_text_right, draw_nine_slice, measure_hd_text,
     measure_hd_text_for,
 };
+use crate::kart_names::{
+    kart_engine_gen, kart_engine_gen_badge_color, kart_engine_gen_label, kart_engine_gen_sort_key,
+};
 use crate::overlay_builder::UiTextures;
 use crate::ui_i18n::{
     char_display_name, char_store_desc, glove_rank_label, kart_display_name,
@@ -201,6 +204,7 @@ enum MenuHitAction {
     PrevThemePage,
     NextThemePage,
     PickTrack(String),
+    SelectKartGen(Option<u8>),
     PickKart(usize),
     BuyKartBtn(usize),
     PickChar(usize),
@@ -296,6 +300,7 @@ pub struct MenuState {
     pub track_theme_idx: usize,
     pub track_theme_page: usize,
     pub track_page: usize,
+    pub kart_gen_filter: Option<u8>,
     pub kart_page: usize,
     pub text_buf: String,
 
@@ -407,6 +412,7 @@ impl MenuState {
             track_theme_idx: 0,
             track_theme_page: 0,
             track_page: 0,
+            kart_gen_filter: None,
             kart_page: 0,
             text_buf: String::new(),
             hit_boxes: RefCell::new(Vec::with_capacity(64)),
@@ -931,10 +937,34 @@ impl MenuState {
         out
     }
 
+    /// Resolves the canonical engine generation (`1=C1, 2=E2, 3=G3, 4=R4, 5=PRO, 6=SR, 7=Z7, 8+=HT...`)
+    /// for `self.karts[idx]`.
+    #[inline]
+    pub fn kart_gen_of(&self, idx: usize) -> u8 {
+        self.karts
+            .get(idx)
+            .map(|k| kart_engine_gen(k.kart_id, &k.folder, k.grade))
+            .unwrap_or(0)
+    }
+
+    /// Returns all non-zero engine generations present in `self.karts`, sorted chronologically
+    /// (`C1`, `E2`, `G3`, `R4`, `PRO`, `SR`, `Z7`, `HT`, ...).
+    pub fn available_kart_gens(&self) -> Vec<u8> {
+        let mut gens: Vec<u8> = self
+            .karts
+            .iter()
+            .map(|k| kart_engine_gen(k.kart_id, &k.folder, k.grade))
+            .filter(|&g| g > 0)
+            .collect();
+        gens.sort_unstable();
+        gens.dedup();
+        gens
+    }
+
     /// Returns `self.karts` indices sorted for the Garage / Kart Picker modal:
     /// 1. Currently equipped kart first (slot 0 on Page 1),
-    /// 2. All other owned karts next (preserving original catalog order),
-    /// 3. All unowned karts pushed to later pages (preserving original catalog order).
+    /// 2. All other owned karts next, sorted by engine generation (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`),
+    /// 3. All unowned karts pushed to later pages, sorted by engine generation (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`).
     pub fn sorted_kart_indices(&self) -> Vec<usize> {
         let mut owned_other = Vec::with_capacity(self.karts.len());
         let mut unowned = Vec::with_capacity(self.karts.len());
@@ -952,9 +982,69 @@ impl MenuState {
                 unowned.push(i);
             }
         }
+        let sort_key = |i: usize| -> (u8, usize, i16) {
+            let k = &self.karts[i];
+            let gk = kart_engine_gen_sort_key(self.kart_gen_of(i));
+            const ICONIC: &[&str] = &[
+                "cotton7",
+                "saber7",
+                "cotton6",
+                "saber6",
+                "couple2",
+                "couple1",
+                "loveme_z7",
+                "brutus_z7",
+                "storm_z7",
+                "cotton11",
+                "cotton12",
+                "saber9",
+                "saber_z7gt",
+                "burst10",
+                "lovelove10",
+                "lovelove1",
+            ];
+            let pref = ICONIC
+                .iter()
+                .position(|p| k.folder.eq_ignore_ascii_case(p))
+                .unwrap_or(usize::MAX);
+            (gk, pref, k.kart_id)
+        };
+        owned_other.sort_by_key(|&i| sort_key(i));
+        unowned.sort_by_key(|&i| sort_key(i));
         out.extend(owned_other);
         out.extend(unowned);
         out
+    }
+
+    /// Returns `sorted_kart_indices()` optionally filtered by `self.kart_gen_filter`
+    /// (`None` = all generations; `Some(gen)` = strictly that engine generation, still owned-first).
+    pub fn filtered_kart_indices(&self) -> Vec<usize> {
+        let sorted = self.sorted_kart_indices();
+        match self.kart_gen_filter {
+            None => sorted,
+            Some(target_gen) => sorted
+                .into_iter()
+                .filter(|&i| self.kart_gen_of(i) == target_gen)
+                .collect(),
+        }
+    }
+
+    /// Returns all owned kart indices in stable chronological engine-generation order
+    /// (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`), without re-hoisting `self.kart_idx`,
+    /// so sequential Left/Right keyboard cycling walks every owned kart smoothly without bouncing.
+    fn owned_kart_indices_by_gen(&self) -> Vec<usize> {
+        let mut owned: Vec<usize> = self
+            .karts
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| self.owns_kart(k.kart_id))
+            .map(|(i, _)| i)
+            .collect();
+        owned.sort_by_key(|&i| {
+            let k = &self.karts[i];
+            (kart_engine_gen_sort_key(self.kart_gen_of(i)), k.kart_id)
+        });
+        owned
     }
 
     /// Returns `self.characters` indices sorted for `CharPicker`:
@@ -985,7 +1075,7 @@ impl MenuState {
     pub fn visible_preview_kart_dirs(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.modal == RoomModal::KartPicker {
-            let sorted = self.sorted_kart_indices();
+            let sorted = self.filtered_kart_indices();
             let total_pages = (sorted.len().max(1) + 8) / 9;
             let cur_page = self.kart_page.min(total_pages - 1);
             let start = cur_page * 9;
@@ -1082,7 +1172,7 @@ impl MenuState {
             return;
         }
         if self.modal == RoomModal::KartPicker {
-            let total_pages = (self.karts.len().max(1) + 8) / 9;
+            let total_pages = (self.filtered_kart_indices().len().max(1) + 8) / 9;
             self.kart_page =
                 (self.kart_page as isize + delta).rem_euclid(total_pages as isize) as usize;
             return;
@@ -1128,13 +1218,10 @@ impl MenuState {
                 }
             }
             3 => {
-                // Keyboard kart cycling switches strictly among owned karts (equipped-first order)
-                // so unowned shop karts are never mixed into direct kart switching.
-                let owned_indices: Vec<usize> = self
-                    .sorted_kart_indices()
-                    .into_iter()
-                    .filter(|&i| self.karts.get(i).is_some_and(|k| self.owns_kart(k.kart_id)))
-                    .collect();
+                // Keyboard kart cycling switches strictly among owned karts in chronological
+                // engine-generation order (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`) so every owned
+                // kart is reachable cleanly without mixing unowned shop karts or oscillating.
+                let owned_indices = self.owned_kart_indices_by_gen();
                 if !owned_indices.is_empty() {
                     let cur_pos = owned_indices
                         .iter()
@@ -1650,7 +1737,8 @@ impl MenuState {
                 None
             }
             MenuHitAction::OpenKartPicker => {
-                let sorted = self.sorted_kart_indices();
+                self.kart_gen_filter = None;
+                let sorted = self.filtered_kart_indices();
                 let pos = sorted.iter().position(|&i| i == self.kart_idx).unwrap_or(0);
                 self.kart_page = pos / 9;
                 self.status_error = None;
@@ -1810,6 +1898,12 @@ impl MenuState {
                 self.modal = RoomModal::None;
                 Some(MenuAction::UpdateSettings(self.room_settings()))
             }
+            MenuHitAction::SelectKartGen(gen_opt) => {
+                self.kart_gen_filter = gen_opt;
+                self.kart_page = 0;
+                self.status_error = None;
+                None
+            }
             MenuHitAction::PickKart(idx) => {
                 if let Some(k) = self.karts.get(idx).cloned() {
                     if !self.owns_kart(k.kart_id) {
@@ -1903,7 +1997,7 @@ impl MenuState {
                         self.track_page = (self.track_page + pages - 1) % pages;
                     }
                     RoomModal::KartPicker => {
-                        let pages = (self.karts.len().max(1) + 8) / 9;
+                        let pages = (self.filtered_kart_indices().len().max(1) + 8) / 9;
                         self.kart_page = (self.kart_page + pages - 1) % pages;
                     }
                     _ => {}
@@ -1917,7 +2011,7 @@ impl MenuState {
                         self.track_page = (self.track_page + 1) % pages;
                     }
                     RoomModal::KartPicker => {
-                        let pages = (self.karts.len().max(1) + 8) / 9;
+                        let pages = (self.filtered_kart_indices().len().max(1) + 8) / 9;
                         self.kart_page = (self.kart_page + 1) % pages;
                     }
                     _ => {}
@@ -5697,9 +5791,9 @@ fn build_kart_picker_modal(
     vp: &Vp,
 ) {
     let mx = 62.0;
-    let my = 46.0;
+    let my = 38.0;
     let mw = 676.0;
-    let mh = 500.0;
+    let mh = 520.0;
     hits.push(UiHitBox {
         rect: vp.rect(mx, my, mw, mh),
         action: MenuHitAction::ConsumeModal,
@@ -5719,35 +5813,44 @@ fn build_kart_picker_modal(
         q,
         tex.hd.title_bar,
         vp.x(mx + 14.0),
-        vp.y(my + 12.0),
+        vp.y(my + 10.0),
         vp.l(mw - 28.0),
-        vp.l(30.0),
+        vp.l(28.0),
         vp.l(14.0),
         vp.l(10.0),
         [1.0, 1.0, 1.0, 1.0],
     );
     let zh = menu.lang_zh;
-    let sorted = menu.sorted_kart_indices();
+    let sorted = menu.filtered_kart_indices();
     let owned_count = if menu.profile.is_some() {
-        menu.karts.iter().filter(|k| menu.owns_kart(k.kart_id)).count()
+        sorted
+            .iter()
+            .filter(|&&i| menu.karts.get(i).is_some_and(|k| menu.owns_kart(k.kart_id)))
+            .count()
     } else {
-        menu.karts.len()
+        sorted.len()
+    };
+    let gen_tag = match menu.kart_gen_filter {
+        None => String::new(),
+        Some(g) => format!(" [{}]", kart_engine_gen_label(g)),
     };
     let title = if menu.profile.is_some() {
         format!(
-            "{} ({} {}/{}) · {} {}",
+            "{}{} ({} {}/{}) · {} {}",
             tr(zh, "赛车车库与商店", "MY GARAGE & SHOP"),
+            gen_tag,
             tr(zh, "已拥有", "OWNED"),
             owned_count,
-            menu.karts.len(),
+            sorted.len(),
             tr(zh, "金币", "LUCCI"),
             menu.lucci
         )
     } else {
         format!(
-            "{} ({}) · {} {}",
+            "{}{} ({}) · {} {}",
             tr(zh, "赛车车库与商店", "MY GARAGE & SHOP"),
-            menu.karts.len(),
+            gen_tag,
+            sorted.len(),
             tr(zh, "金币", "LUCCI"),
             menu.lucci
         )
@@ -5756,11 +5859,51 @@ fn build_kart_picker_modal(
         q,
         tex.hd.ui_font,
         vp.x(mx + mw * 0.5),
-        vp.y(my + 19.5),
-        vp.l(13.6),
+        vp.y(my + 17.0),
+        vp.l(13.4),
         &title,
         [1.0, 1.0, 1.0, 1.0],
     );
+
+    // Engine Generation Filter Bar: `ALL | C1 | E2 | G3 | R4 | PRO | SR | Z7 | ...`
+    let gens = menu.available_kart_gens();
+    let tab_count = 1 + gens.len();
+    let bar_x = mx + 20.0;
+    let bar_y = my + 43.0;
+    let bar_w = mw - 40.0;
+    let tab_gap = 6.0;
+    let tab_w = ((bar_w - tab_gap * (tab_count.saturating_sub(1) as f32)) / (tab_count.max(1) as f32))
+        .max(42.0);
+    let tab_h = 21.0;
+    for t_idx in 0..tab_count {
+        let gen_opt = if t_idx == 0 { None } else { Some(gens[t_idx - 1]) };
+        let selected = menu.kart_gen_filter == gen_opt;
+        let label = match gen_opt {
+            None => tr(zh, "全部", "ALL"),
+            Some(g) => kart_engine_gen_label(g),
+        };
+        let tx = bar_x + t_idx as f32 * (tab_w + tab_gap);
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            tx,
+            bar_y,
+            tab_w,
+            tab_h,
+            if selected {
+                tex.hd.pill_gold
+            } else {
+                tex.hd.pill_silver
+            },
+            label,
+            10.0,
+            None,
+            MenuHitAction::SelectKartGen(gen_opt),
+        );
+    }
 
     let total_pages = (sorted.len().max(1) + 8) / 9;
     let cur_page = menu.kart_page.min(total_pages - 1);
@@ -5777,9 +5920,10 @@ fn build_kart_picker_modal(
         let col = slot % 3;
         let row = slot / 3;
         let cx = mx + 20.0 + col as f32 * (cw + 12.0);
-        let cy = my + 56.0 + row as f32 * (ch + 10.0);
+        let cy = my + 70.0 + row as f32 * (ch + 9.0);
         let is_cur = idx == menu.kart_idx;
         let owned = menu.owns_kart(k.kart_id);
+        let kgen = kart_engine_gen(k.kart_id, &k.folder, k.grade);
         let action = MenuHitAction::PickKart(idx);
         let buy_action = MenuHitAction::BuyKartBtn(idx);
         let hovered = menu.hover_action.as_ref() == Some(&action);
@@ -5837,6 +5981,42 @@ fn build_kart_picker_modal(
                 [1.0, 1.0, 1.0, 0.95],
             ));
         }
+        // Compact color-coded Engine Generation badge (`C1`, `E2`, `G3`, `R4`, `PRO`, `SR`, `Z7`, `HT`+)
+        {
+            let gx = cx + 7.5;
+            let gy = cy + 28.5;
+            let gw = 29.0;
+            let gh = 13.5;
+            let bg = kart_engine_gen_badge_color(kgen, owned);
+            q.push(UiQuad::rect(
+                vp.x(gx - 0.8),
+                vp.y(gy - 0.8),
+                vp.l(gw + 1.6),
+                vp.l(gh + 1.6),
+                [0.08, 0.14, 0.24, if owned { 0.48 } else { 0.32 }],
+            ));
+            q.push(UiQuad::rect(vp.x(gx), vp.y(gy), vp.l(gw), vp.l(gh), bg));
+            q.push(UiQuad::rect(
+                vp.x(gx + 1.0),
+                vp.y(gy + 0.8),
+                vp.l(gw - 2.0),
+                vp.l(2.0),
+                [1.0, 1.0, 1.0, if owned { 0.28 } else { 0.14 }],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(gx + gw * 0.5),
+                vp.y(gy + 2.5),
+                vp.l(8.0),
+                kart_engine_gen_label(kgen),
+                if owned {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    [0.86, 0.90, 0.95, 0.92]
+                },
+            );
+        }
         // Genuine 3D kart preview: full vibrant color ONLY when owned/purchased;
         // true Rec.709 monochrome grayscale (negative alpha flag in `shader_ui.wgsl`) when unowned!
         let preview_tint = if owned {
@@ -5874,8 +6054,8 @@ fn build_kart_picker_modal(
                 preview_tint,
             ));
         }
-        // Bilingual Kart Store description line right under preview
-        let kdesc = kart_store_desc(&k.folder, k.grade, zh);
+        // Bilingual Kart Store description line right under preview (uses resolved engine generation)
+        let kdesc = kart_store_desc(&k.folder, kgen, zh);
         draw_hd_text_center(
             q,
             tex.hd.ui_font_clean,
@@ -7466,9 +7646,12 @@ mod tests {
             })
         );
 
-        // Keyboard kart switching (`step_value` on cursor 3) cycles strictly through OWNED karts!
+        // Keyboard kart switching (`step_value` on cursor 3) cycles strictly through ALL OWNED
+        // karts in chronological engine-generation order without oscillating!
         menu.modal = RoomModal::None;
         menu.cursor = 3;
+        let mut visited_owned = std::collections::HashSet::new();
+        visited_owned.insert(menu.current_kart_id());
         for _ in 0..(owned_count + 3) {
             menu.step_value(1);
             assert!(
@@ -7476,6 +7659,56 @@ mod tests {
                 "keyboard kart switching selected unowned kart #{}!",
                 menu.current_kart_id()
             );
+            visited_owned.insert(menu.current_kart_id());
+        }
+        assert_eq!(
+            visited_owned.len(),
+            owned_count,
+            "keyboard kart cycling must visit every owned kart without oscillating!"
+        );
+
+        // Verify engine-generation sorting inside BOTH owned (after equipped slot 0) AND unowned groups!
+        let mut prev_owned_gen = 0u8;
+        for &idx in &sorted[1..owned_count] {
+            let gk = kart_engine_gen_sort_key(menu.kart_gen_of(idx));
+            assert!(
+                gk >= prev_owned_gen,
+                "owned karts not sorted by engine gen: {} (gen {}) after gen {}",
+                menu.karts[idx].folder,
+                gk,
+                prev_owned_gen
+            );
+            prev_owned_gen = gk;
+        }
+        let mut prev_unowned_gen = 0u8;
+        for &idx in &sorted[owned_count..] {
+            let gk = kart_engine_gen_sort_key(menu.kart_gen_of(idx));
+            assert!(
+                gk >= prev_unowned_gen,
+                "unowned karts not sorted by engine gen: {} (gen {}) after gen {}",
+                menu.karts[idx].folder,
+                gk,
+                prev_unowned_gen
+            );
+            prev_unowned_gen = gk;
+        }
+
+        // Verify XML-typo overrides match official PopKart engine generations (`Z7`, `SR`, `E2`)!
+        assert_eq!(kart_engine_gen(315, "halloween3", 6), 7); // 超级南瓜车 Z7
+        assert_eq!(kart_engine_gen(366, "guardian_sr_pc", 7), 6); // 黄金捍卫者SR
+        assert_eq!(kart_engine_gen(212, "lovelove11", 0), 2); // 魔力花篮车 E2
+        assert_eq!(kart_engine_gen(114, "cotton7", 6), 6); // 棉花糖 SRX-9
+        assert_eq!(kart_engine_gen(1, "burst1", 1), 1); // 爆烈 C1
+
+        // Verify SelectKartGen filter shows ONLY matching generation & resets page to 0!
+        menu.dispatch_hit(MenuHitAction::OpenKartPicker);
+        menu.kart_page = 3;
+        menu.dispatch_hit(MenuHitAction::SelectKartGen(Some(7))); // Z7
+        assert_eq!(menu.kart_page, 0);
+        let z7_only = menu.filtered_kart_indices();
+        assert!(z7_only.len() >= 40, "expected >= 40 Z7 karts, got {}", z7_only.len());
+        for &idx in &z7_only {
+            assert_eq!(menu.kart_gen_of(idx), 7);
         }
     }
 }

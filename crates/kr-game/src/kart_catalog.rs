@@ -127,7 +127,9 @@ impl KartCatalog {
             }
         }
 
-        // 3) Order iconic karts first for convenient `Tab` menu browsing, then all others by `kart_id`.
+        // 3) Order karts by engine generation (`1=C1, 2=E2, 3=G3, 4=R4, 5=PRO, 6=SR, 7=Z7, 8+=HT...`,
+        //    unclassified `0` last), placing iconic flagship models first within each generation,
+        //    then remaining models by ascending `kart_id`.
         let preferred_folders = [
             "cotton7",
             "saber7",
@@ -147,26 +149,15 @@ impl KartCatalog {
             "solid",
             "burst",
         ];
-        parsed.sort_by_key(|e| e.kart_id);
-
-        let mut entries: Vec<KartEntry> = Vec::with_capacity(parsed.len() + 1);
-        let mut used = vec![false; parsed.len()];
-        for pref in preferred_folders {
-            if let Some(pos) = parsed
+        parsed.sort_by_key(|e| {
+            let gen_key = if e.grade == 0 { u8::MAX } else { e.grade };
+            let pref_rank = preferred_folders
                 .iter()
-                .position(|e| e.folder.eq_ignore_ascii_case(pref))
-            {
-                if !used[pos] {
-                    used[pos] = true;
-                    entries.push(parsed[pos].clone());
-                }
-            }
-        }
-        for (i, e) in parsed.into_iter().enumerate() {
-            if !used[i] {
-                entries.push(e);
-            }
-        }
+                .position(|p| e.folder.eq_ignore_ascii_case(p))
+                .unwrap_or(usize::MAX);
+            (gen_key, pref_rank, e.kart_id)
+        });
+        let mut entries = parsed;
 
         // Fallback if VFS had no `itemTable.xml`
         if entries.is_empty() {
