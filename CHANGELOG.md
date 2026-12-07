@@ -4,6 +4,32 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf47] — 2026-12-07 — Authentic 3D-Tracked Missile Aiming, Corkscrew Rocket Flight & 3D Impact Explosions
+
+### Summary
+Disassembled `kartrider_unpacked.exe` (`GoItemRocket::update` `0x65d3c0`, `GoItemRocket::render` `0x65e3b0`, `GoItemMagnet::render` `0x660fc0`, `ReUiSprite` `0x57521a`, `ChallengeItemStage::spawnTarget` `0x7399c0`) and resolved all six root causes behind drifting reticles, wrong animations, and fallback target models in Rookie Driver's License Lesson 05 (`导弹练习`, `0x04`) and all Rocket/Magnet modes:
+
+1. **In-Place Crosshair Rotation Pivot & Exact 3D Target-Sticking Projection** ([crates/kr-ui/src/overlay_builder.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/overlay_builder.rs), [crates/kr-ui/src/stage_flow.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/stage_flow.rs)):
+   - Fixed catastrophic pivot bug in `UiQuad::sprite_rotated` calls where screen-space `[cx, cy]` was passed instead of local `[half, half]` (causing the reticle to orbit in a ~2000 px circle as it rotated).
+   - Implemented exact `0x65e3b0` / `0x660fc0` 3D screen-space projection via `HudCameraContext` using interpolated frame poses (zero sub-frame lag):
+     - **Stage 0 (`Aim`, green `crosshaira`, `256 px`)**: projected at `caster + 2.0 * fwd + 1.5 * up`.
+     - **Stage 1 (`InRange`, yellow `crosshairb`)**: `t = ((score_d - 0.1) / 0.9).clamp(0, 1)`, exact `fsqrt` sizing `t.sqrt() * 128 + 128`, gliding linearly from `screen_caster` onto `screen_target`.
+     - **Stage 2 (`OnTarget`, red `crosshairc`, `64..128 px` 200 ms pulse)**: sticks dead-center onto `screen_target` (`target + 2.0 * target.rot.col(1) + 1.5 * target.rot.col(2)`).
+     - **Stage 3 (`Alert`, incoming rocket/waterfly, `192..256 px`)**: projected directly onto the player kart (`player - 2.0 * fwd + 1.5 * up`).
+   - Removed non-original floating English text (`"AIMING - HOLD CTRL"` / `"LOCKED - RELEASE CTRL!"`) over the reticle (top localized Mission HUD pill displays crisp status).
+2. **Authentic 3D Target Dummy Orientation & Web Pack Prefetching** ([crates/kr-game/src/course.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/course.rs), [crates/kr-game/src/ai.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/ai.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs), [crates/kr-ui/src/stage_flow.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/stage_flow.rs)):
+   - Preserved `ToDummy.rot_3x3` (`dummy_target_rots`) and applied `Mat4::from_translation(...) * Mat4::from_mat3(ai.rot)` so `target2.1s` (Lodumani), `target.1s`, `iron.1s`, `scaver.1s`, and `brodi.1s` face the player cleanly instead of backwards.
+   - Added `stage_challengeItem.rho` (500 KB) and `stage_challengeFlag.rho` (48 KB) to `missing_packs_for_race` so Web/WASM missions stream authentic 3D License target dummies instead of falling back to AI kart rigs.
+3. **Nose-First Corkscrewing 3D Missile (`item/rocket/item01.1s`) & Native 3D Explosion (`item/rocket/item02.1s`)** ([crates/kr-render/src/track_anim.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-render/src/track_anim.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs), [crates/kr-ui/src/stage_flow.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/stage_flow.rs)):
+   - Added `TrackAnimator::apply_with_parent` with live camera-facing `ReBillboard` orientation support.
+   - Fixed missile basis to exact `0x65e008..0x65e0b9` (`col1 = -dir` nose-first), removed duplicate `+1.2 m` launch Z offset, refined homing flight progression `(1 - e^(-3.5*s^2)) / (1 - e^-3.5)` so the rocket arcs cleanly into center frame, and drove `item01.1s`'s native 3-turn corkscrew `PRSTontroller` + 30 FPS UV-flipbook exhaust flames (`Sphere04`/`Sphere02`).
+   - Added a 4-slot animated `item/rocket/item02.1s` 3D explosion pool triggered on `RaceEvent::ItemHit { item: Rocket, blocked: false }` (`1500 ms` flash sphere `boom-1` + shockwave ring `ro-ring` + camera-facing `ro-boom-2` billboard + rising `ro-boom-1` smoke rings), holding forward `DriveCameraman` and suppressing generic `FINISH!` overlay during `rocket_target` `FinishHold` so the impact blast plays unobstructed.
+4. **Verification**:
+   - All **30 / 30** `kr-game` unit tests pass (`RUST_MIN_STACK=16777216`), plus updated 1080p headless capture test (`renders_1080p_license_missile_crosshair_and_lucci_coins`) asserting `< 0.5 px` target lock accuracy across 90° rotation and off-center angles and visually confirming Lodumani facing, corkscrew rocket, and both explosion stages.
+   - Verified live in Chrome WebGPU (`20261206-obf47`, `60 FPS | 0.45–0.50 ms`, `0` console/network errors) on Rookie Lesson 05 (`导弹练习`, `village_C005`): 3D Lodumani bullseye dummy streams cleanly, red rotating crosshair locks dead-center on his chest bullseye, corkscrew rocket fires nose-first with exhaust flame, impacts with 3D blast/smoke, and completes `科目通过`.
+
+---
+
 ## [20261206-obf46] — 2026-12-06 — Retina HD Remastered Story Mode & Driver's License Artwork (Wave 1)
 
 ### Summary

@@ -283,12 +283,13 @@ impl AiKart {
     }
 
     /// Places a mission rival or target dummy `lead_m` ahead along the course spline (or at an
-    /// explicit `ToDummy` target position when `override_pos` is provided), snapped cleanly to
-    /// the drivable road surface.
+    /// explicit `ToDummy` target position/rotation when `override_pos`/`override_rot` are provided),
+    /// snapped cleanly to the drivable road surface.
     pub fn place_for_mission(
         &mut self,
         lead_m: f32,
         override_pos: Option<Vec3>,
+        override_rot: Option<Mat3>,
         course: &CourseGraph,
         track: &TrackCollisionWorld,
     ) {
@@ -302,9 +303,21 @@ impl AiKart {
         } else {
             return;
         };
-        let fwd = Vec3::new(dir.x, dir.y, 0.0).normalize_or(self.forward);
-        let up = Vec3::Z;
-        let right = fwd.cross(up).normalize_or(Vec3::X);
+        let (fwd, right, rot) = if let Some(r) = override_rot {
+            // Exact `ChallengeItemStage::spawnTarget` (`0x739aa7`) orientation from `ToDummy.rot_3x3`:
+            // `col(0) = right`, `col(1) = -forward`, `col(2) = up`.
+            let f = (-r.y_axis).normalize_or(self.forward);
+            let ri = r
+                .x_axis
+                .normalize_or(f.cross(r.z_axis.normalize_or(Vec3::Z)).normalize_or(Vec3::X));
+            (f, ri, r)
+        } else {
+            let f = Vec3::new(dir.x, dir.y, 0.0).normalize_or(self.forward);
+            let u = Vec3::Z;
+            let ri = f.cross(u).normalize_or(Vec3::X);
+            (f, ri, Mat3::from_cols(ri, -f, u))
+        };
+        let z_clear = if self.is_stationary_target { 0.0 } else { 0.35 };
         let snapped_z = track
             .raycast_road_only_fast(
                 pt + Vec3::Z * 4.5,
@@ -312,8 +325,8 @@ impl AiKart {
                 false,
                 &mut self.ray_scratch,
             )
-            .map(|h| h.point.z + 0.35)
-            .unwrap_or(pt.z + 0.35);
+            .map(|h| h.point.z + z_clear)
+            .unwrap_or(pt.z + z_clear);
         let final_pos = Vec3::new(pt.x, pt.y, snapped_z);
         self.pos = final_pos;
         self.prev_pos = final_pos;
@@ -322,7 +335,7 @@ impl AiKart {
         self.forward = fwd;
         self.visual_forward = fwd;
         self.smooth_lateral_right = right;
-        self.rot = Mat3::from_cols(right, -fwd, up);
+        self.rot = rot;
         self.cur_lane = 0.0;
         self.spline_s = placed_s;
         self.post_finish_coast_s = 0.0;

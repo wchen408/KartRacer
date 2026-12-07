@@ -34,9 +34,49 @@ use crate::bml_hud::ParsedHud;
 use crate::menu_ui::{MenuScreen, MenuState, RoomModal, append_race_pause_popup_quads, build_menu_quads};
 pub use crate::overlay_builder::{AwardPodiumState, MissionHudAction, PodiumAction, PodiumEntry};
 use crate::overlay_builder::{
-    StackStr, UiTextures, append_award_podium_overlay_quads, build_race_hud_quads_with_summaries,
-    mission_hud_hit_test,
+    HudCameraContext, StackStr, UiTextures, append_award_podium_overlay_quads,
+    build_race_hud_quads_with_summaries, mission_hud_hit_test,
 };
+
+/// Instanced animated `.1s` prop slot (e.g. corkscrew `item/rocket/item01.1s` or `item02.1s` explosion).
+#[derive(Debug, Clone)]
+struct AnimatedPropSlot {
+    static_group: Option<usize>,
+    animator: TrackAnimator,
+}
+
+impl AnimatedPropSlot {
+    fn set_visible(&self, gpu_scene: &mut GpuScene, visible: bool) {
+        if let Some(sg) = self.static_group {
+            gpu_scene.set_group_visible(sg, visible);
+        }
+        self.animator.set_all_visible(gpu_scene, visible);
+    }
+
+    fn apply(
+        &mut self,
+        queue: &wgpu::Queue,
+        gpu_scene: &mut GpuScene,
+        parent_world: Mat4,
+        cam_eye_up: Option<(Vec3, Vec3)>,
+        elapsed_ms: f32,
+    ) {
+        if let Some(sg) = self.static_group {
+            gpu_scene.set_group_visible(sg, true);
+            gpu_scene.set_group_transform(queue, sg, parent_world);
+        }
+        self.animator
+            .apply_with_parent(queue, gpu_scene, parent_world, cam_eye_up, elapsed_ms);
+    }
+}
+
+/// Active native 3D rocket impact explosion (`item/rocket/item02.1s`, `1500 ms` `Affect` state).
+#[derive(Debug, Clone, Copy)]
+struct ActiveRocketExplosion {
+    pos: Vec3,
+    started_at_ms: u32,
+    duration_ms: u32,
+}
 
 /// Maximum discrete press/release transitions buffered per frame (`0x5aa680` DirectInput FIFO = 32).
 const MAX_KEY_EVENTS: usize = 32;
@@ -453,8 +493,14 @@ pub struct KartRiderSession {
     pub cube_groups: Vec<usize>,
     /// Authentic 3D `ToLucci` gold coins (`item/lucci/item00.1s`, spinning at 4s period per `0x596350`).
     pub lucci_groups: Vec<usize>,
-    /// Pool of 3D in-flight Rocket/WaterFly projectiles (`item/rocket/item01.1s`).
+    /// Pool of 3D in-flight Rocket/WaterFly projectiles (`item/rocket/item01.1s`, corkscrew + flames).
     pub missile_groups: Vec<usize>,
+    missile_slots: Vec<AnimatedPropSlot>,
+    /// Pool of 3D rocket impact explosions (`item/rocket/item02.1s`, `1500 ms` `Affect` state).
+    explosion_slots: Vec<AnimatedPropSlot>,
+    active_explosions: Vec<ActiveRocketExplosion>,
+    /// Latest interpolated 3D camera + crosshair target anchors for `build_overlay_quads_into`.
+    last_hud_cam_ctx: Option<HudCameraContext>,
     /// Pool of 3D WaterBomb / TimeBomb spheres (`item/waterBomb/item00.1s`).
     pub waterbomb_groups: Vec<usize>,
     /// 3D Red Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
@@ -745,6 +791,10 @@ impl KartRiderSession {
             cube_groups: Vec::new(),
             lucci_groups: Vec::new(),
             missile_groups: Vec::new(),
+            missile_slots: Vec::new(),
+            explosion_slots: Vec::new(),
+            active_explosions: Vec::with_capacity(4),
+            last_hud_cam_ctx: None,
             waterbomb_groups: Vec::new(),
             flag_group: None,
             flag_zone_group: None,
@@ -1086,7 +1136,11 @@ impl KartRiderSession {
                     char_names.push(r.char_name.as_str());
                 }
             }
-            for extra_pack in ["sound_bgm_single.rho"] {
+            for extra_pack in [
+                "sound_bgm_single.rho",
+                "stage_challengeItem.rho",
+                "stage_challengeFlag.rho",
+            ] {
                 for arch in &self.vfs.manifest().archives {
                     if arch.file_name.eq_ignore_ascii_case(extra_pack)
                         && !self.vfs.has_pack(&arch.file_name)
@@ -2222,21 +2276,39 @@ impl KartRiderSession {
         }
         let lucci_groups: Vec<usize> = (lucci_start..owned_scenes.len()).collect();
 
-        // Pool of 4 in-flight 3D Rocket / WaterFly projectiles (`item/rocket/item01.1s`)
+        // Pool of 4 animated 3D Rocket / WaterFly projectiles (`item/rocket/item01.1s` with native
+        // 3-turn corkscrew spiral `PRSTontroller` & 30 FPS exhaust flame UV flipbooks) +
+        // 4 native 3D Rocket impact explosions (`item/rocket/item02.1s`, `1500 ms` `Affect` state)
         // and 6 3D WaterBomb spheres (`item/waterBomb/item00.1s`).
-        let missile_start = owned_scenes.len();
+        let mut missile_slots = Vec::new();
+        let mut explosion_slots = Vec::new();
         if cfg.mode.is_item_mode() {
-            if let Some((rocket_sc, _)) = load_vfs_1s_prop(&self.vfs, "item/rocket/item01.1s") {
-                let r_dirs = vec![
-                    "KartRider/item/rocket".to_string(),
-                    "item/rocket".to_string(),
-                ];
-                for _ in 0..4 {
-                    owned_scenes.push((rocket_sc.clone(), None, None, r_dirs.clone()));
-                }
-            }
+            let r_dirs = vec![
+                "KartRider/item/rocket".to_string(),
+                "item/rocket".to_string(),
+            ];
+            missile_slots = push_animated_prop_slots(
+                &self.vfs,
+                "item/rocket/item01.1s",
+                &r_dirs,
+                4,
+                &mut owned_scenes,
+            );
+            explosion_slots = push_animated_prop_slots(
+                &self.vfs,
+                "item/rocket/item02.1s",
+                &r_dirs,
+                4,
+                &mut owned_scenes,
+            );
         }
-        let missile_groups: Vec<usize> = (missile_start..owned_scenes.len()).collect();
+        let missile_groups: Vec<usize> = missile_slots
+            .iter()
+            .filter_map(|s| {
+                s.static_group
+                    .or_else(|| (!s.animator.is_empty()).then_some(s.animator.base_group()))
+            })
+            .collect();
 
         let wb_start = owned_scenes.len();
         if cfg.mode.is_item_mode() {
@@ -2423,11 +2495,18 @@ impl KartRiderSession {
         self.cube_groups = cube_groups;
         self.lucci_groups = lucci_groups;
         self.missile_groups = missile_groups;
+        self.missile_slots = missile_slots;
+        self.explosion_slots = explosion_slots;
+        self.active_explosions.clear();
+        self.last_hud_cam_ctx = None;
         self.waterbomb_groups = waterbomb_groups;
         self.flag_group = flag_group;
         self.flag_zone_group = flag_zone_group;
-        for &mgrp in &self.missile_groups {
-            self.gpu_scene.set_group_visible(mgrp, false);
+        for slot in &self.missile_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
+        }
+        for slot in &self.explosion_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
         }
         for &wgrp in &self.waterbomb_groups {
             self.gpu_scene.set_group_visible(wgrp, false);
@@ -2633,9 +2712,37 @@ impl KartRiderSession {
             }
             self.world
                 .dispatch_audio(&self.events_scratch, &self.vfs, &mut self.bank, &self.mixer);
+            self.spawn_visual_fx_from_events();
         }
         self.render_interp_alpha = interp_alpha.clamp(0.0, 1.0);
         self.sync_transforms_and_camera(&gpu.queue, render_dt_s.clamp(0.0002, 0.1));
+    }
+
+    fn spawn_visual_fx_from_events(&mut self) {
+        if self.explosion_slots.is_empty() || self.events_scratch.is_empty() {
+            return;
+        }
+        let now_ms = self.world.now_ms;
+        for ev in &self.events_scratch {
+            if let RaceEvent::ItemHit {
+                target_idx,
+                item: kr_game::ItemKind::Rocket,
+                blocked: false,
+                ..
+            } = *ev
+            {
+                if target_idx < self.world.total_racers() {
+                    if self.active_explosions.len() >= self.explosion_slots.len() {
+                        self.active_explosions.remove(0);
+                    }
+                    self.active_explosions.push(ActiveRocketExplosion {
+                        pos: self.world.racer_pos(target_idx),
+                        started_at_ms: now_ms,
+                        duration_ms: 1500,
+                    });
+                }
+            }
+        }
     }
 
     /// Advances pure simulation in `<= 2ms` substeps without updating GPU scene transforms.
@@ -2676,6 +2783,7 @@ impl KartRiderSession {
         }
         self.world
             .dispatch_audio(&self.events_scratch, &self.vfs, &mut self.bank, &self.mixer);
+        self.spawn_visual_fx_from_events();
     }
 
     pub fn sync_transforms_and_camera(&mut self, queue: &wgpu::Queue, dt_sec: f32) {
@@ -2728,7 +2836,10 @@ impl KartRiderSession {
             ref mut ghost_anim,
             ref cube_groups,
             ref lucci_groups,
-            ref missile_groups,
+            ref mut missile_slots,
+            ref mut explosion_slots,
+            ref mut active_explosions,
+            ref mut last_hud_cam_ctx,
             ref waterbomb_groups,
             flag_group,
             flag_zone_group,
@@ -3193,10 +3304,10 @@ impl KartRiderSession {
                 let visible = !ai.target_hit_done;
                 gpu_scene.set_group_visible(*tgrp, visible);
                 if visible {
-                    let fwd = ai.forward.normalize_or(Vec3::Y);
-                    let yaw = (-fwd.x).atan2(fwd.y) + std::f32::consts::PI;
+                    // Exact `ChallengeItemStage::spawnTarget` (`0x739aa7`) orientation: `ai.rot` carries
+                    // the native `ToDummy.rot_3x3` basis (`-col1` faces player in `target2.1s`).
                     let m = Mat4::from_translation(ai.pos + Vec3::Z * *tz_lift)
-                        * Mat4::from_rotation_z(yaw);
+                        * Mat4::from_mat3(ai.rot);
                     gpu_scene.set_group_transform(queue, *tgrp, m);
                 }
                 continue;
@@ -3335,19 +3446,24 @@ impl KartRiderSession {
             }
         }
 
-        // 3c) Live 3D Parabolic Homing Missiles (`item/rocket/item01.1s`, `0x65d3c0`)
-        for (i, &grp) in missile_groups.iter().enumerate() {
+        // 3c) Live 3D Parabolic Homing Missiles (`item/rocket/item01.1s`, `0x65d3c0` / `0x65e008`):
+        //     Exact `-Y` forward basis (`col1 = -dir`, `col0 = col1 × Z`, `col2 = col0 × col1`) +
+        //     native `PRSTontroller` 3-turn corkscrew spiral & 30 FPS UV-scrolling exhaust flames!
+        for (i, slot) in missile_slots.iter_mut().enumerate() {
             if let Some(mis) = world.active_missiles.get(i) {
-                gpu_scene.set_group_visible(grp, true);
                 let dir = mis.dir.normalize_or(Vec3::Y);
-                let yaw = (-dir.x).atan2(dir.y);
-                let pitch = dir.z.clamp(-0.95, 0.95).asin();
-                let m = Mat4::from_translation(mis.pos)
-                    * Mat4::from_rotation_z(yaw)
-                    * Mat4::from_rotation_x(pitch);
-                gpu_scene.set_group_transform(queue, grp, m);
+                let col1 = -dir;
+                let col0 = col1.cross(Vec3::Z).normalize_or(Vec3::X);
+                let col2 = col0.cross(col1).normalize_or(Vec3::Z);
+                let mis_pos = mis.prev_pos.lerp(mis.pos, alpha);
+                let parent_m = Mat4::from_translation(mis_pos)
+                    * Mat4::from_mat3(Mat3::from_cols(col0, col1, col2));
+                let elapsed_ms = ((now_ms.saturating_sub(mis.started_at_ms)) as f32
+                    - (1.0 - alpha) * 2.0)
+                    .max(0.0);
+                slot.apply(queue, gpu_scene, parent_m, None, elapsed_ms);
             } else {
-                gpu_scene.set_group_visible(grp, false);
+                slot.set_visible(gpu_scene, false);
             }
         }
 
@@ -3485,10 +3601,12 @@ impl KartRiderSession {
         //   focusing on the driver (`dist = 8.0`, `yaw` 6000 ms loop `π-1.32 -> π+1.20 -> π-1.32`,
         //   `pitch` 5000 ms loop `0.50 -> 0.25 -> 0.50`, `focus = pos + (0,0,1)`, `hfov = 75°`).
         // - During `Init` / `Countdown`: intro pan from front-left 3/4 smoothly behind the kart.
+        let watching_explosion =
+            !active_explosions.is_empty() && world.phase == RacePhase::FinishHold;
         let in_intro_pan = !race_finished
             && !world.config.skip_countdown
             && matches!(world.phase, RacePhase::Init | RacePhase::Countdown(_));
-        if race_finished {
+        if race_finished && !watching_explosion {
             let surround_dist = 8.0f32;
             let yaw = eval_surround_loop(
                 *finish_cam_elapsed_ms,
@@ -3544,6 +3662,93 @@ impl KartRiderSession {
         *cam_hfov_43_deg += (target_hfov_43 - *cam_hfov_43_deg) * tf;
         let half_h = 0.5 * cam_hfov_43_deg.to_radians();
         camera.fovy_rad = 2.0 * (half_h.tan() / (4.0 / 3.0)).atan();
+
+        // 4a) Live 3D Rocket Impact Explosions (`item/rocket/item02.1s`, `1500 ms` `Affect` state)
+        //     updated right after camera finalization so `Plane01` (`ro-boom-2`) billboard faces `camera.eye`!
+        active_explosions.retain(|e| now_ms < e.started_at_ms.saturating_add(e.duration_ms));
+        for (i, slot) in explosion_slots.iter_mut().enumerate() {
+            if let Some(exp) = active_explosions.get(i) {
+                let elapsed_ms = ((now_ms.saturating_sub(exp.started_at_ms)) as f32
+                    - (1.0 - alpha) * 2.0)
+                    .max(0.0);
+                slot.apply(
+                    queue,
+                    gpu_scene,
+                    Mat4::from_translation(exp.pos),
+                    Some((camera.eye, camera.up)),
+                    elapsed_ms,
+                );
+            } else {
+                slot.set_visible(gpu_scene, false);
+            }
+        }
+
+        // 4a2) Exact `GoItemRocket::render` (`0x65e3b0`) & `GoItemMagnet::render` (`0x660fc0`) 3D
+        //      crosshair anchor points using interpolated render poses so the reticle sticks dead-on
+        //      with zero sub-frame lag!
+        let p_fwd = p_pose.forward.normalize_or(Vec3::Y);
+        let p_up = p_pose.up.normalize_or(Vec3::Z);
+        let caster_aim_world = p_pose.pos + p_fwd * 2.0 + p_up * 1.5;
+        let victim_alert_world = p_pose.pos - p_fwd * 2.0 + p_up * 1.5;
+        let target_aim_world = world.player_aim.and_then(|aim| {
+            let t_idx = aim.target_idx?;
+            if t_idx >= world.total_racers() {
+                return None;
+            }
+            let (t_pos, t_rot) = if t_idx == 0 {
+                let right = p_fwd.cross(p_up).normalize_or(Vec3::X);
+                (p_pose.pos, Mat3::from_cols(right, -p_fwd, p_up))
+            } else if t_idx < ai_base {
+                let ri = t_idx - 1;
+                let r = &world.remote_karts[ri];
+                let curr = KartRenderPose {
+                    pos: r.net.pos,
+                    forward: r.net.forward,
+                    up: r.net.up,
+                };
+                let pose = prev_remote_poses
+                    .get(ri)
+                    .copied()
+                    .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
+                let f = pose.forward.normalize_or(Vec3::Y);
+                let u = pose.up.normalize_or(Vec3::Z);
+                let right = f.cross(u).normalize_or(Vec3::X);
+                (pose.pos, Mat3::from_cols(right, -f, u))
+            } else {
+                let ai_i = t_idx - ai_base;
+                let ai = &world.ai_karts[ai_i];
+                if ai.is_stationary_target {
+                    let lift = target_dummy_groups
+                        .get(ai_i)
+                        .and_then(|x| x.map(|(_, l)| l))
+                        .unwrap_or(0.0);
+                    (ai.pos + Vec3::Z * lift, ai.rot)
+                } else {
+                    let u = ai.rot.z_axis.normalize_or(Vec3::Z);
+                    let curr = KartRenderPose {
+                        pos: ai.pos,
+                        forward: ai.visual_forward,
+                        up: u,
+                    };
+                    let pose = prev_ai_poses
+                        .get(ai_i)
+                        .copied()
+                        .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
+                    let f = pose.forward.normalize_or(Vec3::Y);
+                    let pu = pose.up.normalize_or(Vec3::Z);
+                    let right = f.cross(pu).normalize_or(Vec3::X);
+                    (pose.pos, Mat3::from_cols(right, -f, pu))
+                }
+            };
+            // Exact `0x65e54e..0x65e5fe`: `target.pos + 2.0 * target.rot.col(1) + 1.5 * target.rot.col(2)`.
+            Some(t_pos + t_rot.y_axis * 2.0 + t_rot.z_axis * 1.5)
+        });
+        *last_hud_cam_ctx = Some(HudCameraContext {
+            view_proj: camera.view_proj(render_opts.left_handed_world),
+            caster_aim_world,
+            target_aim_world,
+            victim_alert_world,
+        });
 
         // 4b) Update player booster torches, SR-X9 Heart Torch & camera-facing sun-core nozzle flares
         //     right after camera update so billboards align with zero 1-frame lag!
@@ -4897,9 +5102,13 @@ impl KartRiderSession {
         for &lgrp in &self.lucci_groups {
             self.gpu_scene.set_group_visible(lgrp, false);
         }
-        for &mgrp in &self.missile_groups {
-            self.gpu_scene.set_group_visible(mgrp, false);
+        for slot in &self.missile_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
         }
+        for slot in &self.explosion_slots {
+            slot.set_visible(&mut self.gpu_scene, false);
+        }
+        self.active_explosions.clear();
         for &wgrp in &self.waterbomb_groups {
             self.gpu_scene.set_group_visible(wgrp, false);
         }
@@ -5370,11 +5579,16 @@ impl KartRiderSession {
             return;
         }
         let mut summaries = self.summaries_scratch.borrow_mut();
+        let cam_ctx = self.last_hud_cam_ctx.map(|mut c| {
+            c.view_proj = self.camera.view_proj(self.render_opts.left_handed_world);
+            c
+        });
         build_race_hud_quads_with_summaries(
             &self.hud,
             &self.world,
             &self.ui_tex,
             self.menu.lucci,
+            cam_ctx.as_ref(),
             vw,
             vh,
             &mut summaries,
@@ -6549,6 +6763,49 @@ fn build_item_cube_scene() -> CompiledScene {
 }
 
 /// Loads any shipped `.1s` prop (Lucci coin, homing Rocket, WaterBomb, Flag, Target Dummy) from VFS.
+fn push_animated_prop_slots(
+    vfs: &Vfs,
+    vfs_path: &str,
+    dirs: &[String],
+    count: usize,
+    owned_scenes: &mut Vec<(CompiledScene, Option<String>, Option<String>, Vec<String>)>,
+) -> Vec<AnimatedPropSlot> {
+    let mut out = Vec::with_capacity(count);
+    let Ok(bytes) = vfs.read(vfs_path) else {
+        return out;
+    };
+    let Ok(obj) = parse_reobject(&bytes) else {
+        return out;
+    };
+    let mut compiled = compile_animated_scene(&obj, Mat4::IDENTITY);
+    compiled.static_scene.merge_static_batches();
+    let has_static = !compiled.static_scene.batches.is_empty();
+    let has_dynamic = !compiled.dynamic_scenes.is_empty();
+    if !has_static && !has_dynamic {
+        return out;
+    }
+    for _ in 0..count {
+        let static_group = if has_static {
+            let idx = owned_scenes.len();
+            owned_scenes.push((compiled.static_scene.clone(), None, None, dirs.to_vec()));
+            Some(idx)
+        } else {
+            None
+        };
+        let dyn_base = owned_scenes.len();
+        for dsc in &compiled.dynamic_scenes {
+            owned_scenes.push((dsc.clone(), None, None, dirs.to_vec()));
+        }
+        let mut anim = compiled.animator.clone();
+        anim.bind_base_group(dyn_base);
+        out.push(AnimatedPropSlot {
+            static_group,
+            animator: anim,
+        });
+    }
+    out
+}
+
 fn load_vfs_1s_prop(vfs: &Vfs, path: &str) -> Option<(CompiledScene, f32)> {
     let bytes = vfs.read(path).ok()?;
     let obj = parse_reobject(&bytes).ok()?;
