@@ -29,9 +29,16 @@ fn vs_ui(v: UiVsIn) -> UiVsOut {
 
 @fragment
 fn fs_ui(in: UiVsOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(tex_ui, samp_ui, in.uv);
+    var texel = textureSample(tex_ui, samp_ui, in.uv);
+    var tint = in.color;
+    // Negative vertex alpha requests true Rec.709 monochrome grayscale (used for unowned garage items).
+    if tint.a < 0.0 {
+        let luma = dot(texel.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        texel = vec4<f32>(luma, luma, luma, texel.a);
+        tint.a = -tint.a;
+    }
     // Vertex color is pre-converted from sRGB to linear on CPU once per quad (zero per-pixel pow!).
-    let out_col = texel * in.color;
+    let out_col = texel * tint;
     if out_col.a < 0.004 {
         discard;
     }

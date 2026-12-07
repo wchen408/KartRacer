@@ -4,6 +4,17 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf45] — 2026-12-06 — True Rec.709 Grayscale Unowned Previews & Owned-Only Kart Cycling
+
+### Summary
+- **True Monochrome Grayscale for Unowned Karts & Characters** ([crates/kr-render/src/shader_ui.wgsl](file:///Users/t/workspace/kartrider-rs/crates/kr-render/src/shader_ui.wgsl), [crates/kr-render/src/overlay.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-render/src/overlay.rs), [crates/kr-ui/src/menu_ui.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/menu_ui.rs)):
+  - Added zero-overhead Rec.709 luminance desaturation (`tint.a < 0.0` flag in `fs_ui`, preserving premultiplied alpha exactness without expanding `UiVertex` or adding extra pipelines) so unowned 3D kart and rider previews render in crisp true monochrome grayscale and only appear in full color once owned/purchased.
+- **Consistent Owned-First Sorting Across Garage, Character Picker & Keyboard Switching**:
+  - Updated `step_value` (`cursor == 3`) to cycle strictly among owned karts so keyboard kart switching never mixes unowned shop karts into owned selection.
+  - Added `MenuState::sorted_char_indices()` and brought Character Picker (`build_char_picker_modal`) into full visual parity with Kart Picker (equipped/owned riders up front in full color; unowned riders pushed back in frosted cool-slate true grayscale with metallic padlock and coin `购买` button).
+
+---
+
 ## [20261206-obf44] — 2026-12-06 — Drift-End DirectInput SAB Ring, Motorcycle Floor Outline Fix & Garage Ownership UI
 
 ### Summary

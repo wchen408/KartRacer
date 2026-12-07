@@ -957,6 +957,30 @@ impl MenuState {
         out
     }
 
+    /// Returns `self.characters` indices sorted for `CharPicker`:
+    /// equipped character first, then all other owned characters, then unowned characters last.
+    pub fn sorted_char_indices(&self) -> Vec<usize> {
+        let mut owned_other = Vec::with_capacity(self.characters.len());
+        let mut unowned = Vec::with_capacity(self.characters.len());
+        let mut out = Vec::with_capacity(self.characters.len());
+        if self.char_idx < self.characters.len() {
+            out.push(self.char_idx);
+        }
+        for (i, ch) in self.characters.iter().enumerate() {
+            if i == self.char_idx {
+                continue;
+            }
+            if self.owns_char(ch) {
+                owned_other.push(i);
+            } else {
+                unowned.push(i);
+            }
+        }
+        out.extend(owned_other);
+        out.extend(unowned);
+        out
+    }
+
     /// Returns the kart folders needing standalone 3D previews (`KartPicker` 3x3 page).
     pub fn visible_preview_kart_dirs(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -1023,8 +1047,10 @@ impl MenuState {
             }
         }
         if self.modal == RoomModal::CharPicker {
-            for ch in self.characters.iter().take(8) {
-                push_unique(ch, &my_kart, false);
+            for idx in self.sorted_char_indices().into_iter().take(8) {
+                if let Some(ch) = self.characters.get(idx) {
+                    push_unique(ch, &my_kart, false);
+                }
             }
         }
         out
@@ -1102,10 +1128,21 @@ impl MenuState {
                 }
             }
             3 => {
-                if !self.karts.is_empty() {
-                    self.kart_idx = (self.kart_idx as isize + delta)
-                        .rem_euclid(self.karts.len() as isize)
-                        as usize;
+                // Keyboard kart cycling switches strictly among owned karts (equipped-first order)
+                // so unowned shop karts are never mixed into direct kart switching.
+                let owned_indices: Vec<usize> = self
+                    .sorted_kart_indices()
+                    .into_iter()
+                    .filter(|&i| self.karts.get(i).is_some_and(|k| self.owns_kart(k.kart_id)))
+                    .collect();
+                if !owned_indices.is_empty() {
+                    let cur_pos = owned_indices
+                        .iter()
+                        .position(|&i| i == self.kart_idx)
+                        .unwrap_or(0);
+                    let next_pos =
+                        (cur_pos as isize + delta).rem_euclid(owned_indices.len() as isize) as usize;
+                    self.kart_idx = owned_indices[next_pos];
                 }
             }
             4 => {
@@ -2900,6 +2937,35 @@ fn draw_rider_kart_portrait(
     kart_folder: &str,
     straight_front: bool,
 ) {
+    draw_rider_kart_portrait_tinted(
+        q,
+        tex,
+        vp,
+        cx,
+        cy,
+        box_w,
+        box_h,
+        char_name,
+        kart_folder,
+        straight_front,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rider_kart_portrait_tinted(
+    q: &mut Vec<UiQuad>,
+    tex: &UiTextures,
+    vp: &Vp,
+    cx: f32,
+    cy: f32,
+    box_w: f32,
+    box_h: f32,
+    char_name: &str,
+    kart_folder: &str,
+    straight_front: bool,
+    tint: [f32; 4],
+) {
     let prefix = if straight_front { "rider_front" } else { "rider" };
     let key = format!(
         "{prefix}:{}:{}",
@@ -2927,14 +2993,18 @@ fn draw_rider_kart_portrait(
             vp.l(draw_w),
             vp.l(draw_h),
             [0.0, 0.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0, 1.0],
+            tint,
         ));
         return;
     }
 
     // Fallback badge while a character `.rho` pack is downloading on WASM.
     let side = box_w.min(box_h) * 0.62;
-    let sig = char_sig_color(char_name);
+    let sig = if tint[3] < 0.0 {
+        [0.62, 0.65, 0.70, 0.78]
+    } else {
+        char_sig_color(char_name)
+    };
     q.push(UiQuad::rect(
         vp.x(cx - side * 0.5),
         vp.y(cy - side * 0.5),
@@ -2958,7 +3028,7 @@ fn draw_rider_kart_portrait(
             vp.l(fw),
             vp.l(fh),
             [0.0, 0.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0, 1.0],
+            tint,
         ));
     } else {
         draw_hd_text_center(
@@ -5767,11 +5837,12 @@ fn build_kart_picker_modal(
                 [1.0, 1.0, 1.0, 0.95],
             ));
         }
-        // Genuine 3D kart preview inside each Garage card (`stage_flow.rs` renders `kart:<folder>` on demand)
+        // Genuine 3D kart preview: full vibrant color ONLY when owned/purchased;
+        // true Rec.709 monochrome grayscale (negative alpha flag in `shader_ui.wgsl`) when unowned!
         let preview_tint = if owned {
             [1.0, 1.0, 1.0, 1.0]
         } else {
-            [0.64, 0.67, 0.73, 0.56]
+            [0.78, 0.80, 0.84, -0.78]
         };
         let kart_key = format!("kart:{}", k.folder.to_ascii_lowercase());
         if let Some(&prev) = tex.previews.get(&kart_key) {
@@ -6120,17 +6191,25 @@ fn build_char_picker_modal(
     let cw = 132.0;
     let ch = 172.0;
     let cur_kart = menu.current_kart_dir().to_string();
-    let chars = menu.characters.clone();
-    for (idx, ch_name) in chars.iter().take(8).enumerate() {
-        let col = idx % 4;
-        let row = idx / 4;
+    let sorted_chars = menu.sorted_char_indices();
+    for (slot, &idx) in sorted_chars.iter().take(8).enumerate() {
+        let Some(ch_name) = menu.characters.get(idx).cloned() else {
+            break;
+        };
+        let col = slot % 4;
+        let row = slot / 4;
         let cx = mx + 22.0 + col as f32 * (cw + 12.0);
         let cy = my + 54.0 + row as f32 * (ch + 14.0);
         let is_cur = idx == menu.char_idx;
+        let ch_owned = menu.owns_char(&ch_name);
         let card_rect = vp.rect(cx, cy, cw, ch);
         let action = MenuHitAction::PickChar(idx);
         let hovered = menu.is_rect_hovered(card_rect);
-        let card_tex = if is_cur || hovered {
+        let card_tex = if is_cur {
+            tex.hd.garage_card_active
+        } else if !ch_owned {
+            tex.hd.garage_card_locked
+        } else if hovered {
             tex.hd.garage_card_active
         } else {
             tex.hd.garage_card
@@ -6142,23 +6221,38 @@ fn build_char_picker_modal(
             vp.l(cw),
             vp.l(ch),
             [0.0, 0.0, 1.0, 1.0],
-            if hovered && !is_cur {
+            if hovered && !is_cur && ch_owned {
                 [1.04, 1.06, 1.10, 1.0]
             } else {
                 [1.0, 1.0, 1.0, 1.0]
             },
         ));
-        let cname = char_display_name(ch_name, zh);
+        let cname = char_display_name(&ch_name, zh);
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
-            vp.x(cx + cw * 0.5),
+            vp.x(cx + cw * 0.5 - if ch_owned { 0.0 } else { 5.0 }),
             vp.y(cy + 14.5),
-            vp.l(12.2),
+            vp.l(12.0),
             &cname,
-            [1.0, 1.0, 1.0, 1.0],
+            if ch_owned {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                [0.86, 0.89, 0.94, 0.96]
+            },
         );
-        draw_rider_kart_portrait(
+        if !ch_owned {
+            q.push(UiQuad::sprite(
+                tex.hd.kart_lock_badge.id,
+                vp.x(cx + cw - 20.0),
+                vp.y(cy + 10.5),
+                vp.l(15.0),
+                vp.l(15.0),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 0.95],
+            ));
+        }
+        draw_rider_kart_portrait_tinted(
             q,
             tex,
             vp,
@@ -6166,12 +6260,17 @@ fn build_char_picker_modal(
             cy + 88.0,
             100.0,
             96.0,
-            ch_name,
+            &ch_name,
             &cur_kart,
             false,
+            if ch_owned {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                [0.78, 0.80, 0.84, -0.78]
+            },
         );
         // Bilingual Character Store bio/tagline right below portrait
-        let cdesc = char_store_desc(ch_name, zh);
+        let cdesc = char_store_desc(&ch_name, zh);
         draw_hd_text_center(
             q,
             tex.hd.ui_font_clean,
@@ -6179,9 +6278,12 @@ fn build_char_picker_modal(
             vp.y(cy + 135.0),
             vp.l(8.2),
             cdesc,
-            [0.20, 0.29, 0.42, 1.0],
+            if ch_owned {
+                [0.20, 0.29, 0.42, 1.0]
+            } else {
+                [0.40, 0.45, 0.52, 0.92]
+            },
         );
-        let ch_owned = menu.owns_char(ch_name);
         if is_cur {
             draw_nine_slice(
                 q,
@@ -6204,22 +6306,71 @@ fn build_char_picker_modal(
                 [1.0, 1.0, 1.0, 1.0],
             );
         } else if !ch_owned {
-            let price = kr_store::char_shop_price(ch_name);
+            let price = kr_store::char_shop_price(&ch_name);
+            let can_afford = menu.lucci >= price;
             let tag = if zh {
-                format!("购买 {price} 金币")
+                format!("购买 {price}")
             } else {
-                format!("BUY {price} L")
+                format!("BUY {price}")
             };
+            let btn_w = 96.0;
+            let btn_x = cx + (cw - btn_w) * 0.5;
+            let btn_y = cy + 147.5;
             draw_nine_slice(
                 q,
-                tex.hd.pill_blue,
-                vp.x(cx + cw * 0.5 - 44.0),
+                if can_afford {
+                    tex.hd.ready_badge
+                } else {
+                    tex.hd.pill_blue
+                },
+                vp.x(btn_x),
+                vp.y(btn_y),
+                vp.l(btn_w),
+                vp.l(18.5),
+                vp.l(8.0),
+                vp.l(7.0),
+                if can_afford {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    [0.80, 0.84, 0.92, 0.96]
+                },
+            );
+            let coin_sz = 12.0;
+            let tw = measure_hd_text_for(tex.hd.ui_font, 8.8, &tag);
+            let gx = btn_x + (btn_w - (coin_sz + 3.5 + tw)) * 0.5;
+            q.push(UiQuad::sprite(
+                tex.hd.kart_buy_coin.id,
+                vp.x(gx),
+                vp.y(btn_y + 3.2),
+                vp.l(coin_sz),
+                vp.l(coin_sz),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 0.96],
+            ));
+            draw_hd_text(
+                q,
+                tex.hd.ui_font,
+                vp.x(gx + coin_sz + 3.5),
+                vp.y(btn_y + 4.0),
+                vp.l(8.8),
+                &tag,
+                if can_afford {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    [1.0, 0.93, 0.58, 0.96]
+                },
+            );
+        } else if menu.profile.is_some() {
+            draw_nine_slice(
+                q,
+                tex.hd.pill_emerald,
+                vp.x(cx + cw * 0.5 - 38.0),
                 vp.y(cy + 148.0),
-                vp.l(88.0),
+                vp.l(76.0),
                 vp.l(17.5),
                 vp.l(8.0),
                 vp.l(7.0),
-                [1.0, 1.0, 1.0, 1.0],
+                [0.95, 1.0, 0.97, 0.95],
             );
             draw_hd_text_center(
                 q,
@@ -6227,18 +6378,8 @@ fn build_char_picker_modal(
                 vp.x(cx + cw * 0.5),
                 vp.y(cy + 151.0),
                 vp.l(9.0),
-                &tag,
-                [1.0, 0.94, 0.54, 1.0],
-            );
-        } else if menu.profile.is_some() {
-            draw_hd_text_center(
-                q,
-                tex.hd.ui_font_clean,
-                vp.x(cx + cw * 0.5),
-                vp.y(cy + 151.0),
-                vp.l(9.5),
                 tr(zh, "已拥有", "OWNED"),
-                [0.10, 0.50, 0.28, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
             );
         }
         hits.push(UiHitBox {
@@ -7324,5 +7465,17 @@ mod tests {
                 kart_folder: unowned_folder,
             })
         );
+
+        // Keyboard kart switching (`step_value` on cursor 3) cycles strictly through OWNED karts!
+        menu.modal = RoomModal::None;
+        menu.cursor = 3;
+        for _ in 0..(owned_count + 3) {
+            menu.step_value(1);
+            assert!(
+                menu.owns_kart(menu.current_kart_id()),
+                "keyboard kart switching selected unowned kart #{}!",
+                menu.current_kart_id()
+            );
+        }
     }
 }

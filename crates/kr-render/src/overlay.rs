@@ -796,9 +796,12 @@ impl OverlayRenderer {
             let tid = if q.tex.0 < self.textures.len() { q.tex.0 } else { 0 };
             let mut lin_col = srgb_quad_color_to_linear(q.color);
             if self.textures[tid].premultiplied {
-                lin_col[0] *= lin_col[3];
-                lin_col[1] *= lin_col[3];
-                lin_col[2] *= lin_col[3];
+                // Preserve negative alpha sign (true Rec.709 grayscale flag in `shader_ui.wgsl`)
+                // while premultiplying RGB by actual alpha magnitude.
+                let a_mag = lin_col[3].abs();
+                lin_col[0] *= a_mag;
+                lin_col[1] *= a_mag;
+                lin_col[2] *= a_mag;
             }
             if let Some((c_pts, c_uvs)) = q.custom_quad {
                 for k in 0..4 {
