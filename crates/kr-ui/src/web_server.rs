@@ -3686,9 +3686,13 @@ mod tests {
             let hend = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
             let hdr = String::from_utf8_lossy(&raw[..hend]);
             assert!(hdr.starts_with("HTTP/1.1 200 OK\r\n"), "{url}: {hdr}");
-            assert!(hdr.contains("Content-Type: image/png"), "{url}: {hdr}");
             let body = &raw[hend + 4..];
-            assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "{url} must return valid PNG");
+            if hdr.contains("Content-Type: image/jpeg") {
+                assert!(body.starts_with(b"\xFF\xD8\xFF"), "{url} must return valid JPEG");
+            } else {
+                assert!(hdr.contains("Content-Type: image/png"), "{url}: {hdr}");
+                assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "{url} must return valid PNG");
+            }
         }
 
         let _ = fs::remove_dir_all(base);

@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::io::{self, Cursor, Write};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kr_game::{LicenseCatalog, StoryCatalog};
 use kr_rho::Vfs;
@@ -317,6 +318,63 @@ pub fn try_handle_campaign_route<W: Write>(
     Ok(false)
 }
 
+fn campaign_hd_dir() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        if let Ok(env_dir) = std::env::var("KR_CAMPAIGN_HD_DIR") {
+            let p = PathBuf::from(env_dir);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        let cwd_cand = PathBuf::from("assets/campaign_hd");
+        if cwd_cand.is_dir() {
+            return Some(cwd_cand);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                for up in [
+                    dir.join("assets/campaign_hd"),
+                    dir.join("../../assets/campaign_hd"),
+                    dir.join("../../../assets/campaign_hd"),
+                ] {
+                    if up.is_dir() {
+                        return Some(up);
+                    }
+                }
+            }
+        }
+        None
+    })
+    .as_ref()
+}
+
+fn read_campaign_hd(parts: &[&str]) -> Option<(&'static str, Vec<u8>)> {
+    let root = campaign_hd_dir()?;
+    let mut path = root.clone();
+    for &seg in parts {
+        if seg.is_empty() || seg.contains("..") || seg.contains('/') || seg.contains('\\') {
+            return None;
+        }
+        path.push(seg);
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let lower = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match lower.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => "image/png",
+    };
+    Some((mime, bytes))
+}
+
 fn resolve_campaign_asset(
     vfs: &Vfs,
     campaign: &CampaignCache,
@@ -330,6 +388,9 @@ fn resolve_campaign_asset(
             // `3` -> `license2@cn` L3, `4` -> `license3@cn` L2, `5` -> `license4@cn` L1, `6` -> `license5@cn` L1 Master)
             // and auto-trim KartRider's 512x256 power-of-two transparent padding!
             let idx = level.saturating_sub(1).min(5);
+            if let Some(hd) = read_campaign_hd(&["license_badge", &format!("{idx}.png")]) {
+                return Some(hd);
+            }
             let key = format!("licbadge:{idx}");
             let bytes = campaign.get_or_stitch(&key, || trim_license_badge(vfs, idx))?;
             Some(("image/png", bytes))
@@ -338,6 +399,9 @@ fn resolve_campaign_asset(
             let (code, file) = sub.split_once('/')?;
             if code.len() > 4 || file.is_empty() || file.contains('/') {
                 return None;
+            }
+            if let Some(hd) = read_campaign_hd(&["challenge_img", code, file]) {
+                return Some(hd);
             }
             let bytes = vfs.read(&format!("stage/challengeReady/{code}/{file}")).ok()?;
             let mime = if file.to_ascii_lowercase().ends_with(".jpg")
@@ -353,6 +417,9 @@ fn resolve_campaign_asset(
             if sub.is_empty() || sub.contains('/') {
                 return None;
             }
+            if let Some(hd) = read_campaign_hd(&["tip_img", sub]) {
+                return Some(hd);
+            }
             let bytes = vfs.read(&format!("dialog/challengeTip/scene/{sub}")).ok()?;
             let mime = if sub.to_ascii_lowercase().ends_with(".jpg") {
                 "image/jpeg"
@@ -365,6 +432,9 @@ fn resolve_campaign_asset(
             if sub.is_empty() || sub.contains('/') {
                 return None;
             }
+            if let Some(hd) = read_campaign_hd(&["story_banner", &format!("{sub}.png")]) {
+                return Some(hd);
+            }
             let key = format!("banner:{sub}");
             let bytes = campaign.get_or_stitch(&key, || stitch_story_banner(vfs, sub))?;
             Some(("image/png", bytes))
@@ -372,6 +442,11 @@ fn resolve_campaign_asset(
         "story_map" => {
             if sub.is_empty() || sub.contains('/') {
                 return None;
+            }
+            if let Some(hd) = read_campaign_hd(&["story_map", &format!("{sub}.jpg")])
+                .or_else(|| read_campaign_hd(&["story_map", &format!("{sub}.png")]))
+            {
+                return Some(hd);
             }
             let key = format!("map:{sub}");
             let bytes = campaign.get_or_stitch(&key, || stitch_story_map(vfs, campaign, sub))?;
@@ -381,6 +456,14 @@ fn resolve_campaign_asset(
             let (chapter, file) = sub.split_once('/')?;
             if chapter.is_empty() || file.is_empty() || file.contains('/') {
                 return None;
+            }
+            let hd_name = if file.to_ascii_lowercase().ends_with(".png") {
+                file.to_string()
+            } else {
+                format!("{file}.png")
+            };
+            if let Some(hd) = read_campaign_hd(&["story_img", &hd_name]) {
+                return Some(hd);
             }
             let bytes = vfs
                 .read(&format!("zeta/cn/scenario/{chapter}/{file}"))
@@ -393,6 +476,11 @@ fn resolve_campaign_asset(
         "scene_bg" => {
             if sub.is_empty() || sub.contains('/') {
                 return None;
+            }
+            if let Some(hd) = read_campaign_hd(&["scene_bg", &format!("{sub}.jpg")])
+                .or_else(|| read_campaign_hd(&["scene_bg", &format!("{sub}.png")]))
+            {
+                return Some(hd);
             }
             let key = format!("scenebg:{sub}");
             let bytes = campaign.get_or_stitch(&key, || stitch_scene_bg(vfs, sub))?;
@@ -407,6 +495,9 @@ fn resolve_campaign_asset(
             } else {
                 format!("{sub}.png")
             };
+            if let Some(hd) = read_campaign_hd(&["scene_char", &fname]) {
+                return Some(hd);
+            }
             let bytes = vfs.read(&format!("stage/scene/{fname}")).ok()?;
             Some(("image/png", bytes))
         }

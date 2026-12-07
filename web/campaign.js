@@ -73,7 +73,7 @@ export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261206-obf45";
+  const buildVer = bridge.buildVersion || "20261206-obf46";
 
   const ICON = {
     story: `./assets/ui/emblem-story.png?v=${buildVer}`,
@@ -710,10 +710,10 @@ export function initCampaignUi(bridge) {
       const lex = locExam(selected);
       const trackNice = formatTrackName(selected.trackId);
       const minimapUrl = selected.minimapFile
-        ? `/api/campaign_asset/challenge_img/${encodeURIComponent(selected.code)}/${encodeURIComponent(selected.minimapFile)}`
+        ? `/api/campaign_asset/challenge_img/${encodeURIComponent(selected.code)}/${encodeURIComponent(selected.minimapFile)}?v=${buildVer}`
         : null;
       const slideUrls = (selected.slideFiles || []).slice(0, 2).map(
-        (f) => `/api/campaign_asset/challenge_img/${encodeURIComponent(selected.code)}/${encodeURIComponent(f)}`,
+        (f) => `/api/campaign_asset/challenge_img/${encodeURIComponent(selected.code)}/${encodeURIComponent(f)}?v=${buildVer}`,
       );
 
       const indexedTips = (curTierMeta?.tips || []).map((s, origIdx) => ({ ...s, origIdx }));
@@ -811,9 +811,9 @@ export function initCampaignUi(bridge) {
     if (state.tipModal && state.tipModal.slides.length > 0) {
       const { slides, idx, tier } = state.tipModal;
       const sl = slides[idx];
-      const img1 = sl.image ? `/api/campaign_asset/tip_img/${encodeURIComponent(sl.image)}` : null;
-      const img2 = sl.image2 ? `/api/campaign_asset/tip_img/${encodeURIComponent(sl.image2)}` : null;
-      const emo = sl.emotion ? `/api/campaign_asset/tip_img/${encodeURIComponent(sl.emotion)}` : null;
+      const img1 = sl.image ? `/api/campaign_asset/tip_img/${encodeURIComponent(sl.image)}?v=${buildVer}` : null;
+      const img2 = sl.image2 ? `/api/campaign_asset/tip_img/${encodeURIComponent(sl.image2)}?v=${buildVer}` : null;
+      const emo = sl.emotion ? `/api/campaign_asset/tip_img/${encodeURIComponent(sl.emotion)}?v=${buildVer}` : null;
       tipModalHtml = `<div class="tip-modal-backdrop" id="tip-backdrop">
         <div class="tip-modal">
           <div class="cmp-header cmp-header-compact">
@@ -854,7 +854,7 @@ export function initCampaignUi(bridge) {
           <img class="cmp-emblem" src="${ICON.license}" alt="" />
           ${
             licLevel > 0
-              ? `<img class="lic-badge-mini" src="/api/campaign_asset/license_badge/${licLevel}?v=2" alt="" />`
+              ? `<img class="lic-badge-mini" src="/api/campaign_asset/license_badge/${licLevel}?v=${buildVer}" alt="" />`
               : ""
           }
           <div class="cmp-title-wrap">
@@ -1011,8 +1011,8 @@ export function initCampaignUi(bridge) {
       .map((ch) => {
         const lch = locChapter(ch);
         const pct = ch.totalSteps > 0 ? Math.round((ch.clearedCount / ch.totalSteps) * 100) : 0;
-        const mapUrl = `/api/campaign_asset/story_map/${encodeURIComponent(ch.name)}?v=2`;
-        const artUrl = `/api/campaign_asset/story_banner/${encodeURIComponent(ch.selectImage)}?v=2`;
+        const mapUrl = `/api/campaign_asset/story_map/${encodeURIComponent(ch.name)}?v=${buildVer}`;
+        const artUrl = `/api/campaign_asset/story_banner/${encodeURIComponent(ch.selectImage)}?v=${buildVer}`;
         return `<button class="story-ch-card" data-chapter="${esc(ch.name)}" title="${esc(lch.desc)}">
           <div class="story-ch-visual">
             <img class="story-ch-bg" src="${mapUrl}" alt="" loading="lazy" />
@@ -1102,8 +1102,8 @@ export function initCampaignUi(bridge) {
 
     const mw = ch.mapWidth || 1492;
     const mh = ch.mapHeight || 502;
-    const mapUrl = `/api/campaign_asset/story_map/${encodeURIComponent(ch.name)}`;
-    const daoUrl = `/api/campaign_asset/story_img/${encodeURIComponent(ch.name)}/dao01`;
+    const mapUrl = `/api/campaign_asset/story_map/${encodeURIComponent(ch.name)}?v=${buildVer}`;
+    const daoUrl = `/api/campaign_asset/story_img/${encodeURIComponent(ch.name)}/dao01?v=${buildVer}`;
 
     const nodesHtml = ch.steps
       .map((st) => {
@@ -1402,12 +1402,12 @@ export function initCampaignUi(bridge) {
       playSfx(`/api/campaign_asset/sfx_etc/${encodeURIComponent(fr.fxSound)}`, 0.62);
     }
 
-    const bgUrl = fr.bg ? `/api/campaign_asset/scene_bg/${encodeURIComponent(fr.bg)}` : null;
+    const bgUrl = fr.bg ? `/api/campaign_asset/scene_bg/${encodeURIComponent(fr.bg)}?v=${buildVer}` : null;
     const charsHtml = (fr.chars || [])
       .filter((c) => c.portrait)
       .map((c) => {
         const leftPct = Math.max(12, Math.min(88, (c.posX / 15) * 100));
-        const url = `/api/campaign_asset/scene_char/${encodeURIComponent(c.portrait)}`;
+        const url = `/api/campaign_asset/scene_char/${encodeURIComponent(c.portrait)}?v=${buildVer}`;
         return `<img class="vn-char" src="${url}" style="left:${leftPct.toFixed(1)}%;" alt="${esc(c.id)}" />`;
       })
       .join("");
@@ -1727,7 +1727,7 @@ export function initCampaignUi(bridge) {
     const ceremonyHtml =
       passed && serverResp?.licensePromoted
         ? `<div class="mres-license-ceremony">
-            <img src="/api/campaign_asset/license_badge/${Math.min(6, serverResp.newLicenseLevel)}?v=2" alt="" />
+            <img src="/api/campaign_asset/license_badge/${Math.min(6, serverResp.newLicenseLevel)}?v=${buildVer}" alt="" />
             <div>
               <div class="mres-ceremony-title">${tr(`恭喜晋升 · ${licenseLabel(serverResp.newLicenseLevel)}！`, `PROMOTED · ${licenseLabel(serverResp.newLicenseLevel).toUpperCase()}!`)}</div>
               <div class="mres-ceremony-sub">${tr("驾照徽章已同步至个人车手档案", "License badge synced to your rider profile")}</div>

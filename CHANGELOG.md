@@ -4,6 +4,27 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf46] — 2026-12-06 — Retina HD Remastered Story Mode & Driver's License Artwork (Wave 1)
+
+### Summary
+- **Strict 1:1 Retina HD Campaign Art Pipeline (`assets/campaign_hd/`)**:
+  - Remastered **86 / 371** high-impact Story Mode & Driver's License Examination artwork jobs (producing **81 served HD assets**, `27 MB`, zero WASM bundle bloat) using Nano Banana (`image-generator`) with strict 1:1 fidelity (zero redesign/improvisation, exact aspect ratio preservation, clean transparency via border flood-fill chroma key + edge despill or original rounded-corner alpha preservation):
+    - **License Badges**: `6 / 6` (`license_badge/0..5.png`, `885×597` 3× Retina, including full-rainbow L1 Master `5.png` via original alpha transfer).
+    - **Story Chapter Banners**: `6 / 6` (`story_banner/info1..3`, `info_china`, `info_moonhill`, `info_extra`, `772×520` 4× Retina).
+    - **Story Overworld Panoramic Maps**: `6 / 6` (`story_map/*.jpg`, `2984×1004` seamless cosine-crossfaded panoramas merged from `12 / 12` `3:2` Nano Banana tiles).
+    - **Story Map Avatar & Dao Tip Emotions**: `1 / 1` (`story_img/dao01.png`, `320×328` 4× Retina) & `6 / 6` (`tip_img/dao1..6.png`, 3× Retina).
+    - **Story VN Cutscene Backgrounds**: `34 / 35` (`scene_bg/*.jpg`, `1500×720` Q92; only `vill1` remaining).
+    - **Driver's License Exam Guide Slides**: `19 / 71` (`challenge_img/00..05`, `10..14`, `16`, `1128×450`).
+    - **Stitched Tip Slides & VN Character Portraits**: `1 / 88` (`tip_img/L2-1-1-01/02.jpg`) & `1 / 117` (`scene_char/다오_02.png`, `990×726` transparent PNG).
+  - Remaining **285 / 371** jobs (`scene_bg_vill1`, 52 License exam slides, 29 minimaps, 87 stitched tip slides, 116 VN character sprites) paused cleanly on Nano Banana's rolling ~45-minute capacity quota (`HTTP 429 RESOURCE_EXHAUSTED`) and automatically fall back to original VFS assets until resumed.
+- **Native HD Asset Overlay & Cache Busting** ([crates/kr-ui/src/campaign_api.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/campaign_api.rs), [crates/kr-ui/src/web_server.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/web_server.rs), [web/campaign.js](file:///Users/t/workspace/kartrider-rs/web/campaign.js)):
+  - Added `campaign_hd_dir()` (`KR_CAMPAIGN_HD_DIR`, `./assets/campaign_hd`, `<exe>/../../assets/campaign_hd`) and `read_campaign_hd()` checked ahead of VFS across all 8 `/api/campaign_asset/<kind>/...` routes with seamless VFS fallback.
+  - Appended `?v=${buildVer}` cache-busting to all 12 campaign image URLs in `web/campaign.js` and updated `campaign_license_story_apis_and_stitched_assets` to accept both `image/png` and `image/jpeg` payloads.
+- **Verified Live in Chrome WebGPU (`20261206-obf46 WK`, 0 console errors)**:
+  - Confirmed crisp Retina rendering across Story Mode Chapter Selection (`772×520`), Chapter 1 Overworld Map (`2984×1004` + `320×328` Dao avatar), Episode 1 VN Cutscene Theater (`1500×720` `vill5` + `990×726` `다오_02.png`), Driver's License Examination Rookie Lesson `01` (`1128×450` guide slides), and all `license_badge/1..6` (`885×597`) endpoints.
+
+---
+
 ## [20261206-obf45] — 2026-12-06 — True Rec.709 Grayscale Unowned Previews & Owned-Only Kart Cycling
 
 ### Summary
