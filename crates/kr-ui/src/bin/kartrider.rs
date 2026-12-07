@@ -2081,6 +2081,33 @@ fn main() {
         print_help();
         return;
     }
+    // When launched directly from a macOS `.app/Contents/MacOS/` bundle (without `--web`),
+    // Finder sets CWD to `/` (read-only). Switch to a writable Application Support directory
+    // while `default_data_dir()` discovers `Contents/Resources/assets/packs` from `current_exe()`.
+    #[cfg(target_os = "macos")]
+    if !cli.web {
+        if let Ok(exe) = std::env::current_exe() {
+            let in_app_bundle = exe
+                .parent()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == "MacOS")
+                && exe
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|n| n == "Contents");
+            if in_app_bundle {
+                if let Ok(home) = std::env::var("HOME") {
+                    let app_support = PathBuf::from(home)
+                        .join("Library")
+                        .join("Application Support")
+                        .join("KartRider-RS");
+                    let _ = std::fs::create_dir_all(&app_support);
+                    let _ = std::env::set_current_dir(&app_support);
+                }
+            }
+        }
+    }
     let data_dir = cli.data_dir.clone().unwrap_or_else(default_data_dir);
     if cli.web {
         let cfg = kr_ui::web_server::WebServerConfig {

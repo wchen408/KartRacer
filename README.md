@@ -100,7 +100,7 @@ cargo run --release --bin kartrider -- \
 
 ```bash
 cargo build --release --bin kartrider
-./scripts/package_macos_dmg.sh --binary target/release/kartrider --output dist/KartRider-RS-macos.dmg
+./scripts/package_macos_dmg.sh --binary target/release/kartrider --arch "$(uname -m)" --output dist/KartRider-RS-macos.dmg
 ```
 
 ---
