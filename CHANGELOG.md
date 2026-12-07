@@ -1,0 +1,99 @@
+# Changelog
+
+All notable performance experiments, architectural upgrades, and production releases for `kartrider-rs` are documented in this file.
+
+---
+
+## [20261206-obf43] — 2026-12-06 — WebGPU Zero-Jitter Pipeline (Phases 1–3) & Multi-Core Async Server
+
+### Executive Summary
+
+Executed a controlled 3-phase browser-engineering optimization experiment inside an isolated git worktree (`perf/phase1-3-offscreen-worker`), profiling every phase on single-tab Chrome WebGPU (`2133×1600` Retina MSAA=4 @ 60 Hz on AMD RDNA-1) across **8-racer Speed Race (`village_R01`)**, **Driver License (`Rookie Lesson 1`)**, and a **controlled A/B Main-Thread Contention Stress Test (`?stress=1`: 12 ms JSON/GC + DOM burst every 200 ms)**.
+
+**Selected Production Architecture:** **Phase 1b + Phase 2 + Phase 3** (Dedicated Web Worker + `OffscreenCanvas` + 64-byte Lock-Free Input `SharedArrayBuffer` + Direct `WebEngine` without `winit` + Tight Byte-Exact Coalesced Dynamic GPU Vertex Buffer + Native WebGPU Mission HUD + Allocation-Free AudioWorklet SAB Ring + Automatic Main-Thread Fallback).
+
+**Headline Results (Phase 0 Baseline `obf42` → Production `obf43`):**
+- **Steady-state 8-racer Speed Race `wallDt > 20 ms` drops:** `43 / 2,400 frames (1.79%)` → **`0 / 2,250 frames (0.00%)`** across 37.5 consecutive seconds.
+- **Steady-state worst-case frame-pacing jitter (`wallMax`):** `22.61 ms` median / `24.44 ms` worst → **`17.76 ms` median / `17.85 ms` worst** (`-6.59 ms` worst-case reduction).
+- **WebGPU `queue.writeBuffer` IPC calls/frame:** `~18–25/frame` → **`3.4–5.3/frame`** (`4–5×` fewer IPC hops; strict `1.00 submit/frame`).
+- **In-race DOM mutations over `<canvas>`:** `>12/window` (20 Hz `#mission-hud` + 200 ms `krAudioDiag`) → **`0/window`** (Direct Scanout hardware overlay preserved in all modes, including Story & Driver License).
+- **Main-Thread Contention Stress Test (`?worker=0` MT vs `?worker=1` Dedicated Worker under identical 12 ms / 200 ms UI/GC bursts):**
+  - `wallMax`: `19.51 ms` med / `20.06 ms` worst (MT) → **`17.78 ms` med / `18.21 ms` worst (WK)** with **`0 / 3,300` frames `> 20 ms`**.
+  - `gpuDone p50 / p95`: `19.25 ms / 170.91 ms` (peaking at `217.31 ms / 422.18 ms` queue spiral on MT) → **`5.29 ms / 18.11 ms` flat on Dedicated Worker** (**3.6× lower median, 9.4× lower p95, and 35× lower than MT peak buildup**).
+- **WASM & Glue Footprint (from removing `winit` on `wasm32`):**
+  - WASM imports: `745` → **`632`** (`-113` JS↔WASM bridge stubs)
+  - Raw WASM: `10,666,818 B` → **`10,350,836 B`** (`-316 KB`)
+  - Hardened WASM: `9,122,897 B` → **`8,947,101 B`** (`-176 KB`, zero leaked paths/WGSL/export names)
+  - Deflate vault `engine.z`: `4,353,385 B` → **`4,282,588 B`** (`-71 KB`)
+
+---
+
+### Quantitative Experimentation Matrix
+
+All benchmarks collected with **single-tab Chrome WebGPU hygiene** (`tabCount === 1`, zero screenshots taken during steady-state measurement windows, AMD RDNA-1 `2133×1600` MSAA=4 `dpr=2`, 60 Hz VSync lock, `AudioWorklet` SAB 48 kHz).
+
+#### 1. Steady-State 8-Racer Speed Race (`village_R01`)
+
+| Phase / Variant | Windows (Frames) | `rafDt > 20 ms` | `wallDt > 20 ms` | `wallP95` (med) | `wallMax` (med / worst) | `workP50` | `ren` | `gpuDone` p50 / p95 | `wb/f` | `sub/f` | `dom/win` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Phase 0** (`obf42` Baseline, `winit`) | 16 (2,400) | 0 | **43** | 18.23 ms | 22.61 / 24.44 ms | 0.67 ms | 0.50 ms | 12.46 / 27.63 ms | ~18–25 | 1.00 | >12 |
+| **Phase 1b** (`dyn_vbuf` + WebGPU HUD + audio, `winit`) | 4 (600) | 0 | 2 | 17.54 ms | 19.45 / 21.25 ms | 0.77 ms | 0.62 ms | 14.27 / 19.88 ms | 4.98 | 1.00 | **0.0** |
+| **Phase 2** (Direct `WebEngine` MT, no `winit`) | 4 (600) | 0 | **0** | 17.46 ms | 17.79 / 17.88 ms | 0.81 ms | 0.67 ms | 55.42 / 219.05 ms | 4.59 | 1.00 | **0.0** |
+| **Phase 3** (Dedicated Worker + `OffscreenCanvas` + SAB) | 15 (2,250) | **0** | **0** | **17.44 ms** | **17.76 / 17.85 ms** | 1.11 ms | 1.09 ms | **16.49 / 40.84 ms** | **4.63** | **1.00** | **0.0** *(0.5 incl. transition tail)* |
+
+#### 2. Steady-State Driver License (`Rookie Lesson 1`)
+
+| Phase / Variant | Windows (Frames) | `rafDt > 20 ms` | `wallDt > 20 ms` | `wallP95` (med) | `wallMax` (med / worst) | `workP50` | `ren` | `gpuDone` p50 / p95 | `wb/f` | `dom/win` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Phase 0** (`obf42` Baseline, 20 Hz DOM `#mission-hud`) | 12 (1,800) | 0 | 0 | 17.61 ms | 17.92 / 18.17 ms | 0.64 ms | 0.47 ms | 14.18 / 19.37 ms | ~18–25 | >50 |
+| **Phase 1b** (Native WebGPU Mission HUD, `winit`) | 6 (901) | 0 | 10 | 18.08 ms | 22.49 / 25.81 ms | 0.53 ms | 0.68 ms | 14.21 / 32.51 ms | 3.40 | **0.0** |
+| **Phase 2** (Direct `WebEngine` MT, no `winit`) | 7 (1,050) | 0 | **0** | **17.40 ms** | 17.74 / 18.42 ms | 0.56 ms | 0.52 ms | 16.75 / 26.45 ms | 3.95 | **0.0** |
+| **Phase 3** (Dedicated Worker + `OffscreenCanvas` + SAB) | 6 (900) | **0** | **0** | 17.42 ms | **17.66 / 18.22 ms** | 0.68 ms | 0.66 ms | **11.46 / 25.05 ms** | **3.42** | **0.0** |
+
+#### 3. Controlled A/B Main-Thread Contention Stress Test (`?stress=1`: 12 ms JSON/GC + DOM Burst Every 200 ms)
+
+| Variant (8-racer Speed Race `village_R01`) | Windows (Frames) | `rafDt > 20 ms` | `wallDt > 20 ms` | `wallP95` (med) | `wallMax` (med / worst) | `workP50` | `ren` | `gpuDone` p50 / p95 (peak) | `dom/win` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Phase 2 Main Thread** (`?worker=0&stress=1`) | 11 (1,650) | 0 | 1 | 18.23 ms | 19.51 / 20.06 ms | 0.91 ms | 0.79 ms | 19.25 / 170.91 ms *(peak 217.3 / 422.2 ms)* | 12.5 |
+| **Phase 3 Dedicated Worker** (`?worker=1&stress=1`) | 22 (3,300) | **0** | **0** | **17.56 ms** | **17.78 / 18.21 ms** | 1.00 ms | **0.76 ms** | **5.29 / 18.11 ms** *(peak 7.4 / 34.3 ms)* | 12.5 |
+
+#### 4. Build Artifact Size Progression
+
+| Build | WASM Imports | Raw WASM | Hardened WASM | Vault `engine.z` | `app.min.js` | `wk.min.js` | `aw.min.js` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Phase 0** (`obf42` Baseline) | 745 | ~10.4 MB | ~8.9 MB | ~4.19 MB | ~143 KB | — | 1.2 KB |
+| **Phase 1b** (`perf1b`, +198 CJK glyphs + WebGPU HUD) | 745 | 10,666,818 B | 9,122,897 B | 4,353,385 B | 144,358 B | — | 1,169 B |
+| **Phase 2** (`perf2`, removed `winit` on `wasm32`) | 631 | 10,350,413 B | 8,946,877 B | 4,282,543 B | 139,266 B | — | 1,169 B |
+| **Phase 3 / Final** (`20261206-obf43`) | **632** | **10,350,836 B** | **8,947,101 B** | **4,282,588 B** | **145,377 B** | **58,925 B** | **1,169 B** |
+
+---
+
+### Detailed Changes Kept vs. Rolled Back
+
+#### Kept — Phase 1b (Zero-Risk Jitter & WebGPU IPC Wins)
+- **Coalesced Dynamic GPU Vertex Buffer** (`crates/kr-render/src/renderer.rs`): Replaced per-mesh dynamic `own_vbuf`/`own_hull_ibuf` uploads with a single shared `dyn_vbuf` + `DynamicVertexPool` backed by tight byte-exact merged dirty ranges (`DYN_V_MERGE_GAP_BYTES = 2048`), skipping full-slice `memcmp` for large animated riders (`count > 192`). Cut `queue.writeBuffer` calls from ~18–25/frame to 3.4–5.3/frame.
+- **Native WebGPU Mission HUD & Extended CJK Atlas** (`crates/kr-ui/src/overlay_builder.rs`, `crates/kr-ui/src/cjk_font.rs`, `crates/kr-ui/assets/kart_ui_cjk_clean.png`, `web/campaign.js`): Moved the Story/License in-race `#mission-hud` pill and live hint toast off DOM into `OverlayRenderer` with exact click hit-testing (`重来`/`RETRY` and `退出`/`EXIT`). Extended Retina PingFang SC atlas from 971 → 1,169 glyphs (`36×33 = 1728×1584`) covering 100% of Story/License objectives, hints, and arrows with zero `?` fallback glyphs.
+- **Direct Scanout Containment & Timer Gating** (`web/styles.css`, `web/app.js`, `web/audio-worklet.js`): Added `contain: strict` on `.canvas-frame`; gated 200 ms `document.body.dataset.krAudioDiag` DOM mutation timer strictly behind `?diag=1`; replaced the 25 ms foreground `setInterval` watchdog with a `visibilitychange`-driven background keep-alive + quiet 1000 ms safety net; eliminated per-refill `.subarray()` allocations in `pumpAudioRing()` and `audio-worklet.js` with an early ring-fill check before crossing JS→WASM.
+
+#### Kept — Phase 2 (Direct `WebEngine`, Zero `winit` on `wasm32`)
+- **Removed `winit` on `wasm32`** (`crates/kr-web/Cargo.toml`, `crates/kr-web/src/lib.rs`, `web/app.js`): Replaced `winit::event_loop` with a direct `WebEngine` driven by a single persistent `requestAnimationFrame(ts)` closure bound to `js_sys::global()`, native compositor `ts` timestamps, `CanvasSurfaceTarget::{Html, Offscreen}`, zero-reflow cached-rect pointer/key/resize listeners, and re-entrancy-safe `try_borrow_mut()` event draining. Eliminated 113 WASM imports and ~316 KB raw WASM.
+
+#### Kept — Phase 3 (Dedicated Web Worker + `OffscreenCanvas` + Lock-Free SAB Input)
+- **Off-Main-Thread Engine Worker** (`web/engine-worker.js`, `web/app.js`, `scripts/obfuscate_web.py`, `crates/kr-ui/src/web_server.rs`): Runs `WebEngine`, WebGPU command encoding & submission, `OffscreenCanvas` presentation, multiplayer WebSocket room client, ChaCha20 `.rho`/`.krp` pack streaming + `CacheStorage`, and direct `AudioWorklet` `SharedArrayBuffer` ring mixing entirely inside a Dedicated Web Worker (`web/dist/wk.min.js`, blocked from raw source serving in `web_server.rs`).
+- **64-Byte Lock-Free Atomic Input SAB** (`crates/kr-web/src/lib.rs`, `web/app.js`): 16 × `i32` `SharedArrayBuffer` (`[0]` 14-bit driving key mask, `[1]` `last_steer_dir` for authentic `0x836c50` cutting-drift/counter-steer semantics, `[2]` monotonic atomic seq, `[3]` `ui_active` flag published by Worker). During active racing (`sab[3] == 0`), Main Thread sends **zero `postMessage` calls** for driving keys or mouse moves.
+- **Automatic Main-Thread Fallback**: Gracefully falls back to Main-Thread Direct `WebEngine` on `?worker=0`, browsers without `OffscreenCanvas`+`SharedArrayBuffer`+`crossOriginIsolated`+WebGPU in Workers, or runtime Worker GPU init failure (replacing the transferred `<canvas>` cleanly).
+
+#### Rolled Back / Discarded During Experimentation
+- **Coarse 16 KiB block-rounded `DynamicVertexPool` uploads (`Phase 1` → rolled back in `Phase 1b`)**: Initial coalescing rounded dirty ranges to 16 KiB blocks and bridged gaps, accidentally re-uploading untouched FX tail buffers and doubling WASM `ren` time (`0.57–0.65 ms` → `1.21 ms`). Rolled back immediately in favor of tight byte-exact merged intervals (`2048 B` merge threshold), restoring `ren = 0.57–0.66 ms` while preserving `wb = 3.4–5.4/frame`.
+- **Temporary `?diag=1&stress=1` contention harness**: Used exclusively in the isolated worktree for A/B stress verification and removed prior to merging into `main`.
+
+#### Bugs Caught & Fixed During Experimentation
+1. **Missing CJK glyphs (`?`) in Mission HUD hints (`Phase 1` → fixed in `Phase 1b`)**: `stage.rs` `set_hint(...)` strings contained 88 characters absent from `mission.rs`; scanned all `crates/kr-game/src/*.rs` literals and regenerated the 1,169-glyph Retina atlas.
+2. **Synchronous JS↔WASM `RefCell` re-entrancy panic on `驾照考试` (`Phase 2`)**: Clicking `驾照考试` emitted `open_campaign` while `ENGINE` was mutably borrowed, causing `campaign.js` to call `kr_web_set_campaign_open(true)` re-entrantly. Fixed by deferring `drain_web_events()` whenever `ENGINE.try_borrow_mut()` is busy.
+3. **Worker WebSocket event naming mismatch (`Phase 3`)**: Aligned `engine-worker.js` `ws_open`/`ws_closed` event names with `app.js` `handleRoomSocketEvent`.
+
+---
+
+## [85f63e8] — 2026-12-06 — Multi-Core Async `tokio` Server & Per-Room Actors
+
+- Replaced `std::thread::spawn` + single-threaded `RoomHub` mutex in `crates/kr-ui/src/web_server.rs` with multi-threaded `tokio` (`16` workers) running independent per-room actors and bounded non-blocking per-client outbound queues (preventing slow clients from stalling active racers).
