@@ -390,6 +390,116 @@ impl GameControlPacket {
     }
 }
 
+/// Magic `GameControlPacket::kind` tag (`"ITEM"`) for multiplayer Item Mode synchronization.
+pub const ITEM_CONTROL_KIND: u32 = 0x4954_454D;
+
+/// Typed multiplayer Item Mode control event packed inside `GameControlPacket`
+/// (`NetPacket::Control`), relayed directly over the existing room WebSocket binary channel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ItemControlMsg {
+    /// Local peer broke world `ToItemCube` index `cube_idx`.
+    CubeBroken {
+        cube_idx: u16,
+        respawn_delay_ms: u16,
+    },
+    /// Local peer activated an item (`item_idx` = canonical `.bml` item idx `0..=13`).
+    ItemCast {
+        item_idx: u8,
+        target_slot: Option<u8>,
+        pos: [f32; 3],
+        fwd: [f32; 3],
+    },
+    /// Local peer mashed `←/→` to shorten/escape a water bubble trap.
+    TrappedBreakout {
+        remaining_ms: u16,
+    },
+}
+
+impl ItemControlMsg {
+    pub fn to_packet(self, timestamp_ms: u32, caster_slot: u8) -> GameControlPacket {
+        let mut pkt = GameControlPacket {
+            timestamp_ms,
+            src_dest: Some((caster_slot as u32, 0xFF)),
+            kind: ITEM_CONTROL_KIND,
+            ..Default::default()
+        };
+        match self {
+            Self::CubeBroken {
+                cube_idx,
+                respawn_delay_ms,
+            } => {
+                pkt.sub_id = 1;
+                pkt.param = cube_idx as u32;
+                pkt.extra_u16 = Some(respawn_delay_ms);
+            }
+            Self::ItemCast {
+                item_idx,
+                target_slot,
+                pos,
+                fwd,
+            } => {
+                pkt.sub_id = 2;
+                pkt.param = item_idx as u32;
+                pkt.src_dest = Some((caster_slot as u32, target_slot.unwrap_or(0xFF) as u32));
+                pkt.payload_head = 1;
+                let vals = [pos[0], pos[1], pos[2], fwd[0], fwd[1], fwd[2]];
+                for (i, v) in vals.iter().enumerate() {
+                    let b = v.to_le_bytes();
+                    pkt.payload_a[i * 4..i * 4 + 4].copy_from_slice(&b);
+                }
+            }
+            Self::TrappedBreakout { remaining_ms } => {
+                pkt.sub_id = 3;
+                pkt.param = remaining_ms as u32;
+            }
+        }
+        pkt
+    }
+
+    pub fn from_packet(pkt: &GameControlPacket) -> Option<Self> {
+        if pkt.kind != ITEM_CONTROL_KIND {
+            return None;
+        }
+        match pkt.sub_id {
+            1 => {
+                let cube_idx = u16::try_from(pkt.param).ok()?;
+                let respawn_delay_ms = pkt.extra_u16.unwrap_or(3000);
+                Some(Self::CubeBroken {
+                    cube_idx,
+                    respawn_delay_ms,
+                })
+            }
+            2 => {
+                let item_idx = u8::try_from(pkt.param).ok()?;
+                let target_slot = pkt
+                    .src_dest
+                    .and_then(|(_, dst)| u8::try_from(dst).ok())
+                    .filter(|&s| s != 0xFF);
+                let mut vals = [0.0f32; 6];
+                for (i, dst) in vals.iter_mut().enumerate() {
+                    let mut b = [0u8; 4];
+                    b.copy_from_slice(&pkt.payload_a[i * 4..i * 4 + 4]);
+                    let v = f32::from_le_bytes(b);
+                    if !v.is_finite() {
+                        return None;
+                    }
+                    *dst = v;
+                }
+                Some(Self::ItemCast {
+                    item_idx,
+                    target_slot,
+                    pos: [vals[0], vals[1], vals[2]],
+                    fwd: [vals[3], vals[4], vals[5]],
+                })
+            }
+            3 => Some(Self::TrappedBreakout {
+                remaining_ms: pkt.param.min(u16::MAX as u32) as u16,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UdpTimeSyncReq {
     pub client_send_ms: u32,

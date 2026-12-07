@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use kr_game::{
-    GameMode, ItemKind, MissionKind, MissionOutcome, RacePhase, RaceWorld, RacerSummary, TeamId,
+    GameMode, HazardKind, ItemKind, MissionKind, MissionOutcome, RacePhase, RaceWorld,
+    RacerSummary, TeamId,
 };
 use kr_physics::N2oSlotKind;
 use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
@@ -868,10 +869,32 @@ pub fn build_race_hud_quads_with_summaries(
         world.player.max_n2o_stock.max(2) as usize
     };
     if world.config.mode.is_item_mode() {
+        let zh_slots = crate::ui_i18n::hud_lang_zh();
+        let mut any_item = false;
         for s_idx in 0..2 {
             let sx = slot_x0 + s_idx as f32 * (slot_sz + slot_gap);
             let occupied = player_sum.slots[s_idx].is_some();
-            draw_slot_box(q, sx, slot_y, slot_sz, occupied);
+            any_item |= occupied;
+            if s_idx == 0 && occupied {
+                // Active fire slot (`CTRL`) gets a warm golden-cyan border highlight.
+                q.push(UiQuad::rect(
+                    sx - 2.5,
+                    slot_y - 2.5,
+                    slot_sz + 5.0,
+                    slot_sz + 5.0,
+                    [1.0, 0.86, 0.28, 0.98],
+                ));
+                q.push(UiQuad::rect(sx, slot_y, slot_sz, slot_sz, [0.06, 0.14, 0.28, 0.84]));
+                q.push(UiQuad::rect(
+                    sx + 3.0,
+                    slot_y + 3.0,
+                    slot_sz - 6.0,
+                    5.0,
+                    [1.0, 0.92, 0.45, 0.40],
+                ));
+            } else {
+                draw_slot_box(q, sx, slot_y, slot_sz, occupied);
+            }
             if let Some(kind) = player_sum.slots[s_idx] {
                 if let Some(&icon) = tex.item_icons.get(&kind) {
                     let pad = 7.0 * scale;
@@ -886,6 +909,38 @@ pub fn build_race_hud_quads_with_summaries(
                     ));
                 }
             }
+        }
+        // Subtle compact key hint directly beneath the two item slots (always shown while
+        // holding items or during the opening 12 s of a race).
+        if any_item || world.now_ms < 12_000 {
+            let hint_txt = if zh_slots {
+                "CTRL 使用 · ALT 换位"
+            } else {
+                "CTRL USE · ALT SWAP"
+            };
+            let fh = 11.0 * scale;
+            let tw = measure_hd_text_for(tex.hd.ui_font, fh, hint_txt);
+            let hy = slot_y + slot_sz + 3.5 * scale;
+            q.push(UiQuad::rect(
+                slot_x0 - 2.0 * scale,
+                hy - 1.5 * scale,
+                tw + 8.0 * scale,
+                fh + 3.0 * scale,
+                [0.03, 0.08, 0.18, 0.68],
+            ));
+            draw_hd_text(
+                q,
+                tex.hd.ui_font,
+                slot_x0 + 2.0 * scale,
+                hy,
+                fh,
+                hint_txt,
+                if any_item {
+                    [1.0, 0.94, 0.62, 0.96]
+                } else {
+                    [0.74, 0.88, 1.0, 0.82]
+                },
+            );
         }
     } else {
         for s_idx in 0..slot_count {
@@ -1207,11 +1262,16 @@ pub fn build_race_hud_quads_with_summaries(
 
     let lb_s = (vh / 1080.0).clamp(0.70, 2.0);
     let lb_x = 24.0 * scale;
-    let lb_y0 = 84.0 * scale;
+    let is_item_mode = world.config.mode.is_item_mode();
+    let lb_y0 = if is_item_mode { 92.0 * scale } else { 84.0 * scale };
     let lb_w = 326.0 * lb_s;
     let row_h = 28.0 * lb_s;
     let row_inner_h = 25.0 * lb_s;
-    let n2o_slots = world.player.max_n2o_stock.clamp(2, 3) as usize;
+    let n2o_slots = if is_item_mode {
+        2usize
+    } else {
+        world.player.max_n2o_stock.clamp(2, 3) as usize
+    };
     let nsz = 19.0 * lb_s;
     let ngap = 4.0 * lb_s;
     let sig_bar_w = 3.5 * lb_s;
@@ -1352,11 +1412,17 @@ pub fn build_race_hud_quads_with_summaries(
                 q.push(UiQuad::rect(lb_x, row_y, 4.0 * lb_s, row_inner_h, stripe_col));
             }
 
-            // Mini N2O slot frames
+            // Mini N2O / Teammate Item slot frames
             let ny = row_y + (row_inner_h - nsz) * 0.5;
+            let show_row_items =
+                is_item_mode && (r.is_player || (is_team_mode && r.team == world.config.player_team));
             for s_idx in 0..n2o_slots {
                 let sx = n2o_x0 + s_idx as f32 * (nsz + ngap);
-                let filled = !r.disconnected && (s_idx as u8) < r.n2o_charges;
+                let filled = if is_item_mode {
+                    !r.disconnected && show_row_items && r.slots.get(s_idx).copied().flatten().is_some()
+                } else {
+                    !r.disconnected && (s_idx as u8) < r.n2o_charges
+                };
                 let rim = if filled {
                     [0.34, 0.86, 1.0, 0.96]
                 } else {
@@ -1378,7 +1444,7 @@ pub fn build_race_hud_quads_with_summaries(
                         2.5 * lb_s,
                         [0.45, 0.86, 1.0, 0.34],
                     ));
-                    if !has_booster_tex {
+                    if !is_item_mode && !has_booster_tex {
                         let ip = 3.5 * lb_s;
                         q.push(UiQuad::rect(
                             sx + ip,
@@ -1405,8 +1471,37 @@ pub fn build_race_hud_quads_with_summaries(
             row_y += row_h;
         }
 
-        // Pass 2 (all N2O booster sprites = 1 draw call)
-        if let Some(&icon) = tex.item_icons.get(&ItemKind::Booster) {
+        // Pass 2 (mini item sprites in Item Mode, or N2O booster sprites in Speed Mode)
+        if is_item_mode {
+            let mut row_y = lb_y0;
+            let ipad = 2.0 * lb_s;
+            let isz = nsz - ipad * 2.0;
+            for &idx in &order[..n_ord] {
+                let r = &summaries[idx];
+                let show_row_items =
+                    r.is_player || (is_team_mode && r.team == world.config.player_team);
+                if !r.disconnected && show_row_items {
+                    let ny = row_y + (row_inner_h - nsz) * 0.5;
+                    for s_idx in 0..n2o_slots.min(2) {
+                        if let Some(kind) = r.slots[s_idx] {
+                            if let Some(&icon) = tex.item_icons.get(&kind) {
+                                let sx = n2o_x0 + s_idx as f32 * (nsz + ngap);
+                                q.push(UiQuad::sprite(
+                                    icon.id,
+                                    sx + ipad,
+                                    ny + ipad,
+                                    isz,
+                                    isz,
+                                    [0.0, 0.0, 1.0, 1.0],
+                                    [1.0, 1.0, 1.0, 1.0],
+                                ));
+                            }
+                        }
+                    }
+                }
+                row_y += row_h;
+            }
+        } else if let Some(&icon) = tex.item_icons.get(&ItemKind::Booster) {
             let mut row_y = lb_y0;
             let ipad = 2.0 * lb_s;
             let isz = nsz - ipad * 2.0;
@@ -1507,7 +1602,13 @@ pub fn build_race_hud_quads_with_summaries(
         let _ = write!(mode_tag, " | {} | KART #{}", mode_label, world.config.kart_id);
     }
     let mode_str = mode_tag.as_str();
-    let hint = if zh {
+    let hint = if is_item_mode {
+        if zh {
+            "方向键驾驶 | SHIFT 漂移 | CTRL/SPACE 道具 | ALT/TAB 换位 | R 复位 | ESC 菜单"
+        } else {
+            "WASD/ARROWS DRIVE | SHIFT DRIFT | CTRL/SPACE ITEM | ALT/TAB SWAP | R RESET | ESC MENU"
+        }
+    } else if zh {
         "方向键驾驶 | SHIFT 漂移 | CTRL/SPACE 道具加速 | R 复位 | ESC 菜单"
     } else {
         "WASD/ARROWS DRIVE | SHIFT DRIFT | SPACE BOOST/ITEM | R RESET | ESC MENU"
@@ -1674,13 +1775,18 @@ pub fn build_race_hud_quads_with_summaries(
                 } else {
                     [1.0, 0.86, 0.18, 1.0]
                 };
-                let head = "FINISH COUNTDOWN";
+                let head = if zh { "冲线计时" } else { "FINISH COUNTDOWN" };
                 let th_head = 16.5 * scale;
                 let tw_head = measure_hd_text_for(tex.hd.ui_font, th_head, head);
                 let pill_w = tw_head + 28.0 * scale;
                 let pill_h = 26.0 * scale;
                 let pill_x = (vw - pill_w) * 0.5;
-                let pill_y = vh * 0.125;
+                // Keep cleanly below the `RED | BLUE` team scoreboard pill (`bottom = 82 * scale`).
+                let pill_y = if is_team_mode {
+                    (vh * 0.125).max(88.0 * scale)
+                } else {
+                    vh * 0.125
+                };
                 let rim_col = if urgent {
                     [1.0, 0.42, 0.30, 0.90]
                 } else {
@@ -1816,6 +1922,275 @@ pub fn build_race_hud_quads_with_summaries(
                 [half, half],
                 angle_rad,
             ));
+        }
+    }
+
+    // Item Mode Active Status HUD:
+    //  (a) Trapped in WaterBomb / WaterFly / TimeBomb bubble -> pulsing `← / →` rapid breakout prompt
+    //  (b) Active player status pills (TimeBomb fuse countdown, Devil Preaffect/Inverted, UFO Incoming/Slow,
+    //      Angel, Shield, Magnet) cleanly stacked at top-center without overlapping any HUD widgets.
+    if !player_sum.finished {
+        let now_ms = world.now_ms;
+        let ps = &world.player_status;
+
+        // (a) Trapped `← / →` Rapid Breakout Prompt
+        if now_ms < ps.trapped_until_ms {
+            let rem_ms = ps.trapped_until_ms.saturating_sub(now_ms);
+            let total_ms = ps
+                .trapped_until_ms
+                .saturating_sub(ps.trapped_started_ms)
+                .max(1)
+                .max(3000);
+            let rem_frac = (rem_ms as f32 / total_ms as f32).clamp(0.0, 1.0);
+            let left_hi = ((now_ms / 110) % 2) == 0;
+            let prompt = if zh {
+                "快速按 ← → 挣脱！"
+            } else {
+                "TAP ← → TO ESCAPE!"
+            };
+            let th = 16.0 * scale;
+            let tw = measure_hd_text_for(tex.hd.ui_font, th, prompt);
+            let key_sz = 28.0 * scale;
+            let key_gap = 10.0 * scale;
+            let pad_x = 18.0 * scale;
+            let box_w = (tw + pad_x * 2.0).max(key_sz * 2.0 + key_gap + 140.0 * scale);
+            let box_h = 64.0 * scale;
+            let bar_s = (vh / 1080.0).clamp(0.72, 1.35);
+            let hint_bar_h = 34.0 * bar_s;
+            let bx = (vw - box_w) * 0.5;
+            // Sits in the open bottom-center lane (where the Nitro gauge sits in Speed Mode),
+            // leaving the player kart & floating water bubble 100% unobstructed!
+            let by = (vh - hint_bar_h - box_h - 14.0 * scale).max(vh * 0.76);
+
+            // Frosted aquatic-cyan glowing frame
+            let rim_pulse = 0.65 + 0.35 * ((now_ms as f32) * 0.018).sin().abs();
+            q.push(UiQuad::rect(
+                bx - 2.0 * scale,
+                by - 2.0 * scale,
+                box_w + 4.0 * scale,
+                box_h + 4.0 * scale,
+                [0.24, 0.86, 1.0, 0.78 + 0.20 * rim_pulse],
+            ));
+            q.push(UiQuad::rect(bx, by, box_w, box_h, [0.03, 0.12, 0.26, 0.86]));
+
+            // Alternating highlighted `[←]` and `[→]` keycaps
+            let keys_total_w = key_sz * 2.0 + key_gap;
+            let kx0 = (vw - keys_total_w) * 0.5;
+            let ky = by + 7.0 * scale;
+            for (i, arrow) in ["←", "→"].iter().enumerate() {
+                let hi = (i == 0 && left_hi) || (i == 1 && !left_hi);
+                let kx = kx0 + i as f32 * (key_sz + key_gap);
+                let pop = if hi { 1.5 * scale } else { 0.0 };
+                q.push(UiQuad::rect(
+                    kx - pop,
+                    ky - pop,
+                    key_sz + pop * 2.0,
+                    key_sz + pop * 2.0,
+                    if hi {
+                        [1.0, 0.86, 0.24, 1.0]
+                    } else {
+                        [0.18, 0.36, 0.58, 0.88]
+                    },
+                ));
+                q.push(UiQuad::rect(
+                    kx + 2.0 * scale - pop,
+                    ky + 2.0 * scale - pop,
+                    key_sz - 4.0 * scale + pop * 2.0,
+                    key_sz - 4.0 * scale + pop * 2.0,
+                    if hi {
+                        [0.16, 0.58, 0.96, 0.98]
+                    } else {
+                        [0.06, 0.16, 0.32, 0.92]
+                    },
+                ));
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font,
+                    kx + key_sz * 0.5,
+                    ky + 5.0 * scale,
+                    16.5 * scale,
+                    arrow,
+                    if hi {
+                        [1.0, 1.0, 0.92, 1.0]
+                    } else {
+                        [0.70, 0.84, 0.98, 0.85]
+                    },
+                );
+            }
+
+            // Prompt text + shrinking breakout progress bar
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vw * 0.5,
+                by + 39.0 * scale,
+                th,
+                prompt,
+                [0.92, 0.98, 1.0, 1.0],
+            );
+            let bar_w = box_w - 24.0 * scale;
+            let bar_h = 5.0 * scale;
+            let bar_x = bx + 12.0 * scale;
+            let bar_y = by + box_h - 8.5 * scale;
+            q.push(UiQuad::rect(bar_x, bar_y, bar_w, bar_h, [0.06, 0.20, 0.38, 0.92]));
+            q.push(UiQuad::rect(
+                bar_x,
+                bar_y,
+                bar_w * rem_frac,
+                bar_h,
+                [0.26, 0.92, 1.0, 0.98],
+            ));
+        }
+
+        // (b) Active Status Pills (TimeBomb fuse, Devil, UFO, Angel, Shield, Magnet)
+        let mut pills: [(StackStr<48>, [f32; 4], [f32; 4]); 4] = [
+            (StackStr::new(), [0.0; 4], [0.0; 4]),
+            (StackStr::new(), [0.0; 4], [0.0; 4]),
+            (StackStr::new(), [0.0; 4], [0.0; 4]),
+            (StackStr::new(), [0.0; 4], [0.0; 4]),
+        ];
+        let mut pill_n = 0usize;
+
+        // 1. Live TimeBomb ticking on player (only during the 3.0 s fuse before detonation!)
+        if let Some(tb) = world.hazards.iter().find(|h| {
+            h.kind == HazardKind::TimeBomb
+                && h.attached_to_racer == Some(0)
+                && !h.detonated
+                && now_ms < h.activate_at_ms
+        }) {
+            let rem_s = (tb.activate_at_ms.saturating_sub(now_ms)) as f32 * 0.001;
+            let flash = ((now_ms / 140) % 2) == 0;
+            let mut s = StackStr::<48>::new();
+            if zh {
+                let _ = write!(s, "自爆水炸弹 {rem_s:.1}s");
+            } else {
+                let _ = write!(s, "TIMEBOMB {rem_s:.1}s");
+            }
+            pills[pill_n] = (
+                s,
+                if flash { [1.0, 0.30, 0.20, 0.98] } else { [1.0, 0.72, 0.18, 0.98] },
+                [0.34, 0.06, 0.06, 0.88],
+            );
+            pill_n += 1;
+        }
+
+        // 2. Devil (Preaffect warning OR active inverted steering)
+        if pill_n < pills.len() && ps.is_devil_preaffect(now_ms) {
+            let mut s = StackStr::<48>::new();
+            let _ = write!(s, "{}", if zh { "大魔王来袭！" } else { "DEVIL INCOMING!" });
+            pills[pill_n] = (s, [0.92, 0.36, 1.0, 0.98], [0.22, 0.05, 0.32, 0.88]);
+            pill_n += 1;
+        } else if pill_n < pills.len() && ps.invert_steering(now_ms) {
+            let rem_s = (ps.devil_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
+            let mut s = StackStr::<48>::new();
+            if zh {
+                let _ = write!(s, "大魔王 · 方向反转 {rem_s:.1}s");
+            } else {
+                let _ = write!(s, "DEVIL · INVERTED {rem_s:.1}s");
+            }
+            pills[pill_n] = (s, [1.0, 0.32, 0.82, 0.98], [0.26, 0.04, 0.28, 0.88]);
+            pill_n += 1;
+        }
+
+        // 3. UFO (Arrival swoop OR active speed cap)
+        if pill_n < pills.len() && ps.is_ufo_slowed(now_ms) {
+            let rem_s = (ps.ufo_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
+            let mut s = StackStr::<48>::new();
+            if zh {
+                let _ = write!(s, "飞碟减速 {rem_s:.1}s");
+            } else {
+                let _ = write!(s, "UFO SLOW {rem_s:.1}s");
+            }
+            pills[pill_n] = (s, [1.0, 0.56, 0.20, 0.98], [0.26, 0.10, 0.04, 0.88]);
+            pill_n += 1;
+        } else if pill_n < pills.len() && ps.has_active_ufo(now_ms) {
+            let mut s = StackStr::<48>::new();
+            let _ = write!(s, "{}", if zh { "飞碟来袭！" } else { "UFO INCOMING!" });
+            pills[pill_n] = (s, [1.0, 0.78, 0.24, 0.98], [0.22, 0.14, 0.04, 0.88]);
+            pill_n += 1;
+        }
+
+        // 4. Angel / Shield / Magnet buffs
+        if pill_n < pills.len() && now_ms < ps.angel_until_ms {
+            let rem_s = (ps.angel_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
+            let mut s = StackStr::<48>::new();
+            if zh {
+                let _ = write!(s, "天使护体 {rem_s:.1}s");
+            } else {
+                let _ = write!(s, "ANGEL {rem_s:.1}s");
+            }
+            pills[pill_n] = (s, [1.0, 0.90, 0.36, 0.98], [0.24, 0.20, 0.04, 0.86]);
+            pill_n += 1;
+        }
+        if pill_n < pills.len() && now_ms < ps.shield_until_ms {
+            let rem_s = (ps.shield_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
+            let mut s = StackStr::<48>::new();
+            if zh {
+                let _ = write!(s, "护盾防御 {rem_s:.1}s");
+            } else {
+                let _ = write!(s, "SHIELD {rem_s:.1}s");
+            }
+            pills[pill_n] = (s, [0.32, 0.88, 1.0, 0.98], [0.04, 0.18, 0.32, 0.86]);
+            pill_n += 1;
+        }
+        if pill_n < pills.len() && now_ms < ps.magnet_until_ms {
+            let rem_s = (ps.magnet_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
+            let mut s = StackStr::<48>::new();
+            if zh {
+                let _ = write!(s, "磁铁加速 {rem_s:.1}s");
+            } else {
+                let _ = write!(s, "MAGNET {rem_s:.1}s");
+            }
+            pills[pill_n] = (s, [0.46, 0.96, 0.82, 0.98], [0.04, 0.22, 0.24, 0.86]);
+            pill_n += 1;
+        }
+
+        if pill_n > 0 {
+            let th = 12.2 * scale;
+            let ph = 21.5 * scale;
+            let pad_x = 9.0 * scale;
+            let gap = 6.0 * scale;
+            let mut widths = [0.0f32; 4];
+            let mut total_w = 0.0f32;
+            for i in 0..pill_n {
+                widths[i] = measure_hd_text_for(tex.hd.ui_font, th, pills[i].0.as_str()) + pad_x * 2.0;
+                total_w += widths[i];
+                if i > 0 {
+                    total_w += gap;
+                }
+            }
+            let mut cur_x = (vw - total_w) * 0.5;
+            let py = if world.mission.is_some() {
+                // Keep well below top Mission HUD pill if a mission also has buffs
+                118.0 * scale
+            } else if is_team_mode {
+                87.0 * scale
+            } else {
+                22.0 * scale
+            };
+            for i in 0..pill_n {
+                let pw = widths[i];
+                let rim = pills[i].1;
+                let bg = pills[i].2;
+                q.push(UiQuad::rect(
+                    cur_x - 1.5 * scale,
+                    py - 1.5 * scale,
+                    pw + 3.0 * scale,
+                    ph + 3.0 * scale,
+                    rim,
+                ));
+                q.push(UiQuad::rect(cur_x, py, pw, ph, bg));
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font,
+                    cur_x + pw * 0.5,
+                    py + (ph - th) * 0.5,
+                    th,
+                    pills[i].0.as_str(),
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+                cur_x += pw + gap;
+            }
         }
     }
 
@@ -3004,13 +3379,13 @@ pub fn append_award_podium_overlay_quads(
         let table_w = (vw * 0.68).min(1120.0 * s);
         let tx = (vw - table_w) * 0.5 + x_off;
 
-        // Subtle translucent header strip with a clean golden accent rule
+        // Crisp frosted header strip with a clean golden accent rule (high readability over bright 3D pedestals)
         q.push(UiQuad::rect(
             tx,
             ty,
             table_w,
             hdr_h,
-            [0.04, 0.09, 0.20, 0.38 * table_alpha],
+            [0.03, 0.08, 0.18, 0.74 * table_alpha],
         ));
         q.push(UiQuad::rect(
             tx,
@@ -3089,19 +3464,19 @@ pub fn append_award_podium_overlay_quads(
             let row_bg = if entry.is_player {
                 if podium.is_team_mode {
                     match entry.team {
-                        TeamId::Red => [0.68, 0.14, 0.18, 0.56 * table_alpha],
-                        TeamId::Blue => [0.10, 0.38, 0.84, 0.56 * table_alpha],
+                        TeamId::Red => [0.68, 0.14, 0.18, 0.78 * table_alpha],
+                        TeamId::Blue => [0.10, 0.38, 0.84, 0.78 * table_alpha],
                     }
                 } else {
-                    [0.14, 0.38, 0.78, 0.54 * table_alpha]
+                    [0.12, 0.34, 0.74, 0.78 * table_alpha]
                 }
             } else if podium.is_team_mode {
                 match entry.team {
-                    TeamId::Red => [0.32, 0.07, 0.11, 0.32 * table_alpha],
-                    TeamId::Blue => [0.06, 0.16, 0.36, 0.32 * table_alpha],
+                    TeamId::Red => [0.28, 0.06, 0.10, 0.64 * table_alpha],
+                    TeamId::Blue => [0.05, 0.14, 0.32, 0.64 * table_alpha],
                 }
             } else {
-                [0.03, 0.06, 0.14, 0.28 * table_alpha]
+                [0.03, 0.07, 0.16, 0.64 * table_alpha]
             };
             q.push(UiQuad::rect(tx, ry, table_w, rh_in, row_bg));
             if entry.is_player {
@@ -3321,18 +3696,26 @@ pub fn append_award_podium_overlay_quads(
         }
     }
 
-    // 5) Sleek Floating Bottom Action Pills (`BACK TO ROOM`, `RACE AGAIN`, `HIDE/SHOW TABLE`)
+    // 5) Sleek Floating Bottom Action Pills (`返回房间` / `BACK TO ROOM`, `再来一次` / `RACE AGAIN`, `TAB`)
+    let zh_podium = crate::ui_i18n::hud_lang_zh();
     let btn_h = 44.0 * s;
     let btn_y = vh - 60.0 * s;
     let btn_gap = 18.0 * s;
-    let mut back_buf = StackStr::<32>::new();
+    let mut back_buf = StackStr::<48>::new();
     if let Some(rem) = podium.auto_return_s {
-        let _ = write!(back_buf, "BACK TO ROOM ({})", rem.ceil().max(0.0) as u32);
+        if zh_podium {
+            let _ = write!(back_buf, "返回房间 ({})", rem.ceil().max(0.0) as u32);
+        } else {
+            let _ = write!(back_buf, "BACK TO ROOM ({})", rem.ceil().max(0.0) as u32);
+        }
     } else {
-        let _ = back_buf.write_str("BACK TO ROOM");
+        let _ = back_buf.write_str(if zh_podium { "返回房间" } else { "BACK TO ROOM" });
     }
+    let again_label = if zh_podium { "再来一次" } else { "RACE AGAIN" };
     let toggle_label = if podium.table_visible {
-        "HIDE TABLE (TAB)"
+        if zh_podium { "隐藏列表 (TAB)" } else { "HIDE TABLE (TAB)" }
+    } else if zh_podium {
+        "切换列表 (TAB)"
     } else {
         "SHOW TABLE (TAB)"
     };
@@ -3342,7 +3725,7 @@ pub fn append_award_podium_overlay_quads(
     specs[spec_len] = (back_buf.as_str(), 250.0 * s, PodiumAction::BackToRoom, true);
     spec_len += 1;
     if !podium.is_multiplayer {
-        specs[spec_len] = ("RACE AGAIN", 196.0 * s, PodiumAction::RaceAgain, false);
+        specs[spec_len] = (again_label, 196.0 * s, PodiumAction::RaceAgain, false);
         spec_len += 1;
     }
     specs[spec_len] = (toggle_label, 214.0 * s, PodiumAction::ToggleTable, false);

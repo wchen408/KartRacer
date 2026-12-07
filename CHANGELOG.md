@@ -4,6 +4,41 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf51] — 2026-12-07 — Full Classic Item Mode (`个人道具` & `组队道具`), Native 3D `.1s` Item FX, Smart AI, PvP Control Sync & Live WebGPU Playthrough Audit
+
+### Summary
+Implemented full classic KartRider **Item Mode** (`ItemIndi` / `个人道具` & `ItemTeam` / `组队道具`) across simulation, physics, AI, audio, 3D animations, HUD, Waiting Room UX, and multiplayer PvP networking — verified end-to-end with unit tests, 1080p headless GPU visual audits, and a live Chrome WebGPU playthrough audit:
+
+1. **Binary-Exact Core Item Simulation, Attack-vs-Defense Matrix, Physics, Smart AI & SFX** ([crates/kr-game/src/items.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/items.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs), [crates/kr-game/src/ai.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/ai.rs)):
+   - Fixed `RankTier::from_rank` so ONLY 1st place (`rank == 0`) rolls `High` defensive items while 2nd place rolls `Mid` offensive/catch-up items.
+   - Implemented the complete attack-vs-defense matrix on `RacerItemStatus::try_block_attack`: `Shield` blocks `Rocket`/`WaterBomb`/`WaterFly`/`TimeBomb`/`Banana` (silent on cast, bursts on block) and NEVER blocks `Devil`/`Ufo`/`Cloud`/`Magnet`; `Angel` protects the entire team in `ItemTeam` and blocks `Devil` + projectiles (still unblockable against `Ufo`); `Emp` clears ONLY `Ufo` across the caster's entire team and NEVER clears `Devil`.
+   - Upgraded all 13 classic `ItemKind` items to authentic behavior:
+     - `WaterFly`: `2000 ms` `0..400 ms` buzzing ascent + cubic Bézier pursuit + incoming red `Alert` crosshair + `3000 ms` floating water bubble with `←/→` rapid breakout.
+     - `Rocket`: unified `1500 ms` parabolic homing projectile for both players & AI + `AfterBoost` (`strokeBoost`) landing mini-boost on `Up`/`Accel` tap.
+     - `Magnet`: allows teammate lock-on in `ItemTeam` for slingshot pulls + forward overtake guard (`diff.dot(fwd) > 1.5`) preventing backward yank on pass + AI Magnet pull.
+     - `TimeBomb`: live caster-attached `3000 ms` ticking fuse moving with the caster's kart every tick before detonating a `15.0 m` water dome at the caster's live position.
+     - `Ufo`: `1500 ms` swoop-in arrival + smooth `30.5 m/s` (`~110 km/h`, `0.5×`) horizontal speed cap (replacing the old stall-to-22-km/h bug) + `500 ms` exit.
+     - `Devil`: `1000 ms` `Preaffect` overhead warning + `5000 ms` inverted steering (`2000 ms` Escape) + realistic AI steering-inversion swerve.
+     - `WaterBomb` / `TimeBomb` / armed `Banana`: binary-exact friendly fire & self-hit rules.
+     - `Cloud`: `20 m` wide opaque 3D fog wall (`666 ms` grow -> `30 s` set -> `666 ms` `Remove` dissipation).
+   - Upgraded AI `poll_use_item` to auto-swap slots for urgent `Shield`/`Angel`/`Emp`, hold `Emp` until a teammate has `Ufo`, and avoid wasted forward attacks in 1st place.
+   - Preloaded and wired all 11 previously missing classic item SFX cues (`banana/{firing,trapped}`, `cloud/{born,disappear}`, `ufo/{using,affecting}`, `timeBomb/set`, `angel/affecting`, `emp/affecting`, `itemCube/eaten` even when slots are full).
+
+2. **Native 3D `.1s` Item Animations, Themed `ItemCube`s, Item HUD & Waiting Room UX** ([crates/kr-ui/src/stage_flow.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/stage_flow.rs), [crates/kr-ui/src/overlay_builder.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/overlay_builder.rs), [crates/kr-ui/src/menu_ui.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/menu_ui.rs)):
+   - Added `load_themed_item_cube_scene` loading native theme `item/itemCube/<theme>/{zz,cn}/itemCube.1s` (e.g., castle chess-knight `?` cubes, village wooden cubes) + `ItemFxPools` covering all 13 items + `itemCube/fired01.1s` rainbow shatter shards + pure-animator `"firedkart"` support for `banana/fired02.1s` 360° spinout and `rocket/fired02.1s` airborne flip.
+   - Enhanced Item Mode HUD: gold-highlighted active `CTRL` Slot 1, compact `CTRL 使用 · ALT 换位` hint, Item Mode bottom control bar, left leaderboard displaying player & teammate mini-item icons (while hiding opponent hands), pulsing bottom-center `[←] [→]` `快速按 ← → 挣脱！` breakout bar, and top-center live status pills (`自爆水炸弹` 3.0s fuse, `大魔王来袭` / `方向反转`, `飞碟来袭` / `减速`, `天使护体`, `护盾防御`, `磁铁加速`).
+   - Made Waiting Room top-center Mode badge clickable (`CycleMode`) with live frame-0 sync and automatic 3-AI rival fill when switching a solo room into `ItemIndi` or `ItemTeam`.
+   - Fixed live-audit UI findings: eliminated Mode switcher pill label desync (`menu.current_mode_str()` + optimistic `room_snapshot.settings` sync + stale-snapshot cleanup on WS disconnect), shifted `冲线计时` (`FINISH COUNTDOWN`) cleanly below `RED | BLUE`, and raised Award Podium results-table glass contrast (`0.64–0.78`) with localized track/mode subtitle and Chinese action buttons (`返回房间`, `再来一次`, `隐藏列表 (TAB)`).
+
+3. **Multiplayer PvP Item Synchronization (`NetPacket::Control`)** ([crates/kr-net/src/packets.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-net/src/packets.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs), [crates/kr-ui/src/bin/kartrider.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/bin/kartrider.rs), [crates/kr-web/src/lib.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-web/src/lib.rs)):
+   - Added typed `ItemControlMsg` (`CubeBroken`, `ItemCast`, `TrappedBreakout`) packed inside `GameControlPacket` (`ITEM_CONTROL_KIND = "ITEM"`) and wired outbound `pending_remote_controls` draining + inbound `apply_remote_control_packet` handling across both native and WASM clients with zero echo loops.
+
+4. **Verification**:
+   - All `kr-net` tests (`10/10`, including `item_control_msg_roundtrips_through_game_control_packet`), all `kr-game` release tests (`32/32`, including comprehensive `all_13_classic_items_mechanics_defense_matrix_team_rules_and_net_sync`), and `kr-ui` tests (`renders_1080p_item_mode_3d_fx_and_hud_audit`, `cycle_mode_updates_snapshot_immediately_and_autofills_item_bots`, `award_podium_renders_authentic_solo_and_team_pedestals_with_winning_karts_and_scoreboard`) pass with 100% CJK glyph coverage.
+   - Live Chrome WebGPU playthrough audit (`20261206-obf50` & `20261206-obf51 WK`, `60.0–60.6 FPS`, `rafDt p50 = 16.66 ms`, `0` console errors) verified **Item Solo (`个人道具`)** and **Item Team (`组队道具`)** end-to-end: instant Mode pill cycling across all 5 modes (pre- and post-race), 3-AI auto-fill, 167-track Item Track Picker, themed 3D `ItemCube` pickups, `Alt` slot swap, hold-`Ctrl` Magnet crosshair aiming, `WaterFly`/`WaterBomb`/`Cloud`/`Devil`/`Shield` live FX, teammate mini-item icons, and Award Podium completion.
+
+---
+
 ## [20261206-obf49] — 2026-12-07 — Kart Engine Generation Sorting (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`), Filter Tabs & Card Badges
 
 ### Summary

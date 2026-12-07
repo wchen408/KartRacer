@@ -423,7 +423,7 @@ mod wasm_app {
         SERVER_SENDER_SLOT, unpack_relay_frame,
     };
     use kr_net::sync::{ClockSync, NetSendScheduler};
-    use kr_net::{GameKartBumpPacket, GameKartPacket};
+    use kr_net::{GameControlPacket, GameKartBumpPacket, GameKartPacket};
     use kr_physics::KartConfigTable;
     use kr_render::camera::{CLASSIC_ASPECT, fit_classic_4_3_viewport};
     use kr_render::renderer::KrGpu;
@@ -1028,6 +1028,7 @@ mod wasm_app {
         rooms: Vec<RoomListing>,
         pending_kart_pkts: Vec<(u8, GameKartPacket)>,
         pending_bump_pkts: Vec<(u8, GameKartBumpPacket)>,
+        pending_control_pkts: Vec<(u8, GameControlPacket)>,
         _on_open: Closure<dyn FnMut()>,
         _on_message: Closure<dyn FnMut(MessageEvent)>,
         _on_close: Closure<dyn FnMut(CloseEvent)>,
@@ -1150,6 +1151,9 @@ mod wasm_app {
             for (slot, bp) in rc.pending_bump_pkts.drain(..) {
                 sess.world.apply_remote_kart_bump(slot, &bp);
             }
+            for (slot, cp) in rc.pending_control_pkts.drain(..) {
+                sess.world.apply_remote_control_packet(slot, &cp);
+            }
             let in_net_race = rc.snap.as_ref().is_some_and(|s| {
                 matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing)
             });
@@ -1256,10 +1260,12 @@ mod wasm_app {
             let mut borrow = cell.borrow_mut();
             let Some(rc) = borrow.as_mut() else {
                 world.pending_remote_bumps.clear();
+                world.pending_remote_controls.clear();
                 return;
             };
             if rc.snap.is_none() {
                 world.pending_remote_bumps.clear();
+                world.pending_remote_controls.clear();
                 return;
             }
 
@@ -1334,10 +1340,15 @@ mod wasm_app {
                 .is_some_and(|s| s.phase == NetRoomPhase::Racing && s.members.len() > 1);
             if !has_peers || rc.launched_race_id == 0 {
                 world.pending_remote_bumps.clear();
+                world.pending_remote_controls.clear();
                 return;
             }
             for bp in world.pending_remote_bumps.drain(..) {
                 let bytes = bp.encode();
+                rc.send_binary(&bytes);
+            }
+            for cp in world.pending_remote_controls.drain(..) {
+                let bytes = cp.encode();
                 rc.send_binary(&bytes);
             }
             let force = world.bumped_last_step;
@@ -2099,6 +2110,11 @@ mod wasm_app {
                                         rc.pending_bump_pkts.push((slot, bp));
                                     }
                                 }
+                                NetPacket::Control(cp) => {
+                                    if rc.pending_control_pkts.len() < 64 {
+                                        rc.pending_control_pkts.push((slot, cp));
+                                    }
+                                }
                                 _ => {}
                             }
                         });
@@ -2159,6 +2175,7 @@ mod wasm_app {
                 rooms: Vec::new(),
                 pending_kart_pkts: Vec::with_capacity(16),
                 pending_bump_pkts: Vec::with_capacity(8),
+                pending_control_pkts: Vec::with_capacity(8),
                 _on_open: on_open,
                 _on_message: on_message,
                 _on_close: on_close,
@@ -4409,6 +4426,9 @@ mod wasm_app {
                 WebEvent::WsConnected(connected) => {
                     if let Some(sess) = &mut self.session {
                         sess.menu.server_connected = connected;
+                        if !connected && sess.menu.open {
+                            sess.menu.room_snapshot = None;
+                        }
                     }
                 }
                 WebEvent::RoomSnapshot(snap) => {
