@@ -9,6 +9,8 @@ pub mod ui_i18n;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod campaign_api;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod native_online;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod room_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod web_server;
@@ -2354,5 +2356,35 @@ mod tests {
             bell.world.player.pos,
             max_imp
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn verify_native_login_screen_1080p() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(kr_rho::Vfs::open_data_dir(&data_dir).expect("open_data_dir"));
+        let gpu = KrGpu::new_headless();
+        let cfg = RaceConfig {
+            track_id: "village_R01".to_string(),
+            mode: GameMode::SpeedIndi,
+            ai_count: 0,
+            ..Default::default()
+        };
+        let mut session =
+            KartRiderSession::boot(&gpu, vfs, data_dir.parent(), cfg, CLASSIC_ASPECT, false)
+                .expect("boot");
+        session.menu.open = true;
+        session.menu.lang_zh = true;
+        session.menu.screen = crate::menu_ui::MenuScreen::Login;
+        session.menu.login_server_label = "play.popkart.top".to_string();
+        session.menu.login_username = "皮蛋车手".to_string();
+        session.menu.login_password = "secret".to_string();
+        let out_dir = kr_rho::default_test_output_dir();
+        let out_path = out_dir.join("verify_native_login_1080p.png");
+        session.capture_png(&gpu, 1920, 1080, &out_path);
+        assert!(out_path.exists());
     }
 }

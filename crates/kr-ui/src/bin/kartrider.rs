@@ -21,6 +21,10 @@ use kr_render::camera::{
 use kr_render::renderer::KrGpu;
 use kr_rho::Vfs;
 use kr_ui::menu_ui::{MenuAction, MenuScreen, RoomModal};
+use kr_ui::native_online::{
+    DEFAULT_SERVER_URL, NativeOnlineClient, OnlineCmd, OnlineEvent, SavedSession,
+    load_saved_session, save_saved_session, server_host_label,
+};
 use kr_ui::stage_flow::{InputState, KartRiderSession, PodiumAction};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -79,6 +83,8 @@ struct CliArgs {
     db_path: Option<PathBuf>,
     unlock_all: bool,
     extra_ports: Vec<u16>,
+    server_url: String,
+    offline: bool,
     ws_url: Option<String>,
     room_code: Option<String>,
     player_name: String,
@@ -112,7 +118,9 @@ fn print_help() {
            --no-extra-ports                     Listen only on --port\n\
          \n\
          MULTIPLAYER FLAGS:\n\
-           --ws <WS_URL>                        Connect to WebSocket server (e.g. ws://127.0.0.1:8080/ws)\n\
+           --server <URL>                       Online server URL (default: https://play.popkart.top)\n\
+           --offline                            Start in offline solo mode without server login\n\
+           --ws <WS_URL>                        Direct WebSocket URL (e.g. ws://127.0.0.1:8080/ws)\n\
            --room <CODE>                        Room code to create or join (default: KR0001)\n\
            --name <NAME>                        Multiplayer display name (default: NativeRacer)\n\
            --auto-start                         If room owner, start race automatically\n\
@@ -158,6 +166,11 @@ fn parse_args() -> CliArgs {
         db_path: None,
         unlock_all: false,
         extra_ports: kr_ui::web_server::DEFAULT_EXTRA_PORTS.to_vec(),
+        server_url: std::env::var("KR_SERVER_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_SERVER_URL.to_string()),
+        offline: false,
         ws_url: None,
         room_code: None,
         player_name: "NativeRacer".to_string(),
@@ -278,6 +291,14 @@ fn parse_args() -> CliArgs {
             }
             "--list-karts" => {
                 cli.list_karts = true;
+                i += 1;
+            }
+            "--server" if i + 1 < args.len() => {
+                cli.server_url = args[i + 1].clone();
+                i += 2;
+            }
+            "--offline" => {
+                cli.offline = true;
                 i += 1;
             }
             "--ws" if i + 1 < args.len() => {
@@ -440,6 +461,12 @@ struct App {
     present_pref: PresentPref,
     active_present_mode: wgpu::PresentMode,
     ws_client: Option<NativeWsClient>,
+    online: Option<NativeOnlineClient>,
+    saved_session: SavedSession,
+    ws_connecting: bool,
+    race_seq: u32,
+    submitted_finish_seq: u32,
+    last_lb_key: Option<(String, u8)>,
     auto_drive: bool,
     collide_peer: bool,
     bench: Option<BenchRecorder>,
@@ -573,6 +600,54 @@ impl NativeWsClient {
         })
     }
 
+    /// Wraps an already-connected `WsConn` for interactive Online Lobby mode (requests room list
+    /// instead of auto-joining a room).
+    fn from_connected_lobby(
+        mut conn: WsConn,
+        local_name: String,
+        kart_id: i16,
+        kart_folder: String,
+        char_name: String,
+    ) -> Self {
+        let _ = conn.send_text(&RoomCmd::ListRooms.to_json());
+        let now = Instant::now();
+        let req = UdpTimeSyncUsReq { client_send_us: 1 }.encode();
+        let _ = conn.send_binary(&req);
+        let _ = conn.flush_tx();
+        Self {
+            conn,
+            clock: ClockSync::default(),
+            tx_sched: NetSendScheduler::default(),
+            started_at: now,
+            last_ping_at: now,
+            last_kart_tx_at: now,
+            snapshot: None,
+            snap_local_us: 0,
+            launched_race_id: 0,
+            calibrating_race_id: 0,
+            calibrating_started_at: None,
+            reported_loaded_race_id: 0,
+            reported_finished_race_id: 0,
+            local_name,
+            kart_id,
+            kart_folder,
+            char_name,
+            owner_settings: None,
+            sent_owner_settings: true,
+            auto_start: false,
+            wait_peers: 0,
+            sent_start_race_for: u32::MAX,
+            rx_pkts: 0,
+            tx_pkts: 0,
+            kicked_reason: None,
+            disconnected: false,
+            pending_snap_for_ui: None,
+            pending_rooms_for_ui: None,
+            pending_chats_for_ui: Vec::new(),
+            pending_error_for_ui: None,
+        }
+    }
+
     fn send_cmd(&mut self, cmd: &RoomCmd) {
         let _ = self.conn.send_text(&cmd.to_json());
         let _ = self.conn.flush_tx();
@@ -614,12 +689,23 @@ impl NativeWsClient {
             let _ = self.conn.send_binary(&req);
         }
 
+        if let Err(e) = self.conn.flush_tx() {
+            if e.kind() != std::io::ErrorKind::WouldBlock {
+                eprintln!("[ws] flush error: {e}");
+                self.disconnected = true;
+            }
+        }
         let mut inbox = Vec::new();
         match self.conn.try_read_messages(&mut inbox) {
-            Ok(_) => {}
+            Ok(closed) => {
+                if closed {
+                    self.disconnected = true;
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(e) => {
                 eprintln!("[ws] read error: {e}");
+                self.disconnected = true;
             }
         }
 
@@ -1117,6 +1203,163 @@ impl App {
         }
     }
 
+    fn poll_online_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(ref online) = self.online {
+            while let Some(ev) = online.try_recv() {
+                events.push(ev);
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) else {
+            return;
+        };
+        for ev in events {
+            match ev {
+                OnlineEvent::LoggedIn { token, profile } => {
+                    self.saved_session.token = token.clone();
+                    self.saved_session.username = profile.username.clone();
+                    self.saved_session.lang_zh = sess.menu.lang_zh;
+                    if let Some(ref mut online) = self.online {
+                        self.saved_session.server_url = online.server_url.clone();
+                        online.token = Some(token.clone());
+                        if !self.ws_connecting && self.ws_client.is_none() {
+                            self.ws_connecting = true;
+                            online.send(OnlineCmd::ConnectWs { token });
+                        }
+                    }
+                    save_saved_session(&self.saved_session);
+                    sess.menu.apply_profile(profile);
+                    sess.menu.login_busy = false;
+                    sess.menu.login_error = None;
+                    sess.menu.login_password.clear();
+                    sess.menu.status_error = None;
+                    sess.menu.screen = MenuScreen::Lobby;
+                    sess.menu.open = true;
+                    sess.sync_bgm_for_stage();
+                    sess.ensure_menu_preview(gpu);
+                }
+                OnlineEvent::LoginFailed {
+                    message,
+                    clear_token,
+                } => {
+                    if clear_token {
+                        self.saved_session.token.clear();
+                        save_saved_session(&self.saved_session);
+                        if let Some(ref mut online) = self.online {
+                            online.token = None;
+                        }
+                    }
+                    sess.menu.login_busy = false;
+                    sess.menu.login_error = Some(message);
+                    sess.menu.screen = MenuScreen::Login;
+                    sess.menu.open = true;
+                }
+                OnlineEvent::ProfileUpdated { profile, notice } => {
+                    sess.menu.apply_profile(profile);
+                    if let Some(n) = notice {
+                        sess.menu.status_notice = Some(n);
+                    }
+                    sess.menu.status_error = None;
+                    sess.ensure_menu_preview(gpu);
+                }
+                OnlineEvent::ShopError(msg) => {
+                    sess.menu.status_error = Some(msg);
+                }
+                OnlineEvent::LeaderboardLoaded(lb) => {
+                    sess.menu.active_leaderboard = Some(lb);
+                }
+                OnlineEvent::WsConnected(conn) => {
+                    self.ws_connecting = false;
+                    let ws = NativeWsClient::from_connected_lobby(
+                        conn,
+                        sess.menu.rider_name.clone(),
+                        sess.menu.current_kart_id(),
+                        sess.menu.current_kart_dir().to_string(),
+                        sess.menu.current_char_name().to_string(),
+                    );
+                    self.ws_client = Some(ws);
+                    sess.menu.server_connected = true;
+                    sess.menu.status_error = None;
+                    sess.menu.status_notice = None;
+                }
+                OnlineEvent::WsFailed(err) => {
+                    self.ws_connecting = false;
+                    sess.menu.server_connected = false;
+                    sess.menu.status_error = Some(format!("SERVER CONNECT FAILED: {err}"));
+                }
+            }
+        }
+    }
+
+    fn maybe_refresh_leaderboard(&mut self) {
+        let (Some(online), Some(sess)) = (&self.online, &self.session) else {
+            return;
+        };
+        if !sess.menu.open || sess.menu.screen != MenuScreen::Room {
+            return;
+        }
+        let tid = sess.menu.current_track_id();
+        if tid.eq_ignore_ascii_case("random") || tid.is_empty() {
+            return;
+        }
+        let key = (tid.to_string(), sess.menu.speed_type);
+        if self.last_lb_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.last_lb_key = Some(key.clone());
+        online.send(OnlineCmd::FetchLeaderboard {
+            token: online.token.clone(),
+            track_id: key.0,
+            speed_type: key.1,
+        });
+    }
+
+    fn maybe_submit_finished_run(&mut self) {
+        let (Some(online), Some(sess)) = (&self.online, &self.session) else {
+            return;
+        };
+        let Some(ref token) = online.token else {
+            return;
+        };
+        if !sess.world.player_finished || self.submitted_finish_seq == self.race_seq {
+            return;
+        }
+        let Some(finish_ms) = sess.world.player_finish_ms else {
+            return;
+        };
+        self.submitted_finish_seq = self.race_seq;
+        let rank = sess.world.rank_of(0).clamp(1, 8) as u8;
+        let track_id = sess.world.config.track_id.clone();
+        let speed_type = sess.world.config.speed_type;
+        online.send(OnlineCmd::SubmitRun {
+            token: token.clone(),
+            track_id: track_id.clone(),
+            mode: mode_to_str(sess.world.config.mode).to_string(),
+            speed_type,
+            kart_id: sess.world.config.kart_id,
+            kart_folder: sess
+                .world
+                .config
+                .kart_folder
+                .clone()
+                .unwrap_or_else(|| sess.menu.current_kart_dir().to_string()),
+            char_name: sess.menu.current_char_name().to_string(),
+            finish_time_ms: finish_ms,
+            lap_splits_ms: sess.world.lap_splits_ms.clone(),
+            rank,
+        });
+        // Invalidate cached leaderboard so returning to Room shows the updated PB/ranking.
+        self.last_lb_key = None;
+        online.send(OnlineCmd::FetchLeaderboard {
+            token: Some(token.clone()),
+            track_id,
+            speed_type,
+        });
+    }
+
     fn execute_menu_action(&mut self, action: MenuAction) {
         let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) else {
             return;
@@ -1145,13 +1388,21 @@ impl App {
                         char_name: sess.menu.current_char_name().to_string(),
                     });
                 } else {
-                    sess.menu.status_error =
-                        Some("PASS --WS WS://<HOST>:8080/WS FOR MULTIPLAYER".into());
+                    sess.menu.status_error = Some(
+                        if sess.menu.lang_zh {
+                            "未连接到服务器，请点击重连或重新登录"
+                        } else {
+                            "NOT CONNECTED TO SERVER — CLICK RECONNECT OR SIGN IN"
+                        }
+                        .into(),
+                    );
                 }
             }
             MenuAction::LeaveRoom => {
                 if let Some(ws) = self.ws_client.as_mut() {
+                    ws.snapshot = None;
                     ws.send_cmd(&RoomCmd::LeaveRoom);
+                    ws.send_cmd(&RoomCmd::ListRooms);
                 }
             }
             MenuAction::RefreshRooms => {
@@ -1203,6 +1454,18 @@ impl App {
                 ready,
                 team,
             } => {
+                if let Some(ref online) = self.online {
+                    if let Some(ref tok) = online.token {
+                        if kart_id.is_some() || kart_folder.is_some() || char_name.is_some() {
+                            online.send(OnlineCmd::Equip {
+                                token: tok.clone(),
+                                kart_id,
+                                kart_folder: kart_folder.clone(),
+                                char_name: char_name.clone(),
+                            });
+                        }
+                    }
+                }
                 if let Some(ws) = self.ws_client.as_mut() {
                     if let Some(ref n) = name {
                         ws.local_name = n.clone();
@@ -1227,10 +1490,34 @@ impl App {
                 }
             }
             MenuAction::BuyKart { kart_id, kart_folder } => {
+                if let Some(ref online) = self.online {
+                    if let Some(ref tok) = online.token {
+                        online.send(OnlineCmd::Buy {
+                            token: tok.clone(),
+                            item_kind: "kart".to_string(),
+                            item_key: kart_id.to_string(),
+                            kart_folder: Some(kart_folder),
+                        });
+                        sess.ensure_menu_preview(gpu);
+                        return;
+                    }
+                }
                 sess.menu.select_kart_id(kart_id);
                 sess.menu.status_notice = Some(format!("EQUIPPED {}", kart_folder.to_ascii_uppercase()));
             }
             MenuAction::BuyChar { char_name } => {
+                if let Some(ref online) = self.online {
+                    if let Some(ref tok) = online.token {
+                        online.send(OnlineCmd::Buy {
+                            token: tok.clone(),
+                            item_kind: "char".to_string(),
+                            item_key: char_name,
+                            kart_folder: None,
+                        });
+                        sess.ensure_menu_preview(gpu);
+                        return;
+                    }
+                }
                 sess.menu.select_char_name(&char_name);
                 sess.menu.status_notice = Some(format!("EQUIPPED {}", char_name.to_ascii_uppercase()));
             }
@@ -1250,6 +1537,7 @@ impl App {
                 let aspect = sess.camera.aspect;
                 match sess.reload_race(gpu, cfg, aspect) {
                     Ok(()) => {
+                        self.race_seq = self.race_seq.wrapping_add(1);
                         sess.menu.open = false;
                         sess.menu.race_loaded = true;
                         sess.menu.status_error = None;
@@ -1286,6 +1574,7 @@ impl App {
                 let aspect = sess.camera.aspect;
                 match sess.reload_race(gpu, cfg, aspect) {
                     Ok(()) => {
+                        self.race_seq = self.race_seq.wrapping_add(1);
                         sess.menu.open = false;
                         sess.menu.race_loaded = true;
                         sess.menu.status_error = None;
@@ -1345,12 +1634,66 @@ impl App {
             }
             MenuAction::RequestDomChatSubmit => {}
             MenuAction::SignOut => {
-                sess.menu.status_notice = Some("DESKTOP MODE - CLOSE WINDOW TO EXIT".into());
+                if let Some(mut ws) = self.ws_client.take() {
+                    let _ = ws.conn.send_close();
+                }
+                self.ws_connecting = false;
+                if let Some(ref mut online) = self.online {
+                    if let Some(tok) = online.token.take() {
+                        online.send(OnlineCmd::Logout { token: tok });
+                    }
+                }
+                self.saved_session.token.clear();
+                save_saved_session(&self.saved_session);
+                self.last_lb_key = None;
+                sess.menu.server_connected = false;
+                sess.menu.profile = None;
+                sess.menu.room_snapshot = None;
+                sess.menu.lobby_rooms.clear();
+                sess.menu.active_leaderboard = None;
+                sess.menu.login_busy = false;
+                sess.menu.login_error = None;
+                sess.menu.login_password.clear();
+                if self.online.is_some() {
+                    sess.menu.screen = MenuScreen::Login;
+                    sess.menu.status_notice = None;
+                } else {
+                    sess.menu.status_notice = Some("OFFLINE MODE — CLOSE WINDOW TO EXIT".into());
+                }
             }
             MenuAction::ReconnectServer => {
                 if let Some(ws) = &mut self.ws_client {
                     ws.send_cmd(&RoomCmd::ListRooms);
+                } else if let Some(ref online) = self.online {
+                    if let Some(ref tok) = online.token {
+                        if !self.ws_connecting {
+                            self.ws_connecting = true;
+                            online.send(OnlineCmd::ConnectWs { token: tok.clone() });
+                        }
+                    } else {
+                        sess.menu.screen = MenuScreen::Login;
+                        sess.menu.login_error = None;
+                    }
                 }
+            }
+            MenuAction::SubmitLogin { username, password } => {
+                if let Some(ref online) = self.online {
+                    online.send(OnlineCmd::Login { username, password });
+                } else {
+                    sess.menu.login_busy = false;
+                    sess.menu.screen = MenuScreen::Lobby;
+                }
+            }
+            MenuAction::ContinueOffline => {
+                sess.menu.login_busy = false;
+                sess.menu.login_error = None;
+                sess.menu.server_connected = false;
+                sess.menu.screen = MenuScreen::Lobby;
+                sess.sync_bgm_for_stage();
+            }
+            MenuAction::SetLang(zh) => {
+                self.saved_session.lang_zh = zh;
+                save_saved_session(&self.saved_session);
             }
             MenuAction::SetAudio {
                 master_pct,
@@ -1478,8 +1821,27 @@ impl ApplicationHandler for App {
         .expect("boot KartRiderSession");
         if self.start_in_room_ui {
             session.menu.open = true;
-            session.menu.screen = MenuScreen::Room;
-            session.menu.server_connected = self.ws_client.is_some();
+            session.menu.lang_zh = self.saved_session.lang_zh;
+            if let Some(ref online) = self.online {
+                session.menu.login_server_label = server_host_label(&online.server_url);
+                session.menu.login_username = self.saved_session.username.clone();
+                session.menu.screen = MenuScreen::Login;
+                session.menu.server_connected = false;
+                let same_server = self
+                    .saved_session
+                    .server_url
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(&online.server_url);
+                if same_server && !self.saved_session.token.is_empty() {
+                    session.menu.login_busy = true;
+                    online.send(OnlineCmd::ResumeSession {
+                        token: self.saved_session.token.clone(),
+                    });
+                }
+            } else {
+                session.menu.screen = MenuScreen::Room;
+                session.menu.server_connected = self.ws_client.is_some();
+            }
             session.sync_bgm_for_stage();
             session.ensure_menu_preview(&gpu);
         }
@@ -1514,7 +1876,15 @@ impl ApplicationHandler for App {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if let Some(mut ws) = self.ws_client.take() {
+                    let _ = ws.conn.send_close();
+                }
+                if let Some(ref online) = self.online {
+                    online.send_bye_sync();
+                }
+                event_loop.exit();
+            }
             WindowEvent::Resized(new_size) => {
                 if let (Some(gpu), Some(surface), Some(cfg), Some(sess)) =
                     (&self.gpu, &self.surface, &mut self.surface_cfg, &mut self.session)
@@ -1730,6 +2100,9 @@ impl ApplicationHandler for App {
 
                 if menu_open && down {
                     if let Some(sess) = &mut self.session {
+                        if code == KeyCode::Tab && sess.menu.handle_key_tab() {
+                            return;
+                        }
                         if code == KeyCode::Backspace && sess.menu.handle_key_backspace() {
                             return;
                         }
@@ -1816,6 +2189,19 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.poll_online_events();
+                self.maybe_refresh_leaderboard();
+                self.maybe_submit_finished_run();
+                if self.ws_client.as_ref().is_some_and(|w| w.disconnected) {
+                    self.ws_client = None;
+                    if let Some(ref mut sess) = self.session {
+                        sess.menu.server_connected = false;
+                        if sess.menu.open && sess.menu.room_snapshot.is_some() {
+                            sess.menu.room_snapshot = None;
+                            sess.menu.screen = MenuScreen::Lobby;
+                        }
+                    }
+                }
                 if let (Some(gpu), Some(sess), Some(surface), Some(cfg), Some(depth_view)) = (
                     &self.gpu,
                     &mut self.session,
@@ -1887,12 +2273,21 @@ impl ApplicationHandler for App {
                                 if let Some(err) = ws.pending_error_for_ui.take() {
                                     sess.menu.status_error = Some(err);
                                 }
+                                if let Some(_reason) = ws.kicked_reason.take() {
+                                    ws.snapshot = None;
+                                    sess.menu.room_snapshot = None;
+                                    sess.menu.open = true;
+                                    sess.menu.screen = MenuScreen::Lobby;
+                                    sess.menu.modal = RoomModal::None;
+                                    ws.send_cmd(&RoomCmd::ListRooms);
+                                }
                             }
                             if let Some(new_cfg) = ws_reload {
                                 if let Err(err) = sess.reload_race(gpu, new_cfg, CLASSIC_ASPECT) {
                                     eprintln!("[ws] reload_race error: {err}");
                                     sess.menu.status_error = Some(err);
                                 } else {
+                                    self.race_seq = self.race_seq.wrapping_add(1);
                                     sess.menu.open = false;
                                     sess.menu.race_loaded = true;
                                     sess.sync_bgm_for_stage();
@@ -2375,6 +2770,16 @@ fn main() {
     } else {
         ControlFlow::Wait
     });
+    let start_in_room_ui = cli.bench_frames.is_none()
+        && !cli.auto_start
+        && !cli.auto_drive
+        && cli.headless_out.is_none();
+    let online = if start_in_room_ui && !cli.offline && ws_client.is_none() {
+        Some(NativeOnlineClient::new(&cli.server_url))
+    } else {
+        None
+    };
+    let saved_session = load_saved_session();
     let now = Instant::now();
     let mut app = App {
         data_dir,
@@ -2385,6 +2790,12 @@ fn main() {
         present_pref: cli.present,
         active_present_mode: wgpu::PresentMode::AutoVsync,
         ws_client,
+        online,
+        saved_session,
+        ws_connecting: false,
+        race_seq: 1,
+        submitted_finish_seq: 0,
+        last_lb_key: None,
         auto_drive: cli.auto_drive,
         collide_peer: cli.collide_peer,
         bench: cli.bench_frames.map(BenchRecorder::new),
@@ -2405,10 +2816,7 @@ fn main() {
         last_snapped_size: None,
         cursor_pos: (0.0, 0.0),
         left_mouse_down: false,
-        start_in_room_ui: cli.bench_frames.is_none()
-            && !cli.auto_start
-            && !cli.auto_drive
-            && cli.headless_out.is_none(),
+        start_in_room_ui,
     };
     event_loop.run_app(&mut app).expect("run app");
 }
