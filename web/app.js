@@ -29,10 +29,10 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf44";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf44";
+} from "./pkg/kr_web.js?v=20261206-obf45";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf45";
 
-const BUILD_VERSION = "20261206-obf44";
+const BUILD_VERSION = "20261206-obf45";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
