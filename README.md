@@ -14,11 +14,11 @@ A self-contained, production-grade Rust reimplementation of classic **Crazyracin
   - Single `wgpu` rendering core targeting **Metal** on macOS and **WebGPU / WebGL2** in browsers.
   - Full `.1s` scene/kart/character/skydome compiler with spatial batch merging, GPU PRS/UV/Alpha/Color animations (waterfalls, jump pad escalators, rotating booster signs, SR/Z7 2-stage transforming booster bays, heart-spray boosters), radial N2O motion blur, and classic 4:3 `.bml` HUD overlays with CJK font rendering.
 - **Full Game Modes & Progression (`kr-game`, `kr-store`, `kr-ui`)**
-  - **Multiplayer & AI**: Speed Solo, Speed Team (blue Team N2O gauge), Item Solo, Item Team, Time Attack, lobby/waiting rooms, license-gated speed channels, real-time chat with full Chinese IME support, and authentic 3D Award Podiums.
-  - **Campaign**: 6-chapter **Story Mode** (120 episodes) and **Driver License Exams** (`0x00`–`0x45`, Novice through Pro, including authentic exam-mandated vehicles).
+  - **Multiplayer & AI**: 4 classic modes — Speed Solo (`个人竞速`), Speed Team (`组队竞速`, authentic blue Team N2O gauge & icon), Item Solo (`个人道具`), and Item Team (`组队道具`) — plus Random Map (`随机赛道`), lobby/waiting rooms, license-gated speed channels, real-time chat with Chinese IME support, and 3D Award Podiums.
+  - **Campaign**: 6-chapter **Story Mode** (120 episodes) and **Driver License Exams** (`0x00`–`0x45`, Novice through Pro, including exam-mandated vehicles).
   - **Persistence**: Built-in SQLite WAL database (`kartrider.db`) for accounts, Lucci/RP progression, garage inventory, license tiers, story clears, and leaderboards.
 - **100% Self-Contained Repository**
-  - All **408 classic packs** (`data/`, `aaa.pk` + `*.rho`, 655 MB) and **294 expansion packs** (`data_p3587/`, `extra.pk` + `*.krp`, 643 MB) live inside the repository and are resolved automatically with zero external directories required.
+  - All **702 game packs** (`assets/packs/`: `aaa.pk` + 407 `.rho` packs + `extra.pk` + 293 `.krp` packs) and HD campaign artwork (`assets/campaign_hd/`) live under `assets/` and are resolved automatically with zero external directories required.
 - **Hardened Web Deployment (`kr-ui`, `scripts/build_web.sh`)**
   - Embedded multi-threaded HTTP + WebSocket server (`kartrider --web`) serving a stripped, symbol-mangled WASM engine delivered over ECDH P-256 + AES-256-GCM session keys with ChaCha20 pack stream masking.
 
@@ -27,12 +27,16 @@ A self-contained, production-grade Rust reimplementation of classic **Crazyracin
 ## Repository Layout
 
 ```text
-kartrider-rs/
-├── Cargo.toml                 # Rust 2024 workspace (11 crates)
+KartRacer/
+├── Cargo.toml                 # Rust 2024 workspace
 ├── .gitattributes             # Binary pack handling (`binary -delta`) for fast Git ops
+├── .github/workflows/         # Automated macOS Apple Silicon + Intel DMG releases
+├── assets/
+│   ├── packs/                 # All 702 game packs (`aaa.pk`, `extra.pk`, `*.rho`, `*.krp`)
+│   └── campaign_hd/           # Story & License HD artwork
 ├── crates/
 │   ├── kr-rho/                # VFS (`aaa.pk` / `extra.pk`), `.rho`/`.krp`, `.1s`, `.bml` parsers
-│   ├── kr-proto/              # Kart physics spec tables (1,001 karts) & legacy protocol types
+│   ├── kr-proto/              # Kart physics spec tables (1,001 karts) & protocol types
 │   ├── kr-physics/            # 500 Hz `GoPlayKart` dynamics, drift FIFO, track collision
 │   ├── kr-render/             # `wgpu` 3D renderer, `.1s` GPU animator, cameras, 2D HUD overlay
 │   ├── kr-audio/              # Symphonia Ogg/FLAC decoder & lock-free real-time mixer
@@ -42,14 +46,12 @@ kartrider-rs/
 │   ├── kr-ui/                 # Native desktop client (`kartrider`) & embedded web server (`--web`)
 │   ├── kr-web/                # `wasm-bindgen` WebAssembly browser entry point
 │   └── kr-launcher/           # Legacy TCP wire-compatible launcher tool
-├── data/                      # 408 classic `.rho` packs + `aaa.pk` manifest (655 MB)
-├── data_p3587/                # 294 expansion `.krp` packs + `extra.pk` manifest (643 MB)
-├── web/                       # Browser frontend (`index.html`, `app.js`, `campaign.js`, `assets/`)
-├── scripts/                   # Build, WASM hardening, dev server & RE verification scripts
-├── docs/                      # Architecture and developer documentation
-│   ├── ARCHITECTURE.md        # System design, crate graph & runtime data flow
-│   └── DEVELOPMENT.md         # Setup, testing, asset workflow, tuning & production ops
-└── re_evidence/               # Reverse-engineering notes, verification logs & reference captures
+├── scripts/
+│   ├── build_web.sh           # Build & harden WASM + minified JS bundles
+│   ├── obfuscate_web.py       # Symbol mangling, vault compression & leak checks
+│   ├── package_macos_dmg.sh   # Package self-contained macOS `.app` & `.dmg`
+│   └── serve_web.py           # Lightweight Python dev static server
+└── web/                       # Browser frontend (`index.html`, `app.js`, `engine-worker.js`, `campaign.js`, `assets/`)
 ```
 
 ---
@@ -77,11 +79,11 @@ cargo build --release --bin kartrider
 # Build & harden the WebAssembly browser client into web/.vault/ and web/dist/
 ./scripts/build_web.sh
 
-# Launch the HTTP + WebSocket server (defaults: http://0.0.0.0:8080, ./data, ./kartrider.db)
+# Launch the HTTP + WebSocket server (defaults: http://0.0.0.0:8080, ./assets/packs, ./kartrider.db)
 ./target/release/kartrider --web
 ```
 
-Open `http://127.0.0.1:8080/` in a WebGPU-capable browser (Chrome, Edge, Safari, or Arc).
+Open `http://127.0.0.1:8080/` in a WebGPU-capable browser (Chrome or Edge recommended).
 
 ### 2. Run the Native Desktop Client (macOS Metal)
 
@@ -92,6 +94,13 @@ cargo run --release --bin kartrider -- \
   --mode speedindi \
   --speed 3 \
   --ai 3
+```
+
+### 3. Package a Self-Contained macOS `.dmg`
+
+```bash
+cargo build --release --bin kartrider
+./scripts/package_macos_dmg.sh --binary target/release/kartrider --output dist/KartRider-RS-macos.dmg
 ```
 
 ---
@@ -108,7 +117,7 @@ cargo run --release --bin kartrider -- \
 | `--extra-ports <P1,P2>` | `80,8000,8888,3000` | Additional listener ports |
 | `--no-extra-ports` | off | Listen exclusively on `--port` |
 | `--web-dir <DIR>` | `./web` | Override web frontend directory |
-| `--data-dir <DIR>` | auto (`./data`) | Override `data/` pack directory (sibling `data_p3587/` is mounted automatically) |
+| `--data-dir <DIR>` | auto (`./assets/packs`) | Override pack directory containing `aaa.pk` / `extra.pk` |
 | `--db <FILE>` | `kartrider.db` | SQLite WAL database path |
 | `--unlock-all` | off | Unlock all karts, characters, and channels for casual/LAN sessions |
 
@@ -117,7 +126,7 @@ cargo run --release --bin kartrider -- \
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--track <ID>` | `village_R01` | Track folder ID (e.g. `village_R01`, `northeu_R01`, `china_R05`, `forest_R02`) |
-| `--mode <MODE>` | `speedindi` | `speedindi`, `speedteam`, `itemindi`, `itemteam`, `timeattack` |
+| `--mode <MODE>` | `speedindi` | `speedindi`, `speedteam`, `itemindi`, `itemteam` |
 | `--kart <NAME\|ID>` | `cotton7` | Kart folder name or numeric spec ID (`--list-karts` prints all karts) |
 | `--speed <0..5>` | `3` | Speed channel (`0`=S0, `2`=S1/L3, `3`=S2/L2, `4`=S3/L1, `5`=Pro) |
 | `--ai <0..7>` | `0` | Number of AI racers |
@@ -131,7 +140,7 @@ cargo run --release --bin kartrider -- \
 
 | Variable | Description |
 | --- | --- |
-| `KR_DATA_DIR` | Override default path to `data/` (otherwise auto-detected from CWD, executable ancestors, or repo root) |
+| `KR_DATA_DIR` | Override default path to `assets/packs/` (otherwise auto-detected from CWD, executable ancestors, or repo root) |
 | `KR_TEST_OUT_DIR` | Override output directory for visual/PNG verification tests (default: `target/test_outputs`) |
 | `KR_BUILD_SALT` | Custom build salt for `./scripts/build_web.sh` WASM symbol mangling |
 | `RUST_MIN_STACK` | Set to `16777216` when running debug-mode `cargo test` on `kr-render`/`kr-game`/`kr-ui` |
@@ -158,7 +167,10 @@ cargo run --release --bin kartrider -- \
 
 ---
 
-## Documentation
+## Testing & Verification
 
-- [**Architecture Guide (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) — Crate dependency graph, VFS & pack formats, 500 Hz physics pipeline, `wgpu` renderer & animation system, multiplayer protocol, and WASM vault security.
-- [**Development Guide (`docs/DEVELOPMENT.md`)**](docs/DEVELOPMENT.md) — Contributor setup, running the test suite, building/verifying web releases, Git asset workflow, kart physics tuning, SQLite maintenance, and production deployment.
+```bash
+RUST_MIN_STACK=16777216 cargo test -p kr-rho -p kr-physics -p kr-game
+cargo test -p kr-ui --test track_picker_catalog
+```
+

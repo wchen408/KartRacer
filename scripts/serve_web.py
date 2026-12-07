@@ -62,7 +62,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 def main() -> None:
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    default_data = os.environ.get("KR_DATA_DIR", os.path.join(root, "data"))
+    default_data = os.environ.get("KR_DATA_DIR", os.path.join(root, "assets", "packs"))
     parser = argparse.ArgumentParser(description="Serve KartRider WebAssembly client")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)

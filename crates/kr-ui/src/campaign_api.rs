@@ -335,6 +335,7 @@ fn campaign_hd_dir() -> Option<&'static PathBuf> {
             if let Some(dir) = exe.parent() {
                 for up in [
                     dir.join("assets/campaign_hd"),
+                    dir.join("../Resources/assets/campaign_hd"),
                     dir.join("../../assets/campaign_hd"),
                     dir.join("../../../assets/campaign_hd"),
                 ] {

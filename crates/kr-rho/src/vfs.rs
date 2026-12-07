@@ -50,22 +50,26 @@ pub struct MountedPack {
     pub archive: PackArchive,
 }
 
-/// Returns the KartRider workspace root directory (containing `Cargo.toml` and `data/`).
+/// Returns the KartRider workspace root directory (containing `Cargo.toml` and `assets/packs/`).
 ///
 /// Resolution order:
-/// 1. Current working directory if it contains `data/aaa.pk`
+/// 1. Current working directory if it contains `assets/packs/aaa.pk` (or legacy `data/aaa.pk`)
 /// 2. Ancestors of the running executable (`target/release/kartrider` -> `<repo>`)
 /// 3. Compile-time workspace root (`<CARGO_MANIFEST_DIR>/../..` of `kr-rho`)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn workspace_root() -> PathBuf {
+    let has_packs = |dir: &Path| {
+        dir.join("assets").join("packs").join("aaa.pk").is_file()
+            || dir.join("data").join("aaa.pk").is_file()
+    };
     if let Ok(cwd) = std::env::current_dir() {
-        if cwd.join("data").join("aaa.pk").is_file() {
+        if has_packs(&cwd) {
             return cwd;
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors().skip(1) {
-            if anc.join("data").join("aaa.pk").is_file() {
+            if has_packs(anc) {
                 return anc.to_path_buf();
             }
         }
@@ -77,15 +81,28 @@ pub fn workspace_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Resolves the KartRider `data/` directory containing `aaa.pk` and `.rho` packs.
+/// Resolves the KartRider pack directory (`assets/packs/`) containing `aaa.pk`, `extra.pk`, `.rho`, and `.krp` packs.
 ///
 /// Resolution order:
 /// 1. `KR_DATA_DIR` environment variable (if set and contains `aaa.pk`)
-/// 2. `./data` relative to the current working directory
-/// 3. `<ancestor>/data` walking up from the running executable
-/// 4. `<workspace_root>/data` (compile-time repo root)
+/// 2. `./assets/packs` (or legacy `./data`) relative to the current working directory
+/// 3. `<ancestor>/assets/packs` (or macOS `<ancestor>/Resources/assets/packs` / legacy `data`) from the executable
+/// 4. `<workspace_root>/assets/packs` (compile-time repo root)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn default_data_dir() -> PathBuf {
+    let find_under = |base: &Path| -> Option<PathBuf> {
+        for rel in [
+            Path::new("assets/packs"),
+            Path::new("Resources/assets/packs"),
+            Path::new("data"),
+        ] {
+            let p = base.join(rel);
+            if p.join("aaa.pk").is_file() {
+                return Some(p);
+            }
+        }
+        None
+    };
     if let Ok(env_dir) = std::env::var("KR_DATA_DIR") {
         let p = PathBuf::from(env_dir);
         if p.join("aaa.pk").is_file() {
@@ -93,28 +110,26 @@ pub fn default_data_dir() -> PathBuf {
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        let p = cwd.join("data");
-        if p.join("aaa.pk").is_file() {
+        if let Some(p) = find_under(&cwd) {
             return p;
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors().skip(1) {
-            let p = anc.join("data");
-            if p.join("aaa.pk").is_file() {
+            if let Some(p) = find_under(anc) {
                 return p;
             }
         }
     }
-    let compile_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    if let Some(repo) = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
-        .map(|p| p.join("data"))
-        .unwrap_or_else(|| PathBuf::from("data"));
-    if compile_root.join("aaa.pk").is_file() {
-        return compile_root;
+    {
+        if let Some(p) = find_under(repo) {
+            return p;
+        }
     }
-    PathBuf::from("data")
+    PathBuf::from("assets/packs")
 }
 
 /// Resolves a writable directory for test render captures and verification artifacts.

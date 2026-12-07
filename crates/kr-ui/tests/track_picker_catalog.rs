@@ -31,10 +31,12 @@ fn track_picker_has_zero_duplicates_and_restores_classic_maps() {
         let dir = kr_rho::default_data_dir();
         let aaa = std::fs::read(dir.join("aaa.pk")).expect("aaa.pk");
         let mut mv = Vfs::from_pk_bytes(&aaa).expect("from_pk_bytes");
-        let extra = dir.parent().unwrap().join("data_p3587/extra.pk");
-        if extra.is_file() {
-            mv.merge_extra_manifest(&std::fs::read(extra).expect("extra.pk"))
-                .expect("merge_extra_manifest");
+        if let Some(extra_dir) = kr_rho::vfs::extra_data_dir_for(&dir) {
+            let extra = extra_dir.join("extra.pk");
+            if extra.is_file() {
+                mv.merge_extra_manifest(&std::fs::read(extra).expect("extra.pk"))
+                    .expect("merge_extra_manifest");
+            }
         }
         cat.picker_track_ids(Some(&mv), true)
     };
@@ -76,12 +78,23 @@ fn track_picker_has_zero_duplicates_and_restores_classic_maps() {
         menu.track_theme_idx = 0;
         let ids = menu.filtered_track_ids();
         assert!(ids.len() >= 100, "expected >=100 tracks for {mode:?}, got {}", ids.len());
+        assert_eq!(
+            ids.first().copied(),
+            Some(kr_ui::menu_ui::RANDOM_TRACK_ID),
+            "ALL tab Slot 0 must be Random Map in {mode:?}"
+        );
 
         let mut seen_ids = BTreeSet::new();
         let mut by_zh_norm: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut by_en: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for &id in &ids {
             assert!(seen_ids.insert(id.to_ascii_lowercase()), "duplicate ID {id} in {mode:?}");
+            if kr_ui::menu_ui::is_random_track_id(id) {
+                let zh = track_display_label(id, "", true);
+                assert_eq!(zh, "随机赛道");
+                assert_eq!(track_display_label(id, "", false), "ALL RANDOM");
+                continue;
+            }
             let m = cat.get(id).expect("meta");
             assert_eq!(
                 m.game_type.eq_ignore_ascii_case("item"),
