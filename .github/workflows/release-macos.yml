@@ -1,0 +1,162 @@
+name: Release macOS Native Metal DMGs
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-macos:
+    name: Build macOS DMGs (Apple Silicon + Intel)
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check runner disk space
+        run: df -h
+
+      - name: Configure Rust toolchain (arm64 + x86_64)
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          DATE_UTC="$(date -u +%Y%m%d)"
+          TAG="macos-${DATE_UTC}-${SHORT_SHA}"
+          SUBJECT="$(git log -1 --format='%s')"
+          AUTHOR="$(git log -1 --format='%an')"
+          {
+            echo "version=${VERSION:-0.1.0}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "date_utc=${DATE_UTC}"
+            echo "tag=${TAG}"
+            echo "author=${AUTHOR}"
+            echo "subject<<EOF"
+            echo "${SUBJECT}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build & package Apple Silicon (arm64) DMG
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          cargo build --release --bin kartrider --target aarch64-apple-darwin
+          ./scripts/package_macos_dmg.sh \
+            --binary target/aarch64-apple-darwin/release/kartrider \
+            --arch arm64 \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build "${{ steps.meta.outputs.short_sha }}" \
+            --output dist/KartRider-RS-macos-arm64.dmg
+          rm -rf target/aarch64-apple-darwin
+          df -h
+
+      - name: Build & package Intel (x86_64) DMG
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          cargo build --release --bin kartrider --target x86_64-apple-darwin
+          ./scripts/package_macos_dmg.sh \
+            --binary target/x86_64-apple-darwin/release/kartrider \
+            --arch x86_64 \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build "${{ steps.meta.outputs.short_sha }}" \
+            --output dist/KartRider-RS-macos-x86_64.dmg
+          rm -rf target/x86_64-apple-darwin
+          df -h
+
+      - name: Generate SHA-256 checksums
+        run: |
+          (cd dist && shasum -a 256 KartRider-RS-macos-arm64.dmg KartRider-RS-macos-x86_64.dmg > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          DATE_UTC: ${{ steps.meta.outputs.date_utc }}
+          AUTHOR: ${{ steps.meta.outputs.author }}
+          SUBJECT: ${{ steps.meta.outputs.subject }}
+        run: |
+          ARM_SIZE="$(ls -lh dist/KartRider-RS-macos-arm64.dmg | awk '{print $5}')"
+          X64_SIZE="$(ls -lh dist/KartRider-RS-macos-x86_64.dmg | awk '{print $5}')"
+          CHECKSUMS="$(cat dist/SHA256SUMS.txt)"
+
+          cat > dist/release-notes.md <<EOF
+          ## KartRider-RS — Native macOS Metal Build (`${SHORT_SHA}`)
+
+          Play directly via macOS **Metal** for tear-free native GPU rendering without Chrome/Firefox overhead. All 702 game asset packs are bundled inside the app.
+
+          ### Downloads
+          | Mac Architecture | File | Size |
+          | --- | --- | --- |
+          | **Apple Silicon (M1 / M2 / M3 / M4)** | `KartRider-RS-macos-arm64.dmg` | ${ARM_SIZE} |
+          | **Intel (x86_64)** | `KartRider-RS-macos-x86_64.dmg` | ${X64_SIZE} |
+
+          ### Install & First Launch
+          1. Open the `.dmg` and drag **KartRider-RS.app** into **Applications**.
+          2. Because builds are ad-hoc signed, on first launch **Right-click → Open → Open** (or run `xattr -cr /Applications/KartRider-RS.app` in Terminal).
+
+          ### Commit Details
+          - **Branch:** `main`
+          - **Commit:** `${SHORT_SHA}` — ${SUBJECT} *(by ${AUTHOR})*
+
+          ### SHA-256 Checksums
+          ```text
+          ${CHECKSUMS}
+          ```
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/KartRider-RS-macos-arm64.dmg \
+              dist/KartRider-RS-macos-x86_64.dmg \
+              dist/SHA256SUMS.txt \
+              --clobber
+            gh release edit "$TAG" \
+              --title "KartRider-RS macOS Native Metal (${DATE_UTC} · ${SHORT_SHA})" \
+              --notes-file dist/release-notes.md \
+              --latest
+          else
+            gh release create "$TAG" \
+              dist/KartRider-RS-macos-arm64.dmg \
+              dist/KartRider-RS-macos-x86_64.dmg \
+              dist/SHA256SUMS.txt \
+              --title "KartRider-RS macOS Native Metal (${DATE_UTC} · ${SHORT_SHA})" \
+              --notes-file dist/release-notes.md \
+              --target "${GITHUB_SHA}" \
+              --latest
+          fi
