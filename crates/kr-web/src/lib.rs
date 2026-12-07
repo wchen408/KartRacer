@@ -1654,6 +1654,7 @@ mod wasm_app {
                 input: InputState::default(),
                 touch_input: InputState::default(),
                 last_input_sab_seq: 0,
+                last_input_sab_ui_active: true,
                 boot_instant: Instant::now(),
                 last_tick: Instant::now(),
                 accum_us: 0,
@@ -2532,6 +2533,7 @@ mod wasm_app {
         input: InputState,
         touch_input: InputState,
         last_input_sab_seq: i32,
+        last_input_sab_ui_active: bool,
         boot_instant: Instant,
         last_tick: Instant,
         accum_us: u64,
@@ -3803,21 +3805,26 @@ mod wasm_app {
                 let Some(sab) = borrow.as_ref() else {
                     return;
                 };
+                let ui_active = self.campaign_overlay_open
+                    || self.session.as_ref().is_none_or(|s| {
+                        s.menu.open || s.menu.race_pause_open || s.is_award_podium_open()
+                    });
+                if ui_active != self.last_input_sab_ui_active {
+                    self.last_input_sab_ui_active = ui_active;
+                    let _ = js_sys::Atomics::store(sab, 3, if ui_active { 1 } else { 0 });
+                    if !ui_active {
+                        // Force immediate re-sample on race entry so keys already held at GO apply!
+                        self.last_input_sab_seq = -1;
+                    }
+                }
+                if ui_active {
+                    return;
+                }
                 let seq = js_sys::Atomics::load(sab, 2).unwrap_or(0);
                 if seq == self.last_input_sab_seq {
                     return;
                 }
                 self.last_input_sab_seq = seq;
-                if self.campaign_overlay_open {
-                    return;
-                }
-                let suppress = self
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.menu.open || s.menu.race_pause_open || s.is_award_podium_open());
-                if suppress {
-                    return;
-                }
                 let bits = js_sys::Atomics::load(sab, 0).unwrap_or(0) as u32;
                 let steer_dir = js_sys::Atomics::load(sab, 1).unwrap_or(0) as i8;
                 self.input.set_throttle_bit(1, (bits & (1 << 0)) != 0);

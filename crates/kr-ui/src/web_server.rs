@@ -1974,6 +1974,7 @@ fn resolve_request_path(raw_target: &str, roots: &ResolvedRoots) -> Option<PathB
         if lower == "app.js"
             || lower == "campaign.js"
             || lower == "audio-worklet.js"
+            || lower == "engine-worker.js"
             || lower.starts_with("pkg/")
             || lower.ends_with(".wasm")
             || lower.ends_with(".map")
