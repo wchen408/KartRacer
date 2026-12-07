@@ -290,6 +290,10 @@ pub struct CollisionTri {
     pub tag: String,
     pub section_index: usize,
     pub is_wall_mesh: bool,
+    /// `true` when extracted from a `<road>`-tagged scene mesh (`FUN_005cb770` -> `ToRoad`),
+    /// where native `FUN_005cced0` + `FUN_0067aa40` collide single-sided against the authored
+    /// front-face normal (after `BackFaceProperty == 3` winding flip) instead of flipping toward center.
+    pub from_road_scene: bool,
 }
 
 impl CollisionTri {
@@ -344,6 +348,7 @@ impl CollisionTri {
             tag,
             section_index,
             is_wall_mesh,
+            from_road_scene: false,
         })
     }
 }
@@ -417,6 +422,8 @@ pub struct ObbContact {
     pub tri_index: usize,
     pub surface: SurfaceKind,
     pub penetration: f32,
+    pub single_sided: bool,
+    pub tri_max_z: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -1100,7 +1107,7 @@ impl TrackCollisionWorld {
                 if self.name.is_empty() {
                     self.name = name.clone();
                 }
-                self.collect_scene(scene, Mat4::IDENTITY, None);
+                self.collect_scene(scene, Mat4::IDENTITY, None, 2);
                 for child in objects {
                     self.collect_obj(child);
                 }
@@ -1228,19 +1235,21 @@ impl TrackCollisionWorld {
                 } else {
                     local_matrix(*rot_3x3, *trans, *scale)
                 };
-                self.collect_scene(node, parent_xf, None);
+                self.collect_scene(node, parent_xf, None, 2);
             }
             _ => {}
         }
     }
 
     /// Recursively traverses `TrackContainer::scene` matching `FUN_005cb770`:
-    /// extracts meshes whose `TexProperty` (`properties[7]`) or node `extra_xml` carries `<road>`.
+    /// extracts meshes whose `TexProperty` (`properties[7]`) or node `extra_xml` carries `<road>`,
+    /// honoring `BackFaceProperty(3)` (`D3DCULL_CW`) winding swap so front-face normals match native `ToRoad`.
     fn collect_scene(
         &mut self,
         obj: &ReObject,
         parent_world: Mat4,
         inherited_road: Option<&RoadTagInfo>,
+        inherited_cull_mode: u32,
     ) {
         let (node, mesh): (&ReNode, Option<&MeshData>) = match &obj.kind {
             ReObjectKind::Relement(n) => (n, None),
@@ -1251,6 +1260,24 @@ impl TrackCollisionWorld {
         };
 
         let world = parent_world * local_matrix(node.rot_3x3, node.trans, node.scale);
+
+        // Per `FUN_005cb770` (`0x5cba7a`): read `BackFaceProperty` (`properties[4]` or scan).
+        // Only `mode == 3` (`D3DCULL_CW`) swaps `(i1, i2)` so stored triangle normals face front.
+        let local_cull = node
+            .properties
+            .get(4)
+            .and_then(|p| p.as_ref())
+            .and_then(|p| match p.kind {
+                ReObjectKind::BackFaceProperty(m) => Some(m),
+                _ => None,
+            })
+            .or_else(|| {
+                node.properties.iter().flatten().find_map(|p| match p.kind {
+                    ReObjectKind::BackFaceProperty(m) => Some(m),
+                    _ => None,
+                })
+            });
+        let active_cull = local_cull.unwrap_or(inherited_cull_mode);
 
         // Per `0x5cb78c..0x5cba6e`, inspect slot 7 (`TexProperty`) first; if absent, check any
         // `TexProperty` / `node.extra_xml`, and only inherit when no `TexProperty` overrides it.
@@ -1289,11 +1316,17 @@ impl TrackCollisionWorld {
         if let (Some(mesh_data), Some(road_info)) = (mesh, active_road)
             && (!road_info.movable || SurfaceKind::from_tag(&road_info.tag).is_zone_effect())
         {
-            self.extract_scene_mesh(mesh_data, world, &road_info.tag, &node.name);
+            self.extract_scene_mesh(
+                mesh_data,
+                world,
+                &road_info.tag,
+                &node.name,
+                active_cull == 3,
+            );
         }
 
         for child in &node.children {
-            self.collect_scene(child, world, active_road);
+            self.collect_scene(child, world, active_road, active_cull);
         }
     }
 
@@ -1303,6 +1336,7 @@ impl TrackCollisionWorld {
         world: Mat4,
         tag: &str,
         node_name: &str,
+        flip_winding: bool,
     ) {
         let effective_tag = if tag.is_empty() { node_name } else { tag };
         let uv0_set = mesh.uv_sets.first().map(|v| v.as_slice());
@@ -1323,7 +1357,7 @@ impl TrackCollisionWorld {
                 let u2 = uvs.get(i2 as usize)?;
                 Some([Vec2::from_array(*u0), Vec2::from_array(*u1), Vec2::from_array(*u2)])
             });
-            if let Some(tri) = CollisionTri::new_with_uvs(
+            if let Some(mut tri) = CollisionTri::new_with_uvs(
                 v0,
                 v1,
                 v2,
@@ -1332,6 +1366,7 @@ impl TrackCollisionWorld {
                 0,
                 false,
             ) {
+                tri.from_road_scene = true;
                 this.expand_bounds(tri.aabb_min, tri.aabb_max);
                 if tri.surface == SurfaceKind::MagneticRoad
                     || tri.normal.z.abs() >= DRIVABLE_NORMAL_Z_MIN
@@ -1353,6 +1388,7 @@ impl TrackCollisionWorld {
                     } else {
                         (mesh.indices[k + 1], mesh.indices[k], mesh.indices[k + 2])
                     };
+                    let (i1, i2) = if flip_winding { (i2, i1) } else { (i1, i2) };
                     if i0 != i1 && i0 != i2 && i1 != i2 {
                         emit(self, i0, i1, i2);
                     }
@@ -1360,8 +1396,13 @@ impl TrackCollisionWorld {
             }
         } else {
             for chunk in mesh.indices.chunks_exact(3) {
-                if chunk[0] != chunk[1] && chunk[0] != chunk[2] && chunk[1] != chunk[2] {
-                    emit(self, chunk[0], chunk[1], chunk[2]);
+                let (i0, i1, i2) = if flip_winding {
+                    (chunk[0], chunk[2], chunk[1])
+                } else {
+                    (chunk[0], chunk[1], chunk[2])
+                };
+                if i0 != i1 && i0 != i2 && i1 != i2 {
+                    emit(self, i0, i1, i2);
                 }
             }
         }
@@ -1510,19 +1551,31 @@ fn query_obb_in_grid_into(
                 if obb_intersects_tri_local(half_extents, a, b, c) {
                     let raw_local_n = (b - a).cross(c - a).normalize_or_zero();
                     let p_on_tri = closest_point_on_triangle(Vec3::ZERO, a, b, c);
-                    // Orient contact normal from the closest triangle point toward the OBB center
-                    // so long guardrail triangles never invert normals into the wall.
                     let to_center = -p_on_tri;
-                    let local_n = if raw_local_n.length_squared() > 1e-6 {
-                        if to_center.dot(raw_local_n) < 0.0 {
-                            -raw_local_n
-                        } else {
+                    // For `<road>` scene meshes (`FUN_005cb770` + `FUN_005cced0`), preserve the
+                    // exact authored single-sided front-face normal (after `BackFace(3)` winding
+                    // swap) so buried back-facing ramp/seam lips (e.g. `village_I01` bell tower 1F
+                    // `발판@s0`) never turn into two-sided invisible blockades!
+                    // Explicit `ToMesh` walls keep two-sided orientation toward chassis center.
+                    let (local_n, world_n) = if tri.from_road_scene {
+                        let ln = if raw_local_n.length_squared() > 1e-6 {
                             raw_local_n
-                        }
+                        } else {
+                            to_center.normalize_or(Vec3::Z)
+                        };
+                        (ln, tri.normal)
                     } else {
-                        to_center.normalize_or(Vec3::Z)
+                        let ln = if raw_local_n.length_squared() > 1e-6 {
+                            if to_center.dot(raw_local_n) < 0.0 {
+                                -raw_local_n
+                            } else {
+                                raw_local_n
+                            }
+                        } else {
+                            to_center.normalize_or(Vec3::Z)
+                        };
+                        (ln, (rot * ln).normalize_or(tri.normal))
                     };
-                    let world_n = (rot * local_n).normalize_or(tri.normal);
                     let world_contact = center + rot * p_on_tri;
                     // Exact OBB support extent along the oriented contact normal.
                     let obb_extent = local_n.x.abs() * half_extents.x
@@ -1536,6 +1589,8 @@ fn query_obb_in_grid_into(
                         tri_index: idx,
                         surface: tri.surface,
                         penetration: pen,
+                        single_sided: tri.from_road_scene,
+                        tri_max_z: tri.aabb_max.z,
                     });
                 }
             }

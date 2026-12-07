@@ -337,6 +337,9 @@ pub fn kart_store_desc(folder: &str, grade: u8, zh: bool) -> &'static str {
 /// Uses the official CN name from `trackLocale@cn.xml` in Chinese mode (when present in the
 /// baked CJK font atlas) and crisp uppercase track ID in English mode.
 pub fn track_display_label(track_id: &str, cn_name: &str, zh: bool) -> String {
+    if track_id.trim().eq_ignore_ascii_case("random") {
+        return tr(zh, "随机赛道", "ALL RANDOM").to_string();
+    }
     if zh && !cn_name.trim().is_empty() {
         return cn_name.trim().to_string();
     }

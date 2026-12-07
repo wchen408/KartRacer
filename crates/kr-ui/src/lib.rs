@@ -2170,4 +2170,189 @@ mod tests {
             ns.world.player.pos
         );
     }
+
+    #[test]
+    #[ignore]
+    fn verify_obf53_random_team_n2o_and_bell_tower_1080p() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let out_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        // 0) Guardrail solidity regression audit across 6 iconic tracks (proves single-sided `<road>`
+        //    normals after BackFace(3) flip keep real left & right guardrails 100% solid!).
+        for tid in [
+            "village_R01",
+            "village_I01",
+            "castle_I01",
+            "ice_R01",
+            "desert_R01",
+            "china_R01",
+        ] {
+            let mut w = kr_game::RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: tid.into(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: 2,
+                    kart_id: 114,
+                    ai_count: 0,
+                    skip_countdown: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("load {tid}: {e}"));
+            for side in [-1.0f32, 1.0f32] {
+                // Drive diagonally (`45°`) into the side guardrail at 120 km/h using exact `spawn_at` basis.
+                let dir = (w.start_pose.forward + w.start_pose.right * side).normalize();
+                let r = dir.cross(glam::Vec3::Z).normalize();
+                let diag_pose = kr_physics::StartPose {
+                    name: "diag".into(),
+                    pos: w.start_pose.pos,
+                    rot: glam::Mat3::from_cols(r, dir, glam::Vec3::Z),
+                    right: r,
+                    forward: dir,
+                    up: glam::Vec3::Z,
+                };
+                w.player.spawn_at(&diag_pose, Some(&w.track));
+                w.player.vel = dir * 34.0;
+                let mut hit_wall = false;
+                let gas = kr_physics::KartInput {
+                    throttle: 1.0,
+                    ..Default::default()
+                };
+                for _ in 0..120 {
+                    w.step(20, gas, false, false);
+                    if w.player.wall_impact_speed > 2.0 {
+                        hit_wall = true;
+                        break;
+                    }
+                }
+                assert!(
+                    hit_wall,
+                    "guardrail on {tid} (side={side}) MUST remain solid after single-sided <road> fix! ended pos={:?}",
+                    w.player.pos
+                );
+            }
+        }
+
+        // 1) Track Picker with Random Map (`随机赛道` / `ALL RANDOM` original card at Slot 0)
+        //    + Waiting Room with `随机赛道` selected and strictly 4 modes (no 计时赛).
+        let mut session = KartRiderSession::boot(
+            &gpu,
+            Arc::clone(&vfs),
+            None,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedTeam,
+                speed_type: 2,
+                kart_id: 114,
+                ai_count: 3,
+                skip_countdown: true,
+                ..Default::default()
+            },
+            CLASSIC_ASPECT,
+            false,
+        )
+        .expect("boot SpeedTeam session");
+        session.menu.open = true;
+        session.menu.screen = crate::menu_ui::MenuScreen::Room;
+        session.menu.set_mode_str("speedteam");
+        session.menu.select_track_id(crate::menu_ui::RANDOM_TRACK_ID);
+        session.menu.modal = crate::menu_ui::RoomModal::TrackPicker;
+        session.ensure_menu_preview(&gpu);
+        let p_picker = out_dir.join("verify_obf53_01_track_picker_random.png");
+        session.capture_png(&gpu, 1920, 1080, &p_picker);
+        assert!(p_picker.exists());
+
+        session.menu.modal = crate::menu_ui::RoomModal::None;
+        session.ensure_menu_preview(&gpu);
+        let p_room = out_dir.join("verify_obf53_02_room_random_4modes.png");
+        session.capture_png(&gpu, 1920, 1080, &p_room);
+        assert!(p_room.exists());
+
+        // 2) SpeedTeam HUD holding 1 Normal Red N2O + 1 Upgraded Blue Team N2O (`item14.png`):
+        //    standard slot box (NO blue container coating!) + authentic blue N2O icon + blue team gauge!
+        session.menu.open = false;
+        session.world.player.n2o_stock = 2;
+        session.world.player.n2o_slots = [
+            kr_physics::N2oSlotKind::Team,
+            kr_physics::N2oSlotKind::Normal,
+            kr_physics::N2oSlotKind::Empty,
+        ];
+        session.world.player.drift_gauge = session.world.player.spec.drift_max_gauge * 0.65;
+        let ti = session.world.config.player_team.index();
+        session.world.team_booster_gauge[ti] = 0.72;
+        let mut drive = InputState::default();
+        drive.set_throttle_bit(1, true);
+        for _ in 0..8 {
+            session.step_frame(20, drive, &gpu);
+        }
+        let p_team_n2o = out_dir.join("verify_obf53_03_team_n2o_blue_icon.png");
+        session.capture_png(&gpu, 1920, 1080, &p_team_n2o);
+        assert!(p_team_n2o.exists());
+
+        // 3) 城镇钟楼 (`village_I01`) 1st floor of the bell tower — enter & drive straight through!
+        let mut bell = KartRiderSession::boot(
+            &gpu,
+            Arc::clone(&vfs),
+            None,
+            RaceConfig {
+                track_id: "village_I01".into(),
+                mode: GameMode::ItemIndi,
+                speed_type: 0,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..Default::default()
+            },
+            CLASSIC_ASPECT,
+            false,
+        )
+        .expect("boot village_I01");
+        let fwd = glam::Vec3::new(0.0, -1.0, 0.0);
+        let right = fwd.cross(glam::Vec3::Z).normalize();
+        let pose = kr_physics::StartPose {
+            name: "bell_1f".into(),
+            pos: glam::Vec3::new(285.5, 505.0, 14.32),
+            rot: glam::Mat3::from_cols(right, fwd, glam::Vec3::Z),
+            right,
+            forward: fwd,
+            up: glam::Vec3::Z,
+        };
+        bell.world.player.spawn_at(&pose, Some(&bell.world.track));
+        bell.world.player.vel = fwd * 38.0;
+        bell.world.camera_snap_requested = true;
+        bell.step_frame(20, drive, &gpu);
+        let p_bell_entry = out_dir.join("verify_obf53_04_bell_tower_1f_entry.png");
+        bell.capture_png(&gpu, 1920, 1080, &p_bell_entry);
+        assert!(p_bell_entry.exists());
+
+        let mut shot_inside = false;
+        let mut max_imp = 0.0f32;
+        for _ in 0..80 {
+            bell.step_frame(20, drive, &gpu);
+            max_imp = max_imp.max(bell.world.player.wall_impact_speed);
+            if !shot_inside && bell.world.player.pos.y < 489.0 {
+                shot_inside = true;
+                let p_bell_in = out_dir.join("verify_obf53_05_bell_tower_1f_inside.png");
+                bell.capture_png(&gpu, 1920, 1080, &p_bell_in);
+                assert!(p_bell_in.exists());
+            }
+            if bell.world.player.pos.y < 465.0 {
+                break;
+            }
+        }
+        assert!(shot_inside, "must pass inside 城镇钟楼 1F bell tower");
+        assert!(
+            bell.world.player.pos.y < 468.0 && max_imp < 1.0,
+            "must exit 城镇钟楼 1F cleanly (pos={:?}, max_imp={:.2})",
+            bell.world.player.pos,
+            max_imp
+        );
+    }
 }

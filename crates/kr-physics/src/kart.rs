@@ -2485,9 +2485,13 @@ impl GoPlayKart {
         let chassis_center = self.pos + self.up * self.wheel_rest_len;
 
         for hit in hits {
-            // Normal is already oriented from closest triangle point toward chassis_center,
-            // double-check guard for safety.
-            let n = if hit.normal.dot(chassis_center - hit.center) < 0.0 {
+            // Single-sided `<road>` scene contacts keep their exact authored front-face normal
+            // matching native `ToRoad::down` (`0x5cced0`) + `floorCol` (`0x67aa40`).
+            // Explicit `ToMesh` walls remain two-sided oriented toward `chassis_center`.
+            let signed_center_dist = (chassis_center - hit.center).dot(hit.normal);
+            let n = if hit.single_sided {
+                hit.normal
+            } else if signed_center_dist < 0.0 {
                 -hit.normal
             } else {
                 hit.normal
@@ -2501,7 +2505,19 @@ impl GoPlayKart {
                 continue;
             }
 
+            // Skip buried under-road ramp/slab underside caps (e.g. `발판@s0` exit lip `Z=15.11..15.42`
+            // flush under the `15.42` bell-tower 1F floor) whose highest vertex never rises above the road!
+            if hit.single_sided && is_steep_wall && self.on_ground && hit.tri_max_z <= self.pos.z + 0.08 {
+                continue;
+            }
+
             let vn = self.vel.dot(n);
+            // Single-sided back-face crossing (`vn >= 0` and chassis is behind the triangle front face,
+            // e.g. entering `village_I01` 1F bell tower across `발판@s0@1941/1942`): ignore completely
+            // (zero bounce AND zero depenetration, matching `0x67aa40` `dot(n, vel) < 0`!).
+            if hit.single_sided && vn >= 0.0 && signed_center_dist <= 0.0 {
+                continue;
+            }
             if vn < 0.0 {
                 self.prev_steer_angle = 0.0;
                 let v_n = n * vn;

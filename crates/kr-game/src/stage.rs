@@ -6415,6 +6415,24 @@ fn validate_respawn_spot(
             return None;
         }
     }
+    // Reject respawn spots sitting directly underneath an overhead `Reset` plane (e.g. `village_I01`
+    // underpass beneath `Plane03@s0` jump-pit reset plane) or directly facing a solid wall/building!
+    if let Some(ceil) = track.raycast_track(
+        hit.point + Vec3::Z * 0.5,
+        Vec3::new(0.0, 0.0, 22.0),
+        false,
+    ) {
+        if ceil.surface == SurfaceKind::Reset {
+            return None;
+        }
+    }
+    let mut wall_scratch = Vec::new();
+    if track
+        .raycast_lateral_wall_dist(hit.point + Vec3::Z * 0.65, fwd, 5.5, &mut wall_scratch)
+        .is_some()
+    {
+        return None;
+    }
     Some(hit.point)
 }
 

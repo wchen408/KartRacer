@@ -4,7 +4,7 @@
 //! Runs identically inside native macOS Metal (`kartrider`) and WebAssembly/WebGPU (`kr-web`),
 //! talking directly to the centralized control/data-plane server over WebSocket/UDP.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use kr_game::{GameMode, KartCatalog, KartEntry, RaceConfig, TeamId, TrackCatalog, TrackMeta};
 use kr_net::room::{
@@ -31,11 +31,17 @@ use crate::ui_i18n::{
     license_short_label, theme_tab_label, tr, track_display_label,
 };
 
-pub const MODES: [GameMode; 5] = [
+pub const RANDOM_TRACK_ID: &str = "random";
+
+#[inline]
+pub fn is_random_track_id(id: &str) -> bool {
+    id.trim().eq_ignore_ascii_case(RANDOM_TRACK_ID)
+}
+
+pub const MODES: [GameMode; 4] = [
     GameMode::SpeedIndi,
-    GameMode::ItemIndi,
-    GameMode::TimeAttack,
     GameMode::SpeedTeam,
+    GameMode::ItemIndi,
     GameMode::ItemTeam,
 ];
 
@@ -248,6 +254,10 @@ pub struct MenuState {
     /// Parallel to `track_ids`: `true` when the track's `gameType` is `"item"`, `false` for `"speed"`.
     track_is_item: Vec<bool>,
     pub track_idx: usize,
+    /// When `true`, `"random"` (`随机赛道`) is selected; resolved to a fresh mode-appropriate track on start.
+    pub random_track_selected: bool,
+    last_random_track: RefCell<Option<String>>,
+    random_roll_seq: Cell<u64>,
     pub mode_idx: usize,
     pub player_team: TeamId,
     pub speed_type: u8,
@@ -371,6 +381,9 @@ impl MenuState {
             track_ids: preferred,
             track_is_item,
             track_idx: 0,
+            random_track_selected: false,
+            last_random_track: RefCell::new(None),
+            random_roll_seq: Cell::new(1),
             mode_idx: 0,
             player_team: TeamId::Red,
             speed_type: SPEED_CHANNEL_ROOKIE,
@@ -422,11 +435,16 @@ impl MenuState {
     }
 
     pub fn select_track_id(&mut self, track_id: &str) {
+        if is_random_track_id(track_id) {
+            self.random_track_selected = true;
+            return;
+        }
         if let Some(pos) = self
             .track_ids
             .iter()
             .position(|t| t.eq_ignore_ascii_case(track_id))
         {
+            self.random_track_selected = false;
             self.track_idx = pos;
         }
     }
@@ -564,6 +582,9 @@ impl MenuState {
 
     pub fn current_track_pb_ms(&self) -> Option<u32> {
         let tid = self.current_track_id();
+        if is_random_track_id(tid) {
+            return None;
+        }
         if let Some(ref lb) = self.active_leaderboard {
             if lb.track_id.eq_ignore_ascii_case(tid) && lb.speed_type == self.speed_type {
                 if let Some(ref pb) = lb.personal_best {
@@ -604,10 +625,60 @@ impl MenuState {
     }
 
     pub fn current_track_id(&self) -> &str {
+        if self.random_track_selected {
+            return RANDOM_TRACK_ID;
+        }
         self.track_ids
             .get(self.track_idx)
             .map(String::as_str)
             .unwrap_or("village_R01")
+    }
+
+    /// Resolves the concrete track ID to race. When `"random"` (`随机赛道`) is selected, picks a
+    /// fresh valid track matching the current room mode (`Speed` vs `Item`) without immediate repeat.
+    pub fn resolve_race_track_id(&self) -> String {
+        if !self.random_track_selected {
+            return self.current_track_id().to_string();
+        }
+        let want_item = self.current_mode().is_item_mode();
+        let mut pool: Vec<&str> = self
+            .track_ids
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| self.is_track_item(i) == want_item)
+            .map(|(_, id)| id.as_str())
+            .collect();
+        if pool.is_empty() {
+            pool = self.track_ids.iter().map(String::as_str).collect();
+        }
+        if pool.is_empty() {
+            return if want_item {
+                "village_I01".to_string()
+            } else {
+                "village_R01".to_string()
+            };
+        }
+        if pool.len() > 1 {
+            if let Some(prev) = self.last_random_track.borrow().as_deref() {
+                pool.retain(|id| !id.eq_ignore_ascii_case(prev));
+            }
+        }
+        let seq = self.random_roll_seq.get().wrapping_add(1);
+        self.random_roll_seq.set(seq);
+        let time_ns = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        // SplitMix64 avalanche for uniform non-patterned selection across every race start.
+        let mut z = time_ns
+            .wrapping_add(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_add((pool.len() as u64) << 17);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let picked = pool[(z as usize) % pool.len()].to_string();
+        *self.last_random_track.borrow_mut() = Some(picked.clone());
+        picked
     }
 
     pub fn current_kart(&self) -> Option<&KartEntry> {
@@ -637,20 +708,18 @@ impl MenuState {
 
     pub fn current_mode_str(&self) -> &'static str {
         match self.current_mode() {
-            GameMode::SpeedIndi => "speed",
-            GameMode::ItemIndi => "item",
-            GameMode::TimeAttack => "time",
+            GameMode::SpeedIndi | GameMode::TimeAttack => "speed",
             GameMode::SpeedTeam => "speedteam",
+            GameMode::ItemIndi => "item",
             GameMode::ItemTeam => "itemteam",
         }
     }
 
     pub fn set_mode_str(&mut self, s: &str) {
         self.mode_idx = match s.trim().to_ascii_lowercase().as_str() {
-            "item" | "itemindi" => 1,
-            "time" | "timeattack" => 2,
-            "speedteam" => 3,
-            "itemteam" => 4,
+            "speedteam" | "speed_team" => 1,
+            "item" | "itemindi" | "item_indi" => 2,
+            "itemteam" | "item_team" => 3,
             _ => 0,
         };
     }
@@ -789,8 +858,17 @@ impl MenuState {
                 self.local_unlock_all(),
             )
         };
+        let resolved_track_id = self.resolve_race_track_id();
+        let best_ms = if self.random_track_selected {
+            self.profile
+                .as_ref()
+                .and_then(|p| p.best_for_track(&resolved_track_id, self.speed_type))
+                .map(|r| r.best_time_ms)
+        } else {
+            self.current_track_pb_ms()
+        };
         RaceConfig {
-            track_id: self.current_track_id().to_string(),
+            track_id: resolved_track_id,
             mode: self.current_mode(),
             speed_type: effective_speed,
             kart_id: self.current_kart_id(),
@@ -805,7 +883,7 @@ impl MenuState {
             player_name: self.rider_name.clone(),
             char_name: self.current_char_name().to_string(),
             remote_racers: Vec::new(),
-            db_best_time_ms: self.current_track_pb_ms(),
+            db_best_time_ms: best_ms,
             ..Default::default()
         }
     }
@@ -852,7 +930,11 @@ impl MenuState {
 
     /// Ensures the active track matches the current room mode (`Speed` vs `Item`), preferring the
     /// same theme first (e.g. `china_R01` <-> `china_I01`, `village_R01` <-> `village_I01`).
+    /// Preserves Random Map (`"random"`) across mode switches so players stay on Random!
     pub fn ensure_track_matches_mode(&mut self) {
+        if self.random_track_selected {
+            return;
+        }
         let want_item = self.current_mode().is_item_mode();
         if self.is_track_item(self.track_idx) == want_item {
             return;
@@ -899,12 +981,16 @@ impl MenuState {
             .copied()
             .unwrap_or(TRACK_THEMES[0]);
         if theme == "ALL" {
-            self.track_ids
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| !has_mode_tracks || self.is_track_item(i) == want_item)
-                .map(|(_, id)| id.as_str())
-                .collect()
+            let mut out = Vec::with_capacity(self.track_ids.len() + 1);
+            out.push(RANDOM_TRACK_ID);
+            out.extend(
+                self.track_ids
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| !has_mode_tracks || self.is_track_item(i) == want_item)
+                    .map(|(_, id)| id.as_str()),
+            );
+            out
         } else {
             let prefix = format!("{}_", theme.to_ascii_lowercase());
             self.track_ids
@@ -1188,9 +1274,22 @@ impl MenuState {
                     .map(|(i, _)| i)
                     .collect();
                 if !indices.is_empty() {
-                    let cur_pos = indices.iter().position(|&i| i == self.track_idx).unwrap_or(0);
-                    let next_pos = (cur_pos as isize + delta).rem_euclid(indices.len() as isize) as usize;
-                    self.track_idx = indices[next_pos];
+                    if self.random_track_selected {
+                        self.random_track_selected = false;
+                        self.track_idx = if delta >= 0 {
+                            indices[0]
+                        } else {
+                            *indices.last().unwrap()
+                        };
+                    } else {
+                        let cur_pos = indices.iter().position(|&i| i == self.track_idx).unwrap_or(0);
+                        let next_pos = cur_pos as isize + delta;
+                        if next_pos < 0 || next_pos >= indices.len() as isize {
+                            self.random_track_selected = true;
+                        } else {
+                            self.track_idx = indices[next_pos as usize];
+                        }
+                    }
                 } else if !self.track_ids.is_empty() {
                     self.track_idx = (self.track_idx as isize + delta)
                         .rem_euclid(self.track_ids.len() as isize)
@@ -2323,10 +2422,9 @@ fn speed_label(speed_type: u8, zh: bool) -> &'static str {
 
 fn mode_label(mode: &str, zh: bool) -> &'static str {
     match mode.trim().to_ascii_lowercase().as_str() {
-        "item" | "itemindi" => tr(zh, "个人道具", "ITEM SOLO"),
-        "time" | "timeattack" => tr(zh, "计时赛", "TIME ATTACK"),
-        "speedteam" => tr(zh, "组队竞速", "SPEED TEAM"),
-        "itemteam" => tr(zh, "组队道具", "ITEM TEAM"),
+        "speedteam" | "speed_team" => tr(zh, "组队竞速", "SPEED TEAM"),
+        "item" | "itemindi" | "item_indi" => tr(zh, "个人道具", "ITEM SOLO"),
+        "itemteam" | "item_team" => tr(zh, "组队道具", "ITEM TEAM"),
         _ => tr(zh, "个人竞速", "SPEED SOLO"),
     }
 }
@@ -4826,23 +4924,36 @@ fn build_room_screen(
         },
     ));
     let cur_tid = menu.current_track_id();
-    let meta: Option<&TrackMeta> = catalog.get(cur_tid);
+    let is_random = is_random_track_id(cur_tid);
+    let meta: Option<&TrackMeta> = if is_random { None } else { catalog.get(cur_tid) };
     let track_folder = meta.map(|m| m.folder.as_str()).unwrap_or(cur_tid);
     let track_label = track_display_label(
         cur_tid,
         meta.map(|m| m.display_name.as_str()).unwrap_or(""),
         zh,
     );
-    let laps = meta.map(|m| m.laps).unwrap_or(2);
-    let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
-    let stars = "*".repeat(diff as usize);
-    let track_hdr = format!(
-        "{}  |  {}{} {}",
-        track_label,
-        laps,
-        tr(zh, "圈", "L"),
-        stars
-    );
+    let track_hdr = if is_random {
+        format!(
+            "{}  |  {}",
+            track_label,
+            if menu.current_mode().is_item_mode() {
+                tr(zh, "全部道具赛道", "ALL ITEM TRACKS")
+            } else {
+                tr(zh, "全部竞速赛道", "ALL SPEED TRACKS")
+            }
+        )
+    } else {
+        let laps = meta.map(|m| m.laps).unwrap_or(2);
+        let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
+        let stars = "*".repeat(diff as usize);
+        format!(
+            "{}  |  {}{} {}",
+            track_label,
+            laps,
+            tr(zh, "圈", "L"),
+            stars
+        )
+    };
     let hdr_base = 13.0f32;
     let hdr_w = measure_hd_text_for(tex.hd.ui_font, vp.l(hdr_base), &track_hdr);
     let hdr_max = vp.l(tw - 14.0);
@@ -4910,7 +5021,7 @@ fn build_room_screen(
         );
     }
     // Persistent Track PB & #1 Server Record overlay strip at top of Track Card preview
-    {
+    if !is_random {
         let pb_opt = menu.current_track_pb_ms();
         let top_opt = menu
             .active_leaderboard
@@ -5687,7 +5798,8 @@ fn build_track_picker_modal(
         } else if hovered {
             draw_hover_highlight_frame(q, vp, cx - 1.5, cy - 1.5, cw + 3.0, ch + 3.0, [0.24, 0.80, 1.0, 1.0]);
         }
-        let meta = catalog.get(tid);
+        let is_rand_tile = is_random_track_id(tid);
+        let meta = if is_rand_tile { None } else { catalog.get(tid) };
         let folder = meta.map(|m| m.folder.as_str()).unwrap_or(tid.as_str());
         if let Some(&thumb) = tex
             .thumbs
@@ -5709,11 +5821,32 @@ fn build_track_picker_modal(
                 [0.0, 0.0, 1.0, 1.0],
                 [1.0, 1.0, 1.0, 1.0],
             ));
+        } else if is_rand_tile {
+            q.push(UiQuad::rect(
+                vp.x(cx + 4.0),
+                vp.y(cy + 4.0),
+                vp.l(thumb_box_w),
+                vp.l(thumb_box_h),
+                [0.10, 0.44, 0.24, 0.96],
+            ));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(cx + cw * 0.5),
+                vp.y(cy + 34.0),
+                vp.l(24.0),
+                "ALL RANDOM",
+                [1.0, 1.0, 1.0, 1.0],
+            );
         }
-        let laps = meta.map(|m| m.laps).unwrap_or(2);
-        let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
-        // Sleek top-right laps + difficulty badge so the entire bottom strip belongs to the full track name
-        let badge = format!("{}{} {}", laps, tr(zh, "圈", "L"), "*".repeat(diff as usize));
+        // Sleek top-right badge (`随机` for Random Map, laps + difficulty stars for concrete tracks)
+        let badge = if is_rand_tile {
+            tr(zh, "随机", "RANDOM").to_string()
+        } else {
+            let laps = meta.map(|m| m.laps).unwrap_or(2);
+            let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
+            format!("{}{} {}", laps, tr(zh, "圈", "L"), "*".repeat(diff as usize))
+        };
         let badge_sz = 8.6f32;
         let badge_tw_px = measure_hd_text_for(tex.hd.ui_font, vp.l(badge_sz), &badge);
         let badge_w = (badge_tw_px / vp.s.max(1e-4) + 10.0).min(cw - 14.0);
@@ -5770,7 +5903,27 @@ fn build_track_picker_modal(
         });
     }
 
-    // Pagination + Close footer
+    // Quick-pick Random Map + Pagination + Close footer
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        mx + 22.0,
+        my + mh - 38.0,
+        114.0,
+        28.0,
+        if menu.random_track_selected {
+            tex.hd.pill_gold
+        } else {
+            tex.hd.pill_emerald
+        },
+        tr(zh, "随机赛道", "ALL RANDOM"),
+        11.2,
+        None,
+        MenuHitAction::PickTrack(RANDOM_TRACK_ID.to_string()),
+    );
     draw_pill_button(
         q,
         hits,
@@ -7144,8 +7297,12 @@ mod tests {
             nitro_frame: None,
             nitro_fill: None,
             nitro_icon: None,
+            team_nitro_icon: None,
+            team_nitro_fill: None,
             hd: crate::hd_hud::HdHudAssets::dummy(tex_white),
             item_icons: Default::default(),
+            team_booster_icon: None,
+            team_booster_mini: None,
             crosshair_a: None,
             crosshair_b: None,
             crosshair_c: None,
@@ -7798,27 +7955,88 @@ mod tests {
             }],
             notice: None,
         });
+        assert_eq!(MODES.len(), 4);
+        assert!(!MODES.contains(&GameMode::TimeAttack));
         assert_eq!(menu.current_mode_str(), "speed");
         assert_eq!(menu.ai_count, 0);
 
-        // Cycle SpeedIndi -> ItemIndi: auto-fills 3 AI rivals AND syncs room_snapshot immediately!
+        // Legacy "time" / "timeattack" strings cleanly normalize to SpeedIndi ("speed").
+        menu.set_mode_str("time");
+        assert_eq!(menu.current_mode(), GameMode::SpeedIndi);
+        assert_eq!(menu.current_mode_str(), "speed");
+
+        // Cycle SpeedIndi -> SpeedTeam: auto-fills 3 AI rivals AND syncs room_snapshot immediately!
         assert!(matches!(
             menu.dispatch_hit(MenuHitAction::CycleMode),
-            Some(MenuAction::UpdateSettings(ref s)) if s.mode == "item" && s.ai_count == 3
+            Some(MenuAction::UpdateSettings(ref s)) if s.mode == "speedteam" && s.ai_count == 3
         ));
-        assert_eq!(menu.current_mode_str(), "item");
+        assert_eq!(menu.current_mode_str(), "speedteam");
         assert_eq!(menu.ai_count, 3);
         assert_eq!(
             menu.room_snapshot.as_ref().unwrap().settings.mode,
-            "item",
+            "speedteam",
             "room_snapshot.settings.mode must stay synced immediately on CycleMode"
         );
 
-        // Cycle through TimeAttack -> SpeedTeam -> ItemTeam: never stale!
-        for expected in ["time", "speedteam", "itemteam", "speed"] {
+        // Cycle through ItemIndi -> ItemTeam -> back to SpeedIndi (strictly 4 modes, no TimeAttack!).
+        for expected in ["item", "itemteam", "speed"] {
             menu.dispatch_hit(MenuHitAction::CycleMode);
             assert_eq!(menu.current_mode_str(), expected);
             assert_eq!(menu.room_snapshot.as_ref().unwrap().settings.mode, expected);
         }
+    }
+
+    #[test]
+    fn random_map_selection_persists_across_modes_and_resolves_fresh_tracks() {
+        let mut menu = test_menu();
+        // Ensure at least two Speed and two Item tracks exist for non-repeating roll checks.
+        menu.track_ids = vec![
+            "village_R01".into(),
+            "forest_R01".into(),
+            "ice_R01".into(),
+            "village_I01".into(),
+            "castle_I01".into(),
+            "desert_I01".into(),
+        ];
+        menu.track_is_item = vec![false, false, false, true, true, true];
+        menu.track_theme_idx = 0;
+
+        // Slot 0 in Track Picker on "ALL" must be RANDOM_TRACK_ID ("random")!
+        let all_speed = menu.filtered_track_ids();
+        assert_eq!(all_speed.first().copied(), Some(RANDOM_TRACK_ID));
+        assert!(all_speed.contains(&"village_R01"));
+        assert!(!all_speed.contains(&"village_I01"));
+
+        // Picking Random Map selects "random" and keeps it selected across all 4 modes!
+        menu.dispatch_hit(MenuHitAction::PickTrack(RANDOM_TRACK_ID.to_string()));
+        assert!(menu.random_track_selected);
+        assert_eq!(menu.current_track_id(), RANDOM_TRACK_ID);
+        assert_eq!(track_display_label(RANDOM_TRACK_ID, "", true), "随机赛道");
+        assert_eq!(track_display_label(RANDOM_TRACK_ID, "", false), "ALL RANDOM");
+        for ch in "随机赛道全部竞速道具随机".chars() {
+            assert!(
+                crate::cjk_font::cjk_slot(ch).is_some(),
+                "Missing CJK glyph '{ch}' in kart_ui_cjk_clean.png"
+            );
+        }
+
+        // In Speed mode, to_race_config() resolves a concrete Speed track without immediate repeat.
+        let r1 = menu.to_race_config().track_id;
+        let r2 = menu.to_race_config().track_id;
+        assert_ne!(r1, RANDOM_TRACK_ID);
+        assert_ne!(r2, RANDOM_TRACK_ID);
+        assert_ne!(r1, r2, "consecutive Random Map rolls must avoid immediate repeat");
+        assert!(r1.contains("_R") && r2.contains("_R"));
+        assert_eq!(menu.current_track_id(), RANDOM_TRACK_ID, "menu stays on random for next race");
+
+        // Cycling to Item mode keeps Random Map selected and resolves Item tracks!
+        menu.set_mode_str("item");
+        menu.ensure_track_matches_mode();
+        assert!(menu.random_track_selected);
+        assert_eq!(menu.current_track_id(), RANDOM_TRACK_ID);
+        let i1 = menu.to_race_config().track_id;
+        let i2 = menu.to_race_config().track_id;
+        assert!(i1.contains("_I") && i2.contains("_I"));
+        assert_ne!(i1, i2);
     }
 }

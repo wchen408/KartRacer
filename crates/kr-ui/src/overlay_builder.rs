@@ -9,7 +9,7 @@ use kr_game::{
     GameMode, HazardKind, ItemKind, MissionKind, MissionOutcome, RacePhase, RaceWorld,
     RacerSummary, TeamId,
 };
-use kr_physics::N2oSlotKind;
+use kr_physics::{BoostKind, N2oSlotKind};
 use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
 use kr_rho::Vfs;
 use wgpu::{Device, Queue};
@@ -72,8 +72,16 @@ pub struct UiTextures {
     pub nitro_fill: Option<UiTexMeta>,
     /// 4× edge-sharpened original `stage/common/action/부스터아이콘.png` (4-state square N2O icon).
     pub nitro_icon: Option<UiTexMeta>,
+    /// 4× edge-sharpened original `stage/common/action/팀부스터아이콘.png` (2×4 grid: col 0 red/gray, col 1 blue Team N2O).
+    pub team_nitro_icon: Option<UiTexMeta>,
+    /// 4× edge-sharpened original `stage/common/action/팀부스터게이지2.png` (top yellow→red, bottom cyan→blue Team gauge fill).
+    pub team_nitro_fill: Option<UiTexMeta>,
     pub hd: HdHudAssets,
     pub item_icons: HashMap<ItemKind, UiTexMeta>,
+    /// 4× edge-sharpened original `item/slot/item14.png` (authentic Blue Team Booster N2O slot icon `0x0e`).
+    pub team_booster_icon: Option<UiTexMeta>,
+    /// 4× edge-sharpened original `item/slot/item_s14.png` (mini Blue Team Booster icon for leaderboard).
+    pub team_booster_mini: Option<UiTexMeta>,
     /// Authentic KartRider 3-stage rotating Rocket/Magnet targeting crosshairs (`0x65d3c0`):
     /// `crosshaira.png` (green Aim), `crosshairb.png` (yellow InRange), `crosshairc.png` (red OnTarget / Alert).
     pub crosshair_a: Option<UiTexMeta>,
@@ -132,6 +140,18 @@ impl UiTextures {
             vfs,
             "KartRider/stage/common/action/부스터아이콘.png",
         );
+        let team_nitro_icon = ov.load_vfs_texture_hd4x(
+            dev,
+            q,
+            vfs,
+            "KartRider/stage/common/action/팀부스터아이콘.png",
+        );
+        let team_nitro_fill = ov.load_vfs_texture_hd4x(
+            dev,
+            q,
+            vfs,
+            "KartRider/stage/common/action/팀부스터게이지2.png",
+        );
         let hd = HdHudAssets::build(dev, q, ov);
 
         let kinds = [
@@ -160,6 +180,19 @@ impl UiTextures {
                 item_icons.insert(kind, meta);
             }
         }
+        // Authentic original KartRider Blue Team Booster (`0x0e` = `item14.png` & mini `item_s14.png`).
+        let team_booster_icon = ov.load_vfs_texture_hd4x(
+            dev,
+            q,
+            vfs,
+            "KartRider/item/slot/item14.png",
+        );
+        let team_booster_mini = ov.load_vfs_texture_hd4x(
+            dev,
+            q,
+            vfs,
+            "KartRider/item/slot/item_s14.png",
+        );
         let crosshair_a = ov
             .load_vfs_texture_hd4x(dev, q, vfs, "KartRider/item/rocket/crosshaira.png")
             .or_else(|| ov.load_vfs_texture(dev, q, vfs, "item/rocket/crosshaira.png"));
@@ -215,8 +248,12 @@ impl UiTextures {
             nitro_frame,
             nitro_fill,
             nitro_icon,
+            team_nitro_icon,
+            team_nitro_fill,
             hd,
             item_icons,
+            team_booster_icon,
+            team_booster_mini,
             crosshair_a,
             crosshair_b,
             crosshair_c,
@@ -274,6 +311,27 @@ impl UiTextures {
     ) {
         let key = track_folder.to_ascii_lowercase();
         if !self.thumbs.contains_key(&key) {
+            if key == "random" {
+                // On Native (`dialog.rho` mounted), load the original 281x164 `ALL RANDOM` card
+                // directly from VFS; on Web (`dialog.rho` omitted from boot packs), leave
+                // `thumbs["random"]` empty so `missing_preview_track_folders()` fetches
+                // `/api/tracks/random/preview.png` (`wholeRandom@zz.png`) from the server instead
+                // of prematurely caching the small `stage_common.rho` fallback icon.
+                if let Some(t) = ov
+                    .load_vfs_texture(dev, q, vfs, "KartRider/dialog/selectTrackEx/wholeRandom@zz.png")
+                    .or_else(|| {
+                        ov.load_vfs_texture(
+                            dev,
+                            q,
+                            vfs,
+                            "KartRider/dialog/selectTrackEx/totalRandom@zz.png",
+                        )
+                    })
+                {
+                    self.thumbs.insert(key, t);
+                }
+                return;
+            }
             if let Some(t) = ov
                 .load_vfs_texture(
                     dev,
@@ -952,40 +1010,18 @@ pub fn build_race_hud_quads_with_summaries(
             let filled = (s_idx as u8) < player_sum.n2o_charges;
             let is_team_n2o = filled
                 && player_sum.n2o_slots.get(s_idx).copied() == Some(N2oSlotKind::Team);
-            if is_team_n2o {
-                // Electric-cyan glowing frame for upgraded Blue Team Booster (`0x0e`)!
-                q.push(UiQuad::rect(
-                    sx - 2.5,
-                    slot_y - 2.5,
-                    slot_sz + 5.0,
-                    slot_sz + 5.0,
-                    [0.24, 0.90, 1.0, 1.0],
-                ));
-                q.push(UiQuad::rect(
-                    sx,
-                    slot_y,
-                    slot_sz,
-                    slot_sz,
-                    [0.04, 0.24, 0.60, 0.90],
-                ));
-                q.push(UiQuad::rect(
-                    sx + 3.0,
-                    slot_y + 3.0,
-                    slot_sz - 6.0,
-                    5.0,
-                    [0.60, 0.95, 1.0, 0.55],
-                ));
-            } else {
-                draw_slot_box(q, sx, slot_y, slot_sz, filled);
-            }
+            // Authentic original KartRider Speed/Team slot box: standard slot frame always;
+            // Blue Team Booster (`item14.png`, `0x0e`) renders its own native blue N2O icon inside!
+            draw_slot_box(q, sx, slot_y, slot_sz, filled);
             if filled {
-                if let Some(&icon) = tex.item_icons.get(&ItemKind::Booster) {
+                let icon_opt = if is_team_n2o {
+                    tex.team_booster_icon
+                        .or_else(|| tex.item_icons.get(&ItemKind::Booster).copied())
+                } else {
+                    tex.item_icons.get(&ItemKind::Booster).copied()
+                };
+                if let Some(icon) = icon_opt {
                     let pad = 6.0 * scale;
-                    let tint = if is_team_n2o {
-                        [0.34, 0.86, 1.0, 1.0]
-                    } else {
-                        [1.0, 1.0, 1.0, 1.0]
-                    };
                     q.push(UiQuad::sprite(
                         icon.id,
                         sx + pad,
@@ -993,24 +1029,8 @@ pub fn build_race_hud_quads_with_summaries(
                         slot_sz - pad * 2.0,
                         slot_sz - pad * 2.0,
                         [0.0, 0.0, 1.0, 1.0],
-                        tint,
-                    ));
-                }
-                if is_team_n2o {
-                    let bh = 11.0 * scale;
-                    let bw = slot_sz - 6.0 * scale;
-                    let bx = sx + 3.0 * scale;
-                    let by = slot_y + slot_sz - bh - 2.0 * scale;
-                    q.push(UiQuad::rect(bx, by, bw, bh, [0.02, 0.44, 0.94, 0.96]));
-                    draw_hd_text_center(
-                        q,
-                        tex.hd.ui_font,
-                        bx + bw * 0.5,
-                        by + 1.5 * scale,
-                        8.0 * scale,
-                        "TEAM",
                         [1.0, 1.0, 1.0, 1.0],
-                    );
+                    ));
                 }
             }
         }
@@ -1112,8 +1132,51 @@ pub fn build_race_hud_quads_with_summaries(
             }
         }
 
-        // 4) Original square N2O icon endcap (`부스터아이콘.png`: 4 stacked 64×64 states)
-        if let Some(ni) = tex.nitro_icon {
+        // 4) Original square N2O icon endcap (`팀부스터아이콘.png` in SpeedTeam / `부스터아이콘.png` in SpeedSolo)
+        let is_team_speed = world.config.mode == GameMode::SpeedTeam;
+        let has_team_n2o = (0..player_sum.n2o_charges as usize)
+            .any(|i| player_sum.n2o_slots.get(i).copied() == Some(N2oSlotKind::Team));
+        let is_team_boost_active =
+            player_sum.is_boosting && world.player.boost_kind == BoostKind::Team;
+        let team_flash_active = is_team_speed
+            && world.team_booster_flash_ms[world.config.player_team.index()] > 0;
+        let show_blue_endcap =
+            is_team_speed && (is_team_boost_active || has_team_n2o || team_flash_active);
+        let ix = origin_x + 224.0 * gs;
+        let iy = cav_y + (cav_h - icon_sz) * 0.5;
+        if let Some(tni) = tex.team_nitro_icon.filter(|_| is_team_speed) {
+            // `팀부스터아이콘.png` (`128×256`): 2 cols × 4 rows of `64×64` tiles
+            // Col 0 (`0..64`): row 0 gray, row 1 dark off, row 2 bright red, row 3 normal red
+            // Col 1 (`64..128`): row 2 bright blue Team N2O, row 3 normal blue Team N2O
+            let (px0, py0) = if show_blue_endcap {
+                let row = if is_team_boost_active || team_flash_active {
+                    if (world.now_ms / 120) % 2 == 0 { 2 } else { 3 }
+                } else {
+                    3
+                };
+                (64.0, (row * 64) as f32)
+            } else {
+                let row = if player_sum.is_boosting {
+                    if (world.now_ms / 120) % 2 == 0 { 2 } else { 3 }
+                } else if player_sum.n2o_charges > 0 {
+                    3
+                } else if fill + pend > 0.01 {
+                    0
+                } else {
+                    1
+                };
+                (0.0, (row * 64) as f32)
+            };
+            q.push(UiQuad::sprite(
+                tni.id,
+                ix,
+                iy,
+                icon_sz,
+                icon_sz,
+                tni.uv_px(px0, py0, px0 + 64.0, py0 + 64.0),
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        } else if let Some(ni) = tex.nitro_icon {
             let icon_row = if player_sum.is_boosting {
                 if (world.now_ms / 120) % 2 == 0 { 2 } else { 3 }
             } else if player_sum.n2o_charges > 0 {
@@ -1124,8 +1187,6 @@ pub fn build_race_hud_quads_with_summaries(
                 1
             };
             let py0 = (icon_row * 64) as f32;
-            let ix = origin_x + 224.0 * gs;
-            let iy = cav_y + (cav_h - icon_sz) * 0.5;
             q.push(UiQuad::sprite(
                 ni.id,
                 ix,
@@ -1170,19 +1231,29 @@ pub fn build_race_hud_quads_with_summaries(
             let vis_fill = if flash_ms > 0 { 1.0 } else { t_fill };
             if vis_fill > 0.002 {
                 let fw = cav_w * vis_fill;
-                let fill_col = if flash_pulse {
-                    [0.52, 0.94, 1.0, 1.0]
+                if let Some(tfill) = tex.team_nitro_fill {
+                    let tint = if flash_pulse {
+                        [1.22, 1.22, 1.22, 1.0]
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    };
+                    q.push(UiQuad::sprite(
+                        tfill.id,
+                        cav_x,
+                        tb_y,
+                        fw,
+                        tb_h,
+                        [0.0, 0.54, vis_fill, 0.96],
+                        tint,
+                    ));
                 } else {
-                    [0.10, 0.62, 1.0, 0.98]
-                };
-                q.push(UiQuad::rect(cav_x, tb_y, fw, tb_h, fill_col));
-                q.push(UiQuad::rect(
-                    cav_x,
-                    tb_y,
-                    fw,
-                    (tb_h * 0.36).max(2.0),
-                    [0.66, 0.96, 1.0, 0.75],
-                ));
+                    let fill_col = if flash_pulse {
+                        [0.52, 0.94, 1.0, 1.0]
+                    } else {
+                        [0.10, 0.62, 1.0, 0.98]
+                    };
+                    q.push(UiQuad::rect(cav_x, tb_y, fw, tb_h, fill_col));
+                }
             }
             let lbl = "TEAM";
             let lh = 10.5 * gs;
@@ -1505,7 +1576,8 @@ pub fn build_race_hud_quads_with_summaries(
                 }
                 row_y += row_h;
             }
-        } else if let Some(&icon) = tex.item_icons.get(&ItemKind::Booster) {
+        } else if let Some(&red_icon) = tex.item_icons.get(&ItemKind::Booster) {
+            let team_icon = tex.team_booster_mini.or(tex.team_booster_icon).unwrap_or(red_icon);
             let mut row_y = lb_y0;
             let ipad = 2.0 * lb_s;
             let isz = nsz - ipad * 2.0;
@@ -1516,10 +1588,10 @@ pub fn build_race_hud_quads_with_summaries(
                     let count = (r.n2o_charges as usize).min(n2o_slots);
                     for s_idx in 0..count {
                         let sx = n2o_x0 + s_idx as f32 * (nsz + ngap);
-                        let tint = if r.n2o_slots.get(s_idx).copied() == Some(N2oSlotKind::Team) {
-                            [0.34, 0.88, 1.0, 1.0]
+                        let icon = if r.n2o_slots.get(s_idx).copied() == Some(N2oSlotKind::Team) {
+                            team_icon
                         } else {
-                            [1.0, 1.0, 1.0, 1.0]
+                            red_icon
                         };
                         q.push(UiQuad::sprite(
                             icon.id,
@@ -1528,7 +1600,7 @@ pub fn build_race_hud_quads_with_summaries(
                             isz,
                             isz,
                             [0.0, 0.0, 1.0, 1.0],
-                            tint,
+                            [1.0, 1.0, 1.0, 1.0],
                         ));
                     }
                 }
