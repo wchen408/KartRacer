@@ -432,20 +432,97 @@ mod wasm_app {
     use kr_ui::stage_flow::{
         InputState, KartRiderSession, MissionHudAction, PodiumAction, missing_packs_for_track_in_vfs,
     };
+    use std::collections::VecDeque;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::{JsFuture, spawn_local};
-    use web_sys::{BinaryType, CloseEvent, ErrorEvent, HtmlCanvasElement, MessageEvent, WebSocket};
-    use web_time::Instant;
-    use winit::application::ApplicationHandler;
-    use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
-    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-    use winit::keyboard::{KeyCode, PhysicalKey};
-    use winit::platform::web::{
-        ActiveEventLoopExtWebSys, EventLoopExtWebSys, WaitUntilStrategy,
-        WindowAttributesExtWebSys,
+    use web_sys::{
+        BinaryType, CloseEvent, ErrorEvent, HtmlCanvasElement, MessageEvent, OffscreenCanvas,
+        WebSocket,
     };
-    use winit::window::{Window, WindowId};
+    use web_time::Instant;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum KeyCode {
+        ArrowUp,
+        ArrowDown,
+        ArrowLeft,
+        ArrowRight,
+        KeyW,
+        KeyA,
+        KeyS,
+        KeyD,
+        ShiftLeft,
+        ShiftRight,
+        Space,
+        ControlLeft,
+        ControlRight,
+        KeyR,
+        Tab,
+        AltLeft,
+        AltRight,
+        Escape,
+        Enter,
+        Backspace,
+        Other,
+    }
+
+    impl KeyCode {
+        fn from_dom_code(code: &str) -> Self {
+            match code {
+                "ArrowUp" => Self::ArrowUp,
+                "ArrowDown" => Self::ArrowDown,
+                "ArrowLeft" => Self::ArrowLeft,
+                "ArrowRight" => Self::ArrowRight,
+                "KeyW" => Self::KeyW,
+                "KeyA" => Self::KeyA,
+                "KeyS" => Self::KeyS,
+                "KeyD" => Self::KeyD,
+                "ShiftLeft" => Self::ShiftLeft,
+                "ShiftRight" => Self::ShiftRight,
+                "Space" => Self::Space,
+                "ControlLeft" => Self::ControlLeft,
+                "ControlRight" => Self::ControlRight,
+                "KeyR" => Self::KeyR,
+                "Tab" => Self::Tab,
+                "AltLeft" => Self::AltLeft,
+                "AltRight" => Self::AltRight,
+                "Escape" => Self::Escape,
+                "Enter" | "NumpadEnter" => Self::Enter,
+                "Backspace" => Self::Backspace,
+                _ => Self::Other,
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    enum CanvasSurfaceTarget {
+        Html(HtmlCanvasElement),
+        Offscreen(OffscreenCanvas),
+    }
+
+    impl CanvasSurfaceTarget {
+        fn set_size(&self, w: u32, h: u32) {
+            match self {
+                Self::Html(c) => {
+                    if c.width() != w {
+                        c.set_width(w);
+                    }
+                    if c.height() != h {
+                        c.set_height(h);
+                    }
+                }
+                Self::Offscreen(c) => {
+                    if c.width() != w {
+                        c.set_width(w);
+                    }
+                    if c.height() != h {
+                        c.set_height(h);
+                    }
+                }
+            }
+        }
+    }
 
     use super::FramePacer;
 
@@ -551,7 +628,16 @@ mod wasm_app {
     }
 
     thread_local! {
-        static WEB_PROXY: RefCell<Option<EventLoopProxy<WebEvent>>> = const { RefCell::new(None) };
+        static ENGINE: RefCell<Option<WebEngine>> = const { RefCell::new(None) };
+        static PENDING_EVENTS: RefCell<VecDeque<WebEvent>> = const { RefCell::new(VecDeque::new()) };
+        static DISPATCHING_EVENTS: Cell<bool> = const { Cell::new(false) };
+        static RAF_CLOSURE: RefCell<Option<Closure<dyn FnMut(f64)>>> = const { RefCell::new(None) };
+        static TIMEOUT_CLOSURE: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+        static RAF_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+        static SET_TIMEOUT_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+        static PERF_NOW_OBJ: RefCell<Option<(JsValue, js_sys::Function)>> = const { RefCell::new(None) };
+        static DIAG_RAF_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+        static INPUT_SAB: RefCell<Option<js_sys::Int32Array>> = const { RefCell::new(None) };
         static ROOM_CLIENT: RefCell<Option<WasmRoomClient>> = const { RefCell::new(None) };
         static ACTIVE_MIXER: RefCell<Option<kr_audio::AudioMixer>> = const { RefCell::new(None) };
         static AUDIO_MIX_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
@@ -567,6 +653,282 @@ mod wasm_app {
         static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(4) };
         static LAST_RAF_TS_MS: Cell<f64> = const { Cell::new(0.0) };
         static PERF_TELEMETRY: RefCell<PerfTelemetry> = RefCell::new(PerfTelemetry::default());
+    }
+
+    fn init_global_sched_fns() {
+        let g = js_sys::global();
+        RAF_FN.with(|c| {
+            if c.borrow().is_none() {
+                if let Ok(v) = js_sys::Reflect::get(&g, &JsValue::from_str("requestAnimationFrame")) {
+                    if let Ok(f) = v.dyn_into::<js_sys::Function>() {
+                        *c.borrow_mut() = Some(f);
+                    }
+                }
+            }
+        });
+        SET_TIMEOUT_FN.with(|c| {
+            if c.borrow().is_none() {
+                if let Ok(v) = js_sys::Reflect::get(&g, &JsValue::from_str("setTimeout")) {
+                    if let Ok(f) = v.dyn_into::<js_sys::Function>() {
+                        *c.borrow_mut() = Some(f);
+                    }
+                }
+            }
+        });
+        PERF_NOW_OBJ.with(|c| {
+            if c.borrow().is_none() {
+                if let Ok(perf) = js_sys::Reflect::get(&g, &JsValue::from_str("performance")) {
+                    if let Ok(now_v) = js_sys::Reflect::get(&perf, &JsValue::from_str("now")) {
+                        if let Ok(now_f) = now_v.dyn_into::<js_sys::Function>() {
+                            *c.borrow_mut() = Some((perf, now_f));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[inline]
+    fn js_perf_now_ms() -> f64 {
+        PERF_NOW_OBJ.with(|c| {
+            if let Some((ref perf, ref now_f)) = *c.borrow() {
+                now_f.call0(perf).ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
+            } else {
+                0.0
+            }
+        })
+    }
+
+    fn has_web_engine() -> bool {
+        ENGINE.with(|c| c.borrow().is_some())
+    }
+
+    fn send_web_event(ev: WebEvent) {
+        PENDING_EVENTS.with(|q| q.borrow_mut().push_back(ev));
+        drain_web_events();
+    }
+
+    fn drain_web_events() {
+        let already = DISPATCHING_EVENTS.with(|d| {
+            if d.get() {
+                true
+            } else {
+                d.set(true);
+                false
+            }
+        });
+        if already {
+            return;
+        }
+        loop {
+            // If `ENGINE` is currently mutably borrowed (e.g. an `on_status` JS callback
+            // synchronously re-entered WASM during a click/key/rAF handler), stop draining here;
+            // the outer caller invokes `drain_web_events()` right after releasing its borrow!
+            let can_borrow = ENGINE.with(|cell| cell.try_borrow_mut().is_ok());
+            if !can_borrow {
+                break;
+            }
+            let next_ev = PENDING_EVENTS.with(|q| q.borrow_mut().pop_front());
+            let Some(ev) = next_ev else {
+                break;
+            };
+            ENGINE.with(|cell| {
+                if let Some(eng) = cell.borrow_mut().as_mut() {
+                    eng.handle_event(ev);
+                }
+            });
+        }
+        DISPATCHING_EVENTS.with(|d| d.set(false));
+    }
+
+    fn request_next_frame_tick(unlocked: bool) {
+        let g = js_sys::global();
+        if unlocked {
+            TIMEOUT_CLOSURE.with(|cb_cell| {
+                if let Some(ref cb) = *cb_cell.borrow() {
+                    SET_TIMEOUT_FN.with(|f_cell| {
+                        if let Some(ref f) = *f_cell.borrow() {
+                            let _ = f.call2(&g, cb.as_ref().unchecked_ref(), &JsValue::from_f64(1.0));
+                        }
+                    });
+                }
+            });
+        } else {
+            RAF_CLOSURE.with(|cb_cell| {
+                if let Some(ref cb) = *cb_cell.borrow() {
+                    RAF_FN.with(|f_cell| {
+                        if let Some(ref f) = *f_cell.borrow() {
+                            let _ = f.call1(&g, cb.as_ref().unchecked_ref());
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    fn install_persistent_raf_loop() {
+        init_global_sched_fns();
+        RAF_CLOSURE.with(|cell| {
+            if cell.borrow().is_some() {
+                return;
+            }
+            let cb = Closure::wrap(Box::new(move |ts: f64| {
+                if ts.is_finite() && ts > 0.0 {
+                    LAST_RAF_TS_MS.with(|c| c.set(ts));
+                }
+                let has_diag = DIAG_RAF_FN.with(|c| c.borrow().is_some());
+                let t0 = if has_diag { js_perf_now_ms() } else { 0.0 };
+
+                let mut next_unlocked = false;
+                let mut should_continue = false;
+                ENGINE.with(|eng_cell| {
+                    if let Some(eng) = eng_cell.borrow_mut().as_mut() {
+                        eng.raf_pending = false;
+                        eng.poll_input_sab();
+                        eng.step_and_render_frame();
+                        next_unlocked = eng.fps_mode == FpsMode::Unlocked;
+                        should_continue = eng.session.is_some();
+                        if should_continue {
+                            eng.raf_pending = true;
+                        }
+                    }
+                });
+                drain_web_events();
+                if should_continue {
+                    request_next_frame_tick(next_unlocked);
+                }
+                if has_diag {
+                    let work = js_perf_now_ms() - t0;
+                    DIAG_RAF_FN.with(|c| {
+                        if let Some(ref f) = *c.borrow() {
+                            let _ = f.call3(
+                                &JsValue::UNDEFINED,
+                                &JsValue::from_f64(ts),
+                                &JsValue::from_f64(t0),
+                                &JsValue::from_f64(work),
+                            );
+                        }
+                    });
+                }
+            }) as Box<dyn FnMut(f64)>);
+            *cell.borrow_mut() = Some(cb);
+        });
+        TIMEOUT_CLOSURE.with(|cell| {
+            if cell.borrow().is_some() {
+                return;
+            }
+            let cb = Closure::wrap(Box::new(move || {
+                let ts = js_perf_now_ms();
+                let has_diag = DIAG_RAF_FN.with(|c| c.borrow().is_some());
+                let t0 = if has_diag { ts } else { 0.0 };
+                let mut next_unlocked = false;
+                let mut should_continue = false;
+                ENGINE.with(|eng_cell| {
+                    if let Some(eng) = eng_cell.borrow_mut().as_mut() {
+                        eng.raf_pending = false;
+                        eng.poll_input_sab();
+                        eng.step_and_render_frame();
+                        next_unlocked = eng.fps_mode == FpsMode::Unlocked;
+                        should_continue = eng.session.is_some();
+                        if should_continue {
+                            eng.raf_pending = true;
+                        }
+                    }
+                });
+                drain_web_events();
+                if should_continue {
+                    request_next_frame_tick(next_unlocked);
+                }
+                if has_diag {
+                    let work = js_perf_now_ms() - t0;
+                    DIAG_RAF_FN.with(|c| {
+                        if let Some(ref f) = *c.borrow() {
+                            let _ = f.call3(
+                                &JsValue::UNDEFINED,
+                                &JsValue::from_f64(ts),
+                                &JsValue::from_f64(t0),
+                                &JsValue::from_f64(work),
+                            );
+                        }
+                    });
+                }
+            }) as Box<dyn FnMut()>);
+            *cell.borrow_mut() = Some(cb);
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_diag_raf_hook(cb: js_sys::Function) {
+        init_global_sched_fns();
+        DIAG_RAF_FN.with(|c| *c.borrow_mut() = Some(cb));
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_input_sab(view: js_sys::Int32Array) {
+        INPUT_SAB.with(|c| *c.borrow_mut() = Some(view));
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_on_resize(phys_w: u32, phys_h: u32) {
+        ENGINE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(eng) = guard.as_mut() {
+                    eng.apply_surface_resize(phys_w, phys_h);
+                }
+            }
+        });
+        drain_web_events();
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_on_pointer_move(phys_x: f64, phys_y: f64) {
+        ENGINE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(eng) = guard.as_mut() {
+                    eng.handle_cursor_moved(phys_x, phys_y);
+                }
+            }
+        });
+        drain_web_events();
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_on_pointer_button(button: u8, down: bool) {
+        if button != 0 {
+            return;
+        }
+        ENGINE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(eng) = guard.as_mut() {
+                    eng.handle_left_mouse_button(down);
+                }
+            }
+        });
+        drain_web_events();
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_on_key(code: &str, text: &str, down: bool, repeat: bool) {
+        let kc = KeyCode::from_dom_code(code);
+        ENGINE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(eng) = guard.as_mut() {
+                    eng.handle_keyboard_input(kc, text, down, repeat);
+                }
+            }
+        });
+        drain_web_events();
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_on_blur() {
+        ENGINE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(eng) = guard.as_mut() {
+                    eng.input = InputState::default();
+                }
+            }
+        });
     }
 
     #[wasm_bindgen]
@@ -1165,7 +1527,73 @@ mod wasm_app {
             let canvas: HtmlCanvasElement = el
                 .dyn_into::<HtmlCanvasElement>()
                 .map_err(|_| JsValue::from_str("target element is not a <canvas>"))?;
+            let dpr = win.device_pixel_ratio().max(1.0);
+            let raw_w = (canvas.client_width().max(720) as f64 * dpr).round() as u32;
+            let raw_h = (canvas.client_height().max(540) as f64 * dpr).round() as u32;
+            self.start_engine_target(
+                CanvasSurfaceTarget::Html(canvas),
+                raw_w,
+                raw_h,
+                track_id,
+                mode_str,
+                speed_type,
+                kart_query,
+                ai_count,
+                gpu_pref,
+                fps_mode,
+                scale_mode,
+                on_status,
+            )
+        }
 
+        #[allow(clippy::too_many_arguments)]
+        pub fn start_game_offscreen(
+            self,
+            offscreen: OffscreenCanvas,
+            raw_w: u32,
+            raw_h: u32,
+            track_id: &str,
+            mode_str: &str,
+            speed_type: u8,
+            kart_query: &str,
+            ai_count: usize,
+            gpu_pref: &str,
+            fps_mode: &str,
+            scale_mode: &str,
+            on_status: js_sys::Function,
+        ) -> Result<(), JsValue> {
+            self.start_engine_target(
+                CanvasSurfaceTarget::Offscreen(offscreen),
+                raw_w.max(320),
+                raw_h.max(240),
+                track_id,
+                mode_str,
+                speed_type,
+                kart_query,
+                ai_count,
+                gpu_pref,
+                fps_mode,
+                scale_mode,
+                on_status,
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn start_engine_target(
+            self,
+            canvas_target: CanvasSurfaceTarget,
+            raw_w: u32,
+            raw_h: u32,
+            track_id: &str,
+            mode_str: &str,
+            speed_type: u8,
+            kart_query: &str,
+            ai_count: usize,
+            gpu_pref: &str,
+            fps_mode: &str,
+            scale_mode: &str,
+            on_status: js_sys::Function,
+        ) -> Result<(), JsValue> {
             let kart_catalog = KartCatalog::load(&self.vfs);
             let (kart_id, kart_folder) = resolve_kart(&kart_catalog, kart_query);
             let mut cfg = RaceConfig {
@@ -1198,39 +1626,24 @@ mod wasm_app {
                 }
             });
 
-            let event_loop = EventLoop::<WebEvent>::with_user_event()
-                .build()
-                .map_err(|e| JsValue::from_str(&format!("event loop error: {e}")))?;
-            let proxy = event_loop.create_proxy();
-            WEB_PROXY.with(|cell| {
-                *cell.borrow_mut() = Some(proxy.clone());
-            });
-
             let render_scale = RenderScale::parse(scale_mode);
             let fps_mode = FpsMode::parse(fps_mode);
-            let dpr = win.device_pixel_ratio().max(1.0);
-            let raw_w = (canvas.client_width().max(720) as f64 * dpr).round() as u32;
-            let raw_h = (canvas.client_height().max(540) as f64 * dpr).round() as u32;
             let (init_w, init_h) = render_scale.cap_dimensions(raw_w, raw_h, false);
-            if canvas.width() != init_w || canvas.height() != init_h {
-                canvas.set_width(init_w);
-                canvas.set_height(init_h);
-            }
+            canvas_target.set_size(init_w, init_h);
 
-            let app = WebApp {
-                pending_vfs: Some(self.vfs),
-                pending_cfg: Some(cfg),
+            let gpu_pref_s = gpu_pref.to_string();
+            let target_for_init = canvas_target.clone();
+            let vfs_for_init = self.vfs;
+            let cfg_for_init = cfg;
+
+            let engine = WebEngine {
                 raw_size: (raw_w, raw_h),
                 pending_size: (init_w, init_h),
-                gpu_pref: gpu_pref.to_string(),
                 fps_mode,
                 render_scale,
                 raf_pending: false,
-                rendered_this_tick: false,
-                canvas: Some(canvas),
-                on_status,
-                proxy,
-                window: None,
+                canvas_target,
+                on_status: on_status.clone(),
                 gpu: None,
                 surface: None,
                 surface_cfg: None,
@@ -1240,6 +1653,7 @@ mod wasm_app {
                 backend_name: "initializing",
                 input: InputState::default(),
                 touch_input: InputState::default(),
+                last_input_sab_seq: 0,
                 boot_instant: Instant::now(),
                 last_tick: Instant::now(),
                 accum_us: 0,
@@ -1264,7 +1678,6 @@ mod wasm_app {
                 race_transition: None,
                 transition_counter: 0,
                 warm_frames_remaining: 0,
-                init_started: false,
                 cursor_pos: (0.0, 0.0),
                 left_mouse_down: false,
                 campaign_overlay_open: false,
@@ -1274,7 +1687,23 @@ mod wasm_app {
                 last_room_chat_json: String::new(),
             };
 
-            event_loop.spawn_app(app);
+            install_persistent_raf_loop();
+            ENGINE.with(|cell| {
+                *cell.borrow_mut() = Some(engine);
+            });
+            emit_status(&on_status, "loading", "Entering Boom Hill...");
+
+            spawn_local(async move {
+                let res = create_web_gpu_and_session(
+                    target_for_init,
+                    vfs_for_init,
+                    cfg_for_init,
+                    gpu_pref_s,
+                    (init_w, init_h),
+                )
+                .await;
+                send_web_event(WebEvent::SessionReady(res));
+            });
             Ok(())
         }
     }
@@ -1299,17 +1728,13 @@ mod wasm_app {
         kart_query: &str,
         ai_count: usize,
     ) {
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::RequestConfig {
+        send_web_event(WebEvent::RequestConfig {
                     track_id: track_id.to_string(),
                     mode_str: mode_str.to_string(),
                     speed_type,
                     kart_query: kart_query.to_string(),
                     ai_count: ai_count.min(7),
                 });
-            }
-        });
     }
 
     #[wasm_bindgen]
@@ -1433,22 +1858,14 @@ mod wasm_app {
 
     #[wasm_bindgen]
     pub fn kr_web_toggle_menu() {
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::ToggleMenu);
-            }
-        });
+        send_web_event(WebEvent::ToggleMenu);
     }
 
     #[wasm_bindgen]
     pub fn kr_web_set_perf(fps_mode: &str, scale_mode: &str) {
         let fps = FpsMode::parse(fps_mode);
         let scale = RenderScale::parse(scale_mode);
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::SetPerf { fps, scale });
-            }
-        });
+        send_web_event(WebEvent::SetPerf { fps, scale });
     }
 
     fn send_room_cmd(cmd: &RoomCmd) -> Result<(), JsValue> {
@@ -1529,11 +1946,7 @@ mod wasm_app {
                     cb_out = Some(rc.on_room_msg.clone());
                 }
             });
-            WEB_PROXY.with(|p| {
-                if let Some(proxy) = p.borrow().as_ref() {
-                    let _ = proxy.send_event(WebEvent::WsConnected(true));
-                }
-            });
+            send_web_event(WebEvent::WsConnected(true));
             if let (Some(w), Some(bytes)) = (ws_clone, ping_bytes) {
                 let _ = w.send_with_u8_array(&bytes);
             }
@@ -1564,7 +1977,7 @@ mod wasm_app {
                                 NetRoomPhase::Loading | NetRoomPhase::Racing
                             ) && snap.race_id != rc.launched_race_id;
                             if should_auto_launch {
-                                let has_proxy = WEB_PROXY.with(|p| p.borrow().is_some());
+                                let has_proxy = has_web_engine();
                                 if has_proxy {
                                     rc.launched_race_id = snap.race_id;
                                     rc.calibrating_race_id = 0;
@@ -1624,18 +2037,10 @@ mod wasm_app {
                     }
                 });
                 if let Some(ev) = ui_event {
-                    WEB_PROXY.with(|p| {
-                        if let Some(proxy) = p.borrow().as_ref() {
-                            let _ = proxy.send_event(ev);
-                        }
-                    });
+                    send_web_event(ev);
                 }
                 if let Some(cfg) = launch_cfg {
-                    WEB_PROXY.with(|p| {
-                        if let Some(proxy) = p.borrow().as_ref() {
-                            let _ = proxy.send_event(WebEvent::LaunchRoomConfig(cfg));
-                        }
-                    });
+                    send_web_event(WebEvent::LaunchRoomConfig(cfg));
                 }
                 if let Some(cb) = cb_out {
                     emit_status(&cb, "room", &txt);
@@ -1711,11 +2116,7 @@ mod wasm_app {
                 let mut borrow = cell.borrow_mut();
                 borrow.take().map(|rc| rc.on_room_msg)
             });
-            WEB_PROXY.with(|p| {
-                if let Some(proxy) = p.borrow().as_ref() {
-                    let _ = proxy.send_event(WebEvent::WsConnected(false));
-                }
-            });
+            send_web_event(WebEvent::WsConnected(false));
             if let Some(cb) = cb_out {
                 emit_status(&cb, "ws_closed", &reason);
             }
@@ -1951,11 +2352,7 @@ mod wasm_app {
         if right {
             st.set_right(true);
         }
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::TouchInput(st));
-            }
-        });
+        send_web_event(WebEvent::TouchInput(st));
     }
 
     #[wasm_bindgen]
@@ -1982,11 +2379,7 @@ mod wasm_app {
                 });
             }
         });
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::ProfileUpdated(prof));
-            }
-        });
+        send_web_event(WebEvent::ProfileUpdated(prof));
     }
 
     #[wasm_bindgen]
@@ -1994,50 +2387,30 @@ mod wasm_app {
         let Some(lb) = kr_store::TrackLeaderboard::from_json(json) else {
             return;
         };
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::LeaderboardUpdated(lb));
-            }
-        });
+        send_web_event(WebEvent::LeaderboardUpdated(lb));
     }
 
     #[wasm_bindgen]
     pub fn kr_web_shop_error(msg: &str) {
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::RoomError(msg.to_string()));
-            }
-        });
+        send_web_event(WebEvent::RoomError(msg.to_string()));
     }
 
     #[wasm_bindgen]
     pub fn kr_web_start_mission(mission_json: &str) -> Result<(), JsValue> {
         let mcfg = kr_game::MissionConfig::from_json(mission_json)
             .map_err(|e| JsValue::from_str(&e))?;
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::StartMission(mcfg));
-            }
-        });
+        send_web_event(WebEvent::StartMission(mcfg));
         Ok(())
     }
 
     #[wasm_bindgen]
     pub fn kr_web_return_to_lobby() {
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::ReturnToLobby);
-            }
-        });
+        send_web_event(WebEvent::ReturnToLobby);
     }
 
     #[wasm_bindgen]
     pub fn kr_web_set_campaign_open(open: bool) {
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::SetCampaignOverlayOpen(open));
-            }
-        });
+        send_web_event(WebEvent::SetCampaignOverlayOpen(open));
     }
 
     #[wasm_bindgen]
@@ -2045,30 +2418,18 @@ mod wasm_app {
         let zh = !lang.trim().eq_ignore_ascii_case("en");
         INITIAL_LANG_ZH.with(|c| c.set(zh));
         kr_ui::ui_i18n::set_hud_lang_zh(zh);
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::SetLang(zh));
-            }
-        });
+        send_web_event(WebEvent::SetLang(zh));
     }
 
     #[wasm_bindgen]
     pub fn kr_web_send_chat(text: &str) {
         let owned = text.to_string();
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::SendDomChat(owned));
-            }
-        });
+        send_web_event(WebEvent::SendDomChat(owned));
     }
 
     #[wasm_bindgen]
     pub fn kr_web_set_chat_focused(focused: bool) {
-        WEB_PROXY.with(|cell| {
-            if let Some(proxy) = cell.borrow().as_ref() {
-                let _ = proxy.send_event(WebEvent::SetChatFocused(focused));
-            }
-        });
+        send_web_event(WebEvent::SetChatFocused(focused));
     }
 
     fn is_dom_text_input_focused() -> bool {
@@ -2153,20 +2514,14 @@ mod wasm_app {
         last_emitted_note: String,
     }
 
-    struct WebApp {
-        pending_vfs: Option<Vfs>,
-        pending_cfg: Option<RaceConfig>,
+    struct WebEngine {
         raw_size: (u32, u32),
         pending_size: (u32, u32),
-        gpu_pref: String,
         fps_mode: FpsMode,
         render_scale: RenderScale,
         raf_pending: bool,
-        rendered_this_tick: bool,
-        canvas: Option<HtmlCanvasElement>,
+        canvas_target: CanvasSurfaceTarget,
         on_status: js_sys::Function,
-        proxy: EventLoopProxy<WebEvent>,
-        window: Option<Arc<Window>>,
         gpu: Option<KrGpu>,
         surface: Option<wgpu::Surface<'static>>,
         surface_cfg: Option<wgpu::SurfaceConfiguration>,
@@ -2176,6 +2531,7 @@ mod wasm_app {
         backend_name: &'static str,
         input: InputState,
         touch_input: InputState,
+        last_input_sab_seq: i32,
         boot_instant: Instant,
         last_tick: Instant,
         accum_us: u64,
@@ -2200,7 +2556,6 @@ mod wasm_app {
         race_transition: Option<RaceTransitionState>,
         transition_counter: u8,
         warm_frames_remaining: u8,
-        init_started: bool,
         cursor_pos: (f64, f64),
         left_mouse_down: bool,
         campaign_overlay_open: bool,
@@ -2211,7 +2566,7 @@ mod wasm_app {
     }
 
     async fn create_web_gpu_and_session(
-        window: Arc<Window>,
+        canvas_target: CanvasSurfaceTarget,
         vfs: Vfs,
         cfg: RaceConfig,
         gpu_pref: String,
@@ -2235,7 +2590,11 @@ mod wasm_app {
                 backends: backend,
                 ..wgpu::InstanceDescriptor::new_without_display_handle()
             });
-            let Ok(surface) = instance.create_surface(window.clone()) else {
+            let target = match &canvas_target {
+                CanvasSurfaceTarget::Html(c) => wgpu::SurfaceTarget::Canvas(c.clone()),
+                CanvasSurfaceTarget::Offscreen(c) => wgpu::SurfaceTarget::OffscreenCanvas(c.clone()),
+            };
+            let Ok(surface) = instance.create_surface(target) else {
                 continue;
             };
             if let Ok(adapter) = instance
@@ -2394,7 +2753,7 @@ mod wasm_app {
         kr_store::GhostTrack::decode_compressed(&u8arr.to_vec()).ok()
     }
 
-    impl WebApp {
+    impl WebEngine {
         fn map_cursor_to_overlay(&self, pos: (f64, f64)) -> (f32, f32) {
             if let Some(cfg) = &self.surface_cfg {
                 let (rw, rh) = self.raw_size;
@@ -2915,14 +3274,13 @@ mod wasm_app {
                 return;
             }
             self.loading_char_packs = true;
-            let proxy = self.proxy.clone();
             spawn_local(async move {
                 match js_fetch_packs(missing).await {
                     Ok(packs) => {
-                        let _ = proxy.send_event(WebEvent::CharPacksReady(packs));
+                        send_web_event(WebEvent::CharPacksReady(packs));
                     }
                     Err(_) => {
-                        let _ = proxy.send_event(WebEvent::CharPacksReady(Vec::new()));
+                        send_web_event(WebEvent::CharPacksReady(Vec::new()));
                     }
                 }
             });
@@ -2949,14 +3307,13 @@ mod wasm_app {
                 return;
             }
             self.loading_track_previews = true;
-            let proxy = self.proxy.clone();
             spawn_local(async move {
                 match js_fetch_track_previews(missing).await {
                     Ok(items) => {
-                        let _ = proxy.send_event(WebEvent::TrackPreviewsReady(items));
+                        send_web_event(WebEvent::TrackPreviewsReady(items));
                     }
                     Err(_) => {
-                        let _ = proxy.send_event(WebEvent::TrackPreviewsReady(Vec::new()));
+                        send_web_event(WebEvent::TrackPreviewsReady(Vec::new()));
                     }
                 }
             });
@@ -3326,8 +3683,6 @@ mod wasm_app {
                 mode_label,
                 &step_msg,
             );
-
-            let proxy = self.proxy.clone();
             let vfs_manifest_archives: Vec<String> = sess
                 .vfs
                 .manifest()
@@ -3363,7 +3718,7 @@ mod wasm_app {
                     }
                 }
                 if missing_all.is_empty() {
-                    let _ = proxy.send_event(WebEvent::PacksReady {
+                    send_web_event(WebEvent::PacksReady {
                         launch_gen: my_gen,
                         cfg,
                         packs: Vec::new(),
@@ -3372,14 +3727,14 @@ mod wasm_app {
                 }
                 match js_fetch_packs(missing_all).await {
                     Ok(packs) => {
-                        let _ = proxy.send_event(WebEvent::PacksReady {
+                        send_web_event(WebEvent::PacksReady {
                             launch_gen: my_gen,
                             cfg,
                             packs,
                         });
                     }
                     Err(err) => {
-                        let _ = proxy.send_event(WebEvent::PacksFailed {
+                        send_web_event(WebEvent::PacksFailed {
                             launch_gen: my_gen,
                             err,
                         });
@@ -3423,6 +3778,7 @@ mod wasm_app {
                 let (w, h) = (w.min(max_dim), h.min(max_dim));
                 if cfg.width != w || cfg.height != h {
                     self.resize_count = self.resize_count.saturating_add(1);
+                    self.canvas_target.set_size(w, h);
                     cfg.width = w;
                     cfg.height = h;
                     surface.configure(&gpu.device, cfg);
@@ -3435,12 +3791,53 @@ mod wasm_app {
         }
 
         fn ensure_raf(&mut self) {
-            if !self.raf_pending {
-                if let Some(w) = &self.window {
-                    self.raf_pending = true;
-                    w.request_redraw();
-                }
+            if !self.raf_pending && self.session.is_some() {
+                self.raf_pending = true;
+                request_next_frame_tick(self.fps_mode == FpsMode::Unlocked);
             }
+        }
+
+        fn poll_input_sab(&mut self) {
+            INPUT_SAB.with(|cell| {
+                let borrow = cell.borrow();
+                let Some(sab) = borrow.as_ref() else {
+                    return;
+                };
+                let seq = js_sys::Atomics::load(sab, 2).unwrap_or(0);
+                if seq == self.last_input_sab_seq {
+                    return;
+                }
+                self.last_input_sab_seq = seq;
+                if self.campaign_overlay_open {
+                    return;
+                }
+                let suppress = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.menu.open || s.menu.race_pause_open || s.is_award_podium_open());
+                if suppress {
+                    return;
+                }
+                let bits = js_sys::Atomics::load(sab, 0).unwrap_or(0) as u32;
+                let steer_dir = js_sys::Atomics::load(sab, 1).unwrap_or(0) as i8;
+                self.input.set_throttle_bit(1, (bits & (1 << 0)) != 0);
+                self.input.set_throttle_bit(2, (bits & (1 << 1)) != 0);
+                self.input.set_brake_bit(1, (bits & (1 << 2)) != 0);
+                self.input.set_brake_bit(2, (bits & (1 << 3)) != 0);
+                self.input.set_left_bit(1, (bits & (1 << 4)) != 0);
+                self.input.set_left_bit(2, (bits & (1 << 5)) != 0);
+                self.input.set_right_bit(1, (bits & (1 << 6)) != 0);
+                self.input.set_right_bit(2, (bits & (1 << 7)) != 0);
+                if self.input.left && self.input.right && (steer_dir == -1 || steer_dir == 1) {
+                    self.input.last_steer_dir = steer_dir;
+                }
+                self.input.set_drift_bit(1, (bits & (1 << 8)) != 0);
+                self.input.set_drift_bit(2, (bits & (1 << 9)) != 0);
+                self.input.set_item_bit(1, (bits & (1 << 10)) != 0);
+                self.input.set_item_bit(2, (bits & (1 << 11)) != 0);
+                self.input.set_item_bit(4, (bits & (1 << 12)) != 0);
+                self.input.reset = (bits & (1 << 13)) != 0;
+            });
         }
 
         fn step_and_render_frame(&mut self) {
@@ -3695,54 +4092,9 @@ mod wasm_app {
                 });
             }
             self.sync_room_chat_ui();
-            self.rendered_this_tick = true;
-        }
-    }
-
-    impl ApplicationHandler<WebEvent> for WebApp {
-        fn new_events(&mut self, _event_loop: &ActiveEventLoop, _cause: winit::event::StartCause) {
-            self.rendered_this_tick = false;
         }
 
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            if self.init_started {
-                return;
-            }
-            self.init_started = true;
-            let Some(canvas) = self.canvas.take() else {
-                return;
-            };
-            let attrs = Window::default_attributes()
-                .with_title("KartRider")
-                .with_canvas(Some(canvas))
-                .with_prevent_default(true)
-                .with_append(false);
-            let window = Arc::new(
-                event_loop
-                    .create_window(attrs)
-                    .expect("create browser canvas window"),
-            );
-            self.window = Some(window.clone());
-
-            let Some(vfs) = self.pending_vfs.take() else {
-                return;
-            };
-            let Some(cfg) = self.pending_cfg.take() else {
-                return;
-            };
-            let gpu_pref = self.gpu_pref.clone();
-            let fallback_size = self.pending_size;
-            let proxy = self.proxy.clone();
-            emit_status(&self.on_status, "loading", "Entering Boom Hill...");
-
-            spawn_local(async move {
-                let res =
-                    create_web_gpu_and_session(window, vfs, cfg, gpu_pref, fallback_size).await;
-                let _ = proxy.send_event(WebEvent::SessionReady(res));
-            });
-        }
-
-        fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: WebEvent) {
+        fn handle_event(&mut self, event: WebEvent) {
             match event {
                 WebEvent::SessionReady(Ok(mut ready)) => {
                     let now = Instant::now();
@@ -4229,151 +4581,114 @@ mod wasm_app {
             }
         }
 
-        fn window_event(
-            &mut self,
-            _event_loop: &ActiveEventLoop,
-            _window_id: WindowId,
-            event: WindowEvent,
-        ) {
-            match event {
-                WindowEvent::Resized(new_size) => {
-                    self.apply_surface_resize(new_size.width, new_size.height);
-                }
-                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                        if let Some(el) = doc.get_element_by_id("kartrider-canvas") {
-                            if let Ok(canvas) = el.dyn_into::<web_sys::HtmlCanvasElement>() {
-                                let dpr = scale_factor.max(1.0);
-                                let rw = (canvas.client_width().max(320) as f64 * dpr).round() as u32;
-                                let rh = (canvas.client_height().max(240) as f64 * dpr).round() as u32;
-                                self.apply_surface_resize(rw, rh);
-                            }
-                        }
-                    }
-                }
-                WindowEvent::CursorMoved { position, .. } => {
-                    if self.campaign_overlay_open {
-                        return;
-                    }
-                    self.cursor_pos = (position.x, position.y);
-                    let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
-                    let drag_act = if let Some(sess) = &mut self.session {
-                        if sess.is_award_podium_open() {
-                            sess.podium_pointer_move(mx, my);
-                            None
-                        } else if sess.menu.is_pointer_active() {
-                            sess.menu.handle_mouse_move(mx, my);
-                            if self.left_mouse_down {
-                                sess.menu.handle_mouse_drag(mx, my)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
+        fn handle_cursor_moved(&mut self, x: f64, y: f64) {
+            if self.campaign_overlay_open {
+                return;
+            }
+            self.cursor_pos = (x, y);
+            let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
+            let drag_act = if let Some(sess) = &mut self.session {
+                if sess.is_award_podium_open() {
+                    sess.podium_pointer_move(mx, my);
+                    None
+                } else if sess.menu.is_pointer_active() {
+                    sess.menu.handle_mouse_move(mx, my);
+                    if self.left_mouse_down {
+                        sess.menu.handle_mouse_drag(mx, my)
                     } else {
                         None
-                    };
-                    if let Some(action) = drag_act {
-                        self.execute_menu_action(action);
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(action) = drag_act {
+                self.execute_menu_action(action);
+            }
+        }
+
+        fn handle_left_mouse_button(&mut self, pressed: bool) {
+            if !pressed {
+                self.left_mouse_down = false;
+                if let Some(sess) = &mut self.session {
+                    sess.menu.handle_mouse_release();
+                }
+                return;
+            }
+            if self.campaign_overlay_open {
+                return;
+            }
+            self.left_mouse_down = true;
+            let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
+            let (vp_w, vp_h) = self
+                .surface_cfg
+                .as_ref()
+                .map(|c| {
+                    let (_, _, w, h) = fit_classic_4_3_viewport(c.width, c.height);
+                    (w as f32, h as f32)
+                })
+                .unwrap_or((1280.0, 960.0));
+            let mut podium_act = None;
+            let mut mission_hud_act = None;
+            let act = if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                if sess.is_award_podium_open() {
+                    podium_act = sess.podium_pointer_click(mx, my);
+                    None
+                } else if sess.menu.is_pointer_active() {
+                    let a = sess.menu.handle_mouse_click(mx, my);
+                    if sess.menu.open {
+                        sess.ensure_menu_preview(gpu);
+                    }
+                    a
+                } else {
+                    mission_hud_act = sess.mission_hud_click(mx, my, vp_w, vp_h);
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(ma) = mission_hud_act {
+                match ma {
+                    MissionHudAction::Retry => {
+                        emit_status(&self.on_status, "mission_action", "retry");
+                    }
+                    MissionHudAction::Exit => {
+                        emit_status(&self.on_status, "mission_action", "exit");
                     }
                 }
-                WindowEvent::MouseInput {
-                    state: ElementState::Released,
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    self.left_mouse_down = false;
-                    if let Some(sess) = &mut self.session {
-                        sess.menu.handle_mouse_release();
+            } else if let Some(pa) = podium_act {
+                match pa {
+                    PodiumAction::BackToRoom => {
+                        self.input = InputState::default();
+                        if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
+                            sess.exit_award_podium_to_room(gpu);
+                        }
+                    }
+                    PodiumAction::RaceAgain => {
+                        self.execute_menu_action(MenuAction::RaceRetry);
+                    }
+                    PodiumAction::ToggleTable => {
+                        if let Some(sess) = &mut self.session {
+                            sess.podium_toggle_table();
+                        }
                     }
                 }
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    if self.campaign_overlay_open {
-                        return;
-                    }
-                    self.left_mouse_down = true;
-                    let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
-                    let (vp_w, vp_h) = self
-                        .surface_cfg
-                        .as_ref()
-                        .map(|c| {
-                            let (_, _, w, h) = fit_classic_4_3_viewport(c.width, c.height);
-                            (w as f32, h as f32)
-                        })
-                        .unwrap_or((1280.0, 960.0));
-                    let mut podium_act = None;
-                    let mut mission_hud_act = None;
-                    let act = if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
-                        if sess.is_award_podium_open() {
-                            podium_act = sess.podium_pointer_click(mx, my);
-                            None
-                        } else if sess.menu.is_pointer_active() {
-                            let a = sess.menu.handle_mouse_click(mx, my);
-                            if sess.menu.open {
-                                sess.ensure_menu_preview(gpu);
-                            }
-                            a
-                        } else {
-                            mission_hud_act = sess.mission_hud_click(mx, my, vp_w, vp_h);
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some(ma) = mission_hud_act {
-                        match ma {
-                            MissionHudAction::Retry => {
-                                emit_status(&self.on_status, "mission_action", "retry");
-                            }
-                            MissionHudAction::Exit => {
-                                emit_status(&self.on_status, "mission_action", "exit");
-                            }
-                        }
-                    } else if let Some(pa) = podium_act {
-                        match pa {
-                            PodiumAction::BackToRoom => {
-                                self.input = InputState::default();
-                                if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
-                                    sess.exit_award_podium_to_room(gpu);
-                                }
-                            }
-                            PodiumAction::RaceAgain => {
-                                self.execute_menu_action(MenuAction::RaceRetry);
-                            }
-                            PodiumAction::ToggleTable => {
-                                if let Some(sess) = &mut self.session {
-                                    sess.podium_toggle_table();
-                                }
-                            }
-                        }
-                    } else if let Some(action) = act {
-                        self.execute_menu_action(action);
-                    } else {
-                        self.ensure_menu_char_packs();
-                        self.ensure_menu_track_previews();
-                        self.sync_room_chat_ui();
-                    }
-                }
-                WindowEvent::KeyboardInput {
-                    event:
-                        KeyEvent {
-                            physical_key: PhysicalKey::Code(code),
-                            state,
-                            repeat,
-                            text,
-                            ..
-                        },
-                    ..
-                } => {
-                    if self.campaign_overlay_open || is_dom_text_input_focused() {
-                        return;
-                    }
-                    let down = state == ElementState::Pressed;
+            } else if let Some(action) = act {
+                self.execute_menu_action(action);
+            } else {
+                self.ensure_menu_char_packs();
+                self.ensure_menu_track_previews();
+                self.sync_room_chat_ui();
+            }
+        }
+
+        fn handle_keyboard_input(&mut self, code: KeyCode, text_str: &str, down: bool, repeat: bool) {
+            if self.campaign_overlay_open || is_dom_text_input_focused() {
+                return;
+            }
+            let text = if text_str.is_empty() { None } else { Some(text_str) };
                     if down
                         && !repeat
                         && matches!(code, KeyCode::Tab | KeyCode::AltLeft | KeyCode::AltRight)
@@ -4538,50 +4853,9 @@ mod wasm_app {
                         KeyCode::ShiftRight => self.input.set_drift_bit(2, down),
                         KeyCode::Space => self.input.set_item_bit(1, down),
                         KeyCode::ControlLeft => self.input.set_item_bit(2, down),
-                        KeyCode::ControlRight => self.input.set_item_bit(4, down),
-                        KeyCode::KeyR => self.input.reset = down,
-                        _ => {}
-                    }
-                }
-                WindowEvent::Focused(false) => {
-                    self.input = InputState::default();
-                }
-                WindowEvent::RedrawRequested => {
-                    self.raf_pending = false;
-                    self.step_and_render_frame();
-                }
+                KeyCode::ControlRight => self.input.set_item_bit(4, down),
+                KeyCode::KeyR => self.input.reset = down,
                 _ => {}
-            }
-        }
-
-        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-            if self.session.is_none() {
-                event_loop.set_control_flow(ControlFlow::Wait);
-                return;
-            }
-            match self.fps_mode {
-                FpsMode::Unlocked => {
-                    event_loop.set_wait_until_strategy(WaitUntilStrategy::Scheduler);
-                    if !self.rendered_this_tick {
-                        self.step_and_render_frame();
-                    }
-                    event_loop.set_control_flow(ControlFlow::wait_duration(
-                        std::time::Duration::from_millis(1),
-                    ));
-                }
-                FpsMode::Auto
-                | FpsMode::AutoPrefer60
-                | FpsMode::LowLat
-                | FpsMode::Vsync
-                | FpsMode::Cap120
-                | FpsMode::Cap60
-                | FpsMode::Cap30 => {
-                    // Compositor `requestAnimationFrame` drives tear-free VSync frames cleanly while
-                    // `step_frame` integrates physics at 500 Hz substeps inside each frame, avoiding
-                    // `ControlFlow::Poll` main-thread contention against WebGPU and keyboard events.
-                    event_loop.set_control_flow(ControlFlow::Wait);
-                    self.ensure_raf();
-                }
             }
         }
     }

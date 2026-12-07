@@ -10,7 +10,11 @@ import init, {
   kr_web_bind_host,
   kr_web_mix_audio,
   kr_web_mix_audio_into_buf,
-  kr_web_note_raf_ts,
+  kr_web_on_blur,
+  kr_web_on_key,
+  kr_web_on_pointer_button,
+  kr_web_on_pointer_move,
+  kr_web_on_resize,
   kr_web_perf_snapshot,
   kr_web_return_to_lobby,
   kr_web_room_connect,
@@ -20,6 +24,7 @@ import init, {
   kr_web_send_chat,
   kr_web_set_campaign_open,
   kr_web_set_chat_focused,
+  kr_web_set_diag_raf_hook,
   kr_web_set_lang,
   kr_web_set_msaa,
   kr_web_shop_error,
@@ -27,7 +32,7 @@ import init, {
 } from "./pkg/kr_web.js?v=20261206-obf42";
 import { initCampaignUi } from "./campaign.js?v=20261206-obf42";
 
-const BUILD_VERSION = "20261206-perf1b";
+const BUILD_VERSION = "20261206-perf2";
 const diagEnabled = new URLSearchParams(window.location.search).get("diag") === "1";
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
@@ -578,47 +583,14 @@ const diagState = {
   domMut: 0,
 };
 
-// Feed exact browser compositor `requestAnimationFrame(ts)` timestamps into Rust (`kr-web`)
-// so `winit` discarding `ts` never introduces `±2 ms` wakeup jitter on Chrome, Firefox, or Safari!
-{
-  const wrapRaf = (origFn) =>
-    function wrappedRequestAnimationFrame(cb) {
-      return origFn.call(this || window, (ts) => {
-        if (wasmReady) {
-          kr_web_note_raf_ts(ts);
-        }
-        if (!diagEnabled) {
-          cb(ts);
-          return;
-        }
-        const t0 = performance.now();
-        if (diagState.lastRafTs > 0) {
-          diagState.rafDts.push(ts - diagState.lastRafTs);
-          diagState.wallDts.push(t0 - diagState.lastWall);
-        }
-        diagState.lastRafTs = ts;
-        diagState.lastWall = t0;
-        cb(ts);
-        diagState.workMs.push(performance.now() - t0);
-      });
-    };
-  let hookedProto = false;
-  try {
-    const proto = typeof Window !== "undefined" ? Window.prototype : null;
-    if (proto && typeof proto.requestAnimationFrame === "function") {
-      const origProtoRaf = proto.requestAnimationFrame;
-      Object.defineProperty(proto, "requestAnimationFrame", {
-        configurable: true,
-        writable: true,
-        value: wrapRaf(origProtoRaf),
-      });
-      hookedProto = true;
-    }
-  } catch (_) {}
-  if (!hookedProto || Object.prototype.hasOwnProperty.call(window, "requestAnimationFrame")) {
-    const origWinRaf = window.requestAnimationFrame.bind(window);
-    window.requestAnimationFrame = wrapRaf(origWinRaf);
+function recordDiagRafSample(ts, t0, work) {
+  if (diagState.lastRafTs > 0) {
+    diagState.rafDts.push(ts - diagState.lastRafTs);
+    diagState.wallDts.push(t0 - diagState.lastWall);
   }
+  diagState.lastRafTs = ts;
+  diagState.lastWall = t0;
+  diagState.workMs.push(work);
 }
 
 if (diagEnabled) {
@@ -2068,11 +2040,21 @@ async function bootGameWithProfile(profile) {
       ultra: [3840, 2880],
     };
     const [capW, capH] = scaleCaps[initialScale] || [2400, 1800];
+    let cachedCanvasRect = ui.canvas.getBoundingClientRect();
+    let cachedDpr = Math.max(1, window.devicePixelRatio || 1);
+    const refreshCanvasMetrics = (notifyEngine) => {
+      cachedDpr = Math.max(1, window.devicePixelRatio || 1);
+      cachedCanvasRect = ui.canvas.getBoundingClientRect();
+      const rawW = Math.max(320, Math.round((cachedCanvasRect.width || 960) * cachedDpr));
+      const rawH = Math.max(240, Math.round((cachedCanvasRect.height || 720) * cachedDpr));
+      if (notifyEngine && gameRunning) {
+        kr_web_on_resize(rawW, rawH);
+      }
+      return [rawW, rawH];
+    };
+
     const syncCanvasBackingSize = () => {
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
-      const rect = ui.canvasFrame.getBoundingClientRect();
-      const rawW = Math.max(800, Math.round((rect.width || 960) * dpr));
-      const rawH = Math.max(600, Math.round((rect.height || 720) * dpr));
+      const [rawW, rawH] = refreshCanvasMetrics(false);
       const scaleRatio = Math.min(1, capW / rawW, capH / rawH);
       const targetW = Math.max(16, Math.round(rawW * scaleRatio));
       const targetH = Math.max(16, Math.round(rawH * scaleRatio));
@@ -2082,6 +2064,58 @@ async function bootGameWithProfile(profile) {
       }
     };
     syncCanvasBackingSize();
+
+    // Direct WebEngine resize + input bindings (zero `winit` DOM wrapper overhead!)
+    if (!window.__krDirectInputBound) {
+      window.__krDirectInputBound = true;
+      const toPhys = (e) => {
+        const r = cachedCanvasRect;
+        return [
+          (e.clientX - r.left) * cachedDpr,
+          (e.clientY - r.top) * cachedDpr,
+        ];
+      };
+      ui.canvas.addEventListener("pointermove", (e) => {
+        if (!gameRunning) return;
+        const [px, py] = toPhys(e);
+        kr_web_on_pointer_move(px, py);
+      });
+      ui.canvas.addEventListener("pointerdown", (e) => {
+        if (!gameRunning) return;
+        cachedCanvasRect = ui.canvas.getBoundingClientRect();
+        cachedDpr = Math.max(1, window.devicePixelRatio || 1);
+        const [px, py] = toPhys(e);
+        kr_web_on_pointer_move(px, py);
+        kr_web_on_pointer_button(e.button | 0, true);
+      });
+      window.addEventListener("pointerup", (e) => {
+        if (!gameRunning) return;
+        kr_web_on_pointer_button(e.button | 0, false);
+      });
+      window.addEventListener("keydown", (e) => {
+        if (!gameRunning) return;
+        const tag = document.activeElement && document.activeElement.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        const text =
+          e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey ? e.key : "";
+        kr_web_on_key(e.code || "", text, true, Boolean(e.repeat));
+      });
+      window.addEventListener("keyup", (e) => {
+        if (!gameRunning) return;
+        const tag = document.activeElement && document.activeElement.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        kr_web_on_key(e.code || "", "", false, false);
+      });
+      window.addEventListener("blur", () => {
+        if (gameRunning) kr_web_on_blur();
+      });
+      window.addEventListener("resize", () => {
+        refreshCanvasMetrics(true);
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden && gameRunning) kr_web_on_blur();
+      });
+    }
 
     // Keep backing resolution locked 1:1 to physical pixels across window resize & Retina <-> non-Retina monitor moves
     if (typeof ResizeObserver === "function" && !window.__krResizeObserver) {
@@ -2095,7 +2129,7 @@ async function bootGameWithProfile(profile) {
         if (cw > 0 && ch > 0 && (cw !== lastCssW || ch !== lastCssH)) {
           lastCssW = cw;
           lastCssH = ch;
-          window.dispatchEvent(new Event("resize"));
+          refreshCanvasMetrics(true);
         }
       });
       window.__krResizeObserver.observe(ui.canvasFrame);
@@ -2105,7 +2139,7 @@ async function bootGameWithProfile(profile) {
       const mq = window.matchMedia && window.matchMedia(`(resolution: ${curDpr}dppx)`);
       if (!mq) return;
       const onChange = () => {
-        window.dispatchEvent(new Event("resize"));
+        refreshCanvasMetrics(true);
         watchDpr();
       };
       if (typeof mq.addEventListener === "function") {
@@ -2118,6 +2152,9 @@ async function bootGameWithProfile(profile) {
     }
 
     if (sessionBlocked) return;
+    if (diagEnabled) {
+      kr_web_set_diag_raf_hook(recordDiagRafSample);
+    }
     setBootStatus(t("正在进入繁荣山丘...", "Entering Boom Hill..."), 96);
     gameRunning = true;
     syncBackgroundWatchdog();
