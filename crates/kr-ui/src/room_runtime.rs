@@ -379,6 +379,10 @@ struct RoomState {
     all_finished_return_us: Option<u64>,
     winner_slot: Option<u8>,
     settings: RoomSettings,
+    /// When the room owner picked `"random"` in Lobby, preserves `"random"` across Loading/Racing
+    /// so returning to Lobby restores `"random"` and the next Start rolls a fresh random track.
+    lobby_track_id: Option<String>,
+    last_random_track: Option<String>,
     members: Vec<RoomActorMember>,
     notice: Option<String>,
 }
@@ -414,6 +418,9 @@ impl RoomState {
 
         self.owner_slot = winner_slot;
         self.phase = RoomPhase::Lobby;
+        if let Some(orig_track) = self.lobby_track_id.take() {
+            self.settings.track_id = orig_track;
+        }
         self.loading_started_ms = 0;
         self.race_start_server_us = 0;
         self.finish_countdown_end_us = 0;
@@ -815,9 +822,12 @@ async fn handle_room_cmd(
             if settings.track_id.trim().is_empty() {
                 settings.track_id = "village_R01".into();
             }
-            if settings.mode.trim().is_empty() {
-                settings.mode = "speedindi".into();
-            }
+            settings.mode = match settings.mode.trim().to_ascii_lowercase().as_str() {
+                "speedteam" | "speed_team" => "speedteam".into(),
+                "item" | "itemindi" | "item_indi" => "item".into(),
+                "itemteam" | "item_team" => "itemteam".into(),
+                _ => "speed".into(),
+            };
             if !can_enter_speed_channel(owner_lic, owner_unlock_all, settings.speed_type) {
                 owner_tx.try_send_server_msg(&RoomServerMsg::Error {
                     message: speed_channel_license_error(settings.speed_type),
@@ -854,6 +864,7 @@ async fn handle_room_cmd(
                 || !room.settings.mode.eq_ignore_ascii_case(&settings.mode)
                 || room.settings.speed_type != settings.speed_type;
             room.settings = settings;
+            room.lobby_track_id = None;
             if map_or_mode_changed && room.phase == RoomPhase::Lobby {
                 let mut cleared_any = false;
                 for entry in &mut room.members {
@@ -1038,6 +1049,18 @@ async fn handle_room_cmd(
             }
             let now_us = registry.now_us();
             let now_ms = (now_us / 1000).min(u32::MAX as u64) as u32;
+            let is_random = room.settings.track_id.trim().eq_ignore_ascii_case("random")
+                || room
+                    .lobby_track_id
+                    .as_deref()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("random"));
+            if is_random {
+                let picked =
+                    registry.pick_random_track(&room.settings.mode, room.last_random_track.as_deref());
+                room.lobby_track_id = Some("random".into());
+                room.last_random_track = Some(picked.clone());
+                room.settings.track_id = picked;
+            }
             room.phase = RoomPhase::Loading;
             room.race_id = room.race_id.saturating_add(1);
             room.loading_started_ms = now_ms;
@@ -1170,6 +1193,9 @@ async fn handle_room_cmd(
                 return true;
             }
             room.phase = RoomPhase::Lobby;
+            if let Some(orig_track) = room.lobby_track_id.take() {
+                room.settings.track_id = orig_track;
+            }
             room.loading_started_ms = 0;
             room.race_start_server_us = 0;
             room.finish_countdown_end_us = 0;
@@ -1329,10 +1355,51 @@ impl RegistryState {
 pub(crate) struct ServerRegistry {
     start: TokioInstant,
     inner: AsyncMutex<RegistryState>,
+    speed_tracks: Vec<String>,
+    item_tracks: Vec<String>,
+    random_seq: AtomicU64,
 }
 
 impl ServerRegistry {
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
+        Self::with_vfs(None)
+    }
+
+    pub(crate) fn with_vfs(vfs: Option<&kr_rho::Vfs>) -> Self {
+        let mut speed_tracks = Vec::new();
+        let mut item_tracks = Vec::new();
+        if let Some(v) = vfs {
+            let catalog = kr_game::TrackCatalog::load(v);
+            for tid in catalog.picker_track_ids(Some(v), false) {
+                let is_item = catalog
+                    .get(&tid)
+                    .is_some_and(|m| m.game_type.eq_ignore_ascii_case("item"));
+                if is_item {
+                    item_tracks.push(tid);
+                } else {
+                    speed_tracks.push(tid);
+                }
+            }
+        }
+        if speed_tracks.is_empty() {
+            speed_tracks = vec![
+                "village_R01".into(),
+                "village_R02".into(),
+                "forest_R01".into(),
+                "ice_R01".into(),
+                "desert_R01".into(),
+            ];
+        }
+        if item_tracks.is_empty() {
+            item_tracks = vec![
+                "village_I01".into(),
+                "village_I02".into(),
+                "forest_I01".into(),
+                "ice_I01".into(),
+                "desert_I01".into(),
+            ];
+        }
         Self {
             start: TokioInstant::now(),
             inner: AsyncMutex::new(RegistryState {
@@ -1343,7 +1410,47 @@ impl ServerRegistry {
                 next_room_seq: 1,
                 next_room_instance_id: 1,
             }),
+            speed_tracks,
+            item_tracks,
+            random_seq: AtomicU64::new(1),
         }
+    }
+
+    /// Authoritatively picks a fresh valid random track matching `mode` (`item`/`itemteam` vs speed),
+    /// avoiding immediate back-to-back repeats when more than one candidate exists.
+    pub(crate) fn pick_random_track(&self, mode: &str, exclude: Option<&str>) -> String {
+        let low = mode.trim().to_ascii_lowercase();
+        let want_item = matches!(low.as_str(), "item" | "itemindi" | "item_indi" | "itemteam" | "item_team");
+        let base = if want_item {
+            &self.item_tracks
+        } else {
+            &self.speed_tracks
+        };
+        let mut pool: Vec<&str> = base.iter().map(String::as_str).collect();
+        if pool.len() > 1 {
+            if let Some(prev) = exclude {
+                pool.retain(|id| !id.eq_ignore_ascii_case(prev));
+            }
+        }
+        if pool.is_empty() {
+            return if want_item {
+                "village_I01".into()
+            } else {
+                "village_R01".into()
+            };
+        }
+        let seq = self.random_seq.fetch_add(1, Ordering::Relaxed);
+        let time_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let mut z = time_ns
+            .wrapping_add(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_add((pool.len() as u64) << 17);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        pool[(z as usize) % pool.len()].to_string()
     }
 
     pub(crate) fn now_us(&self) -> u64 {
@@ -1790,6 +1897,8 @@ impl ServerRegistry {
                         all_finished_return_us: None,
                         winner_slot: None,
                         settings: initial_settings,
+                        lobby_track_id: None,
+                        last_random_track: None,
                         members: vec![RoomActorMember {
                             cid,
                             sender: sender.clone(),

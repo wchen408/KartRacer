@@ -4334,4 +4334,124 @@ mod tests {
             world.player_progress.total_progress
         );
     }
+
+    #[test]
+    fn village_i01_bell_tower_1f_pass_through_and_jump_pit_respawn() {
+        use glam::Vec3;
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).expect("open_data_dir");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_I01".into(),
+                mode: GameMode::ItemIndi,
+                speed_type: 0, // S1 Rookie
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..Default::default()
+            },
+        )
+        .expect("load village_I01 (城镇钟楼)");
+
+        // 1) Verify BackFaceProperty(3) winding flip oriented Object02@s0 1F interior floor UPWARD!
+        let obj02_floors: Vec<_> = world
+            .track
+            .road_tris
+            .iter()
+            .filter(|t| t.tag == "Object02@s0" && t.aabb_min.z < 16.0)
+            .collect();
+        assert!(!obj02_floors.is_empty(), "Object02@s0 1F floor must exist");
+        for tri in &obj02_floors {
+            assert!(
+                tri.normal.z > 0.9,
+                "Object02@s0 1F floor normal must point upward after BackFace(3) flip, got {:?}",
+                tri.normal
+            );
+        }
+
+        // 2) Drive straight into Bell Tower 1F (`Y=503 -> 465`) even with `-10°` nose-down landing pitch!
+        //    Previously bounced backwards at +88 km/h off buried back-facing `발판@s0@1941/1942`.
+        let pitch = (-10.0f32).to_radians();
+        let fwd = Vec3::new(0.0, -pitch.cos(), pitch.sin()).normalize();
+        let right = fwd.cross(Vec3::Z).normalize(); // (-1, 0, 0) when facing -Y
+        let up = right.cross(fwd).normalize();      // (+Z tilted)
+        let entry_pose = kr_physics::StartPose {
+            name: "bell_1f".into(),
+            pos: Vec3::new(285.5, 503.0, 14.32),
+            rot: glam::Mat3::from_cols(right, fwd, up),
+            right,
+            forward: fwd,
+            up,
+        };
+        world.player.spawn_at(&entry_pose, Some(&world.track));
+        // Re-apply `-10°` nose-down pitch right before `발판@s0` entry (exact `bell_audit3` repro).
+        world.player.forward = fwd;
+        world.player.right = right;
+        world.player.up = up;
+        world.player.rot = glam::Mat3::from_cols(-right, -fwd, up);
+        world.player.vel = fwd * 45.0; // 162 km/h entering 1F bell tower
+        world.player.ang_vel = Vec3::ZERO;
+        world.player.on_ground = true;
+
+        let gas = KartInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+        let mut max_wall_imp = 0.0f32;
+        for _ in 0..80 {
+            world.step(20, gas, false, false);
+            max_wall_imp = max_wall_imp.max(world.player.wall_impact_speed);
+            if world.player.pos.y < 465.0 {
+                break;
+            }
+        }
+        assert!(
+            world.player.pos.y < 468.0,
+            "kart must drive cleanly through 城镇钟楼 1F bell tower without invisible blockade! ended at {:?} spd={:.1} max_imp={:.1}",
+            world.player.pos,
+            world.player.speed_kmh,
+            max_wall_imp
+        );
+        assert!(
+            max_wall_imp < 1.0,
+            "bell tower 1F entry/exit must have ZERO invisible wall impact (got {:.2} m/s)",
+            max_wall_imp
+        );
+
+        // 3) Verify Rookie-speed jump-pit Reset (`Plane03@s0` at Z=26.5) respawns onto the UPPER
+        //    jump ramp (`Z > 20.0`), NEVER trapped underneath on the perpendicular lower underpass (`Z=13.3`)!
+        let ramp_pos = Vec3::new(285.3, 575.0, 30.3);
+        let ramp_fwd = Vec3::new(0.0, -1.0, 0.0);
+        let ramp_right = ramp_fwd.cross(Vec3::Z).normalize();
+        let pose = kr_physics::StartPose {
+            name: "ramp".into(),
+            pos: ramp_pos,
+            rot: glam::Mat3::from_cols(ramp_right, ramp_fwd, Vec3::Z),
+            right: ramp_right,
+            forward: ramp_fwd,
+            up: Vec3::Z,
+        };
+        world.player.spawn_at(&pose, Some(&world.track));
+        world.player.vel = ramp_fwd * (170.0 / 3.6); // 170 km/h Rookie speed without nitro
+        world.player_progress.section_id = 34;
+        world.player_progress.section_progress = 200.0;
+        let pre_respawns = world.respawn_count;
+        for _ in 0..160 {
+            world.step(20, gas, false, false);
+            if world.respawn_count > pre_respawns {
+                break;
+            }
+        }
+        if world.respawn_count > pre_respawns {
+            assert!(
+                world.player.pos.z > 20.0 && world.player.pos.y > 566.0,
+                "respawning from Plane03@s0 jump pit must return to upper jump ramp (Z>20, Y>566), NOT lower underpass! got {:?}",
+                world.player.pos
+            );
+        }
+    }
 }

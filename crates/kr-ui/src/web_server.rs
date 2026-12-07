@@ -430,7 +430,7 @@ fn serve_listeners_with_options(
         .expect("build tokio multi-thread runtime");
 
     rt.block_on(async move {
-        let registry = Arc::new(ServerRegistry::new());
+        let registry = Arc::new(ServerRegistry::with_vfs(roots.vfs.as_deref()));
         let campaign = Arc::new(crate::campaign_api::CampaignCache::from_vfs(
             roots.vfs.as_deref(),
         ));
@@ -1532,6 +1532,18 @@ async fn dispatch_api(
                     let v = Arc::clone(vfs);
                     let folder_owned = folder.to_string();
                     let found = tokio::task::spawn_blocking(move || {
+                        if folder_owned.eq_ignore_ascii_case("random") {
+                            for p in [
+                                "KartRider/dialog/selectTrackEx/wholeRandom@zz.png",
+                                "KartRider/dialog/selectTrackEx/totalRandom@zz.png",
+                                "KartRider/stage/common/icon/트랙랜덤_1.png",
+                            ] {
+                                if let Ok(bytes) = v.read(p) {
+                                    return Some(bytes);
+                                }
+                            }
+                            return None;
+                        }
                         for name in [
                             "xt_trackCard.png",
                             "xt_trackThumb.png",
@@ -4403,6 +4415,114 @@ mod tests {
             empty_verified,
             "expected all 16 room actors to exit and deregister cleanly"
         );
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn random_track_authoritative_resolution_and_4mode_normalization() {
+        let (base, web, data) = make_temp_roots();
+        let cfg = WebServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: Some(web),
+            data_dir: data,
+            db_path: None,
+            unlock_all: false,
+            extra_ports: Vec::new(),
+        };
+        let (listener, addr, web_root, data_root) = bind_server(&cfg).unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        let mut host = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        host.send_text(
+            &RoomCmd::CreateOrJoin {
+                room_code: Some("RAND01".into()),
+                name: "HostRand".into(),
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+            }
+            .to_json(),
+        )
+        .unwrap();
+        let snap0 = recv_snapshot(&mut host);
+        let code = snap0.room_code.clone();
+
+        let mut guest = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        guest
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some(code),
+                    name: "GuestRand".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut host);
+
+        // 1) Sending legacy "time" mode normalizes to "speed", and track_id "random" persists in Lobby!
+        host.send_text(
+            &RoomCmd::UpdateSettings(RoomSettings {
+                track_id: "random".into(),
+                mode: "time".into(),
+                speed_type: 0,
+                ai_count: 0,
+            })
+            .to_json(),
+        )
+        .unwrap();
+        let s_host = recv_snapshot(&mut host);
+        let s_guest = recv_snapshot(&mut guest);
+        assert_eq!(s_host.settings.mode, "speed");
+        assert_eq!(s_host.settings.track_id, "random");
+        assert_eq!(s_guest.settings.track_id, "random");
+
+        guest
+            .send_text(
+                &RoomCmd::UpdateMember {
+                    name: None,
+                    kart_id: None,
+                    kart_folder: None,
+                    char_name: None,
+                    ready: Some(true),
+                    team: None,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+
+        // 2) StartRace authoritatively resolves "random" to the EXACT SAME concrete Speed track for both!
+        host.send_text(&RoomCmd::StartRace.to_json()).unwrap();
+        let load_h = recv_snapshot(&mut host);
+        let load_g = recv_snapshot(&mut guest);
+        assert_eq!(load_h.phase, RoomPhase::Loading);
+        assert_ne!(load_h.settings.track_id, "random");
+        assert_eq!(
+            load_h.settings.track_id, load_g.settings.track_id,
+            "all players in the room MUST load the exact same server-resolved random track!"
+        );
+
+        // 3) Returning to Lobby restores "random" automatically!
+        host.send_text(&RoomCmd::ReturnToLobby.to_json()).unwrap();
+        let back_h = recv_snapshot(&mut host);
+        let back_g = recv_snapshot(&mut guest);
+        assert_eq!(back_h.phase, RoomPhase::Lobby);
+        assert_eq!(back_h.settings.track_id, "random");
+        assert_eq!(back_g.settings.track_id, "random");
 
         let _ = fs::remove_dir_all(base);
     }

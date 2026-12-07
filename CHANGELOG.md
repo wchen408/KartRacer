@@ -4,6 +4,35 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf53] — 2026-12-07 — Random Map (`随机赛道`), 4-Mode Roster, Authentic Blue Team N2O Icon & `城镇钟楼` 1F Bell Tower Collision Fix
+
+### Summary
+Added full solo & server-authoritative multiplayer **Random Map (`随机赛道` / `ALL RANDOM`)**, removed **`计时赛` (`TimeAttack`)** from selectable game modes (strictly 4 modes), replaced the synthetic Team N2O blue box coating with the authentic original KartRider **Blue N2O icon (`item14.png` / `item_s14.png`) & dual team gauge**, and fixed the invisible 1F bell tower blockade and jump-pit respawn soft-lock on **`城镇钟楼` (`village_I01`)**:
+
+1. **Random Map (`随机赛道` / `ALL RANDOM`) — Solo & Server-Authoritative Multiplayer** ([crates/kr-ui/src/menu_ui.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/menu_ui.rs), [crates/kr-ui/src/room_runtime.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/room_runtime.rs), [crates/kr-ui/src/web_server.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/web_server.rs), [crates/kr-ui/src/overlay_builder.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/overlay_builder.rs), [crates/kr-ui/src/ui_i18n.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/ui_i18n.rs), [crates/kr-ui/src/cjk_font.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/cjk_font.rs)):
+   - Added `"random"` (`随机赛道` / `ALL RANDOM`) at Slot 0 of the Track Picker (`全部` tab) plus a bottom-left `随机赛道` quick-pick footer button, displaying the original KartRider `dialog/selectTrackEx/wholeRandom@zz.png` (`281×164`) banner natively and via `/api/tracks/random/preview.png` on Web.
+   - Persists `"random"` cleanly across Speed/Item mode switches, rolls a fresh non-repeating mode-matched track on Solo start (`resolve_race_track_id`), and resolves authoritatively on the room server (`ServerRegistry::pick_random_track`) for Multiplayer `StartRace` while restoring `"random"` upon returning to the Waiting Room.
+   - Re-baked the 1,186-glyph Retina CJK atlas (`crates/kr-ui/assets/kart_ui_cjk_clean.png`) adding `随` (`\u{968F}`) with zero blank cells.
+
+2. **Removed `计时赛` (`TimeAttack`) from Selectable Game Modes — Strictly 4 Modes** ([crates/kr-ui/src/menu_ui.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/menu_ui.rs), [crates/kr-ui/src/room_runtime.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/room_runtime.rs), [crates/kr-web/src/lib.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-web/src/lib.rs), [crates/kr-ui/src/bin/kartrider.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/bin/kartrider.rs), [web/app.js](file:///Users/t/workspace/kartrider-rs/web/app.js)):
+   - Restricted selectable modes to strictly 4: `个人竞速` (`SpeedIndi`), `组队竞速` (`SpeedTeam`), `个人道具` (`ItemIndi`), and `组队道具` (`ItemTeam`).
+   - Normalized legacy `"time"` / `"timeattack"` strings to `"speed"` / `SpeedIndi` across client, WASM, native CLI, and server `UpdateSettings`, while preserving internal Story/License `MissionKind::TimeAttack` trials and solo shadow/ghost replays.
+
+3. **Authentic Blue Team N2O Icon & Dual Gauge (Removed Blue Box Coating)** ([crates/kr-ui/src/overlay_builder.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/overlay_builder.rs)):
+   - Removed the synthetic blue fill/frame coating, `"TEAM"` overlay pill, and blue-tinted red sprite on Team N2O slots.
+   - Wired original `item/slot/item14.png` (top-left item slot) and `item/slot/item_s14.png` (mini leaderboard icon) inside standard translucent slot frames, alongside original `stage/common/action/팀부스터아이콘.png` (blue `N2O` endcap) and `팀부스터게이지2.png` (cyan→blue team bar) for `SpeedTeam`.
+
+4. **`城镇钟楼` (`village_I01`) 1F Bell Tower Invisible Blockade & Jump-Pit Respawn Fix** ([crates/kr-physics/src/collision.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-physics/src/collision.rs), [crates/kr-physics/src/kart.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-physics/src/kart.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs)):
+   - Binary-verified via `kartrider_unpacked.exe` (`FUN_005cb770`, `FUN_005cced0`, `FUN_0067aa40`): propagated `BackFaceProperty(3)` (`D3DCULL_CW`) winding inversion in `TrackCollisionWorld::collect_scene` / `extract_scene_mesh` and preserved single-sided authored normals for `<road>` scene triangles while keeping explicit `ToMesh` walls two-sided.
+   - Added single-sided back-face crossing & buried under-road ramp underside cap guards (`발판@s0@1941..1944`) in `apply_obb_contact_list`, eliminating the invisible wall across the 1F bell tower entrance while preserving 100% solid guardrails across all tracks.
+   - Updated `validate_respawn_spot` (`strict_footprint`) to reject spots directly underneath an overhead `SurfaceKind::Reset` plane or facing a nearby wall, eliminating the `village_I01` jump-pit (`Plane03@s0`) respawn soft-lock onto the lower underpass.
+
+5. **Verification**:
+   - All unit & regression tests pass: `kr-physics` (`17/17`), `kr-game` (`35/35` including `village_i01_bell_tower_1f_pass_through_and_jump_pit_respawn` and `387/387` track finishes), `kr-ui` (`menu_ui`, `ui_i18n`, `random_track_authoritative_resolution_and_4mode_normalization`), plus 6-track left/right guardrail solidity check & 5× 1080p headless GPU renders (`verify_obf53_random_team_n2o_and_bell_tower_1080p`).
+   - Clean production WASM + release server (`20261206-obf53`, `0` debug hook symbols) verified live on `:8080` in Chrome WebGPU: 4-mode cycle (no `计时赛`), green `ALL RANDOM` card at Slot 0, live Random Map race roll (`沙漠 R01` at 60 FPS), crisp Chinese UI/HUD, and `0` console errors.
+
+---
+
 ## [20261206-obf52] — 2026-12-07 — Ski-Lift / Fairy `warpnext` Cutscenes (`冰山滑雪场`), `南山` N2O Tunnel Out-of-Track Fix & Compile-Time Gated Dev Debug Hooks
 
 ### Summary

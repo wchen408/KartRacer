@@ -29,10 +29,10 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf52";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf52";
+} from "./pkg/kr_web.js?v=20261206-obf53";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf53";
 
-const BUILD_VERSION = "20261206-obf52";
+const BUILD_VERSION = "20261206-obf53";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -1212,7 +1212,7 @@ function startLoadingLeaseHeartbeat() {
 }
 
 async function refreshLeaderboard(trackId, speedType) {
-  if (!trackId) return;
+  if (!trackId || String(trackId).trim().toLowerCase() === "random") return;
   try {
     const resp = await fetch(
       `/api/tracks/${encodeURIComponent(trackId)}/leaderboard?speed=${speedType | 0}`,
@@ -1952,7 +1952,6 @@ function localizeRaceTransitionMode(mode) {
   const map = {
     "SPEED SOLO": "个人竞速",
     "ITEM SOLO": "个人道具",
-    "TIME ATTACK": "计时赛",
     "SPEED TEAM": "组队竞速",
     "ITEM TEAM": "组队道具",
     "LICENSE EXAM": "驾照考试",

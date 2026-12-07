@@ -465,19 +465,17 @@ struct App {
 
 fn parse_mode_str(s: &str) -> GameMode {
     match s.to_ascii_lowercase().as_str() {
-        "item" | "itemindi" => GameMode::ItemIndi,
-        "time" | "timeattack" => GameMode::TimeAttack,
-        "speedteam" => GameMode::SpeedTeam,
-        "itemteam" => GameMode::ItemTeam,
+        "item" | "itemindi" | "item_indi" => GameMode::ItemIndi,
+        "speedteam" | "speed_team" => GameMode::SpeedTeam,
+        "itemteam" | "item_team" => GameMode::ItemTeam,
         _ => GameMode::SpeedIndi,
     }
 }
 
 fn mode_to_str(m: GameMode) -> &'static str {
     match m {
-        GameMode::TimeAttack => "time",
-        GameMode::SpeedIndi => "speedindi",
-        GameMode::ItemIndi => "itemindi",
+        GameMode::SpeedIndi | GameMode::TimeAttack => "speed",
+        GameMode::ItemIndi => "item",
         GameMode::SpeedTeam => "speedteam",
         GameMode::ItemTeam => "itemteam",
     }

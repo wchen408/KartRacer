@@ -1393,7 +1393,6 @@ mod wasm_app {
     fn parse_mode_str(s: &str) -> GameMode {
         match s.to_ascii_lowercase().as_str() {
             "item" | "itemindi" | "item_indi" => GameMode::ItemIndi,
-            "time" | "timeattack" | "time_attack" => GameMode::TimeAttack,
             "speedteam" | "speed_team" => GameMode::SpeedTeam,
             "itemteam" | "item_team" => GameMode::ItemTeam,
             _ => GameMode::SpeedIndi,
@@ -1402,9 +1401,8 @@ mod wasm_app {
 
     fn mode_to_key(mode: GameMode) -> &'static str {
         match mode {
-            GameMode::SpeedIndi => "speed",
+            GameMode::SpeedIndi | GameMode::TimeAttack => "speed",
             GameMode::ItemIndi => "item",
-            GameMode::TimeAttack => "time",
             GameMode::SpeedTeam => "speedteam",
             GameMode::ItemTeam => "itemteam",
         }
@@ -3739,9 +3737,8 @@ mod wasm_app {
                 }
             } else {
                 match cfg.mode {
-                    GameMode::SpeedIndi => "SPEED SOLO",
+                    GameMode::SpeedIndi | GameMode::TimeAttack => "SPEED SOLO",
                     GameMode::ItemIndi => "ITEM SOLO",
-                    GameMode::TimeAttack => "TIME ATTACK",
                     GameMode::SpeedTeam => "SPEED TEAM",
                     GameMode::ItemTeam => "ITEM TEAM",
                 }
@@ -3784,7 +3781,8 @@ mod wasm_app {
 
             let shadow_target = if cfg.mission.is_none()
                 && cfg.ghost_track.is_none()
-                && (cfg.mode == GameMode::TimeAttack || cfg.remote_racers.is_empty())
+                && !cfg.mode.is_item_mode()
+                && cfg.remote_racers.is_empty()
             {
                 sess.menu.shadow_mode.api_target()
             } else {
