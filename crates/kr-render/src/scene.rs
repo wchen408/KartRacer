@@ -746,15 +746,20 @@ impl SceneBuilder {
             indices.extend_from_slice(&[base_v, base_v + 1, base_v + 2]);
             if two_sided {
                 indices.extend_from_slice(&[base_v, base_v + 2, base_v + 1]);
-            } else {
-                // Only single-sided closed shells get backface inverted-hull extrusion!
+            } else if adj[0] != 0xffff || adj[1] != 0xffff || adj[2] != 0xffff || crease_flag {
+                // Only single-sided connected shells (or explicitly boundary-outlined faces) get
+                // backface inverted-hull extrusion — skip floating un-outlined open triangles
+                // (`adj == [0xffff; 3]` with `face[19] == 0`), such as the `#FF00FF` colorkey
+                // width-padding triangles on motorcycles/slim karts (`scooter`, `bike1..27`, `whiteAngel`).
                 hull_indices.extend_from_slice(&[base_v, base_v + 1, base_v + 2]);
             }
 
             // Authentic KartRider `ReToon` crisp anime ink panel lines (`0x8a5970` + `0x8a4340`):
-            // Emit 2px screen-space ink ribbons along open boundaries (`adj == 0xffff`), flagged
-            // creases, AND sharp dihedral seams (`dot(gn0, gn1) < 0.62`, ~51°), capturing every
-            // pod, yellow housing, bumper, hatch, and wheel rim cleanly!
+            // Verified against `kartrider_unpacked.exe` (`0x8a5a8a..0x8a5ab5` & `0x8a5da0..0x8a5dcb`):
+            // open boundary edges (`adj == 0xffff`) ONLY emit ink outlines when `face[19] != 0`
+            // (`crease_flag`), so invisible `#FF00FF` colorkey/cutout boundary triangles (`face[19] == 0`)
+            // never draw floating black outlines on the track floor! Sharp interior dihedral seams
+            // (`dot(gn0, gn1) < 0.62`, ~51°) continue to capture every pod, bumper, hatch, and wheel rim.
             let gn0 = face_geom_normals[fi];
             for e in 0..3 {
                 let adj_f = adj[e];
@@ -765,7 +770,7 @@ impl SceneBuilder {
                 } else {
                     false
                 };
-                if is_boundary || is_sharp_crease || (crease_flag && is_boundary) {
+                if (is_boundary && crease_flag) || is_sharp_crease {
                     let i0 = p_idx[e];
                     let i1 = p_idx[(e + 1) % 3];
                     let key = if i0 < i1 { (i0, i1) } else { (i1, i0) };
@@ -2954,5 +2959,37 @@ mod tests {
         assert_eq!(clip50.face_idx, 3, "f50 LOSE clip must select face f03");
         let bw_sad = compute_char_bone_worlds(&bones, &f50, 750.0).unwrap();
         assert!(bw_sad[5].transform_vector3(Vec3::NEG_Y).z > 0.55, "f50 must tilt head down in defeat");
+    }
+
+    #[test]
+    fn toon_rigid_skips_unflagged_open_boundary_floor_triangles_on_bikes() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
+        for folder in ["scooter", "bike1", "bike3", "bike10", "bike20", "bike25", "whiteAngel"] {
+            let bytes = vfs
+                .read(&format!("KartRider/kart/{folder}/model.1s"))
+                .expect("read bike model.1s");
+            let obj = parse_reobject(&bytes).expect("parse bike model.1s");
+            let parts = compile_kart_parts(&obj, &[]);
+            // Real body outlines must still be rich and crisp...
+            let total_ol: usize = parts.body.toon_outlines.iter().map(|o| o.vertices.len()).sum();
+            assert!(total_ol > 500, "{folder}: expected rich body toon outlines, got {total_ol}");
+            // ...but the isolated #FF00FF width-padding floor triangles (`adj == [0xffff; 3]`,
+            // `face[19] == 0`) sitting at `|x| > 0.60, z < 0.24` must emit ZERO outline vertices!
+            if matches!(folder, "scooter" | "bike10" | "bike20" | "bike25" | "whiteAngel") {
+                for ol in &parts.body.toon_outlines {
+                    for v in &ol.vertices {
+                        assert!(
+                            !(v.pos[0].abs() > 0.60 && v.pos[2] < 0.24),
+                            "{folder} emitted phantom floor outline at {:?}",
+                            v.pos
+                        );
+                    }
+                }
+            }
+        }
     }
 }

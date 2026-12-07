@@ -29,10 +29,10 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf43";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf43";
+} from "./pkg/kr_web.js?v=20261206-obf44";
+import { initCampaignUi } from "./campaign.js?v=20261206-obf44";
 
-const BUILD_VERSION = "20261206-obf43";
+const BUILD_VERSION = "20261206-obf44";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -465,6 +465,8 @@ let workerFallbackForced = false;
 let inputSab = null;
 let inputSabI32 = null;
 let inputSabMask = 0;
+let inputSabSteerDir = 0;
+let inputSabWriteIdx = 0;
 let sharedAudioSab = null;
 let workerAudioBgmActive = false;
 let workerAudioVoices = 0;
@@ -596,20 +598,56 @@ function engOnKey(code, text, down, repeat) {
   if (workerActive) {
     const bit = SAB_KEY_BITS[code];
     if (bit !== undefined && inputSabI32) {
-      if (down) {
-        inputSabMask |= 1 << bit;
-        if (code === "ArrowLeft" || code === "KeyA") {
-          Atomics.store(inputSabI32, 1, -1);
-        } else if (code === "ArrowRight" || code === "KeyD") {
-          Atomics.store(inputSabI32, 1, 1);
+      const uiActive = Atomics.load(inputSabI32, 3) !== 0;
+      const isDown = Boolean(down);
+      // Authentic KartRider DirectInput (`0x5aa680`) has ZERO OS key-repeat!
+      // Ignore `repeat` completely during active racing so OS key-repeat on a held
+      // drift arrow can NEVER overwrite counter-steer direction or trigger false neutral!
+      if (isDown && repeat) {
+        if (!uiActive) {
+          return;
         }
-      } else {
-        inputSabMask &= ~(1 << bit);
+        postWorkerMsg({ type: "key", code, text, down: true, repeat: true });
+        return;
       }
-      Atomics.store(inputSabI32, 0, inputSabMask);
-      Atomics.add(inputSabI32, 2, 1);
+      const maskBit = 1 << bit;
+      const wasDown = (inputSabMask & maskBit) !== 0;
+      if (wasDown !== isDown) {
+        if (isDown) {
+          inputSabMask |= maskBit;
+          if (bit === 4 || bit === 5) {
+            inputSabSteerDir = -1;
+          } else if (bit === 6 || bit === 7) {
+            inputSabSteerDir = 1;
+          }
+        } else {
+          inputSabMask &= ~maskBit;
+          if (
+            (bit === 4 || bit === 5) &&
+            (inputSabMask & ((1 << 4) | (1 << 5))) === 0 &&
+            inputSabSteerDir === -1
+          ) {
+            inputSabSteerDir = 0;
+          } else if (
+            (bit === 6 || bit === 7) &&
+            (inputSabMask & ((1 << 6) | (1 << 7))) === 0 &&
+            inputSabSteerDir === 1
+          ) {
+            inputSabSteerDir = 0;
+          }
+        }
+        Atomics.store(inputSabI32, 0, inputSabMask);
+        Atomics.store(inputSabI32, 1, inputSabSteerDir);
+        // Push chronological make/break transition into the 32-entry lock-free SPSC ring
+        // (`sab[8..40]`), preserving sub-frame `<16 ms` taps (`点拉`/`小喷`/`点漂`) and exact
+        // Left/Right transition ordering matching DirectInput `0x5aa680`!
+        const slot = 8 + (inputSabWriteIdx & 31);
+        Atomics.store(inputSabI32, slot, (bit << 1) | (isDown ? 1 : 0));
+        inputSabWriteIdx = (inputSabWriteIdx + 1) | 0;
+        Atomics.store(inputSabI32, 2, inputSabWriteIdx);
+      }
       // Lock-free SAB fast path: ZERO postMessage IPC during active racing!
-      if (Atomics.load(inputSabI32, 3) === 0) {
+      if (!uiActive) {
         return;
       }
     }
@@ -622,9 +660,10 @@ function engOnKey(code, text, down, repeat) {
 function engOnBlur() {
   if (inputSabI32) {
     inputSabMask = 0;
+    inputSabSteerDir = 0;
     Atomics.store(inputSabI32, 0, 0);
     Atomics.store(inputSabI32, 1, 0);
-    Atomics.add(inputSabI32, 2, 1);
+    Atomics.add(inputSabI32, 5, 1);
   }
   if (workerActive) postWorkerMsg({ type: "blur" });
   else if (wasmReady) kr_web_on_blur();
@@ -2389,7 +2428,8 @@ async function bootGameWithProfile(profile) {
         sharedAudioSab = new SharedArrayBuffer(32 + AUDIO_RING_CAPACITY * 8);
       }
       if (!inputSab) {
-        inputSab = new SharedArrayBuffer(64);
+        // 256-byte Lock-Free SPSC DirectInput Event Ring (`sab[0..7]` state/cursors + `sab[8..40]` 32-entry ring)
+        inputSab = new SharedArrayBuffer(256);
         inputSabI32 = new Int32Array(inputSab);
         // Start with UI active (1) so Lobby/Menu navigation flows until racing starts!
         Atomics.store(inputSabI32, 3, 1);

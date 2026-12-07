@@ -4,6 +4,24 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf44] — 2026-12-06 — Drift-End DirectInput SAB Ring, Motorcycle Floor Outline Fix & Garage Ownership UI
+
+### Summary
+1. **Drift-End Steering Fidelity (DirectInput `0x5aa680` / `0x836c50` Parity & 256B Lock-Free SPSC Event Ring)**:
+   - Disassembled `kartrider_unpacked.exe` (`0x5aa680`, `0x836c50..0x836cdf`, `0x67e5c0`, `0x677465..0x677592`) and confirmed:
+     - Original KartRider uses DirectInput's 32-entry make/break event FIFO (zero OS key-repeat) and drops scalar `kart->steer` (`+0x694`) to `0.0` if the *currently active* steer key is released even while the opposite arrow stays held (`0x836c9f` / `0x836cba`).
+     - In `obf43`'s Phase 3 Worker Input SAB (`web/app.js` + `crates/kr-web/src/lib.rs`), OS `keydown (repeat: true)` during drift-end counter-steer overlap overwrote `steer_dir` back to the held drift arrow, causing releasing the drift arrow to trigger `0x836c9f` neutral (`0.0`) while holding the counter-steer arrow; level-only bitmask polling also dropped `<16.6 ms` re-taps (`点拉` / `小喷` / `点漂`) and always applied Left before Right.
+   - Upgraded the Worker Input SAB from 64 B level-only bitmask to a **256-byte Lock-Free SPSC 32-entry DirectInput Event Ring** (`web/app.js`, `crates/kr-web/src/lib.rs`) ignoring OS `repeat` during active racing, preserving exact chronological make/break order and sub-frame taps with zero `postMessage` IPC.
+2. **Motorcycle / Slim Kart Transparent Floor Triangles (`ReToonRigid` `0x8a5970` Parity)**:
+   - Identified the exact cause on 30+ slim/motorcycle karts (`scooter`, `scooter2`, `bike1..bike27`, `whiteAngel`, `Brutus_Z7`, `STORM_Z7`): two horizontal `#FF00FF` colorkey width-padding triangles (`adj == [0xffff; 3]`, `face[19] == 0`) inside `seat` were emitting open-boundary ink ribbons (`scene.rs:768` ignored `face[19] == 0`) and inverted-hull backfaces (`hull_indices`).
+   - Verified `0x8a5a8a..0x8a5ab5` and `0x8a5da0..0x8a5dcb` in `kartrider_unpacked.exe`: open boundary edges (`adj == 0xffff`) only emit outlines when `face[19] != 0`. Updated `push_toon_rigid` in `crates/kr-render/src/scene.rs` and added regression test `toon_rigid_skips_unflagged_open_boundary_floor_triangles_on_bikes`.
+3. **Garage / Kart Picker Ownership Sorting, Gray-Out Visuals & Purchase Button**:
+   - Added `MenuState::sorted_kart_indices()` (`crates/kr-ui/src/menu_ui.rs`) pushing all unowned karts to later pages behind the equipped kart (slot 0) and all owned karts; wired through pagination, 3D preview loading, and hit testing.
+   - Added frosted cool-slate `garage_card_locked`, `pill_disabled`, and Nano Banana UI props (`crates/kr-ui/assets/kart_lock_badge.png` and `kart_buy_coin.png`) in `crates/kr-ui/src/hd_hud.rs`.
+   - Split unowned card actions into a non-destructive grayed-out `未拥有` / `LOCKED` button (`PickKart` shows inline `未拥有 · 点击购买解锁`) and a dedicated glossy `购买 {price}` / `BUY {price}` button (`BuyKartBtn`, gold when affordable, muted slate-blue when insufficient Lucci).
+
+---
+
 ## [20261206-obf43] — 2026-12-06 — WebGPU Zero-Jitter Pipeline (Phases 1–3) & Multi-Core Async Server
 
 ### Executive Summary
