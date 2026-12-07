@@ -3297,6 +3297,9 @@ mod wasm_app {
                             if !audio_enabled || sfx_muted { "true" } else { "false" }
                         ));
                     }
+                    MenuAction::SubmitLogin { .. }
+                    | MenuAction::ContinueOffline
+                    | MenuAction::SetLang(_) => {}
                 }
                 sess.ensure_menu_preview(gpu);
             }

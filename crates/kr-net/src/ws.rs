@@ -86,9 +86,89 @@ pub fn write_ws_frame(
     writer.flush()
 }
 
-/// Incrementally buffered WebSocket connection wrapper supporting non-blocking polling cleanly.
+enum WsStream {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl WsStream {
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.set_nonblocking(nonblocking),
+            Self::Tls(tls) => tls.sock.set_nonblocking(nonblocking),
+        }
+    }
+
+    fn set_timeouts(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => {
+                s.set_read_timeout(dur)?;
+                s.set_write_timeout(dur)
+            }
+            Self::Tls(tls) => {
+                tls.sock.set_read_timeout(dur)?;
+                tls.sock.set_write_timeout(dur)
+            }
+        }
+    }
+
+    fn try_clone_tcp(&self) -> io::Result<TcpStream> {
+        match self {
+            Self::Plain(s) => s.try_clone(),
+            Self::Tls(tls) => tls.sock.try_clone(),
+        }
+    }
+
+    fn flush_tls_pending(&mut self) -> io::Result<()> {
+        if let Self::Tls(tls) = self {
+            while tls.conn.wants_write() {
+                match tls.conn.write_tls(&mut tls.sock) {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            ErrorKind::WriteZero,
+                            "TLS socket closed during flush",
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Read for WsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(tls) => tls.read(buf),
+        }
+    }
+}
+
+impl Write for WsStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(tls) => tls.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(tls) => tls.flush(),
+        }
+    }
+}
+
+/// Incrementally buffered WebSocket connection wrapper supporting non-blocking polling cleanly
+/// over both plain `ws://` and TLS `wss://` (`rustls`).
 pub struct WsConn {
-    stream: TcpStream,
+    stream: WsStream,
     rx_buf: Vec<u8>,
     tx_buf: Vec<u8>,
     expect_masked_incoming: bool,
@@ -100,7 +180,7 @@ impl WsConn {
         stream.set_nodelay(true)?;
         stream.set_nonblocking(true)?;
         Ok(Self {
-            stream,
+            stream: WsStream::Plain(stream),
             rx_buf: preloaded,
             tx_buf: Vec::with_capacity(4096),
             expect_masked_incoming: true,
@@ -109,23 +189,26 @@ impl WsConn {
     }
 
     pub fn try_clone_stream(&self) -> io::Result<TcpStream> {
-        self.stream.try_clone()
+        self.stream.try_clone_tcp()
     }
 
-    /// Connects to a `ws://host:port/path` endpoint synchronously, performs RFC 6455 upgrade,
-    /// then switches the socket into non-blocking mode for frame-rate independent polling.
+    /// Connects to a `ws://` or `wss://` endpoint synchronously, performs TLS (if `wss://`) +
+    /// RFC 6455 upgrade, then switches the socket into non-blocking mode for frame-rate
+    /// independent polling.
     pub fn connect(ws_url: &str) -> io::Result<Self> {
-        let stripped = ws_url
-            .strip_prefix("ws://")
-            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "URL must start with ws://"))?;
-        let (host_port, path) = match stripped.find('/') {
-            Some(pos) => (&stripped[..pos], &stripped[pos..]),
-            None => (stripped, "/"),
+        let parsed = crate::http::parse_url(ws_url)?;
+        if !(ws_url.trim().starts_with("ws://") || ws_url.trim().starts_with("wss://")) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "URL must start with ws:// or wss://",
+            ));
+        }
+        let tcp = crate::http::connect_tcp(&parsed.host, parsed.port, Duration::from_secs(8))?;
+        let mut stream = if parsed.is_tls {
+            WsStream::Tls(Box::new(crate::http::wrap_tls(&parsed.host, tcp)?))
+        } else {
+            WsStream::Plain(tcp)
         };
-        let mut stream = TcpStream::connect(host_port)?;
-        stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
 
         let key_bytes: [u8; 16] = [
             0x4b, 0x52, 0x5f, 0x57, 0x53, 0x5f, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
@@ -134,13 +217,16 @@ impl WsConn {
         let sec_key = base64_encode(&key_bytes);
         let expected_accept = websocket_accept_key(&sec_key);
 
+        let origin_scheme = if parsed.is_tls { "https" } else { "http" };
         let req = format!(
-            "GET {path} HTTP/1.1\r\n\
-             Host: {host_port}\r\n\
+            "GET {} HTTP/1.1\r\n\
+             Host: {}\r\n\
+             Origin: {origin_scheme}://{}\r\n\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
              Sec-WebSocket-Key: {sec_key}\r\n\
-             Sec-WebSocket-Version: 13\r\n\r\n"
+             Sec-WebSocket-Version: 13\r\n\r\n",
+            parsed.path_and_query, parsed.host_header, parsed.host_header
         );
         stream.write_all(req.as_bytes())?;
         stream.flush()?;
@@ -191,8 +277,7 @@ impl WsConn {
         }
 
         let leftover = hdr_buf[hdr_end..].to_vec();
-        stream.set_read_timeout(None)?;
-        stream.set_write_timeout(None)?;
+        stream.set_timeouts(None)?;
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
@@ -253,7 +338,7 @@ impl WsConn {
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        self.stream.flush_tls_pending()
     }
 
     fn next_mask(&mut self) -> Option<[u8; 4]> {

@@ -1,6 +1,8 @@
 //! KartRider multiplayer UDP protocol (`GameKartPacket`, `GameControlPacket`, `UdpTimeSync`),
 //! `GoNetKart` dead-reckoning interpolation, and non-blocking `UdpCommunicator`.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
 pub mod packets;
 pub mod room;
 pub mod sync;

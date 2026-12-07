@@ -72,6 +72,7 @@ const THEMES_PER_PAGE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuScreen {
+    Login,
     Lobby,
     Room,
 }
@@ -161,6 +162,12 @@ pub enum MenuAction {
     RequestDomChatSubmit,
     SignOut,
     ReconnectServer,
+    SubmitLogin {
+        username: String,
+        password: String,
+    },
+    ContinueOffline,
+    SetLang(bool),
     SetAudio {
         master_pct: u8,
         bgm_pct: u8,
@@ -173,6 +180,12 @@ pub enum MenuAction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MenuHitAction {
+    // Native Login screen actions
+    LoginFocusUser,
+    LoginFocusPass,
+    LoginSetLang(bool),
+    LoginSubmit,
+    LoginOffline,
     // Lobby actions
     CreateRoom,
     OpenJoinCode,
@@ -314,6 +327,14 @@ pub struct MenuState {
     pub kart_page: usize,
     pub text_buf: String,
 
+    // Native desktop Login screen state (`MenuScreen::Login`)
+    pub login_username: String,
+    pub login_password: String,
+    pub login_focus_password: bool,
+    pub login_busy: bool,
+    pub login_error: Option<String>,
+    pub login_server_label: String,
+
     // Interactive pointer hit-testing cache (refreshed every frame by `build_menu_quads`)
     hit_boxes: RefCell<Vec<UiHitBox>>,
     hover_action: Option<MenuHitAction>,
@@ -428,6 +449,12 @@ impl MenuState {
             kart_gen_filter: None,
             kart_page: 0,
             text_buf: String::new(),
+            login_username: String::new(),
+            login_password: String::new(),
+            login_focus_password: false,
+            login_busy: false,
+            login_error: None,
+            login_server_label: "play.popkart.top".to_string(),
             hit_boxes: RefCell::new(Vec::with_capacity(64)),
             hover_action: None,
             hover_pos: None,
@@ -1008,6 +1035,9 @@ impl MenuState {
     /// Returns the track IDs currently visible on screen (active room track + any visible TrackPicker page)
     /// so `stage_flow.rs` can ensure their `xt_trackCard.png` preview textures are uploaded on demand.
     pub fn visible_preview_track_ids(&self) -> Vec<String> {
+        if self.screen == MenuScreen::Login {
+            return Vec::new();
+        }
         let mut out = vec![self.current_track_id().to_string()];
         if self.modal == RoomModal::TrackPicker {
             let list = self.filtered_track_ids();
@@ -1180,6 +1210,9 @@ impl MenuState {
     /// `CharPicker` modal (`false` = slight 3/4 showcase angle for Hero/CharPicker, `true` = straight-forward
     /// camera for the 7 room slots).
     pub fn visible_preview_rider_combos_oriented(&self) -> Vec<(String, String, bool)> {
+        if self.screen == MenuScreen::Login {
+            return Vec::new();
+        }
         let mut out: Vec<(String, String, bool)> = Vec::new();
         let mut push_unique = |ch: &str, kf: &str, straight: bool| {
             let c = ch.to_ascii_lowercase();
@@ -1505,7 +1538,35 @@ impl MenuState {
         self.send_chat_text(&raw)
     }
 
+    pub fn handle_key_tab(&mut self) -> bool {
+        if self.open && self.screen == MenuScreen::Login && self.modal == RoomModal::None {
+            self.login_focus_password = !self.login_focus_password;
+            self.chat_caret_s = 0.0;
+            return true;
+        }
+        false
+    }
+
     pub fn handle_key_char(&mut self, ch: char) -> bool {
+        if self.open && self.screen == MenuScreen::Login && self.modal == RoomModal::None {
+            if self.login_busy || ch.is_control() {
+                return false;
+            }
+            if self.login_focus_password {
+                if self.login_password.chars().count() < 64 {
+                    self.login_password.push(ch);
+                    self.login_error = None;
+                    self.chat_caret_s = 0.0;
+                    return true;
+                }
+            } else if self.login_username.chars().count() < 16 {
+                self.login_username.push(ch);
+                self.login_error = None;
+                self.chat_caret_s = 0.0;
+                return true;
+            }
+            return false;
+        }
         if matches!(self.modal, RoomModal::JoinCode | RoomModal::EditName) {
             let max_len = if self.modal == RoomModal::JoinCode {
                 10
@@ -1543,6 +1604,19 @@ impl MenuState {
     }
 
     pub fn handle_key_backspace(&mut self) -> bool {
+        if self.open && self.screen == MenuScreen::Login && self.modal == RoomModal::None {
+            if self.login_busy {
+                return false;
+            }
+            if self.login_focus_password {
+                self.login_password.pop();
+            } else {
+                self.login_username.pop();
+            }
+            self.login_error = None;
+            self.chat_caret_s = 0.0;
+            return true;
+        }
         if matches!(self.modal, RoomModal::JoinCode | RoomModal::EditName) {
             self.text_buf.pop();
             return true;
@@ -1599,6 +1673,7 @@ impl MenuState {
                 None
             }
             RoomModal::None => match self.screen {
+                MenuScreen::Login => self.dispatch_hit(MenuHitAction::LoginSubmit),
                 MenuScreen::Lobby => Some(MenuAction::CreateRoom),
                 MenuScreen::Room => {
                     if self.chat_focused {
@@ -1733,6 +1808,47 @@ impl MenuState {
     fn dispatch_hit(&mut self, hit: MenuHitAction) -> Option<MenuAction> {
         self.status_error = None;
         match hit {
+            MenuHitAction::LoginFocusUser => {
+                self.login_focus_password = false;
+                self.chat_caret_s = 0.0;
+                None
+            }
+            MenuHitAction::LoginFocusPass => {
+                self.login_focus_password = true;
+                self.chat_caret_s = 0.0;
+                None
+            }
+            MenuHitAction::LoginSetLang(zh) => {
+                self.lang_zh = zh;
+                Some(MenuAction::SetLang(zh))
+            }
+            MenuHitAction::LoginSubmit => {
+                if self.login_busy {
+                    return None;
+                }
+                let username = self.login_username.trim().to_string();
+                if username.is_empty() {
+                    self.login_focus_password = false;
+                    self.login_error = Some(
+                        tr(self.lang_zh, "请输入车手昵称", "PLEASE ENTER A DRIVER NAME").into(),
+                    );
+                    return None;
+                }
+                self.login_busy = true;
+                self.login_error = None;
+                Some(MenuAction::SubmitLogin {
+                    username,
+                    password: self.login_password.clone(),
+                })
+            }
+            MenuHitAction::LoginOffline => {
+                if self.login_busy {
+                    return None;
+                }
+                self.login_error = None;
+                self.screen = MenuScreen::Lobby;
+                Some(MenuAction::ContinueOffline)
+            }
             MenuHitAction::CreateRoom => {
                 self.modal = RoomModal::None;
                 if self.server_connected {
@@ -2499,6 +2615,13 @@ pub fn build_menu_quads(
     // Full-screen subtle dark letterbox fill outside 4:3 (only visible on non-4:3 windows)
     q.push(UiQuad::rect(0.0, 0.0, vw, vh, [0.04, 0.10, 0.22, 1.0]));
 
+    // Native desktop Login Gate (`MenuScreen::Login`) — full-bleed Boom Hill art + sleek steel-gold box
+    if menu.screen == MenuScreen::Login {
+        build_login_screen(&mut q, &mut hits, menu, tex, &vp);
+        *menu.hit_boxes.borrow_mut() = hits;
+        return q;
+    }
+
     // 1) Sunlit Boom Hill Retina procedural sky, clouds & emerald hills backdrop
     q.push(UiQuad::sprite(
         tex.hd.backdrop_sky.id,
@@ -2544,6 +2667,7 @@ pub fn build_menu_quads(
     );
 
     match menu.screen {
+        MenuScreen::Login => {}
         MenuScreen::Lobby => build_lobby_screen(&mut q, &mut hits, menu, catalog, tex, &vp),
         MenuScreen::Room => build_room_screen(&mut q, &mut hits, menu, catalog, tex, &vp),
     }
@@ -2808,6 +2932,346 @@ pub fn append_race_pause_popup_quads(
     }
 
     *menu.hit_boxes.borrow_mut() = hits;
+}
+
+/// Renders the native desktop Login Gate (`MenuScreen::Login`) matching the Boom Hill web login
+/// scene (`login_bg.jpg` + steel-navy/gold card, `中文`/`EN` switch, nickname & optional password,
+/// and offline solo fallback).
+fn build_login_screen(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let zh = menu.lang_zh;
+
+    // 1) Full-bleed aspect-cover Boom Hill login artwork (slight right-weighted crop keeps Dao
+    //    unobstructed on the left while framing the right login-panel backdrop cleanly!)
+    if let Some(bg) = tex.login_bg {
+        let src_ar = bg.width as f32 / (bg.height.max(1) as f32);
+        let dst_ar = 800.0 / 600.0;
+        let uv = if src_ar > dst_ar {
+            let keep = dst_ar / src_ar;
+            let u0 = (1.0 - keep) * 0.72;
+            [u0, 0.0, u0 + keep, 1.0]
+        } else {
+            let keep = src_ar / dst_ar;
+            let pad = (1.0 - keep) * 0.5;
+            [0.0, pad, 1.0, 1.0 - pad]
+        };
+        q.push(UiQuad::sprite(
+            bg.id,
+            vp.x(0.0),
+            vp.y(0.0),
+            vp.l(800.0),
+            vp.l(600.0),
+            uv,
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+        q.push(UiQuad::rect(
+            vp.x(0.0),
+            vp.y(0.0),
+            vp.l(800.0),
+            vp.l(600.0),
+            [0.03, 0.07, 0.16, 0.14],
+        ));
+    } else {
+        q.push(UiQuad::sprite(
+            tex.hd.backdrop_sky.id,
+            vp.x(0.0),
+            vp.y(0.0),
+            vp.l(800.0),
+            vp.l(600.0),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    }
+
+    // 2) Right-aligned steel-chrome Login Card (`x=444..770, y=148..474`, matching web login-box)
+    let cx = 444.0;
+    let cy = 148.0;
+    let cw = 326.0;
+    let ch = 326.0;
+    q.push(UiQuad::rect(
+        vp.x(cx + 5.0),
+        vp.y(cy + 7.0),
+        vp.l(cw),
+        vp.l(ch),
+        [0.01, 0.04, 0.10, 0.45],
+    ));
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(cx),
+        vp.y(cy),
+        vp.l(cw),
+        vp.l(ch),
+        vp.l(18.0),
+        vp.l(18.0),
+        [1.0, 1.0, 1.0, 0.98],
+    );
+
+    // 3) Steel-navy header bar with `中文` / `EN` language switch + server badge
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(cx + 6.0),
+        vp.y(cy + 6.0),
+        vp.l(cw - 12.0),
+        vp.l(36.0),
+        vp.l(12.0),
+        vp.l(10.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    // Language toggle pills
+    for &(is_zh_opt, lbl, lx) in &[(true, "中文", cx + 16.0), (false, "EN", cx + 64.0)] {
+        let active = menu.lang_zh == is_zh_opt;
+        let rect = vp.rect(lx, cy + 12.0, 42.0, 24.0);
+        let hov = menu.is_rect_hovered(rect);
+        let fill = if active {
+            [0.92, 0.74, 0.22, 1.0]
+        } else if hov {
+            [0.24, 0.42, 0.68, 0.92]
+        } else {
+            [0.12, 0.22, 0.38, 0.85]
+        };
+        q.push(UiQuad::rect(rect[0], rect[1], rect[2], rect[3], fill));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(lx + 21.0),
+            vp.y(cy + 18.0),
+            vp.l(11.5),
+            lbl,
+            if active {
+                [0.08, 0.10, 0.16, 1.0]
+            } else {
+                [0.92, 0.96, 1.0, 1.0]
+            },
+        );
+        hits.push(UiHitBox {
+            rect,
+            action: MenuHitAction::LoginSetLang(is_zh_opt),
+        });
+    }
+    // Right-aligned server host label
+    let srv_lbl = if menu.login_server_label.is_empty() {
+        "play.popkart.top"
+    } else {
+        menu.login_server_label.as_str()
+    };
+    let srv_w = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(10.5), srv_lbl);
+    draw_hd_text(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(cx + cw - 18.0) - srv_w,
+        vp.y(cy + 19.0),
+        vp.l(10.5),
+        srv_lbl,
+        [0.74, 0.88, 1.0, 0.94],
+    );
+
+    let blink_on = ((menu.chat_caret_s * 2.0) as u32) % 2 == 0;
+    let fx = cx + 26.0;
+    let fw = cw - 52.0;
+
+    // 4) Driver Name field
+    draw_hd_text(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(fx),
+        vp.y(cy + 58.0),
+        vp.l(12.0),
+        tr(zh, "车手昵称", "DRIVER NAME"),
+        [0.08, 0.16, 0.30, 1.0],
+    );
+    let user_rect = vp.rect(fx, cy + 78.0, fw, 36.0);
+    let user_focused = !menu.login_focus_password && !menu.login_busy;
+    q.push(UiQuad::rect(
+        user_rect[0],
+        user_rect[1],
+        user_rect[2],
+        user_rect[3],
+        if user_focused {
+            [0.16, 0.48, 0.96, 1.0]
+        } else {
+            [0.52, 0.62, 0.76, 1.0]
+        },
+    ));
+    q.push(UiQuad::rect(
+        vp.x(fx + 2.0),
+        vp.y(cy + 80.0),
+        vp.l(fw - 4.0),
+        vp.l(32.0),
+        [1.0, 1.0, 1.0, 1.0],
+    ));
+    if menu.login_username.is_empty() {
+        let ph = if user_focused && blink_on {
+            tr(zh, "| 请输入昵称", "| Enter nickname")
+        } else {
+            tr(zh, "请输入昵称", "Enter nickname")
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(fx + 10.0),
+            vp.y(cy + 88.5),
+            vp.l(13.5),
+            ph,
+            [0.56, 0.62, 0.70, 1.0],
+        );
+    } else {
+        let shown = if user_focused && blink_on {
+            format!("{}|", menu.login_username)
+        } else {
+            menu.login_username.clone()
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(fx + 10.0),
+            vp.y(cy + 88.5),
+            vp.l(14.0),
+            &shown,
+            [0.05, 0.11, 0.24, 1.0],
+        );
+    }
+    hits.push(UiHitBox {
+        rect: user_rect,
+        action: MenuHitAction::LoginFocusUser,
+    });
+
+    // 5) Optional Password field
+    draw_hd_text(
+        q,
+        tex.hd.ui_font_clean,
+        vp.x(fx),
+        vp.y(cy + 128.0),
+        vp.l(12.0),
+        tr(zh, "登录密码 (可选)", "PASSWORD (OPTIONAL)"),
+        [0.08, 0.16, 0.30, 1.0],
+    );
+    let pass_rect = vp.rect(fx, cy + 148.0, fw, 36.0);
+    let pass_focused = menu.login_focus_password && !menu.login_busy;
+    q.push(UiQuad::rect(
+        pass_rect[0],
+        pass_rect[1],
+        pass_rect[2],
+        pass_rect[3],
+        if pass_focused {
+            [0.16, 0.48, 0.96, 1.0]
+        } else {
+            [0.52, 0.62, 0.76, 1.0]
+        },
+    ));
+    q.push(UiQuad::rect(
+        vp.x(fx + 2.0),
+        vp.y(cy + 150.0),
+        vp.l(fw - 4.0),
+        vp.l(32.0),
+        [1.0, 1.0, 1.0, 1.0],
+    ));
+    if menu.login_password.is_empty() {
+        let ph = if pass_focused && blink_on {
+            tr(zh, "| 可选", "| Optional")
+        } else {
+            tr(zh, "可选", "Optional")
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(fx + 10.0),
+            vp.y(cy + 158.5),
+            vp.l(13.5),
+            ph,
+            [0.56, 0.62, 0.70, 1.0],
+        );
+    } else {
+        let dots: String = std::iter::repeat('•')
+            .take(menu.login_password.chars().count().min(28))
+            .collect();
+        let shown = if pass_focused && blink_on {
+            format!("{dots}|")
+        } else {
+            dots
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(fx + 10.0),
+            vp.y(cy + 158.5),
+            vp.l(14.0),
+            &shown,
+            [0.05, 0.11, 0.24, 1.0],
+        );
+    }
+    hits.push(UiHitBox {
+        rect: pass_rect,
+        action: MenuHitAction::LoginFocusPass,
+    });
+
+    // 6) Inline status / error message
+    if let Some(ref err) = menu.login_error {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(cx + cw * 0.5),
+            vp.y(cy + 195.0),
+            vp.l(11.0),
+            err,
+            [0.78, 0.12, 0.12, 1.0],
+        );
+    } else if menu.login_busy {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(cx + cw * 0.5),
+            vp.y(cy + 195.0),
+            vp.l(11.5),
+            tr(zh, "正在连接服务器...", "CONNECTING TO SERVER..."),
+            [0.10, 0.34, 0.72, 1.0],
+        );
+    }
+
+    // 7) Primary Gold `进入游戏` button + Secondary Silver `离线单人` button
+    let submit_lbl = if menu.login_busy {
+        tr(zh, "正在连接...", "CONNECTING...")
+    } else {
+        tr(zh, "进入游戏", "ENTER GAME")
+    };
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        fx,
+        cy + 220.0,
+        fw,
+        38.0,
+        tex.hd.pill_gold,
+        submit_lbl,
+        15.0,
+        None,
+        MenuHitAction::LoginSubmit,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        fx,
+        cy + 268.0,
+        fw,
+        32.0,
+        tex.hd.pill_silver,
+        tr(zh, "离线单人", "OFFLINE SOLO"),
+        12.5,
+        None,
+        MenuHitAction::LoginOffline,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7326,6 +7790,7 @@ mod tests {
             char_faces: Default::default(),
             gloves: Default::default(),
             previews: Default::default(),
+            login_bg: None,
         }
     }
 

@@ -110,6 +110,8 @@ pub struct UiTextures {
     pub gloves: HashMap<String, UiTexMeta>,
     /// On-demand offscreen-rendered 3D kart & seated-character-in-kart textures.
     pub previews: HashMap<String, UiTexMeta>,
+    /// Native desktop Login Gate Boom Hill backdrop (`login_bg.jpg`, omitted from WASM bundle).
+    pub login_bg: Option<UiTexMeta>,
 }
 
 impl UiTextures {
@@ -240,6 +242,16 @@ impl UiTextures {
             gloves.insert("노랑5".to_string(), meta);
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let login_bg = ov.register_image_bytes(
+            dev,
+            q,
+            "__native_login_bg__.jpg",
+            include_bytes!("../assets/login_bg.jpg"),
+        );
+        #[cfg(target_arch = "wasm32")]
+        let login_bg = None;
+
         Self {
             white: ov.white_tex(),
             aw_01,
@@ -277,6 +289,7 @@ impl UiTextures {
             char_faces,
             gloves,
             previews: HashMap::new(),
+            login_bg,
         }
     }
 
