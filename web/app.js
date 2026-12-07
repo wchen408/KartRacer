@@ -29,11 +29,22 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf42";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf42";
+} from "./pkg/kr_web.js?v=20261206-perf3";
+import { initCampaignUi } from "./campaign.js?v=20261206-perf3";
 
-const BUILD_VERSION = "20261206-perf2";
-const diagEnabled = new URLSearchParams(window.location.search).get("diag") === "1";
+const BUILD_VERSION = "20261206-perf3";
+const initParams = new URLSearchParams(window.location.search);
+const diagEnabled = initParams.get("diag") === "1";
+const workerParam = initParams.get("worker");
+const canUseOffscreenWorker =
+  workerParam !== "0" &&
+  typeof Worker === "function" &&
+  typeof OffscreenCanvas === "function" &&
+  typeof HTMLCanvasElement !== "undefined" &&
+  typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
+  typeof SharedArrayBuffer !== "undefined" &&
+  Boolean(self.crossOriginIsolated) &&
+  Boolean(navigator.gpu);
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -405,9 +416,9 @@ function setLanguage(lang) {
     localStorage.setItem(LANG_STORAGE_KEY, currentLang);
   } catch (_) {}
   applyLanguageToDom();
-  if (wasmReady) {
+  if (isEngineReady()) {
     try {
-      kr_web_set_lang(currentLang);
+      engSetLang(currentLang);
     } catch (_) {}
   }
   campaignUi?.setLang?.(currentLang);
@@ -447,6 +458,16 @@ const TAB_CLAIM_ID = (() => {
 
 let wasmReady = false;
 let wasmExports = null;
+let engineWorker = null;
+let workerActive = false;
+let workerWasmReady = false;
+let workerFallbackForced = false;
+let inputSab = null;
+let inputSabI32 = null;
+let inputSabMask = 0;
+let sharedAudioSab = null;
+let workerAudioBgmActive = false;
+let workerAudioVoices = 0;
 let gameRunning = false;
 let wsConnected = false;
 let sessionBlocked = false;
@@ -455,6 +476,170 @@ let ownsSessionClaim = false;
 let leaseRefreshTimer = null;
 let sessionToken = "";
 let campaignUi = null;
+
+const SAB_KEY_BITS = {
+  ArrowUp: 0,
+  KeyW: 1,
+  ArrowDown: 2,
+  KeyS: 3,
+  ArrowLeft: 4,
+  KeyA: 5,
+  ArrowRight: 6,
+  KeyD: 7,
+  ShiftLeft: 8,
+  ShiftRight: 9,
+  Space: 10,
+  ControlLeft: 11,
+  ControlRight: 12,
+  KeyR: 13,
+};
+
+function isEngineReady() {
+  return workerActive ? workerWasmReady : wasmReady;
+}
+
+function postWorkerMsg(msg) {
+  if (engineWorker) {
+    try {
+      engineWorker.postMessage(msg);
+    } catch (_) {}
+  }
+}
+
+function engSetLang(lang) {
+  if (workerActive) postWorkerMsg({ type: "set_lang", lang });
+  else if (wasmReady) kr_web_set_lang(lang);
+}
+
+function engApplyProfileJson(json) {
+  if (workerActive) postWorkerMsg({ type: "apply_profile", json });
+  else if (wasmReady) kr_web_apply_profile_json(json);
+}
+
+function engApplyLeaderboardJson(json) {
+  if (workerActive) postWorkerMsg({ type: "apply_leaderboard", json });
+  else if (wasmReady) kr_web_apply_leaderboard_json(json);
+}
+
+function engShopError(msg) {
+  if (workerActive) postWorkerMsg({ type: "shop_error", msg });
+  else if (wasmReady) kr_web_shop_error(msg);
+}
+
+function engStartMission(json) {
+  if (workerActive) postWorkerMsg({ type: "start_mission", json });
+  else if (wasmReady) kr_web_start_mission(json);
+}
+
+function engReturnToLobby() {
+  if (workerActive) postWorkerMsg({ type: "return_to_lobby" });
+  else if (wasmReady) kr_web_return_to_lobby();
+}
+
+function engSetCampaignOpen(open) {
+  if (workerActive) postWorkerMsg({ type: "set_campaign_open", open: Boolean(open) });
+  else if (wasmReady) kr_web_set_campaign_open(Boolean(open));
+}
+
+function engSendChat(text) {
+  if (workerActive) postWorkerMsg({ type: "send_chat", text });
+  else if (wasmReady) kr_web_send_chat(text);
+}
+
+function engSetChatFocused(focused) {
+  if (workerActive) postWorkerMsg({ type: "set_chat_focused", focused: Boolean(focused) });
+  else if (wasmReady) kr_web_set_chat_focused(Boolean(focused));
+}
+
+function engRoomDisconnect() {
+  if (workerActive) postWorkerMsg({ type: "room_disconnect" });
+  else if (wasmReady) kr_web_room_disconnect();
+}
+
+function engRoomPingClock() {
+  if (workerActive) postWorkerMsg({ type: "room_ping_clock" });
+  else if (wasmReady) kr_web_room_ping_clock();
+}
+
+function engOnResize(w, h) {
+  if (workerActive) postWorkerMsg({ type: "resize", w, h });
+  else if (wasmReady) kr_web_on_resize(w, h);
+}
+
+function engOnPointerMove(x, y) {
+  if (workerActive) {
+    // Zero-IPC fast path: skip mouse-move messages while actively racing (UI inactive)!
+    if (inputSabI32 && Atomics.load(inputSabI32, 3) === 0) return;
+    postWorkerMsg({ type: "pointer_move", x, y });
+  } else if (wasmReady) {
+    kr_web_on_pointer_move(x, y);
+  }
+}
+
+function engOnPointerButton(button, down, x = null, y = null) {
+  if (workerActive) {
+    const msg = { type: "pointer_button", button: button | 0, down: Boolean(down) };
+    if (typeof x === "number" && typeof y === "number") {
+      msg.x = x;
+      msg.y = y;
+    }
+    postWorkerMsg(msg);
+  } else if (wasmReady) {
+    if (typeof x === "number" && typeof y === "number") {
+      kr_web_on_pointer_move(x, y);
+    }
+    kr_web_on_pointer_button(button | 0, Boolean(down));
+  }
+}
+
+function engOnKey(code, text, down, repeat) {
+  if (workerActive) {
+    const bit = SAB_KEY_BITS[code];
+    if (bit !== undefined && inputSabI32) {
+      if (down) {
+        inputSabMask |= 1 << bit;
+        if (code === "ArrowLeft" || code === "KeyA") {
+          Atomics.store(inputSabI32, 1, -1);
+        } else if (code === "ArrowRight" || code === "KeyD") {
+          Atomics.store(inputSabI32, 1, 1);
+        }
+      } else {
+        inputSabMask &= ~(1 << bit);
+      }
+      Atomics.store(inputSabI32, 0, inputSabMask);
+      Atomics.add(inputSabI32, 2, 1);
+      // Lock-free SAB fast path: ZERO postMessage IPC during active racing!
+      if (Atomics.load(inputSabI32, 3) === 0) {
+        return;
+      }
+    }
+    postWorkerMsg({ type: "key", code, text, down: Boolean(down), repeat: Boolean(repeat) });
+  } else if (wasmReady) {
+    kr_web_on_key(code, text, Boolean(down), Boolean(repeat));
+  }
+}
+
+function engOnBlur() {
+  if (inputSabI32) {
+    inputSabMask = 0;
+    Atomics.store(inputSabI32, 0, 0);
+    Atomics.store(inputSabI32, 1, 0);
+    Atomics.add(inputSabI32, 2, 1);
+  }
+  if (workerActive) postWorkerMsg({ type: "blur" });
+  else if (wasmReady) kr_web_on_blur();
+}
+
+function syncWorkerAudioState() {
+  if (!workerActive || !engineWorker) return;
+  const running = Boolean(audioCtx && audioCtx.state === "running" && audioMode === "worklet");
+  postWorkerMsg({
+    type: "audio_state",
+    running,
+    sampleRate: (audioCtx && audioCtx.sampleRate) || 48000,
+    muted: audioMuted,
+  });
+}
 
 const audioPrefs = {
   enabled: true,
@@ -478,12 +663,12 @@ function ensureCampaignUi() {
     apiPostJson: (url, body) => apiPostJson(url, body),
     applyProfile: (prof) => {
       activeProfile = prof;
-      kr_web_apply_profile_json(JSON.stringify(prof));
+      engApplyProfileJson(JSON.stringify(prof));
     },
     startMission: (missionJson) => {
       try {
         ensureWebAudio();
-        kr_web_start_mission(missionJson);
+        engStartMission(missionJson);
         return true;
       } catch (err) {
         console.error("kr_web_start_mission failed:", err);
@@ -491,15 +676,23 @@ function ensureCampaignUi() {
         return false;
       }
     },
-    returnToLobby: () => kr_web_return_to_lobby(),
-    setCampaignOpen: (open) => kr_web_set_campaign_open(Boolean(open)),
+    returnToLobby: () => engReturnToLobby(),
+    setCampaignOpen: (open) => engSetCampaignOpen(Boolean(open)),
     showToast: (msg, sticky) => showToast(msg, sticky),
   });
   window.__krOpenCampaign = (kind) => campaignUi.open(kind);
   window.__krSetLang = (lang) => setLanguage(lang);
   window.__krAudioOverlapDiag = () => {
-    const wasmBgmActive = wasmReady ? Boolean(kr_web_audio_bgm_active()) : false;
-    const wasmVoices = wasmReady ? kr_web_audio_voice_count() : 0;
+    const wasmBgmActive = workerActive
+      ? workerAudioBgmActive
+      : wasmReady
+        ? Boolean(kr_web_audio_bgm_active())
+        : false;
+    const wasmVoices = workerActive
+      ? workerAudioVoices
+      : wasmReady
+        ? kr_web_audio_voice_count()
+        : 0;
     const campaignAudio = campaignUi?.getAudioDiag?.() || { bgmPlaying: false, bgmUrl: null };
     return {
       lang: currentLang,
@@ -685,13 +878,18 @@ if (diagEnabled) {
     };
   };
 
-  setInterval(() => {
-    if (!wasmReady) return;
-    let rust = null;
-    try {
-      const raw = kr_web_perf_snapshot();
-      if (raw) rust = JSON.parse(raw);
-    } catch (_) {}
+  const sampleAudioAnalyser = () => {
+    if (audioRingCtrl) {
+      audioStats.callbacks = Atomics.load(audioRingCtrl, 3) >>> 0;
+      audioStats.underruns = Atomics.load(audioRingCtrl, 2) >>> 0;
+      audioStats.workletNonZero = Atomics.load(audioRingCtrl, 4) >>> 0;
+      audioStats.outChannels = Atomics.load(audioRingCtrl, 5) | 0;
+    }
+    if (audioCtx) {
+      audioStats.state = audioCtx.state;
+      audioStats.sampleRate = audioCtx.sampleRate;
+    }
+    audioStats.muted = audioMuted;
     if (audioAnalyser && audioAnalyserBuf) {
       try {
         audioAnalyser.getFloatTimeDomainData(audioAnalyserBuf);
@@ -703,12 +901,91 @@ if (diagEnabled) {
         audioStats.analyserPeak = +ap.toFixed(4);
       } catch (_) {}
     }
+  };
+
+  const emitDiagPayload = (payload) => {
+    const rust = payload.rust;
+    if (rust && payload.rafDt) {
+      const gd = payload.gpuDoneMs
+        ? `gpuDone p50=${payload.gpuDoneMs.p50} p95=${payload.gpuDoneMs.p95} max=${payload.gpuDoneMs.max}ms`
+        : "gpuDone=n/a";
+      const tag = payload.workerMode ? `${BUILD_VERSION} WK` : `${BUILD_VERSION} MT`;
+      diagEl.textContent =
+        `[${tag}] ${rust.backend} MSAA=${rust.msaa} ${rust.w}x${rust.h} dpr=${payload.dpr} | ${rust.fps} FPS (lock ${rust.pacerHz || "?"}Hz rafTs=${rust.rafTs ? 1 : 0}) | wb=${payload.wbPerFrame}/f sub=${payload.subPerFrame}/f dom=${payload.domMut}\n` +
+        `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30}) | wallMax=${payload.wallDt?.max}ms | work p50=${payload.workMs?.p50} max=${payload.workMs?.max}ms\n` +
+        `${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | aud=${payload.audio.mode}/${payload.audio.state} v=${payload.audio.voices} ur=${payload.audio.underruns}`;
+    }
+    fetch("/api/diag", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  };
+
+  window.__krOnWorkerDiag = (wd) => {
+    workerAudioBgmActive = Boolean(wd.audioBgmActive);
+    workerAudioVoices = wd.audioVoices | 0;
+    sampleAudioAnalyser();
+    audioStats.activeVoices = wd.audioVoices | 0;
+    audioStats.nonZeroCallbacks = wd.audioNonZero | 0;
+    audioStats.peak = Number(wd.audioPeak || 0);
+    if (wd.audioErr) audioStats.lastError = wd.audioErr;
+    const payload = {
+      build: BUILD_VERSION,
+      workerMode: true,
+      ua: navigator.userAgent.slice(0, 120),
+      dpr: window.devicePixelRatio || 1,
+      screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
+      isolated: Boolean(self.crossOriginIsolated),
+      gpu: wd.gpu || diagState.gpuInfo,
+      rust: wd.rust,
+      wbPerFrame: wd.wbPerFrame,
+      subPerFrame: wd.subPerFrame,
+      domMut: diagState.domMut,
+      rafDt: wd.rafDt,
+      wallDt: wd.wallDt,
+      workMs: wd.workMs,
+      gpuDoneMs: wd.gpuDoneMs,
+      longTasks: diagState.longTasks,
+      maxLongTaskMs: +diagState.maxLongTaskMs.toFixed(1),
+      audio: {
+        mode: audioStats.mode,
+        state: audioStats.state,
+        sr: audioStats.sampleRate,
+        muted: audioStats.muted,
+        cb: audioStats.callbacks,
+        nz: audioStats.nonZeroCallbacks,
+        wnz: audioStats.workletNonZero,
+        voices: audioStats.activeVoices,
+        underruns: audioStats.underruns,
+        outCh: audioStats.outChannels,
+        destCh: audioStats.destChannels,
+        peak: +audioStats.peak.toFixed(4),
+        aPeak: audioStats.analyserPeak,
+        err: audioStats.lastError || "",
+      },
+    };
+    diagState.longTasks = 0;
+    diagState.maxLongTaskMs = 0;
+    diagState.domMut = 0;
+    emitDiagPayload(payload);
+  };
+
+  setInterval(() => {
+    if (workerActive || !wasmReady) return;
+    let rust = null;
+    try {
+      const raw = kr_web_perf_snapshot();
+      if (raw) rust = JSON.parse(raw);
+    } catch (_) {}
+    sampleAudioAnalyser();
     const framesN = Math.max(1, diagState.rafDts.length);
     const wbPerFrame = +(diagState.wbCalls / framesN).toFixed(2);
     const subPerFrame = +(diagState.subCalls / framesN).toFixed(2);
     const domMut = diagState.domMut;
     const payload = {
       build: BUILD_VERSION,
+      workerMode: false,
       ua: navigator.userAgent.slice(0, 120),
       dpr: window.devicePixelRatio || 1,
       screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
@@ -750,21 +1027,7 @@ if (diagEnabled) {
     diagState.wbCalls = 0;
     diagState.subCalls = 0;
     diagState.domMut = 0;
-
-    if (rust && payload.rafDt) {
-      const gd = payload.gpuDoneMs
-        ? `gpuDone p50=${payload.gpuDoneMs.p50} p95=${payload.gpuDoneMs.p95} max=${payload.gpuDoneMs.max}ms`
-        : "gpuDone=n/a";
-      diagEl.textContent =
-        `[${BUILD_VERSION}] ${rust.backend} MSAA=${rust.msaa} ${rust.w}x${rust.h} dpr=${payload.dpr} | ${rust.fps} FPS (lock ${rust.pacerHz || "?"}Hz rafTs=${rust.rafTs ? 1 : 0}) | wb=${wbPerFrame}/f sub=${subPerFrame}/f dom=${domMut}\n` +
-        `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30}) | wallMax=${payload.wallDt?.max}ms | work p50=${payload.workMs?.p50} max=${payload.workMs?.max}ms\n` +
-        `${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | aud=${payload.audio.mode}/${payload.audio.state} v=${payload.audio.voices} ur=${payload.audio.underruns}`;
-    }
-    fetch("/api/diag", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }).catch(() => {});
+    emitDiagPayload(payload);
   }, 2500);
 }
 
@@ -872,8 +1135,8 @@ function showLoginBlocked(reason, usernameHint = "") {
   ownsSessionClaim = false;
   wsConnected = false;
   try {
-    if (wasmReady) {
-      kr_web_room_disconnect();
+    if (isEngineReady()) {
+      engRoomDisconnect();
     }
   } catch (_) {}
   setLoginLoading(false);
@@ -918,8 +1181,8 @@ async function refreshLeaderboard(trackId, speedType) {
     );
     if (resp.ok) {
       const txt = await resp.text();
-      if (wasmReady) {
-        kr_web_apply_leaderboard_json(txt);
+      if (isEngineReady()) {
+        engApplyLeaderboardJson(txt);
       }
     }
   } catch (_) {}
@@ -941,6 +1204,7 @@ function mixZeroCopyInto(dstL, dstR, frames, sampleRate, leadUs) {
 
 function pumpAudioRing() {
   if (
+    workerActive ||
     audioMode !== "worklet" ||
     !audioRingCtrl ||
     !wasmReady ||
@@ -1057,6 +1321,10 @@ function pumpAudioRing() {
 
 function fallbackFromBrokenWorklet(reason) {
   audioStats.lastError = String(reason || "worklet fallback");
+  if (workerActive) {
+    // In Worker mode, audio runs via SharedArrayBuffer directly to AudioWorklet; ScriptProcessor cannot read Worker WASM memory.
+    return;
+  }
   if (audioKeepAliveSrc) {
     try {
       audioKeepAliveSrc.stop();
@@ -1178,23 +1446,26 @@ function ensureWebAudio() {
         } else {
           audioRunningSinceMs = 0;
         }
+        syncWorkerAudioState();
       };
       if (audioCtx.state === "running") {
         audioRunningSinceMs = performance.now();
       }
     }
-    // Wait until WASM linear memory is instantiated before locking in Worklet vs Fallback,
+    // Wait until WASM linear memory (or sharedAudioSab in Worker mode) is ready before locking in Worklet vs Fallback,
     // so early user-gesture unlock (e.g. clicking ENTER BOOM HILL on login) captures Chrome's
     // autoplay activation without prematurely bypassing AudioWorklet!
-    if (!audioInitStarted && wasmReady && wasmMemory()) {
+    const readyForAudioGraph = workerActive ? Boolean(sharedAudioSab) : Boolean(wasmReady && wasmMemory());
+    if (!audioInitStarted && readyForAudioGraph) {
       audioInitStarted = true;
       const canUseWorkletSab =
         Boolean(self.crossOriginIsolated) &&
         typeof SharedArrayBuffer !== "undefined" &&
         Boolean(audioCtx.audioWorklet) &&
-        Boolean(wasmMemory());
+        (workerActive ? Boolean(sharedAudioSab) : Boolean(wasmMemory()));
       if (canUseWorkletSab) {
-        const sab = new SharedArrayBuffer(32 + AUDIO_RING_CAPACITY * 8);
+        const sab = sharedAudioSab || new SharedArrayBuffer(32 + AUDIO_RING_CAPACITY * 8);
+        sharedAudioSab = sab;
         audioRingCtrl = new Int32Array(sab, 0, 8);
         audioRingL = new Float32Array(sab, 32, AUDIO_RING_CAPACITY);
         audioRingR = new Float32Array(sab, 32 + AUDIO_RING_CAPACITY * 4, AUDIO_RING_CAPACITY);
@@ -1233,6 +1504,7 @@ function ensureWebAudio() {
             audioWorkletLastCb = 0;
             audioWorkletLastCbAtMs = audioWorkletAttachedAtMs;
             pumpAudioRing();
+            syncWorkerAudioState();
           })
           .catch((err) => {
             fallbackFromBrokenWorklet(`worklet fallback: ${err}`);
@@ -1257,6 +1529,7 @@ function ensureWebAudio() {
             }
           }
           pumpAudioRing();
+          syncWorkerAudioState();
         }).catch(() => {});
       }
     } else {
@@ -1264,6 +1537,7 @@ function ensureWebAudio() {
         audioRunningSinceMs = performance.now();
       }
       pumpAudioRing();
+      syncWorkerAudioState();
     }
     audioStats.state = audioCtx.state;
     audioStats.sampleRate = audioCtx.sampleRate;
@@ -1289,6 +1563,7 @@ function toggleAudioMute() {
     audioGainNode.gain.value = audioMuted ? 0.0 : 1.0;
   }
   audioStats.muted = audioMuted;
+  syncWorkerAudioState();
   campaignUi?.syncAudioPrefs?.({ ...audioPrefs, muted: audioMuted });
   showToast(audioMuted ? t("音效已静音", "Audio Muted") : t("音效已开启", "Audio On"));
 }
@@ -1542,17 +1817,32 @@ function clearRoomQueryParam() {
   } catch (_) {}
 }
 
-function connectRoomWebSocket(initialRoom = "") {
-  if (!wasmReady || !activeProfile) {
-    return;
-  }
+function buildRoomWsUrl() {
   const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const claimQ = `claim=${encodeURIComponent(TAB_CLAIM_ID)}`;
-  const wsUrl = sessionToken
+  return sessionToken
     ? `${wsProto}//${window.location.host}/ws?token=${encodeURIComponent(sessionToken)}&${claimQ}`
     : `${wsProto}//${window.location.host}/ws?${claimQ}`;
+}
+
+function connectRoomWebSocket(initialRoom = "") {
+  if (!isEngineReady() || !activeProfile) {
+    return;
+  }
+  const wsUrl = buildRoomWsUrl();
   sessionBlocked = false;
   sessionBlockedReason = "";
+  if (workerActive) {
+    postWorkerMsg({
+      type: "room_connect",
+      wsUrl,
+      initialRoom,
+      username: activeProfile.username,
+      kartFolder: activeProfile.equippedKartFolder || "cotton7",
+      kartId: activeProfile.equippedKartId ?? 114,
+    });
+    return;
+  }
   try {
     kr_web_room_disconnect();
   } catch (_) {}
@@ -1576,7 +1866,7 @@ async function performSignOut() {
   sendTabByeBeacon();
   ownsSessionClaim = false;
   try {
-    kr_web_room_disconnect();
+    engRoomDisconnect();
   } catch (_) {}
   try {
     if (sessionToken) {
@@ -1760,13 +2050,14 @@ function handleRustStatus(kind, payload) {
       if (Number.isFinite(st.sfx)) audioPrefs.sfx = st.sfx;
       if (typeof st.bgmMuted === "boolean") audioPrefs.bgmMuted = st.bgmMuted;
       if (typeof st.sfxMuted === "boolean") audioPrefs.sfxMuted = st.sfxMuted;
-      if (enabled && (!audioCtx || audioCtx.state !== "running" || (wasmReady && !audioInitStarted))) {
+      if (enabled && (!audioCtx || audioCtx.state !== "running" || (isEngineReady() && !audioInitStarted))) {
         ensureWebAudio();
       }
       if (audioGainNode) {
         audioGainNode.gain.value = enabled ? 1.0 : 0.0;
       }
       audioStats.muted = audioMuted;
+      syncWorkerAudioState();
       campaignUi?.syncAudioPrefs?.({ ...audioPrefs, muted: audioMuted });
     } catch (_) {}
   } else if (kind === "shop_buy") {
@@ -1775,7 +2066,7 @@ function handleRustStatus(kind, payload) {
       apiPostJson("/api/shop/buy", req)
         .then(({ text, parsed }) => {
           activeProfile = parsed;
-          kr_web_apply_profile_json(text);
+          engApplyProfileJson(text);
           showToast(
             isZh()
               ? `购买成功！剩余金币：${parsed.lucci}`
@@ -1783,7 +2074,7 @@ function handleRustStatus(kind, payload) {
           );
         })
         .catch((err) => {
-          kr_web_shop_error(String(err.message || err));
+          engShopError(String(err.message || err));
           showToast(String(err.message || err));
         });
     } catch (_) {}
@@ -1793,7 +2084,7 @@ function handleRustStatus(kind, payload) {
       apiPostJson("/api/profile/equip", req)
         .then(({ text, parsed }) => {
           activeProfile = parsed;
-          kr_web_apply_profile_json(text);
+          engApplyProfileJson(text);
         })
         .catch(() => {});
     } catch (_) {}
@@ -1838,7 +2129,7 @@ function handleRustStatus(kind, payload) {
         .then(({ parsed }) => {
           if (parsed.profile) {
             activeProfile = parsed.profile;
-            kr_web_apply_profile_json(JSON.stringify(parsed.profile));
+            engApplyProfileJson(JSON.stringify(parsed.profile));
           }
           refreshLeaderboard(req.trackId, req.speedType);
           const tag = parsed.isServerRecord
@@ -1894,6 +2185,144 @@ function handleRoomSocketEvent(kind, payload) {
   }
 }
 
+let cachedCanvasRect = ui.canvas ? ui.canvas.getBoundingClientRect() : { left: 0, top: 0, width: 960, height: 720 };
+let cachedDpr = Math.max(1, window.devicePixelRatio || 1);
+
+function refreshCanvasMetrics(notifyEngine) {
+  cachedDpr = Math.max(1, window.devicePixelRatio || 1);
+  if (ui.canvas) {
+    cachedCanvasRect = ui.canvas.getBoundingClientRect();
+  }
+  const rawW = Math.max(320, Math.round((cachedCanvasRect.width || 960) * cachedDpr));
+  const rawH = Math.max(240, Math.round((cachedCanvasRect.height || 720) * cachedDpr));
+  if (notifyEngine && gameRunning) {
+    engOnResize(rawW, rawH);
+  }
+  return [rawW, rawH];
+}
+
+function bindCanvasPointerListeners(canvas) {
+  if (!canvas || canvas.dataset.krBound === "1") return;
+  canvas.dataset.krBound = "1";
+  const toPhys = (e) => {
+    const r = cachedCanvasRect;
+    return [
+      (e.clientX - r.left) * cachedDpr,
+      (e.clientY - r.top) * cachedDpr,
+    ];
+  };
+  canvas.addEventListener("pointermove", (e) => {
+    if (!gameRunning) return;
+    const [px, py] = toPhys(e);
+    engOnPointerMove(px, py);
+  });
+  canvas.addEventListener("pointerdown", (e) => {
+    unlockWebAudioFromGesture();
+    if (ui.roomChatInput && document.activeElement === ui.roomChatInput) {
+      ui.roomChatInput.blur();
+    }
+    focusCanvas();
+    if (!gameRunning) return;
+    cachedCanvasRect = canvas.getBoundingClientRect();
+    cachedDpr = Math.max(1, window.devicePixelRatio || 1);
+    const [px, py] = toPhys(e);
+    engOnPointerButton(e.button | 0, true, px, py);
+  });
+}
+
+function ensureDirectInputBindings() {
+  bindCanvasPointerListeners(ui.canvas);
+  if (!window.__krDirectInputBound) {
+    window.__krDirectInputBound = true;
+    window.addEventListener("pointerup", (e) => {
+      if (!gameRunning) return;
+      engOnPointerButton(e.button | 0, false);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (!gameRunning) return;
+      const tag = document.activeElement && document.activeElement.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      const text =
+        e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey ? e.key : "";
+      engOnKey(e.code || "", text, true, Boolean(e.repeat));
+    });
+    window.addEventListener("keyup", (e) => {
+      if (!gameRunning) return;
+      const tag = document.activeElement && document.activeElement.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      engOnKey(e.code || "", "", false, false);
+    });
+    window.addEventListener("blur", () => {
+      if (gameRunning) engOnBlur();
+    });
+    window.addEventListener("resize", () => {
+      refreshCanvasMetrics(true);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && gameRunning) engOnBlur();
+    });
+  }
+  if (typeof ResizeObserver === "function" && !window.__krResizeObserver && ui.canvasFrame) {
+    let lastCssW = 0;
+    let lastCssH = 0;
+    window.__krResizeObserver = new ResizeObserver((entries) => {
+      const cr = entries[0] && entries[0].contentRect;
+      if (!cr) return;
+      const cw = Math.round(cr.width);
+      const ch = Math.round(cr.height);
+      if (cw > 0 && ch > 0 && (cw !== lastCssW || ch !== lastCssH)) {
+        lastCssW = cw;
+        lastCssH = ch;
+        refreshCanvasMetrics(true);
+      }
+    });
+    window.__krResizeObserver.observe(ui.canvasFrame);
+  }
+  const watchDpr = () => {
+    const curDpr = window.devicePixelRatio || 1;
+    const mq = window.matchMedia && window.matchMedia(`(resolution: ${curDpr}dppx)`);
+    if (!mq) return;
+    const onChange = () => {
+      refreshCanvasMetrics(true);
+      watchDpr();
+    };
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange, { once: true });
+    }
+  };
+  if (!window.__krDprWatching) {
+    window.__krDprWatching = true;
+    watchDpr();
+  }
+}
+
+function fallbackFromWorker(reason) {
+  console.warn("Dedicated Worker fallback to Main Thread:", reason);
+  if (engineWorker) {
+    try {
+      engineWorker.terminate();
+    } catch (_) {}
+    engineWorker = null;
+  }
+  workerActive = false;
+  workerWasmReady = false;
+  workerFallbackForced = true;
+  gameRunning = false;
+  wsConnected = false;
+  // Once transferControlToOffscreen() ran on the original <canvas>, it cannot acquire a main-thread GPU context.
+  if (ui.canvas && ui.canvas.parentNode) {
+    const fresh = document.createElement("canvas");
+    fresh.id = "kartrider-canvas";
+    fresh.tabIndex = 0;
+    ui.canvas.parentNode.replaceChild(fresh, ui.canvas);
+    ui.canvas = fresh;
+    bindCanvasPointerListeners(ui.canvas);
+  }
+  if (activeProfile && !sessionBlocked) {
+    bootGameWithProfile(activeProfile);
+  }
+}
+
 async function bootGameWithProfile(profile) {
   activeProfile = profile;
   sessionBlocked = false;
@@ -1911,7 +2340,158 @@ async function bootGameWithProfile(profile) {
   setLoginLoading(true, isZh() ? `欢迎回来，${profile.username}！` : `Welcome, ${profile.username}!`, 8);
   startLoadingLeaseHeartbeat();
 
+  const params = new URLSearchParams(window.location.search);
+  const initialTrack = params.get("track") || "village_R01";
+  const initialRoom = (params.get("room") || "").trim().toUpperCase();
+  const initialGpu = params.get("gpu") || "auto";
+  const initialScale = (params.get("scale") || "balanced").trim().toLowerCase();
+  const rawFpsParam = params.get("fps");
+  const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
+  const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
+  const initialAa = (params.get("aa") || "4").trim().toLowerCase();
+
+  const scaleCaps = {
+    fast: [1200, 900],
+    "720p": [1200, 900],
+    perf: [1200, 900],
+    balanced: [2400, 1800],
+    "1080p": [2400, 1800],
+    crisp: [2880, 2160],
+    "1440p": [2880, 2160],
+    high: [2880, 2160],
+    native: [3840, 2880],
+    "4k": [3840, 2880],
+    retina: [3840, 2880],
+    ultra: [3840, 2880],
+  };
+  const [capW, capH] = scaleCaps[initialScale] || [2400, 1800];
+  const syncCanvasBackingSize = () => {
+    const [rawW, rawH] = refreshCanvasMetrics(false);
+    const scaleRatio = Math.min(1, capW / rawW, capH / rawH);
+    const targetW = Math.max(16, Math.round(rawW * scaleRatio));
+    const targetH = Math.max(16, Math.round(rawH * scaleRatio));
+    if (ui.canvas.width !== targetW || ui.canvas.height !== targetH) {
+      ui.canvas.width = targetW;
+      ui.canvas.height = targetH;
+    }
+    return [rawW, rawH];
+  };
+
+  ensureDirectInputBindings();
+
   try {
+    // Phase 3: Dedicated Web Worker + OffscreenCanvas + Lock-Free Input SAB + direct AudioWorklet SAB!
+    if (canUseOffscreenWorker && !workerFallbackForced && !engineWorker) {
+      const wasmBytes = await fetchDecryptedEngineBytes();
+      if (sessionBlocked) return;
+
+      if (!sharedAudioSab) {
+        sharedAudioSab = new SharedArrayBuffer(32 + AUDIO_RING_CAPACITY * 8);
+      }
+      if (!inputSab) {
+        inputSab = new SharedArrayBuffer(64);
+        inputSabI32 = new Int32Array(inputSab);
+        // Start with UI active (1) so Lobby/Menu navigation flows until racing starts!
+        Atomics.store(inputSabI32, 3, 1);
+      }
+
+      const [rawW, rawH] = syncCanvasBackingSize();
+      const offscreen = ui.canvas.transferControlToOffscreen();
+      const wk = new Worker(`./dist/wk.min.js?v=${BUILD_VERSION}`, { name: "kr-engine" });
+      engineWorker = wk;
+      workerActive = true;
+      workerWasmReady = false;
+
+      wk.onerror = (ev) => {
+        fallbackFromWorker(ev?.message || "Worker script error");
+      };
+      wk.onmessage = (ev) => {
+        const m = ev.data;
+        if (!m || !m.type) return;
+        switch (m.type) {
+          case "wasm_ready":
+            workerWasmReady = true;
+            if (!audioMuted) ensureWebAudio();
+            syncWorkerAudioState();
+            refreshLeaderboard(initialTrack, 3);
+            break;
+          case "boot_status":
+            if (m.kind === "tracks") {
+              setBootStatus(t("正在加载赛道与主题...", "Loading tracks & themes..."), m.pct);
+            } else if (m.kind === "pack") {
+              setBootStatus(friendlyAssetLabel(m.name), m.pct);
+            } else if (m.kind === "entering") {
+              setBootStatus(t("正在进入繁荣山丘...", "Entering Boom Hill..."), m.pct);
+              gameRunning = true;
+              syncBackgroundWatchdog();
+            }
+            break;
+          case "pack_toast":
+            if (m.show) {
+              showToast(
+                m.name ? friendlyAssetLabel(m.name) : t("正在加载赛道与主题资源...", "Loading track & theme..."),
+                true,
+              );
+            } else if (ui.toast) {
+              ui.toast.classList.add("hidden");
+            }
+            break;
+          case "status":
+            handleRustStatus(m.kind, m.payload);
+            break;
+          case "room_event":
+            handleRoomSocketEvent(m.kind, m.payload);
+            break;
+          case "mission_start_error":
+            console.error("kr_web_start_mission failed (worker):", m.err);
+            showToast(t("启动关卡失败，请重试", "Failed to start mission. Please retry."));
+            break;
+          case "diag":
+            if (window.__krOnWorkerDiag && m.workerDiag) {
+              window.__krOnWorkerDiag(m.workerDiag);
+            }
+            break;
+          case "worker_failed":
+            fallbackFromWorker(m.reason || "Worker GPU init failed");
+            break;
+        }
+      };
+
+      if (!audioMuted) {
+        ensureWebAudio();
+      }
+      wk.postMessage(
+        {
+          type: "boot",
+          origin: window.location.origin,
+          sessionToken,
+          diagEnabled,
+          lang: currentLang,
+          profile,
+          wsUrl: buildRoomWsUrl(),
+          initialRoom,
+          initialTrack,
+          initialGpu,
+          initialFps,
+          initialScale,
+          initialAa,
+          corePacks: CORE_PACKS,
+          rawW,
+          rawH,
+          offscreen,
+          wasmBuffer: wasmBytes.buffer,
+          audioSab: sharedAudioSab,
+          inputSab,
+          audioRunning: Boolean(audioCtx && audioCtx.state === "running" && audioMode === "worklet"),
+          audioSampleRate: (audioCtx && audioCtx.sampleRate) || 48000,
+          audioMuted,
+        },
+        [offscreen, wasmBytes.buffer],
+      );
+      return;
+    }
+
+    // Main-Thread Direct WebEngine path (`?worker=0` or browsers without OffscreenCanvas+SAB+WebGPU)
     if (!wasmReady) {
       const wasmBytes = await fetchDecryptedEngineBytes();
       if (sessionBlocked) return;
@@ -1931,16 +2511,6 @@ async function bootGameWithProfile(profile) {
       ensureWebAudio();
     }
     kr_web_apply_profile_json(JSON.stringify(profile));
-
-    const params = new URLSearchParams(window.location.search);
-    const initialTrack = params.get("track") || "village_R01";
-    const initialRoom = (params.get("room") || "").trim().toUpperCase();
-    const initialGpu = params.get("gpu") || "auto";
-    const initialScale = (params.get("scale") || "balanced").trim().toLowerCase();
-    const rawFpsParam = params.get("fps");
-    const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
-    const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
-    const initialAa = (params.get("aa") || "4").trim().toLowerCase();
 
     // Upgrade the HTTP loading lease into a live WebSocket right away (at 16% on the loading
     // page, BEFORE downloading `.rho` packs!) so any duplicate session is blocked immediately!
@@ -1962,7 +2532,6 @@ async function bootGameWithProfile(profile) {
     kr_web_set_msaa(initialAa === "off" || initialAa === "0" || initialAa === "1" ? 1 : 4);
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "cotton7";
-    const equippedKartId = profile.equippedKartId ?? 114;
 
     // Stage 1: Mount slim core packs + player's own equipped character + initial room track.
     const metaPackNames = hasExpansionManifest
@@ -2023,133 +2592,7 @@ async function bootGameWithProfile(profile) {
     }
     if (sessionBlocked) return;
 
-    // Size canvas 1:1 to physical display pixels on both non-Retina (1x) and Retina (2x/3x) displays:
-    // `balanced` = up to 2400x1800, `fast` = 1200x900, `crisp` = 2880x2160, `native` = 3840x2880.
-    const scaleCaps = {
-      fast: [1200, 900],
-      "720p": [1200, 900],
-      perf: [1200, 900],
-      balanced: [2400, 1800],
-      "1080p": [2400, 1800],
-      crisp: [2880, 2160],
-      "1440p": [2880, 2160],
-      high: [2880, 2160],
-      native: [3840, 2880],
-      "4k": [3840, 2880],
-      retina: [3840, 2880],
-      ultra: [3840, 2880],
-    };
-    const [capW, capH] = scaleCaps[initialScale] || [2400, 1800];
-    let cachedCanvasRect = ui.canvas.getBoundingClientRect();
-    let cachedDpr = Math.max(1, window.devicePixelRatio || 1);
-    const refreshCanvasMetrics = (notifyEngine) => {
-      cachedDpr = Math.max(1, window.devicePixelRatio || 1);
-      cachedCanvasRect = ui.canvas.getBoundingClientRect();
-      const rawW = Math.max(320, Math.round((cachedCanvasRect.width || 960) * cachedDpr));
-      const rawH = Math.max(240, Math.round((cachedCanvasRect.height || 720) * cachedDpr));
-      if (notifyEngine && gameRunning) {
-        kr_web_on_resize(rawW, rawH);
-      }
-      return [rawW, rawH];
-    };
-
-    const syncCanvasBackingSize = () => {
-      const [rawW, rawH] = refreshCanvasMetrics(false);
-      const scaleRatio = Math.min(1, capW / rawW, capH / rawH);
-      const targetW = Math.max(16, Math.round(rawW * scaleRatio));
-      const targetH = Math.max(16, Math.round(rawH * scaleRatio));
-      if (ui.canvas.width !== targetW || ui.canvas.height !== targetH) {
-        ui.canvas.width = targetW;
-        ui.canvas.height = targetH;
-      }
-    };
     syncCanvasBackingSize();
-
-    // Direct WebEngine resize + input bindings (zero `winit` DOM wrapper overhead!)
-    if (!window.__krDirectInputBound) {
-      window.__krDirectInputBound = true;
-      const toPhys = (e) => {
-        const r = cachedCanvasRect;
-        return [
-          (e.clientX - r.left) * cachedDpr,
-          (e.clientY - r.top) * cachedDpr,
-        ];
-      };
-      ui.canvas.addEventListener("pointermove", (e) => {
-        if (!gameRunning) return;
-        const [px, py] = toPhys(e);
-        kr_web_on_pointer_move(px, py);
-      });
-      ui.canvas.addEventListener("pointerdown", (e) => {
-        if (!gameRunning) return;
-        cachedCanvasRect = ui.canvas.getBoundingClientRect();
-        cachedDpr = Math.max(1, window.devicePixelRatio || 1);
-        const [px, py] = toPhys(e);
-        kr_web_on_pointer_move(px, py);
-        kr_web_on_pointer_button(e.button | 0, true);
-      });
-      window.addEventListener("pointerup", (e) => {
-        if (!gameRunning) return;
-        kr_web_on_pointer_button(e.button | 0, false);
-      });
-      window.addEventListener("keydown", (e) => {
-        if (!gameRunning) return;
-        const tag = document.activeElement && document.activeElement.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA") return;
-        const text =
-          e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey ? e.key : "";
-        kr_web_on_key(e.code || "", text, true, Boolean(e.repeat));
-      });
-      window.addEventListener("keyup", (e) => {
-        if (!gameRunning) return;
-        const tag = document.activeElement && document.activeElement.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA") return;
-        kr_web_on_key(e.code || "", "", false, false);
-      });
-      window.addEventListener("blur", () => {
-        if (gameRunning) kr_web_on_blur();
-      });
-      window.addEventListener("resize", () => {
-        refreshCanvasMetrics(true);
-      });
-      document.addEventListener("visibilitychange", () => {
-        if (document.hidden && gameRunning) kr_web_on_blur();
-      });
-    }
-
-    // Keep backing resolution locked 1:1 to physical pixels across window resize & Retina <-> non-Retina monitor moves
-    if (typeof ResizeObserver === "function" && !window.__krResizeObserver) {
-      let lastCssW = 0;
-      let lastCssH = 0;
-      window.__krResizeObserver = new ResizeObserver((entries) => {
-        const cr = entries[0] && entries[0].contentRect;
-        if (!cr) return;
-        const cw = Math.round(cr.width);
-        const ch = Math.round(cr.height);
-        if (cw > 0 && ch > 0 && (cw !== lastCssW || ch !== lastCssH)) {
-          lastCssW = cw;
-          lastCssH = ch;
-          refreshCanvasMetrics(true);
-        }
-      });
-      window.__krResizeObserver.observe(ui.canvasFrame);
-    }
-    const watchDpr = () => {
-      const curDpr = window.devicePixelRatio || 1;
-      const mq = window.matchMedia && window.matchMedia(`(resolution: ${curDpr}dppx)`);
-      if (!mq) return;
-      const onChange = () => {
-        refreshCanvasMetrics(true);
-        watchDpr();
-      };
-      if (typeof mq.addEventListener === "function") {
-        mq.addEventListener("change", onChange, { once: true });
-      }
-    };
-    if (!window.__krDprWatching) {
-      window.__krDprWatching = true;
-      watchDpr();
-    }
 
     if (sessionBlocked) return;
     if (diagEnabled) {
@@ -2313,7 +2756,8 @@ function unlockWebAudioFromGesture() {
   if (audioMuted) {
     return;
   }
-  if (!audioCtx || audioCtx.state !== "running" || (wasmReady && !audioInitStarted)) {
+  const canInit = workerActive ? Boolean(sharedAudioSab) : wasmReady;
+  if (!audioCtx || audioCtx.state !== "running" || (canInit && !audioInitStarted)) {
     ensureWebAudio();
   }
 }
@@ -2333,7 +2777,7 @@ function submitRoomChatInput() {
   inp.value = "";
   if (!text) return;
   try {
-    kr_web_send_chat(text);
+    engSendChat(text);
   } catch (err) {
     console.warn("kr_web_send_chat failed:", err);
   }
@@ -2409,13 +2853,13 @@ if (ui.roomChatInput) {
   });
   inp.addEventListener("focus", () => {
     try {
-      kr_web_set_chat_focused(true);
+      engSetChatFocused(true);
     } catch (_) {}
   });
   inp.addEventListener("blur", () => {
     roomChatComposing = false;
     try {
-      kr_web_set_chat_focused(false);
+      engSetChatFocused(false);
     } catch (_) {}
   });
   inp.addEventListener("keydown", (e) => {
@@ -2444,18 +2888,12 @@ if (ui.roomChatInput) {
   }
 }
 
-ui.canvas.addEventListener("pointerdown", () => {
-  unlockWebAudioFromGesture();
-  if (ui.roomChatInput && document.activeElement === ui.roomChatInput) {
-    ui.roomChatInput.blur();
-  }
-  focusCanvas();
-});
+bindCanvasPointerListeners(ui.canvas);
 
 window.addEventListener(
   "keydown",
   (e) => {
-    if (gameRunning || wasmReady) {
+    if (gameRunning || isEngineReady()) {
       unlockWebAudioFromGesture();
       const tag = document.activeElement && document.activeElement.tagName;
       const typingInDom = tag === "INPUT" || tag === "TEXTAREA";
@@ -2497,7 +2935,7 @@ function handleTabUnload() {
   sendTabByeBeacon();
   if (ownsSessionClaim) {
     try {
-      kr_web_room_disconnect();
+      engRoomDisconnect();
     } catch (_) {}
   }
 }
@@ -2513,6 +2951,11 @@ window.addEventListener("pageshow", () => {
 // before rAF starts or when the tab is hidden (`visibilitychange`), plus a quiet 1000 ms safety net.
 let bgWatchdogTimer = null;
 function runWatchdogTick() {
+  if (workerActive) {
+    // Worker owns its own quiet safety-net watchdog for WS ping & SAB audio ring!
+    checkWorkletHealth();
+    return;
+  }
   const now = performance.now();
   if (wasmReady && wsConnected && (!gameRunning || now - lastRafTickMs > 120)) {
     try {
@@ -2525,7 +2968,7 @@ function runWatchdogTick() {
   }
 }
 function syncBackgroundWatchdog() {
-  const needFastKeepAlive = document.hidden || !gameRunning;
+  const needFastKeepAlive = !workerActive && (document.hidden || !gameRunning);
   if (needFastKeepAlive && !bgWatchdogTimer) {
     bgWatchdogTimer = setInterval(runWatchdogTick, 50);
   } else if (!needFastKeepAlive && bgWatchdogTimer) {
@@ -2536,6 +2979,12 @@ function syncBackgroundWatchdog() {
 document.addEventListener("visibilitychange", syncBackgroundWatchdog);
 syncBackgroundWatchdog();
 setInterval(() => {
+  if (workerActive) {
+    if (audioMode === "worklet" && audioCtx && audioCtx.state === "running") {
+      checkWorkletHealth();
+    }
+    return;
+  }
   if (!bgWatchdogTimer) {
     const now = performance.now();
     if (now - lastRafTickMs > 500 || (audioMode === "worklet" && now - lastAudioPumpMs > 500)) {

@@ -276,11 +276,11 @@ def audit_hardened_wasm(wasm_bytes: bytes) -> None:
         raise RuntimeError(f"Plaintext export names still found in WASM: {leaked_exports}")
 
 
-def run_esbuild(entry: Path, outfile: Path, bundle: bool = True) -> None:
+def run_esbuild(entry: Path, outfile: Path, bundle: bool = True, fmt: str = "esm") -> None:
     cmd = [
         "esbuild",
         str(entry),
-        "--format=esm",
+        f"--format={fmt}",
         "--minify",
         "--legal-comments=none",
         "--drop:debugger",
@@ -356,14 +356,32 @@ def main() -> None:
     dist_dir.mkdir(parents=True, exist_ok=True)
     app_out = dist_dir / "app.min.js"
     aw_out = dist_dir / "aw.min.js"
+    wk_out = dist_dir / "wk.min.js"
 
-    run_esbuild(staged_app, app_out, bundle=True)
-    run_esbuild(worklet_in, aw_out, bundle=False)
+    run_esbuild(staged_app, app_out, bundle=True, fmt="esm")
+    run_esbuild(worklet_in, aw_out, bundle=False, fmt="esm")
 
-    print(
-        f"[obfuscate] Bundled {app_out} ({app_out.stat().st_size:,} bytes) & "
-        f"{aw_out} ({aw_out.stat().st_size:,} bytes)"
-    )
+    worker_in = web_dir / "engine-worker.js"
+    if worker_in.is_file():
+        wk_src = worker_in.read_text("utf-8")
+        wk_patched = re.sub(
+            r'from\s+["\']\./pkg/kr_web\.js(?:\?[^"\']*)?["\']',
+            f'from "{staged_glue.resolve()}"',
+            wk_src,
+        )
+        staged_wk = stage_dir / "worker_entry.js"
+        staged_wk.write_text(wk_patched, "utf-8")
+        run_esbuild(staged_wk, wk_out, bundle=True, fmt="iife")
+        print(
+            f"[obfuscate] Bundled {app_out} ({app_out.stat().st_size:,} bytes), "
+            f"{aw_out} ({aw_out.stat().st_size:,} bytes) & "
+            f"{wk_out} ({wk_out.stat().st_size:,} bytes)"
+        )
+    else:
+        print(
+            f"[obfuscate] Bundled {app_out} ({app_out.stat().st_size:,} bytes) & "
+            f"{aw_out} ({aw_out.stat().st_size:,} bytes)"
+        )
 
 
 if __name__ == "__main__":
