@@ -70,6 +70,24 @@ impl ItemKind {
         }
     }
 
+    pub fn to_idx(self) -> u8 {
+        match self {
+            Self::Cloud => 0,
+            Self::Devil => 2,
+            Self::Ufo => 3,
+            Self::WaterFly => 4,
+            Self::Magnet => 5,
+            Self::Booster => 6,
+            Self::Rocket => 7,
+            Self::Banana => 8,
+            Self::WaterBomb => 9,
+            Self::Shield => 10,
+            Self::Angel => 11,
+            Self::Emp => 12,
+            Self::TimeBomb => 13,
+        }
+    }
+
     pub fn asset_dir(&self) -> &'static str {
         match self {
             Self::Cloud => "cloud",
@@ -103,15 +121,22 @@ pub enum RankTier {
 }
 
 impl RankTier {
+    /// Binary-exact `GoItemSlot` rank bucketing:
+    /// - Only **1st place (`rank == 0`)** receives `High` (`Cloud` / `Banana` / `Shield` defensive pool),
+    ///   so 2nd place always rolls offensive/catch-up `Mid` items (`Rocket`, `WaterFly`, `WaterBomb`,
+    ///   `Magnet`, `Booster`, `Ufo`, etc.).
+    /// - Bottom pack (`rank + 2 >= total` for 4+ racers, or last place in 2-3 racers) receives `Low`.
     pub fn from_rank(rank: usize, total_racers: usize) -> Self {
-        if total_racers <= 2 {
-            if rank == 0 {
-                Self::High
-            } else {
-                Self::Low
-            }
-        } else if rank <= 1 {
+        if rank == 0 {
             Self::High
+        } else if total_racers <= 2 {
+            Self::Low
+        } else if total_racers <= 3 {
+            if rank + 1 >= total_racers {
+                Self::Low
+            } else {
+                Self::Mid
+            }
         } else if rank + 2 >= total_racers {
             Self::Low
         } else {
@@ -468,13 +493,15 @@ pub struct AimItemState {
     pub infinite_retry: bool,
 }
 
-/// Live homing parabolic projectile (`Rocket` 1500 ms per `0x65d3c0`, or `WaterFly` 1800 ms).
+/// Live homing projectile (`Rocket` 1500 ms parabolic arc per `0x65d3c0`, or `WaterFly` 2000 ms
+/// rise + cubic Bézier curve per `0x74e260`).
 #[derive(Debug, Clone)]
 pub struct ActiveMissile {
     pub kind: ItemKind,
     pub caster_idx: usize,
     pub target_idx: usize,
     pub start_pos: Vec3,
+    pub launch_fwd: Vec3,
     pub pos: Vec3,
     pub prev_pos: Vec3,
     pub dir: Vec3,
@@ -487,6 +514,7 @@ pub struct ActiveMissile {
 pub struct ActiveMagnetPull {
     pub caster_idx: usize,
     pub target_idx: usize,
+    pub started_at_ms: u32,
     pub until_ms: u32,
 }
 
@@ -546,17 +574,58 @@ impl ItemSlotInventory {
     }
 }
 
-/// Per-racer status effects caused by active items (`Shield`, `WaterBomb`, `Devil`, `Ufo`, etc.).
+/// Which trap item lifted the racer into a floating water bubble (drives exact `.1s` selection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrappedKind {
+    #[default]
+    WaterBomb,
+    WaterFly,
+    TimeBomb,
+}
+
+/// Which impact item triggered a kart spinout/flip (drives `banana/fired02.1s` vs `rocket/fired02.1s`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpinKind {
+    #[default]
+    Banana,
+    Rocket,
+}
+
+/// Per-racer status effects caused by active items (`Shield`, `Angel`, `WaterBomb`, `WaterFly`,
+/// `TimeBomb`, `Rocket`, `Banana`, `Devil`, `Ufo`, `Emp`, `Magnet`).
 #[derive(Debug, Clone, Default)]
 pub struct RacerItemStatus {
+    pub shield_started_ms: u32,
     pub shield_until_ms: u32,
+    pub shield_block_at_ms: u32,
+    pub angel_cast_ms: u32,
     pub angel_until_ms: u32,
+    pub angel_defend_at_ms: u32,
+    pub magnet_started_ms: u32,
     pub magnet_until_ms: u32,
+    pub trapped_started_ms: u32,
     pub trapped_until_ms: u32,
-    pub ufo_until_ms: u32,
-    pub devil_until_ms: u32,
-    pub cloud_until_ms: u32,
+    pub trapped_kind: TrappedKind,
+    pub spin_started_ms: u32,
     pub spin_until_ms: u32,
+    pub spin_kind: SpinKind,
+    /// Landing recovery boost (`AfterBoost` / `strokeBoost`) window right after a Rocket flip ends.
+    pub rocket_recover_until_ms: u32,
+    /// `GoItemUfo`: `Use` (`1500 ms` swoop-in) -> `Affect` (`3000 ms` beam + `0.5x` speed) -> `PostAffect` (`500 ms` exit).
+    pub ufo_cast_ms: u32,
+    pub ufo_affect_start_ms: u32,
+    pub ufo_until_ms: u32,
+    pub ufo_exit_until_ms: u32,
+    /// `GoItemEmp`: `Affect` (`1500 ms` `emp/fired01.1s` lightning-zapped falling UFO).
+    pub emp_zap_started_ms: u32,
+    pub emp_zap_until_ms: u32,
+    /// `GoItemDevil`: `Preaffect` (`1000 ms` overhead warning) -> `Affect` (`5000 ms` inverted steering) -> `Escape` (`2000 ms`).
+    pub devil_preaffect_ms: u32,
+    pub devil_affect_start_ms: u32,
+    pub devil_until_ms: u32,
+    pub devil_escape_until_ms: u32,
+    /// Legacy cloud field (Cloud is primarily a 3D `20m x 5m` opaque fog wall on track).
+    pub cloud_until_ms: u32,
 }
 
 impl RacerItemStatus {
@@ -564,26 +633,124 @@ impl RacerItemStatus {
         now_ms < self.shield_until_ms || now_ms < self.angel_until_ms
     }
 
-    /// Try blocking an incoming attack; consumes standard `Shield` (returns `true` if blocked).
-    pub fn try_block_attack(&mut self, now_ms: u32) -> bool {
-        if now_ms < self.angel_until_ms {
-            return true;
+    pub fn has_regular_shield(&self, now_ms: u32) -> bool {
+        now_ms < self.shield_until_ms
+    }
+
+    pub fn has_angel(&self, now_ms: u32) -> bool {
+        now_ms < self.angel_until_ms
+    }
+
+    /// Binary-exact KartRider Attack-vs-Defense matrix (`kartrider_unpacked.exe` `0x721dc0`):
+    /// - `Ufo`, `Cloud`, `Magnet`: **unblockable** by both `Shield` and `Angel` (UFO is countered only by `Emp`!).
+    /// - `Devil`: blocked **only** by `Angel` (`0x5d7a5c`), NEVER by regular `Shield`.
+    /// - `Rocket`, `WaterFly`, `WaterBomb`, `TimeBomb`, `Banana`: blocked by `Angel` (multi-hit for full `4000 ms`)
+    ///   or `Shield` (single-hit, consumed on block).
+    pub fn try_block_attack(&mut self, now_ms: u32, attack: ItemKind) -> bool {
+        match attack {
+            ItemKind::Ufo | ItemKind::Cloud | ItemKind::Magnet => false,
+            ItemKind::Devil => {
+                if now_ms < self.angel_until_ms {
+                    self.angel_defend_at_ms = now_ms;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                if now_ms < self.angel_until_ms {
+                    self.angel_defend_at_ms = now_ms;
+                    return true;
+                }
+                if now_ms < self.shield_until_ms {
+                    self.shield_until_ms = 0;
+                    self.shield_block_at_ms = now_ms;
+                    return true;
+                }
+                false
+            }
         }
-        if now_ms < self.shield_until_ms {
-            self.shield_until_ms = 0;
-            return true;
+    }
+
+    pub fn apply_shield(&mut self, now_ms: u32, duration_ms: u32) {
+        self.shield_started_ms = now_ms;
+        self.shield_until_ms = now_ms.saturating_add(duration_ms);
+    }
+
+    pub fn apply_angel(&mut self, now_ms: u32, use_ms: u32, affect_ms: u32) {
+        self.angel_cast_ms = now_ms;
+        self.angel_until_ms = now_ms.saturating_add(use_ms).saturating_add(affect_ms);
+    }
+
+    pub fn apply_trapped(&mut self, now_ms: u32, duration_ms: u32, kind: TrappedKind) {
+        self.trapped_started_ms = now_ms;
+        self.trapped_until_ms = now_ms.saturating_add(duration_ms);
+        self.trapped_kind = kind;
+    }
+
+    pub fn apply_spin(&mut self, now_ms: u32, duration_ms: u32, kind: SpinKind) {
+        self.spin_started_ms = now_ms;
+        self.spin_until_ms = now_ms.saturating_add(duration_ms);
+        self.spin_kind = kind;
+        if kind == SpinKind::Rocket {
+            self.rocket_recover_until_ms = self.spin_until_ms.saturating_add(450);
         }
-        false
+    }
+
+    /// Starts `GoItemUfo`: `use_ms` (`1500 ms` swoop-in) -> `affect_ms` (`3000 ms` beam + 0.5x slowdown) -> `500 ms` exit.
+    pub fn apply_ufo(&mut self, now_ms: u32, use_ms: u32, affect_ms: u32) {
+        self.ufo_cast_ms = now_ms;
+        self.ufo_affect_start_ms = now_ms.saturating_add(use_ms);
+        self.ufo_until_ms = self.ufo_affect_start_ms.saturating_add(affect_ms);
+        self.ufo_exit_until_ms = self.ufo_until_ms.saturating_add(500);
+    }
+
+    /// Cancels an active (incoming or hovering) UFO via `GoItemEmp` (`0x692e10` -> `0x4089e0`),
+    /// triggering the `1500 ms` `emp/fired01.1s` lightning-zapped falling UFO animation.
+    /// Returns `true` if a UFO was actually cleared.
+    pub fn clear_ufo_by_emp(&mut self, now_ms: u32) -> bool {
+        if now_ms < self.ufo_until_ms {
+            self.ufo_cast_ms = 0;
+            self.ufo_affect_start_ms = 0;
+            self.ufo_until_ms = 0;
+            self.ufo_exit_until_ms = 0;
+            self.emp_zap_started_ms = now_ms;
+            self.emp_zap_until_ms = now_ms.saturating_add(1_500);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Starts `GoItemDevil`: `preaffect_ms` (`1000 ms` overhead warning) -> `affect_ms` (`5000 ms` inverted controls) -> `2000 ms` Escape.
+    pub fn apply_devil(&mut self, now_ms: u32, preaffect_ms: u32, affect_ms: u32) {
+        self.devil_preaffect_ms = now_ms;
+        self.devil_affect_start_ms = now_ms.saturating_add(preaffect_ms);
+        self.devil_until_ms = self.devil_affect_start_ms.saturating_add(affect_ms);
+        self.devil_escape_until_ms = self.devil_until_ms.saturating_add(2_000);
+    }
+
+    pub fn has_active_ufo(&self, now_ms: u32) -> bool {
+        now_ms < self.ufo_until_ms
+    }
+
+    pub fn is_ufo_slowed(&self, now_ms: u32) -> bool {
+        now_ms >= self.ufo_affect_start_ms && now_ms < self.ufo_until_ms
+    }
+
+    pub fn is_devil_preaffect(&self, now_ms: u32) -> bool {
+        now_ms >= self.devil_preaffect_ms && now_ms < self.devil_affect_start_ms
     }
 
     pub fn is_immobilized(&self, now_ms: u32) -> bool {
         now_ms < self.trapped_until_ms || now_ms < self.spin_until_ms
     }
 
+    /// Speed scale used by AI karts (`GoItemUfo::onStateChange` `0x4093f7`: `0.5x` speed).
     pub fn speed_scale(&self, now_ms: u32) -> f32 {
         let mut s = 1.0f32;
-        if now_ms < self.ufo_until_ms {
-            s *= 0.45;
+        if self.is_ufo_slowed(now_ms) {
+            s *= 0.50;
         }
         if now_ms < self.magnet_until_ms {
             s *= 1.25;
@@ -597,7 +764,7 @@ impl RacerItemStatus {
     }
 
     pub fn invert_steering(&self, now_ms: u32) -> bool {
-        now_ms < self.devil_until_ms
+        now_ms >= self.devil_affect_start_ms && now_ms < self.devil_until_ms
     }
 }
 
@@ -614,26 +781,31 @@ pub enum HazardKind {
 pub struct ActiveHazard {
     pub kind: HazardKind,
     pub owner_idx: usize,
-    /// Landing / active world position (`drop_pos` for `WaterBomb` / `TimeBomb`).
+    /// For `TimeBomb`: `Some(caster_idx)` during the `3000 ms` `Use` fuse so the ticking bomb rides
+    /// live on the caster's kart (`0x4ac19a..0x4ad060`) and detonates at their live position!
+    pub attached_to_racer: Option<usize>,
+    /// Landing / active world position (`drop_pos` for `WaterBomb`; live caster pos -> detonation pos for `TimeBomb`).
     pub pos: Vec3,
-    /// Launch origin for `WaterBomb` (`caster_pos + caster_fwd * 2.0`, `0x746d24`).
+    /// Launch origin for `WaterBomb` (`caster_pos + caster_fwd * 2.0`, `0x746d24`) / `Banana` / `Cloud`.
     pub launch_pos: Vec3,
-    /// Caster forward heading during the `0..500 ms` upward launch (`0x749110`).
+    /// Caster forward heading during launch (`Use`).
     pub launch_fwd: Vec3,
-    /// Road forward tangent at `pos` for aligning the `500..1000 ms` fall & `Set` water dome.
+    /// Road forward tangent at `pos` for aligning `Set` domes, peels, and `20m x 5m` cloud walls.
     pub drop_fwd: Vec3,
     pub radius: f32,
     /// Timestamp when the item was cast (`Use` phase start).
     pub launched_at_ms: u32,
-    /// Timestamp when `Use` transitions into `Set` (ground water dome eruption).
+    /// Timestamp when `Use` transitions into `Set` (ground water dome eruption / peel arming / cloud set).
     pub activate_at_ms: u32,
-    /// Timestamp when `Set` expires.
+    /// Timestamp when `Set` expires (or transitions into `Remove` `666 ms` fade for `Cloud`).
     pub expires_at_ms: u32,
+    /// Optional `Remove` dissipation start timestamp (`Cloud` `666 ms` `item02.1s`, `0` if not removing yet).
+    pub remove_started_ms: u32,
     /// Consumed flag for single-victim hazards (`Banana`).
     pub triggered: bool,
     /// True once `WaterBomb` / `TimeBomb` entered `Set` and emitted `WaterBombDetonate` SFX.
     pub detonated: bool,
-    /// Per-racer hit bitmask so `WaterBomb` `Set` dome (`1000 ms`) traps each victim once while
+    /// Per-racer hit bitmask so `WaterBomb` / `TimeBomb` `Set` dome (`1000 ms`) traps each victim once while
     /// remaining alive for its full duration (`GoItemWaterBomb::onCollision`, `0x747c60`).
     pub hit_mask: u64,
     /// Custom `fired02.1s` balloon scale (`5.0` on `ChallengeItemStage` `0x11` per `0x739dde`,

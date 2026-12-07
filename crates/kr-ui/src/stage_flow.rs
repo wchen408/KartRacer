@@ -78,19 +78,166 @@ struct ActiveRocketExplosion {
     duration_ms: u32,
 }
 
-/// Active native 3D floating water balloon trap (`item/waterBomb/fired02.1s`, `2000 ms` `Affect`
-/// state per `GoItemWaterBomb::onStateChange` `0x7487eb`). Lifts the trapped target/kart via its
-/// `"firedkart"` animated bone while scaling the balloon `5.0x` on `0x11` (`0x739dde`) and `1.0x`
-/// on regular karts.
+/// Active native 3D floating water balloon trap (`waterBomb/fired02.1s`, `waterFly/fired01.1s`,
+/// or `timeBomb/fired02.1s`). Lifts the trapped target/kart via its `"firedkart"` animated bone
+/// while scaling the balloon `5.0x` on `0x11` (`0x739dde`) and `1.0x` on regular karts.
 #[derive(Debug, Clone, Copy)]
 struct ActiveWaterBalloon {
     target_idx: usize,
+    kind: kr_game::TrappedKind,
     is_stationary_target: bool,
     anchor_pos: Vec3,
     anchor_rot: Mat3,
     scale: f32,
     started_at_ms: u32,
     duration_ms: u32,
+}
+
+/// Active native 3D kart flip/spinout (`rocket/fired02.1s` `1500 ms` airborne tumble or
+/// `banana/fired02.1s` `2000 ms` 360° spinout) driving the victim kart via `"firedkart"`.
+#[derive(Debug, Clone, Copy)]
+struct ActiveSpinFx {
+    target_idx: usize,
+    kind: kr_game::SpinKind,
+    anchor_pos: Vec3,
+    anchor_rot: Mat3,
+    started_at_ms: u32,
+    duration_ms: u32,
+}
+
+/// Generic one-shot world-space 3D FX (`itemCube/fired01.1s` shatter, `waterFly/item01.1s` splash).
+#[derive(Debug, Clone, Copy)]
+struct ActiveWorldTimedFx {
+    pos: Vec3,
+    rot: Mat3,
+    started_at_ms: u32,
+    duration_ms: u32,
+}
+
+/// Complete native 3D `.1s` Item Mode visual FX pools covering all 13 classic items + ItemCube shatter.
+/// Only instantiated when `cfg.mode.is_item_mode()`; all unused slots are hidden (`0` draw calls).
+#[derive(Default)]
+struct ItemFxPools {
+    cube_shatter_slots: Vec<AnimatedPropSlot>,
+    active_cube_shatters: Vec<ActiveWorldTimedFx>,
+    wf_missile_slots: Vec<AnimatedPropSlot>,
+    wf_splash_slots: Vec<AnimatedPropSlot>,
+    active_wf_splashes: Vec<ActiveWorldTimedFx>,
+    wf_balloon_slots: Vec<AnimatedPropSlot>,
+    tb_dome_slots: Vec<AnimatedPropSlot>,
+    tb_balloon_slots: Vec<AnimatedPropSlot>,
+    tb_fuse_slots: Vec<AnimatedPropSlot>,
+    rocket_flip_slots: Vec<AnimatedPropSlot>,
+    banana_toss_slots: Vec<AnimatedPropSlot>,
+    banana_peel_slots: Vec<AnimatedPropSlot>,
+    banana_spin_slots: Vec<AnimatedPropSlot>,
+    active_spins: Vec<ActiveSpinFx>,
+    cloud_grow_slots: Vec<AnimatedPropSlot>,
+    cloud_wall_slots: Vec<AnimatedPropSlot>,
+    cloud_fade_slots: Vec<AnimatedPropSlot>,
+    ufo_in_slots: Vec<AnimatedPropSlot>,
+    ufo_hover_slots: Vec<AnimatedPropSlot>,
+    ufo_out_slots: Vec<AnimatedPropSlot>,
+    emp_zap_slots: Vec<AnimatedPropSlot>,
+    devil_pre_slots: Vec<AnimatedPropSlot>,
+    devil_act_slots: Vec<AnimatedPropSlot>,
+    devil_esc_slots: Vec<AnimatedPropSlot>,
+    shield_dome_slots: Vec<AnimatedPropSlot>,
+    shield_burst_slots: Vec<AnimatedPropSlot>,
+    angel_wing_slots: Vec<AnimatedPropSlot>,
+    angel_defend_slots: Vec<AnimatedPropSlot>,
+    magnet_beam_slots: Vec<AnimatedPropSlot>,
+}
+
+impl ItemFxPools {
+    fn load(
+        vfs: &Vfs,
+        owned_scenes: &mut Vec<(CompiledScene, Option<String>, Option<String>, Vec<String>)>,
+    ) -> Self {
+        let dirs = |folder: &str| -> Vec<String> {
+            vec![format!("KartRider/item/{folder}"), format!("item/{folder}")]
+        };
+        let wf = dirs("waterFly");
+        let tb = dirs("timeBomb");
+        let rk = dirs("rocket");
+        let bn = dirs("banana");
+        let cl = dirs("cloud");
+        let uf = dirs("ufo");
+        let em = dirs("emp");
+        let dv = dirs("devil");
+        let sh = dirs("shield");
+        let an = dirs("angel");
+        let mg = dirs("magnet");
+        let ic = dirs("itemCube");
+
+        Self {
+            cube_shatter_slots: push_animated_prop_slots(vfs, "item/itemCube/fired01.1s", &ic, 4, owned_scenes),
+            active_cube_shatters: Vec::with_capacity(4),
+            wf_missile_slots: push_animated_prop_slots(vfs, "item/waterFly/item00.1s", &wf, 4, owned_scenes),
+            wf_splash_slots: push_animated_prop_slots(vfs, "item/waterFly/item01.1s", &wf, 4, owned_scenes),
+            active_wf_splashes: Vec::with_capacity(4),
+            wf_balloon_slots: push_animated_prop_slots(vfs, "item/waterFly/fired01.1s", &wf, 6, owned_scenes),
+            tb_dome_slots: push_animated_prop_slots(vfs, "item/timeBomb/item01.1s", &tb, 3, owned_scenes),
+            tb_balloon_slots: push_animated_prop_slots(vfs, "item/timeBomb/fired02.1s", &tb, 6, owned_scenes),
+            tb_fuse_slots: push_animated_prop_slots(vfs, "item/timeBomb/item02.1s", &tb, 3, owned_scenes),
+            rocket_flip_slots: push_animated_prop_slots(vfs, "item/rocket/fired02.1s", &rk, 4, owned_scenes),
+            banana_toss_slots: push_animated_prop_slots(vfs, "item/banana/item00.1s", &bn, 3, owned_scenes),
+            banana_peel_slots: push_animated_prop_slots(vfs, "item/banana/item01.1s", &bn, 10, owned_scenes),
+            banana_spin_slots: push_animated_prop_slots(vfs, "item/banana/fired02.1s", &bn, 4, owned_scenes),
+            active_spins: Vec::with_capacity(6),
+            cloud_grow_slots: push_animated_prop_slots(vfs, "item/cloud/item00.1s", &cl, 3, owned_scenes),
+            cloud_wall_slots: push_animated_prop_slots(vfs, "item/cloud/item01.1s", &cl, 6, owned_scenes),
+            cloud_fade_slots: push_animated_prop_slots(vfs, "item/cloud/item02.1s", &cl, 3, owned_scenes),
+            ufo_in_slots: push_animated_prop_slots(vfs, "item/ufo/fired00.1s", &uf, 3, owned_scenes),
+            ufo_hover_slots: push_animated_prop_slots(vfs, "item/ufo/fired01.1s", &uf, 3, owned_scenes),
+            ufo_out_slots: push_animated_prop_slots(vfs, "item/ufo/fired02.1s", &uf, 3, owned_scenes),
+            emp_zap_slots: push_animated_prop_slots(vfs, "item/emp/fired01.1s", &em, 3, owned_scenes),
+            devil_pre_slots: push_animated_prop_slots(vfs, "item/devil/fired01.1s", &dv, 4, owned_scenes),
+            devil_act_slots: push_animated_prop_slots(vfs, "item/devil/fired02.1s", &dv, 6, owned_scenes),
+            devil_esc_slots: push_animated_prop_slots(vfs, "item/devil/fired03.1s", &dv, 4, owned_scenes),
+            shield_dome_slots: push_animated_prop_slots(vfs, "item/shield/firing00.1s", &sh, 6, owned_scenes),
+            shield_burst_slots: push_animated_prop_slots(vfs, "item/shield/firing01.1s", &sh, 4, owned_scenes),
+            angel_wing_slots: push_animated_prop_slots(vfs, "item/angel/fired01.1s", &an, 8, owned_scenes),
+            angel_defend_slots: push_animated_prop_slots(vfs, "item/angel/firing02.1s", &an, 4, owned_scenes),
+            magnet_beam_slots: push_animated_prop_slots(vfs, "item/magnet/item01.1s", &mg, 4, owned_scenes),
+        }
+    }
+
+    fn hide_all(&self, gpu_scene: &mut GpuScene) {
+        let all: [&[AnimatedPropSlot]; 26] = [
+            &self.cube_shatter_slots,
+            &self.wf_missile_slots,
+            &self.wf_splash_slots,
+            &self.wf_balloon_slots,
+            &self.tb_dome_slots,
+            &self.tb_balloon_slots,
+            &self.tb_fuse_slots,
+            &self.rocket_flip_slots,
+            &self.banana_toss_slots,
+            &self.banana_peel_slots,
+            &self.banana_spin_slots,
+            &self.cloud_grow_slots,
+            &self.cloud_wall_slots,
+            &self.cloud_fade_slots,
+            &self.ufo_in_slots,
+            &self.ufo_hover_slots,
+            &self.ufo_out_slots,
+            &self.emp_zap_slots,
+            &self.devil_pre_slots,
+            &self.devil_act_slots,
+            &self.devil_esc_slots,
+            &self.shield_dome_slots,
+            &self.shield_burst_slots,
+            &self.angel_wing_slots,
+            &self.angel_defend_slots,
+            &self.magnet_beam_slots,
+        ];
+        for list in all {
+            for slot in list {
+                slot.set_visible(gpu_scene, false);
+            }
+        }
+    }
 }
 
 #[inline]
@@ -536,9 +683,13 @@ pub struct KartRiderSession {
     wb_launch_slots: Vec<AnimatedPropSlot>,
     /// Pool of animated 3D WaterBomb erupting water domes (`item/waterBomb/item01.1s`, `Set` `1000 ms`).
     wb_dome_slots: Vec<AnimatedPropSlot>,
-    /// Pool of animated 3D WaterBomb/WaterFly floating water balloons (`item/waterBomb/fired02.1s`, `Affect` `2000 ms`).
+    /// Pool of animated 3D WaterBomb floating water balloons (`item/waterBomb/fired02.1s`, `Affect` `2000 ms`).
     wb_balloon_slots: Vec<AnimatedPropSlot>,
     active_water_balloons: Vec<ActiveWaterBalloon>,
+    /// Complete native 3D `.1s` FX pools for all remaining classic items + ItemCube shatter.
+    item_fx: ItemFxPools,
+    /// True when `cube_groups` uses native VFS `itemCube/<theme>/zz/itemCube.1s` (already Z-lifted).
+    cube_is_native_1s: bool,
     /// 3D Red Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
     pub flag_group: Option<usize>,
     pub flag_zone_group: Option<usize>,
@@ -835,6 +986,8 @@ impl KartRiderSession {
             wb_dome_slots: Vec::new(),
             wb_balloon_slots: Vec::new(),
             active_water_balloons: Vec::with_capacity(8),
+            item_fx: ItemFxPools::default(),
+            cube_is_native_1s: false,
             flag_group: None,
             flag_zone_group: None,
             target_dummy_groups: Vec::new(),
@@ -2290,11 +2443,15 @@ impl KartRiderSession {
             vec!["KartRider/effect/boosterFlare/heart".to_string()],
         ));
 
-        let cube_template = build_item_cube_scene();
+        let (cube_template, cube_dirs, cube_is_native_1s) = if cfg.mode.is_item_mode() {
+            load_themed_item_cube_scene(&self.vfs, &cfg.track_id)
+        } else {
+            (build_item_cube_scene(), Vec::new(), false)
+        };
         let cube_start = owned_scenes.len();
         if cfg.mode.is_item_mode() {
             for _ in 0..self.world.cubes.len() {
-                owned_scenes.push((cube_template.clone(), None, None, vec![]));
+                owned_scenes.push((cube_template.clone(), None, None, cube_dirs.clone()));
             }
         }
         let cube_groups: Vec<usize> = (cube_start..owned_scenes.len()).collect();
@@ -2352,11 +2509,8 @@ impl KartRiderSession {
         let mut wb_launch_slots = Vec::new();
         let mut wb_dome_slots = Vec::new();
         let mut wb_balloon_slots = Vec::new();
-        if cfg.mode.is_item_mode() {
-            // In `item.rho`, WaterBomb textures live under `KartRider/itemwaterBomb/` (no slash
-            // between `item` and `waterBomb`), so list it first before fallback paths!
+        let item_fx = if cfg.mode.is_item_mode() {
             let wb_dirs = vec![
-                "KartRider/itemwaterBomb".to_string(),
                 "KartRider/item/waterBomb".to_string(),
                 "item/waterBomb".to_string(),
             ];
@@ -2381,7 +2535,10 @@ impl KartRiderSession {
                 8,
                 &mut owned_scenes,
             );
-        }
+            ItemFxPools::load(&self.vfs, &mut owned_scenes)
+        } else {
+            ItemFxPools::default()
+        };
 
         // Authentic 3D Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
         let mut flag_group = None;
@@ -2562,6 +2719,8 @@ impl KartRiderSession {
         self.wb_dome_slots = wb_dome_slots;
         self.wb_balloon_slots = wb_balloon_slots;
         self.active_water_balloons.clear();
+        self.item_fx = item_fx;
+        self.cube_is_native_1s = cube_is_native_1s;
         self.flag_group = flag_group;
         self.flag_zone_group = flag_zone_group;
         for slot in &self.missile_slots {
@@ -2579,6 +2738,7 @@ impl KartRiderSession {
         for slot in &self.wb_balloon_slots {
             slot.set_visible(&mut self.gpu_scene, false);
         }
+        self.item_fx.hide_all(&mut self.gpu_scene);
         for (i, td) in target_dummy_groups.iter().enumerate() {
             if td.is_some() {
                 if let Some(rig) = self.ai_rigs.get(i) {
@@ -2788,73 +2948,148 @@ impl KartRiderSession {
 
     fn spawn_visual_fx_from_events(&mut self) {
         if self.events_scratch.is_empty()
-            || (self.explosion_slots.is_empty() && self.wb_balloon_slots.is_empty())
+            || (self.explosion_slots.is_empty()
+                && self.wb_balloon_slots.is_empty()
+                && self.item_fx.cube_shatter_slots.is_empty())
         {
             return;
         }
         let now_ms = self.world.now_ms;
         let total = self.world.total_racers();
         let ai_base = self.world.ai_base();
+        let racer_anchor = |target_idx: usize, world: &RaceWorld| -> (Vec3, Mat3, bool, f32) {
+            if target_idx == 0 {
+                (
+                    world.player.pos,
+                    level_rot_from_forward(world.player.forward),
+                    false,
+                    1.0,
+                )
+            } else if target_idx < ai_base {
+                let r = &world.remote_karts[target_idx - 1];
+                (r.net.pos, level_rot_from_forward(r.net.forward), false, 1.0)
+            } else {
+                let ai = &world.ai_karts[target_idx - ai_base];
+                if ai.is_stationary_target {
+                    (ai.pos, level_horizontal_rot(ai.rot), true, 5.0)
+                } else {
+                    (ai.pos, level_rot_from_forward(ai.visual_forward), false, 1.0)
+                }
+            }
+        };
         for ev in &self.events_scratch {
             match *ev {
+                RaceEvent::ItemCubeBroken { pos, .. } => {
+                    if !self.item_fx.cube_shatter_slots.is_empty() {
+                        if self.item_fx.active_cube_shatters.len()
+                            >= self.item_fx.cube_shatter_slots.len()
+                        {
+                            self.item_fx.active_cube_shatters.remove(0);
+                        }
+                        self.item_fx.active_cube_shatters.push(ActiveWorldTimedFx {
+                            pos,
+                            rot: Mat3::IDENTITY,
+                            started_at_ms: now_ms,
+                            duration_ms: 500,
+                        });
+                    }
+                }
                 RaceEvent::ItemHit {
                     target_idx,
                     item: kr_game::ItemKind::Rocket,
                     blocked: false,
                     ..
                 } => {
-                    if target_idx < total && !self.explosion_slots.is_empty() {
-                        if self.active_explosions.len() >= self.explosion_slots.len() {
-                            self.active_explosions.remove(0);
+                    if target_idx < total {
+                        if !self.explosion_slots.is_empty() {
+                            if self.active_explosions.len() >= self.explosion_slots.len() {
+                                self.active_explosions.remove(0);
+                            }
+                            self.active_explosions.push(ActiveRocketExplosion {
+                                pos: self.world.racer_pos(target_idx),
+                                started_at_ms: now_ms,
+                                duration_ms: 1500,
+                            });
                         }
-                        self.active_explosions.push(ActiveRocketExplosion {
-                            pos: self.world.racer_pos(target_idx),
-                            started_at_ms: now_ms,
-                            duration_ms: 1500,
-                        });
+                        let (anchor_pos, anchor_rot, is_stationary, _) =
+                            racer_anchor(target_idx, &self.world);
+                        if !is_stationary && !self.item_fx.rocket_flip_slots.is_empty() {
+                            self.item_fx
+                                .active_spins
+                                .retain(|s| s.target_idx != target_idx);
+                            if self.item_fx.active_spins.len() >= 6 {
+                                self.item_fx.active_spins.remove(0);
+                            }
+                            self.item_fx.active_spins.push(ActiveSpinFx {
+                                target_idx,
+                                kind: kr_game::SpinKind::Rocket,
+                                anchor_pos,
+                                anchor_rot,
+                                started_at_ms: now_ms,
+                                duration_ms: 1500,
+                            });
+                        }
+                    }
+                }
+                RaceEvent::ItemHit {
+                    target_idx,
+                    item: kr_game::ItemKind::Banana,
+                    blocked: false,
+                    ..
+                } => {
+                    if target_idx < total && !self.item_fx.banana_spin_slots.is_empty() {
+                        let (anchor_pos, anchor_rot, is_stationary, _) =
+                            racer_anchor(target_idx, &self.world);
+                        if !is_stationary {
+                            self.item_fx
+                                .active_spins
+                                .retain(|s| s.target_idx != target_idx);
+                            if self.item_fx.active_spins.len() >= 6 {
+                                self.item_fx.active_spins.remove(0);
+                            }
+                            self.item_fx.active_spins.push(ActiveSpinFx {
+                                target_idx,
+                                kind: kr_game::SpinKind::Banana,
+                                anchor_pos,
+                                anchor_rot,
+                                started_at_ms: now_ms,
+                                duration_ms: 2000,
+                            });
+                        }
                     }
                 }
                 RaceEvent::ItemHit {
                     target_idx,
                     item:
-                        kr_game::ItemKind::WaterBomb
+                        item @ (kr_game::ItemKind::WaterBomb
                         | kr_game::ItemKind::TimeBomb
-                        | kr_game::ItemKind::WaterFly,
+                        | kr_game::ItemKind::WaterFly),
                     blocked: false,
                     ..
                 } => {
                     if target_idx < total && !self.wb_balloon_slots.is_empty() {
                         let (anchor_pos, anchor_rot, is_stationary_target, scale) =
-                            if target_idx == 0 {
-                                (
-                                    self.world.player.pos,
-                                    level_rot_from_forward(self.world.player.forward),
-                                    false,
-                                    1.0,
-                                )
-                            } else if target_idx < ai_base {
-                                let r = &self.world.remote_karts[target_idx - 1];
-                                (
-                                    r.net.pos,
-                                    level_rot_from_forward(r.net.forward),
-                                    false,
-                                    1.0,
-                                )
-                            } else {
-                                let ai = &self.world.ai_karts[target_idx - ai_base];
-                                if ai.is_stationary_target {
-                                    // `ChallengeItemStage` (`0x739dde`: `setScale(5.0f)`) wraps
-                                    // the 8 m Captain Lodumani (`target.1s`) in a 5x water balloon!
-                                    (ai.pos, level_horizontal_rot(ai.rot), true, 5.0)
-                                } else {
-                                    (
-                                        ai.pos,
-                                        level_rot_from_forward(ai.visual_forward),
-                                        false,
-                                        1.0,
-                                    )
-                                }
-                            };
+                            racer_anchor(target_idx, &self.world);
+                        let (kind, dur_ms) = match item {
+                            kr_game::ItemKind::WaterFly => (kr_game::TrappedKind::WaterFly, 3000),
+                            kr_game::ItemKind::TimeBomb => (kr_game::TrappedKind::TimeBomb, 2000),
+                            _ => (kr_game::TrappedKind::WaterBomb, 2000),
+                        };
+                        if item == kr_game::ItemKind::WaterFly
+                            && !self.item_fx.wf_splash_slots.is_empty()
+                        {
+                            if self.item_fx.active_wf_splashes.len()
+                                >= self.item_fx.wf_splash_slots.len()
+                            {
+                                self.item_fx.active_wf_splashes.remove(0);
+                            }
+                            self.item_fx.active_wf_splashes.push(ActiveWorldTimedFx {
+                                pos: anchor_pos,
+                                rot: anchor_rot,
+                                started_at_ms: now_ms,
+                                duration_ms: 1000,
+                            });
+                        }
                         self.active_water_balloons
                             .retain(|b| b.target_idx != target_idx);
                         if self.active_water_balloons.len() >= self.wb_balloon_slots.len() {
@@ -2862,12 +3097,13 @@ impl KartRiderSession {
                         }
                         self.active_water_balloons.push(ActiveWaterBalloon {
                             target_idx,
+                            kind,
                             is_stationary_target,
                             anchor_pos,
                             anchor_rot,
                             scale,
                             started_at_ms: now_ms,
-                            duration_ms: 2000,
+                            duration_ms: dur_ms,
                         });
                     }
                 }
@@ -2975,6 +3211,8 @@ impl KartRiderSession {
             ref mut wb_dome_slots,
             ref mut wb_balloon_slots,
             ref mut active_water_balloons,
+            ref mut item_fx,
+            cube_is_native_1s,
             flag_group,
             flag_zone_group,
             ref target_dummy_groups,
@@ -3018,11 +3256,47 @@ impl KartRiderSession {
             None => p_curr_pose,
         };
 
-        // Pre-evaluate active floating water balloons (`item/waterBomb/fired02.1s`, `Affect` `2000 ms`)
-        // to obtain each trapped target/kart's exact `"firedkart"` rigid pose before syncing kart rigs
-        // (`GoItemWaterBomb::onStateChange` `0x7487eb` + `GoItem::attach` `0x7a5c8c`).
+        // Pre-evaluate active floating water balloons (`waterBomb/fired02.1s`, `waterFly/fired01.1s`,
+        // `timeBomb/fired02.1s`) AND active Rocket/Banana impact spins (`rocket/fired02.1s`,
+        // `banana/fired02.1s`) to obtain each affected racer's exact `"firedkart"` rigid pose before
+        // syncing kart rigs (`GoItem::attach` `0x7a5c8c`).
         let now_ms = world.now_ms;
         let ai_base = world.ai_base();
+        let total_racers = world.total_racers();
+        let interp_racer_pose = |r_idx: usize| -> (Vec3, Mat3) {
+            if r_idx == 0 {
+                (p_pose.pos, level_rot_from_forward(p_pose.forward))
+            } else if r_idx < ai_base {
+                if let Some(r) = world.remote_karts.get(r_idx - 1) {
+                    let curr = KartRenderPose {
+                        pos: r.net.pos,
+                        forward: r.net.forward,
+                        up: r.net.up,
+                    };
+                    let pose = prev_remote_poses
+                        .get(r_idx - 1)
+                        .copied()
+                        .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
+                    (pose.pos, level_rot_from_forward(pose.forward))
+                } else {
+                    (Vec3::ZERO, Mat3::IDENTITY)
+                }
+            } else if let Some(ai) = world.ai_karts.get(r_idx - ai_base) {
+                let curr = KartRenderPose {
+                    pos: ai.pos,
+                    forward: ai.visual_forward,
+                    up: ai.rot.z_axis.normalize_or(Vec3::Z),
+                };
+                let pose = prev_ai_poses
+                    .get(r_idx - ai_base)
+                    .copied()
+                    .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
+                (pose.pos, level_rot_from_forward(pose.forward))
+            } else {
+                (Vec3::ZERO, Mat3::IDENTITY)
+            }
+        };
+
         active_water_balloons.retain(|b| {
             if now_ms >= b.started_at_ms.saturating_add(b.duration_ms) {
                 return false;
@@ -3030,74 +3304,105 @@ impl KartRiderSession {
             if b.is_stationary_target {
                 return true;
             }
-            // End balloon immediately if the trapped racer broke out early via rapid ←/→ taps (`0x23`)!
-            if b.target_idx == 0 {
-                now_ms < world.player_status.trapped_until_ms
-            } else if b.target_idx < ai_base {
-                world
-                    .remote_karts
-                    .get(b.target_idx - 1)
-                    .is_some_and(|r| now_ms < r.status.trapped_until_ms)
-            } else {
-                world
-                    .ai_karts
-                    .get(b.target_idx - ai_base)
-                    .is_some_and(|a| now_ms < a.status.trapped_until_ms)
-            }
+            b.target_idx < total_racers && now_ms < world.status_ref(b.target_idx).trapped_until_ms
         });
-        let mut balloon_fk: [Option<(usize, Vec3, Quat)>; 8] = [None; 8];
-        for (bi, b) in active_water_balloons.iter_mut().enumerate().take(8) {
+        item_fx.active_spins.retain(|s| {
+            s.target_idx < total_racers
+                && now_ms < s.started_at_ms.saturating_add(s.duration_ms)
+                && now_ms < world.status_ref(s.target_idx).spin_until_ms
+        });
+
+        let mut balloon_fk: [Option<(usize, Vec3, Quat)>; 16] = [None; 16];
+        let mut fk_len = 0usize;
+        let mut wb_eval_i = 0usize;
+        let mut wf_eval_i = 0usize;
+        let mut tb_eval_i = 0usize;
+        for b in active_water_balloons.iter_mut() {
             if !b.is_stationary_target {
-                if b.target_idx == 0 {
-                    b.anchor_pos = p_pose.pos;
-                    b.anchor_rot = level_rot_from_forward(p_pose.forward);
-                } else if b.target_idx < ai_base {
-                    if let Some(r) = world.remote_karts.get(b.target_idx - 1) {
-                        let curr = KartRenderPose {
-                            pos: r.net.pos,
-                            forward: r.net.forward,
-                            up: r.net.up,
-                        };
-                        let pose = prev_remote_poses
-                            .get(b.target_idx - 1)
-                            .copied()
-                            .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
-                        b.anchor_pos = pose.pos;
-                        b.anchor_rot = level_rot_from_forward(pose.forward);
-                    }
-                } else if let Some(ai) = world.ai_karts.get(b.target_idx - ai_base) {
-                    let curr = KartRenderPose {
-                        pos: ai.pos,
-                        forward: ai.visual_forward,
-                        up: ai.rot.z_axis.normalize_or(Vec3::Z),
-                    };
-                    let pose = prev_ai_poses
-                        .get(b.target_idx - ai_base)
-                        .copied()
-                        .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
-                    b.anchor_pos = pose.pos;
-                    b.anchor_rot = level_rot_from_forward(pose.forward);
-                }
+                let (pos, rot) = interp_racer_pose(b.target_idx);
+                b.anchor_pos = pos;
+                b.anchor_rot = rot;
             }
-            if let Some(slot) = wb_balloon_slots.get(bi) {
+            let slot_opt = match b.kind {
+                kr_game::TrappedKind::WaterFly => {
+                    let s = item_fx.wf_balloon_slots.get(wf_eval_i);
+                    wf_eval_i += 1;
+                    s
+                }
+                kr_game::TrappedKind::TimeBomb => {
+                    let s = item_fx.tb_balloon_slots.get(tb_eval_i);
+                    tb_eval_i += 1;
+                    s
+                }
+                kr_game::TrappedKind::WaterBomb => {
+                    let s = wb_balloon_slots.get(wb_eval_i);
+                    wb_eval_i += 1;
+                    s
+                }
+            };
+            if let Some(slot) = slot_opt {
                 let elapsed_ms = ((now_ms.saturating_sub(b.started_at_ms)) as f32
                     - (1.0 - alpha) * 2.0)
                     .max(0.0);
+                // WaterFly stays in its bubble across `Affect (1000) + EscapeAffect (2000)` -> clamp
+                // animation time softly near peak buoyancy until escape/pop.
+                let anim_ms = if b.kind == kr_game::TrappedKind::WaterFly {
+                    elapsed_ms.min(1850.0)
+                } else {
+                    elapsed_ms
+                };
                 let parent_m = Mat4::from_translation(b.anchor_pos)
                     * Mat4::from_mat3(b.anchor_rot)
                     * Mat4::from_scale(Vec3::splat(b.scale));
                 if let Some(fk_world) =
                     slot.animator
+                        .eval_node_world_by_name("firedkart", parent_m, anim_ms)
+                {
+                    let (_, fk_rot, fk_pos) = fk_world.to_scale_rotation_translation();
+                    if fk_len < balloon_fk.len() {
+                        balloon_fk[fk_len] = Some((b.target_idx, fk_pos, fk_rot));
+                        fk_len += 1;
+                    }
+                }
+            }
+        }
+        let mut rk_spin_i = 0usize;
+        let mut bn_spin_i = 0usize;
+        for s in item_fx.active_spins.iter_mut() {
+            let (pos, rot) = interp_racer_pose(s.target_idx);
+            s.anchor_pos = pos;
+            s.anchor_rot = rot;
+            let slot_opt = match s.kind {
+                kr_game::SpinKind::Rocket => {
+                    let sl = item_fx.rocket_flip_slots.get(rk_spin_i);
+                    rk_spin_i += 1;
+                    sl
+                }
+                kr_game::SpinKind::Banana => {
+                    let sl = item_fx.banana_spin_slots.get(bn_spin_i);
+                    bn_spin_i += 1;
+                    sl
+                }
+            };
+            if let Some(slot) = slot_opt {
+                let elapsed_ms = ((now_ms.saturating_sub(s.started_at_ms)) as f32
+                    - (1.0 - alpha) * 2.0)
+                    .max(0.0);
+                let parent_m = Mat4::from_translation(s.anchor_pos) * Mat4::from_mat3(s.anchor_rot);
+                if let Some(fk_world) =
+                    slot.animator
                         .eval_node_world_by_name("firedkart", parent_m, elapsed_ms)
                 {
-                    // Cancels `b.scale` (`1.0 / scale` per `0x7a5d5e`) so trapped targets keep 1.0x size!
                     let (_, fk_rot, fk_pos) = fk_world.to_scale_rotation_translation();
-                    balloon_fk[bi] = Some((b.target_idx, fk_pos, fk_rot));
+                    if fk_len < balloon_fk.len() {
+                        balloon_fk[fk_len] = Some((s.target_idx, fk_pos, fk_rot));
+                        fk_len += 1;
+                    }
                 }
             }
         }
         let lookup_trapped = |racer_idx: usize| -> Option<(Vec3, Quat)> {
-            balloon_fk
+            balloon_fk[..fk_len]
                 .iter()
                 .flatten()
                 .find(|&&(idx, _, _)| idx == racer_idx)
@@ -3673,11 +3978,18 @@ impl KartRiderSession {
             if let Some(cube) = world.cubes.get(i) {
                 let active = cube.is_active(now_ms);
                 gpu_scene.set_group_visible(grp, active);
-                if active && cube.pos.distance_squared(p_pose.pos) <= 160.0 * 160.0 {
+                if active && cube.pos.distance_squared(p_pose.pos) <= 180.0 * 180.0 {
                     let phase = t_sec * 1.9 + i as f32 * 0.7;
-                    let bob = 1.15 + 0.22 * phase.sin();
-                    let rot = Mat4::from_rotation_z(phase) * Mat4::from_rotation_x(0.32);
-                    let m = Mat4::from_translation(cube.pos + Vec3::Z * bob) * rot;
+                    let m = if cube_is_native_1s {
+                        let bob = 0.25 + 0.22 * phase.sin();
+                        Mat4::from_translation(cube.pos + Vec3::Z * bob)
+                            * Mat4::from_rotation_z(phase)
+                    } else {
+                        let bob = 1.15 + 0.22 * phase.sin();
+                        Mat4::from_translation(cube.pos + Vec3::Z * bob)
+                            * Mat4::from_rotation_z(phase)
+                            * Mat4::from_rotation_x(0.32)
+                    };
                     gpu_scene.set_group_transform(queue, grp, m);
                 }
             }
@@ -3698,25 +4010,37 @@ impl KartRiderSession {
             }
         }
 
-        // 3c) Live 3D Parabolic Homing Missiles (`item/rocket/item01.1s`, `0x65d3c0` / `0x65e008`):
-        //     Exact `-Y` forward basis (`col1 = -dir`, `col0 = col1 × Z`, `col2 = col0 × col1`) +
-        //     native `PRSTontroller` 3-turn corkscrew spiral & 30 FPS UV-scrolling exhaust flames!
-        for (i, slot) in missile_slots.iter_mut().enumerate() {
-            if let Some(mis) = world.active_missiles.get(i) {
-                let dir = mis.dir.normalize_or(Vec3::Y);
-                let col1 = -dir;
-                let col0 = col1.cross(Vec3::Z).normalize_or(Vec3::X);
-                let col2 = col0.cross(col1).normalize_or(Vec3::Z);
-                let mis_pos = mis.prev_pos.lerp(mis.pos, alpha);
-                let parent_m = Mat4::from_translation(mis_pos)
-                    * Mat4::from_mat3(Mat3::from_cols(col0, col1, col2));
-                let elapsed_ms = ((now_ms.saturating_sub(mis.started_at_ms)) as f32
-                    - (1.0 - alpha) * 2.0)
-                    .max(0.0);
+        // 3c) Live 3D Homing Projectiles:
+        //     - `Rocket`: `item/rocket/item01.1s` corkscrew + flames (`0x65d3c0`)
+        //     - `WaterFly`: `item/waterFly/item00.1s` buzzing blue water-fly creature (`0x74e260`)
+        let mut rk_m_slot = 0usize;
+        let mut wf_m_slot = 0usize;
+        for mis in &world.active_missiles {
+            let dir = mis.dir.normalize_or(Vec3::Y);
+            let col1 = -dir;
+            let col0 = col1.cross(Vec3::Z).normalize_or(Vec3::X);
+            let col2 = col0.cross(col1).normalize_or(Vec3::Z);
+            let mis_pos = mis.prev_pos.lerp(mis.pos, alpha);
+            let parent_m = Mat4::from_translation(mis_pos)
+                * Mat4::from_mat3(Mat3::from_cols(col0, col1, col2));
+            let elapsed_ms = ((now_ms.saturating_sub(mis.started_at_ms)) as f32
+                - (1.0 - alpha) * 2.0)
+                .max(0.0);
+            if mis.kind == kr_game::ItemKind::WaterFly {
+                if let Some(slot) = item_fx.wf_missile_slots.get_mut(wf_m_slot) {
+                    slot.apply(queue, gpu_scene, parent_m, None, elapsed_ms);
+                    wf_m_slot += 1;
+                }
+            } else if let Some(slot) = missile_slots.get_mut(rk_m_slot) {
                 slot.apply(queue, gpu_scene, parent_m, None, elapsed_ms);
-            } else {
-                slot.set_visible(gpu_scene, false);
+                rk_m_slot += 1;
             }
+        }
+        for slot in &mut missile_slots[rk_m_slot..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.wf_missile_slots[wf_m_slot..] {
+            slot.set_visible(gpu_scene, false);
         }
 
         // 3e) 3D Flag & Scoring Zone Beacon (`0x26` `village_C113`, `item/teamFlag/{RedFlag,zoneFlag}.1s`)
@@ -3916,65 +4240,166 @@ impl KartRiderSession {
             }
         }
 
-        // 4a1) Live 3-Stage Authentic 3D WaterBomb Animations (`GoItemWaterBomb` `0x746b40..0x749175`):
-        //      - Stage 1 `Use` (`item/waterBomb/item00.1s`, `1000 ms`): `0..500 ms` upward hood launch
-        //        (`launch_pos + launch_fwd * elapsed*0.02`), `500..1000 ms` skyfall + target shadow at `drop_pos`
-        //      - Stage 2 `Set` (`item/waterBomb/item01.1s`, `1000 ms`): erupting 12 m blue water dome
-        //      - Stage 3 `Affect` (`item/waterBomb/fired02.1s`, `2000 ms`): floating water balloon + pop droplets
-        //      Updated after camera finalization so all `ReBillboard` glows/droplets face `camera.eye`!
+        // 4a1) Live Native 3D `.1s` Item Effects across ALL 13 Classic Items + ItemCube Shatter!
+        //      Updated after camera finalization so every `ReBillboard` glow/droplet faces `camera.eye`.
+        let cam_eu = Some((camera.eye, camera.up));
+
+        // 1) ItemCube shatter shards (`item/itemCube/fired01.1s`, `500 ms`)
+        item_fx
+            .active_cube_shatters
+            .retain(|fx| now_ms < fx.started_at_ms.saturating_add(fx.duration_ms));
+        for (i, slot) in item_fx.cube_shatter_slots.iter_mut().enumerate() {
+            if let Some(fx) = item_fx.active_cube_shatters.get(i) {
+                let elapsed_ms = ((now_ms.saturating_sub(fx.started_at_ms)) as f32
+                    - (1.0 - alpha) * 2.0)
+                    .max(0.0);
+                slot.apply(queue, gpu_scene, Mat4::from_translation(fx.pos), cam_eu, elapsed_ms);
+            } else {
+                slot.set_visible(gpu_scene, false);
+            }
+        }
+
+        // 2) WaterFly impact splash (`item/waterFly/item01.1s`, `1000 ms`)
+        item_fx
+            .active_wf_splashes
+            .retain(|fx| now_ms < fx.started_at_ms.saturating_add(fx.duration_ms));
+        for (i, slot) in item_fx.wf_splash_slots.iter_mut().enumerate() {
+            if let Some(fx) = item_fx.active_wf_splashes.get(i) {
+                let elapsed_ms = ((now_ms.saturating_sub(fx.started_at_ms)) as f32
+                    - (1.0 - alpha) * 2.0)
+                    .max(0.0);
+                let pm = Mat4::from_translation(fx.pos) * Mat4::from_mat3(fx.rot);
+                slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms);
+            } else {
+                slot.set_visible(gpu_scene, false);
+            }
+        }
+
+        // 3) Hazards: WaterBomb (item00/item01), TimeBomb (live caster fuse + 15 m item01 dome),
+        //    Banana (item00 toss + item01 peel), Cloud (item00 grow + 20m item01 wall + item02 fade)!
         let mut launch_slot = 0usize;
         let mut dome_slot = 0usize;
+        let mut tb_dome_i = 0usize;
+        let mut tb_fuse_i = 0usize;
+        let mut bn_toss_i = 0usize;
+        let mut bn_peel_i = 0usize;
+        let mut cl_grow_i = 0usize;
+        let mut cl_wall_i = 0usize;
+        let mut cl_fade_i = 0usize;
         for h in &world.hazards {
-            if !matches!(
-                h.kind,
-                kr_game::HazardKind::WaterBomb | kr_game::HazardKind::TimeBomb
-            ) {
-                continue;
-            }
-            if now_ms < h.activate_at_ms {
-                if let Some(slot) = wb_launch_slots.get_mut(launch_slot) {
-                    let total_use_ms =
-                        h.activate_at_ms.saturating_sub(h.launched_at_ms).max(1) as f32;
-                    let elapsed_ms = ((now_ms.saturating_sub(h.launched_at_ms)) as f32
-                        - (1.0 - alpha) * 2.0)
-                        .clamp(0.0, total_use_ms);
-                    let (root_pos, root_rot) = if elapsed_ms <= total_use_ms * 0.5 {
-                        // Exact `GoItemWaterBomb::use` (`0x746d24`: `launch_pos = caster + fwd*2`) +
-                        // `GoItemWaterBomb::onUpdate` (`0x749110..0x74915c`: `launch_pos + fwd*(2 + dt*0.02)`).
-                        (
-                            h.launch_pos + h.launch_fwd * (2.0 + elapsed_ms * 0.02),
-                            level_rot_from_forward(h.launch_fwd),
-                        )
-                    } else {
-                        (h.pos, level_rot_from_forward(h.drop_fwd))
-                    };
-                    let parent_m =
-                        Mat4::from_translation(root_pos) * Mat4::from_mat3(root_rot);
-                    let anim_ms = (elapsed_ms / total_use_ms) * 1000.0;
-                    slot.apply(
-                        queue,
-                        gpu_scene,
-                        parent_m,
-                        Some((camera.eye, camera.up)),
-                        anim_ms,
-                    );
-                    launch_slot += 1;
+            match h.kind {
+                kr_game::HazardKind::WaterBomb => {
+                    if now_ms < h.activate_at_ms {
+                        if let Some(slot) = wb_launch_slots.get_mut(launch_slot) {
+                            let total_use_ms =
+                                h.activate_at_ms.saturating_sub(h.launched_at_ms).max(1) as f32;
+                            let elapsed_ms = ((now_ms.saturating_sub(h.launched_at_ms)) as f32
+                                - (1.0 - alpha) * 2.0)
+                                .clamp(0.0, total_use_ms);
+                            let (root_pos, root_rot) = if elapsed_ms <= total_use_ms * 0.5 {
+                                (
+                                    h.launch_pos + h.launch_fwd * (2.0 + elapsed_ms * 0.02),
+                                    level_rot_from_forward(h.launch_fwd),
+                                )
+                            } else {
+                                (h.pos, level_rot_from_forward(h.drop_fwd))
+                            };
+                            let parent_m =
+                                Mat4::from_translation(root_pos) * Mat4::from_mat3(root_rot);
+                            let anim_ms = (elapsed_ms / total_use_ms) * 1000.0;
+                            slot.apply(queue, gpu_scene, parent_m, cam_eu, anim_ms);
+                            launch_slot += 1;
+                        }
+                    } else if now_ms < h.expires_at_ms {
+                        if let Some(slot) = wb_dome_slots.get_mut(dome_slot) {
+                            let elapsed_ms = ((now_ms.saturating_sub(h.activate_at_ms)) as f32
+                                - (1.0 - alpha) * 2.0)
+                                .max(0.0);
+                            let parent_m = Mat4::from_translation(h.pos)
+                                * Mat4::from_mat3(level_rot_from_forward(h.drop_fwd));
+                            slot.apply(queue, gpu_scene, parent_m, cam_eu, elapsed_ms);
+                            dome_slot += 1;
+                        }
+                    }
                 }
-            } else if now_ms < h.expires_at_ms {
-                if let Some(slot) = wb_dome_slots.get_mut(dome_slot) {
-                    let elapsed_ms = ((now_ms.saturating_sub(h.activate_at_ms)) as f32
-                        - (1.0 - alpha) * 2.0)
-                        .max(0.0);
-                    let parent_m = Mat4::from_translation(h.pos)
+                kr_game::HazardKind::TimeBomb => {
+                    if now_ms < h.activate_at_ms {
+                        // Accelerating blinking warning beacon riding ON the caster's live kart (`0x4ac19a`)!
+                        if let Some(slot) = item_fx.tb_fuse_slots.get_mut(tb_fuse_i) {
+                            let (rpos, rrot) = h
+                                .attached_to_racer
+                                .filter(|&ci| ci < total_racers)
+                                .map(interp_racer_pose)
+                                .unwrap_or((h.pos, level_rot_from_forward(h.drop_fwd)));
+                            let elapsed_ms = now_ms.saturating_sub(h.launched_at_ms) as f32;
+                            let rem_frac =
+                                (h.activate_at_ms.saturating_sub(now_ms) as f32 / 3000.0).clamp(0.0, 1.0);
+                            let freq = 4.0 + (1.0 - rem_frac) * 18.0;
+                            let pulse = 0.85 + 0.45 * (elapsed_ms * 0.001 * freq * std::f32::consts::TAU).sin().abs();
+                            let pm = Mat4::from_translation(rpos + Vec3::Z * 0.35)
+                                * Mat4::from_mat3(rrot)
+                                * Mat4::from_scale(Vec3::splat(1.35 * pulse));
+                            slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms % 1000.0);
+                            tb_fuse_i += 1;
+                        }
+                    } else if now_ms < h.expires_at_ms {
+                        // Giant `15.0 m` TimeBomb water dome (`item/timeBomb/item01.1s`)!
+                        if let Some(slot) = item_fx.tb_dome_slots.get_mut(tb_dome_i) {
+                            let elapsed_ms = ((now_ms.saturating_sub(h.activate_at_ms)) as f32
+                                - (1.0 - alpha) * 2.0)
+                                .max(0.0);
+                            let pm = Mat4::from_translation(h.pos)
+                                * Mat4::from_mat3(level_rot_from_forward(h.drop_fwd))
+                                * Mat4::from_scale(Vec3::splat(1.45));
+                            slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms);
+                            tb_dome_i += 1;
+                        }
+                    }
+                }
+                kr_game::HazardKind::Banana => {
+                    if now_ms < h.activate_at_ms {
+                        if let Some(slot) = item_fx.banana_toss_slots.get_mut(bn_toss_i) {
+                            let elapsed_ms = ((now_ms.saturating_sub(h.launched_at_ms)) as f32
+                                - (1.0 - alpha) * 2.0)
+                                .max(0.0);
+                            let t = (elapsed_ms / 500.0).clamp(0.0, 1.0);
+                            let p = h.launch_pos.lerp(h.pos, t) + Vec3::Z * (4.0 * t * (1.0 - t) * 1.4);
+                            let pm = Mat4::from_translation(p)
+                                * Mat4::from_mat3(level_rot_from_forward(h.drop_fwd));
+                            slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms);
+                            bn_toss_i += 1;
+                        }
+                    } else if now_ms < h.expires_at_ms {
+                        if let Some(slot) = item_fx.banana_peel_slots.get_mut(bn_peel_i) {
+                            let pm = Mat4::from_translation(h.pos + Vec3::Z * 0.08)
+                                * Mat4::from_mat3(level_rot_from_forward(h.drop_fwd));
+                            slot.apply(queue, gpu_scene, pm, cam_eu, 0.0);
+                            bn_peel_i += 1;
+                        }
+                    }
+                }
+                kr_game::HazardKind::Cloud => {
+                    let pm = Mat4::from_translation(h.pos)
                         * Mat4::from_mat3(level_rot_from_forward(h.drop_fwd));
-                    slot.apply(
-                        queue,
-                        gpu_scene,
-                        parent_m,
-                        Some((camera.eye, camera.up)),
-                        elapsed_ms,
-                    );
-                    dome_slot += 1;
+                    if h.remove_started_ms > 0 {
+                        if let Some(slot) = item_fx.cloud_fade_slots.get_mut(cl_fade_i) {
+                            let elapsed_ms = now_ms.saturating_sub(h.remove_started_ms) as f32;
+                            slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms);
+                            cl_fade_i += 1;
+                        }
+                    } else if now_ms < h.activate_at_ms {
+                        if let Some(slot) = item_fx.cloud_grow_slots.get_mut(cl_grow_i) {
+                            let elapsed_ms = now_ms.saturating_sub(h.launched_at_ms) as f32;
+                            slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms);
+                            cl_grow_i += 1;
+                        }
+                    } else if now_ms < h.expires_at_ms {
+                        if let Some(slot) = item_fx.cloud_wall_slots.get_mut(cl_wall_i) {
+                            let elapsed_ms = now_ms.saturating_sub(h.activate_at_ms) as f32;
+                            slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms);
+                            cl_wall_i += 1;
+                        }
+                    }
                 }
             }
         }
@@ -3984,24 +4409,241 @@ impl KartRiderSession {
         for slot in &mut wb_dome_slots[dome_slot..] {
             slot.set_visible(gpu_scene, false);
         }
-        for (i, slot) in wb_balloon_slots.iter_mut().enumerate() {
-            if let Some(b) = active_water_balloons.get(i) {
-                let elapsed_ms = ((now_ms.saturating_sub(b.started_at_ms)) as f32
-                    - (1.0 - alpha) * 2.0)
-                    .max(0.0);
-                let parent_m = Mat4::from_translation(b.anchor_pos)
-                    * Mat4::from_mat3(b.anchor_rot)
-                    * Mat4::from_scale(Vec3::splat(b.scale));
-                slot.apply(
-                    queue,
-                    gpu_scene,
-                    parent_m,
-                    Some((camera.eye, camera.up)),
-                    elapsed_ms,
-                );
+        for slot in &mut item_fx.tb_fuse_slots[tb_fuse_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.tb_dome_slots[tb_dome_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.banana_toss_slots[bn_toss_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.banana_peel_slots[bn_peel_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.cloud_grow_slots[cl_grow_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.cloud_wall_slots[cl_wall_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.cloud_fade_slots[cl_fade_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+
+        // 4) Trapped Water Balloons: native `waterBomb/fired02.1s`, `waterFly/fired01.1s`, `timeBomb/fired02.1s`!
+        let mut wb_b_i = 0usize;
+        let mut wf_b_i = 0usize;
+        let mut tb_b_i = 0usize;
+        for b in active_water_balloons.iter() {
+            let elapsed_ms = ((now_ms.saturating_sub(b.started_at_ms)) as f32
+                - (1.0 - alpha) * 2.0)
+                .max(0.0);
+            let anim_ms = if b.kind == kr_game::TrappedKind::WaterFly {
+                elapsed_ms.min(1850.0)
             } else {
-                slot.set_visible(gpu_scene, false);
+                elapsed_ms
+            };
+            let parent_m = Mat4::from_translation(b.anchor_pos)
+                * Mat4::from_mat3(b.anchor_rot)
+                * Mat4::from_scale(Vec3::splat(b.scale));
+            match b.kind {
+                kr_game::TrappedKind::WaterFly => {
+                    if let Some(slot) = item_fx.wf_balloon_slots.get_mut(wf_b_i) {
+                        slot.apply(queue, gpu_scene, parent_m, cam_eu, anim_ms);
+                        wf_b_i += 1;
+                    }
+                }
+                kr_game::TrappedKind::TimeBomb => {
+                    if let Some(slot) = item_fx.tb_balloon_slots.get_mut(tb_b_i) {
+                        slot.apply(queue, gpu_scene, parent_m, cam_eu, anim_ms);
+                        tb_b_i += 1;
+                    }
+                }
+                kr_game::TrappedKind::WaterBomb => {
+                    if let Some(slot) = wb_balloon_slots.get_mut(wb_b_i) {
+                        slot.apply(queue, gpu_scene, parent_m, cam_eu, anim_ms);
+                        wb_b_i += 1;
+                    }
+                }
             }
+        }
+        for slot in &mut wb_balloon_slots[wb_b_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.wf_balloon_slots[wf_b_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.tb_balloon_slots[tb_b_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+
+        // 5) Rocket victim blast/flip FX (`rocket/fired02.1s`) — renders impact billboards alongside `"firedkart"` flip!
+        let mut rk_f_i = 0usize;
+        for s in &item_fx.active_spins {
+            if s.kind == kr_game::SpinKind::Rocket {
+                if let Some(slot) = item_fx.rocket_flip_slots.get_mut(rk_f_i) {
+                    let elapsed_ms = ((now_ms.saturating_sub(s.started_at_ms)) as f32
+                        - (1.0 - alpha) * 2.0)
+                        .max(0.0);
+                    let pm = Mat4::from_translation(s.anchor_pos) * Mat4::from_mat3(s.anchor_rot);
+                    slot.apply(queue, gpu_scene, pm, cam_eu, elapsed_ms);
+                    rk_f_i += 1;
+                }
+            }
+        }
+        for slot in &mut item_fx.rocket_flip_slots[rk_f_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+
+        // 6) Per-Racer Attached Status & Defense FX: Shield, Angel, UFO (Use/Affect/Exit), EMP Zap, Devil (Pre/Act/Esc)!
+        let mut sh_dome_i = 0usize;
+        let mut sh_burst_i = 0usize;
+        let mut an_wing_i = 0usize;
+        let mut an_def_i = 0usize;
+        let mut ufo_in_i = 0usize;
+        let mut ufo_hov_i = 0usize;
+        let mut ufo_out_i = 0usize;
+        let mut emp_z_i = 0usize;
+        let mut dv_pre_i = 0usize;
+        let mut dv_act_i = 0usize;
+        let mut dv_esc_i = 0usize;
+        for r_idx in 0..total_racers {
+            let st = world.status_ref(r_idx);
+            let (rpos, rrot) = interp_racer_pose(r_idx);
+            let pm = Mat4::from_translation(rpos) * Mat4::from_mat3(rrot);
+
+            // Shield dome (`firing00.1s`) + block shatter (`firing01.1s`)
+            if now_ms < st.shield_until_ms {
+                if let Some(slot) = item_fx.shield_dome_slots.get_mut(sh_dome_i) {
+                    let em = now_ms.saturating_sub(st.shield_started_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    sh_dome_i += 1;
+                }
+            }
+            if st.shield_block_at_ms > 0 && now_ms < st.shield_block_at_ms.saturating_add(500) {
+                if let Some(slot) = item_fx.shield_burst_slots.get_mut(sh_burst_i) {
+                    let em = now_ms.saturating_sub(st.shield_block_at_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    sh_burst_i += 1;
+                }
+            }
+            // Angel floating golden angel & halo (`fired01.1s`) + defend flash (`firing02.1s`)
+            if now_ms < st.angel_until_ms {
+                if let Some(slot) = item_fx.angel_wing_slots.get_mut(an_wing_i) {
+                    let em = now_ms.saturating_sub(st.angel_cast_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    an_wing_i += 1;
+                }
+            }
+            if st.angel_defend_at_ms > 0 && now_ms < st.angel_defend_at_ms.saturating_add(500) {
+                if let Some(slot) = item_fx.angel_defend_slots.get_mut(an_def_i) {
+                    let em = now_ms.saturating_sub(st.angel_defend_at_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    an_def_i += 1;
+                }
+            }
+            // UFO 3-stage (`fired00` swoop-in -> `fired01` hover+beam -> `fired02` fly-away)
+            if now_ms < st.ufo_until_ms {
+                if now_ms < st.ufo_affect_start_ms {
+                    if let Some(slot) = item_fx.ufo_in_slots.get_mut(ufo_in_i) {
+                        let em = now_ms.saturating_sub(st.ufo_cast_ms) as f32;
+                        slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                        ufo_in_i += 1;
+                    }
+                } else if let Some(slot) = item_fx.ufo_hover_slots.get_mut(ufo_hov_i) {
+                    let em = now_ms.saturating_sub(st.ufo_affect_start_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    ufo_hov_i += 1;
+                }
+            } else if now_ms < st.ufo_exit_until_ms && st.ufo_until_ms > 0 {
+                if let Some(slot) = item_fx.ufo_out_slots.get_mut(ufo_out_i) {
+                    let em = now_ms.saturating_sub(st.ufo_until_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    ufo_out_i += 1;
+                }
+            }
+            // EMP zapped falling UFO (`emp/fired01.1s`, `1500 ms`)
+            if now_ms < st.emp_zap_until_ms && st.emp_zap_started_ms > 0 {
+                if let Some(slot) = item_fx.emp_zap_slots.get_mut(emp_z_i) {
+                    let em = now_ms.saturating_sub(st.emp_zap_started_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    emp_z_i += 1;
+                }
+            }
+            // Devil 3-stage (`fired01` Preaffect -> `fired02` Affect -> `fired03` Escape)
+            if now_ms < st.devil_until_ms {
+                if now_ms < st.devil_affect_start_ms {
+                    if let Some(slot) = item_fx.devil_pre_slots.get_mut(dv_pre_i) {
+                        let em = now_ms.saturating_sub(st.devil_preaffect_ms) as f32;
+                        slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                        dv_pre_i += 1;
+                    }
+                } else if let Some(slot) = item_fx.devil_act_slots.get_mut(dv_act_i) {
+                    let em = now_ms.saturating_sub(st.devil_affect_start_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    dv_act_i += 1;
+                }
+            } else if now_ms < st.devil_escape_until_ms && st.devil_until_ms > 0 {
+                if let Some(slot) = item_fx.devil_esc_slots.get_mut(dv_esc_i) {
+                    let em = now_ms.saturating_sub(st.devil_until_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    dv_esc_i += 1;
+                }
+            }
+        }
+        for slot in &mut item_fx.shield_dome_slots[sh_dome_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.shield_burst_slots[sh_burst_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.angel_wing_slots[an_wing_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.angel_defend_slots[an_def_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.ufo_in_slots[ufo_in_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.ufo_hover_slots[ufo_hov_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.ufo_out_slots[ufo_out_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.emp_zap_slots[emp_z_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.devil_pre_slots[dv_pre_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.devil_act_slots[dv_act_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+        for slot in &mut item_fx.devil_esc_slots[dv_esc_i..] {
+            slot.set_visible(gpu_scene, false);
+        }
+
+        // 7) Magnet 3D glowing magnetic tether/vortex (`item/magnet/item01.1s`, `3000 ms`)
+        let mut mg_i = 0usize;
+        for mag in &world.active_magnets {
+            if now_ms < mag.until_ms && mag.caster_idx < total_racers && mag.target_idx < total_racers {
+                if let Some(slot) = item_fx.magnet_beam_slots.get_mut(mg_i) {
+                    let (cpos, _) = interp_racer_pose(mag.caster_idx);
+                    let (tpos, _) = interp_racer_pose(mag.target_idx);
+                    let dir = (tpos - cpos).normalize_or(Vec3::Y);
+                    let pm = Mat4::from_translation(cpos)
+                        * Mat4::from_mat3(level_rot_from_forward(dir));
+                    let em = now_ms.saturating_sub(mag.started_at_ms) as f32;
+                    slot.apply(queue, gpu_scene, pm, cam_eu, em);
+                    mg_i += 1;
+                }
+            }
+        }
+        for slot in &mut item_fx.magnet_beam_slots[mg_i..] {
+            slot.set_visible(gpu_scene, false);
         }
 
         // 4a2) Exact `GoItemRocket::render` (`0x65e3b0`) & `GoItemMagnet::render` (`0x660fc0`) 3D
@@ -5510,19 +6152,18 @@ impl KartRiderSession {
             }
         }
 
-        let track_label = self
+        let zh_podium = crate::ui_i18n::hud_lang_zh();
+        let fallback_folder = self
             .catalog
             .get(&self.world.config.track_id)
-            .map(|m| m.folder.to_ascii_uppercase())
-            .unwrap_or_else(|| self.world.config.track_id.to_ascii_uppercase());
-        let mode_label = match self.world.config.mode {
-            GameMode::SpeedIndi => "SPEED SOLO",
-            GameMode::ItemIndi => "ITEM SOLO",
-            GameMode::TimeAttack => "TIME ATTACK",
-            GameMode::SpeedTeam => "SPEED TEAM",
-            GameMode::ItemTeam => "ITEM TEAM",
-        }
-        .to_string();
+            .map(|m| m.folder.as_str())
+            .unwrap_or(self.world.config.track_id.as_str());
+        let track_label = crate::ui_i18n::track_display_label(
+            &self.world.config.track_id,
+            fallback_folder,
+            zh_podium,
+        );
+        let mode_label = crate::ui_i18n::mode_label(self.world.config.mode, zh_podium).to_string();
 
         self.award_podium = Some(AwardPodiumState {
             elapsed_s: 0.0,
@@ -7090,7 +7731,52 @@ fn build_item_cube_scene() -> CompiledScene {
     }
 }
 
-/// Loads any shipped `.1s` prop (Lucci coin, homing Rocket, WaterBomb, Flag, Target Dummy) from VFS.
+/// Loads the native theme-specific 3D ItemCube (`item/itemCube/<theme>/{zz,cn}/itemCube.1s`)
+/// from `item.rho` with matching texture directories, falling back cleanly to `village/zz` or
+/// the procedural box if absent from a trimmed VFS.
+fn load_themed_item_cube_scene(vfs: &Vfs, track_id: &str) -> (CompiledScene, Vec<String>, bool) {
+    let raw_theme = track_id
+        .split('_')
+        .next()
+        .unwrap_or("village")
+        .to_ascii_lowercase();
+    let theme = match raw_theme.as_str() {
+        "village" | "forest" | "ice" | "desert" | "tomb" | "mine" | "northeu" | "factory"
+        | "pirate" | "china" | "moonhill" | "gold" | "castle" | "fairy" | "worldcup" | "xmas" => {
+            raw_theme.as_str()
+        }
+        _ => "village",
+    };
+    let candidates = [
+        (
+            format!("item/itemCube/{theme}/zz/itemCube.1s"),
+            format!("KartRider/item/itemCube/{theme}/zz"),
+        ),
+        (
+            format!("item/itemCube/{theme}/cn/itemCube.1s"),
+            format!("KartRider/item/itemCube/{theme}/cn"),
+        ),
+        (
+            "item/itemCube/village/zz/itemCube.1s".to_string(),
+            "KartRider/item/itemCube/village/zz".to_string(),
+        ),
+    ];
+    for (path, tex_dir) in candidates {
+        if let Some((sc, _)) = load_vfs_1s_prop(vfs, &path) {
+            let dirs = vec![
+                tex_dir,
+                format!("KartRider/item/itemCube/{theme}"),
+                "KartRider/item/itemCube".to_string(),
+                "item/itemCube".to_string(),
+            ];
+            return (sc, dirs, true);
+        }
+    }
+    (build_item_cube_scene(), Vec::new(), false)
+}
+
+/// Loads any shipped `.1s` prop (Lucci coin, homing Rocket, WaterBomb, Flag, Target Dummy,
+/// or pure `"firedkart"` animator like `item/banana/fired02.1s`) from VFS.
 fn push_animated_prop_slots(
     vfs: &Vfs,
     vfs_path: &str,
@@ -7109,7 +7795,7 @@ fn push_animated_prop_slots(
     compiled.static_scene.merge_static_batches();
     let has_static = !compiled.static_scene.batches.is_empty();
     let has_dynamic = !compiled.dynamic_scenes.is_empty();
-    if !has_static && !has_dynamic {
+    if !has_static && !has_dynamic && compiled.animator.is_empty() {
         return out;
     }
     for _ in 0..count {

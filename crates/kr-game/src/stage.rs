@@ -2,7 +2,7 @@
 //! `ItemIndiGameStage`, `SpeedTeamGameStage`, `ItemTeamGameStage`).
 
 use glam::{Mat3, Quat, Vec3};
-use kr_net::{GameKartBumpPacket, GameKartPacket, GoNetKart};
+use kr_net::{GameControlPacket, GameKartBumpPacket, GameKartPacket, GoNetKart, ItemControlMsg};
 use kr_physics::{
     BoostKind, GoPlayKart, KartInput, KartKey, KartKeyEvent, KartPhysOverride, KartPhysSpec,
     N2oSlotKind, RailState, StartPose, SurfaceKind, TrackCollisionWorld,
@@ -13,8 +13,8 @@ use crate::ai::AiKart;
 use crate::course::{CourseGraph, KartCourseProgress, TrackCatalog};
 use crate::items::{
     ActiveHazard, ActiveMagnetPull, ActiveMissile, AiLevelTier, AimItemState, FlagState,
-    HazardKind, ItemKind, ItemSlotInventory, ItemTableConfig, RacerItemStatus, RankTier,
-    WorldItemCube, WorldLucciCoin, load_ai_levels,
+    HazardKind, ItemKind, ItemSlotInventory, ItemTableConfig, RacerItemStatus, RankTier, SpinKind,
+    TrappedKind, WorldItemCube, WorldLucciCoin, load_ai_levels,
 };
 use crate::mission::{ActiveMission, MissionConfig, MissionKind, MissionOutcome};
 
@@ -133,6 +133,14 @@ pub enum RaceEvent {
         racer_idx: usize,
         item: ItemKind,
     },
+    /// Fired whenever ANY racer smashes an ItemCube (even when their 2 slots are full) so
+    /// `itemCube/fired01.1s` shatter shards and `itemCube/eaten.ogg` always trigger authentically.
+    ItemCubeBroken {
+        cube_idx: usize,
+        pos: Vec3,
+        racer_idx: usize,
+        item: Option<ItemKind>,
+    },
     ItemUsed {
         racer_idx: usize,
         item: ItemKind,
@@ -142,6 +150,20 @@ pub enum RaceEvent {
         target_idx: usize,
         item: ItemKind,
         blocked: bool,
+    },
+    /// `GoItemEmp` (`0x692e10`) cancelled an active `GoItemUfo` on `target_idx` (same team!),
+    /// triggering `emp/fired01.1s` (lightning-zapped falling UFO) and `emp/affecting.ogg`.
+    EmpClearedUfo {
+        caster_idx: usize,
+        target_idx: usize,
+    },
+    /// `GoItemAngel` activated team-wide halo/wings (`angel/affecting.ogg`).
+    AngelAffect {
+        caster_idx: usize,
+    },
+    /// `GoItemCloud` entered its `666 ms` `Remove` dissipation (`cloud/item02.1s`, `cloud/disappear.ogg`).
+    CloudDissipate {
+        pos: Vec3,
     },
     /// `WaterBomb` / `TimeBomb` transitioned from `Use` (`1000 ms` sky launch/fall) into `Set`
     /// (`1000 ms` erupting ground water dome, `GoItemWaterBomb::onStateChange` `0x74871f`).
@@ -451,6 +473,8 @@ pub struct RaceWorld {
     pub bumped_last_step: bool,
     /// Outbound PvP elastic reaction impulses queued by `resolve_kart_bumps()` for binary relay.
     pub pending_remote_bumps: Vec<GameKartBumpPacket>,
+    /// Outbound PvP Item Mode control events (`NetPacket::Control`) queued for binary relay.
+    pub pending_remote_controls: Vec<GameControlPacket>,
     pub racers_order: Vec<usize>,
     pub lap_splits_ms: Vec<u32>,
     /// Shared `SpeedTeam` blue team booster gauge (`0.0..=1.0`, `[0] = Red`, `[1] = Blue`, `0x80656f`).
@@ -872,6 +896,7 @@ impl RaceWorld {
             local_disconnected: false,
             bumped_last_step: false,
             pending_remote_bumps: Vec::with_capacity(8),
+            pending_remote_controls: Vec::with_capacity(8),
             racers_order: (0..total).collect(),
             lap_splits_ms: Vec::new(),
             team_booster_gauge: [0.0, 0.0],
@@ -1091,6 +1116,140 @@ impl RaceWorld {
             });
         }
         true
+    }
+
+    /// Maps a room network `slot` to its local `RaceWorld` racer index (`0` = local player,
+    /// `1..=remote_karts.len()` = remote PvP peer).
+    pub fn racer_idx_for_slot(&self, slot: u8) -> Option<usize> {
+        if slot == self.config.local_slot {
+            Some(0)
+        } else {
+            self.remote_karts
+                .iter()
+                .position(|r| r.slot == slot)
+                .map(|i| 1 + i)
+        }
+    }
+
+    /// Maps a `RaceWorld` racer index back to its network room `slot` (`None` for AI bots).
+    pub fn slot_for_racer_idx(&self, idx: usize) -> Option<u8> {
+        if idx == 0 {
+            Some(self.config.local_slot)
+        } else {
+            let ri = idx - 1;
+            self.remote_karts.get(ri).map(|r| r.slot)
+        }
+    }
+
+    fn push_remote_item_control(&mut self, msg: ItemControlMsg) {
+        if self.remote_karts.is_empty() || self.pending_remote_controls.len() >= 32 {
+            return;
+        }
+        self.pending_remote_controls
+            .push(msg.to_packet(self.now_ms, self.config.local_slot));
+    }
+
+    /// Applies a peer-relayed `GameControlPacket` (`NetPacket::Control`) carrying an
+    /// `ItemControlMsg` (item cube break, item cast, or trapped breakout).
+    /// Because remote senders always map to `caster_idx >= 1`, this never echoes back out.
+    pub fn apply_remote_control_packet(
+        &mut self,
+        sender_slot: u8,
+        pkt: &GameControlPacket,
+    ) -> bool {
+        let Some(msg) = ItemControlMsg::from_packet(pkt) else {
+            return false;
+        };
+        // Ignore echoed packets from our own slot or unknown senders.
+        if sender_slot == self.config.local_slot {
+            return false;
+        }
+        let Some(caster_idx) = self.racer_idx_for_slot(sender_slot) else {
+            return false;
+        };
+        match msg {
+            ItemControlMsg::CubeBroken {
+                cube_idx,
+                respawn_delay_ms,
+            } => {
+                let c_idx = cube_idx as usize;
+                let Some(cube) = self.cubes.get_mut(c_idx) else {
+                    return false;
+                };
+                let now = self.now_ms;
+                let delay = (respawn_delay_ms as u32).clamp(500, 10_000);
+                if cube.respawn_at_ms <= now {
+                    cube.respawn_at_ms = now + delay;
+                    let cpos = cube.pos;
+                    self.events.push(RaceEvent::ItemCubeBroken {
+                        cube_idx: c_idx,
+                        pos: cpos,
+                        racer_idx: caster_idx,
+                        item: None,
+                    });
+                }
+                true
+            }
+            ItemControlMsg::ItemCast {
+                item_idx,
+                target_slot,
+                pos,
+                fwd,
+            } => {
+                let Some(kind) = ItemKind::from_idx(item_idx as u32) else {
+                    return false;
+                };
+                let net_pos = Vec3::from_array(pos);
+                let net_fwd = Vec3::from_array(fwd);
+                let live_pos = self.racer_pos(caster_idx);
+                let pose_override = if net_pos.is_finite()
+                    && net_fwd.is_finite()
+                    && (net_pos - live_pos).length_squared() <= 60.0 * 60.0
+                {
+                    Some((net_pos, net_fwd.normalize_or(Vec3::Y)))
+                } else {
+                    None
+                };
+                match kind {
+                    ItemKind::Rocket | ItemKind::WaterFly => {
+                        if let Some(t_idx) =
+                            target_slot.and_then(|s| self.racer_idx_for_slot(s))
+                        {
+                            let dur = if kind == ItemKind::WaterFly {
+                                self.item_tables.spec(kind).use_ms.max(2_000)
+                            } else {
+                                self.item_tables.spec(kind).use_ms.max(1_500)
+                            };
+                            self.launch_homing_missile(kind, caster_idx, t_idx, dur);
+                        } else {
+                            self.activate_item_at(caster_idx, kind, pose_override);
+                        }
+                    }
+                    ItemKind::Magnet => {
+                        if let Some(t_idx) =
+                            target_slot.and_then(|s| self.racer_idx_for_slot(s))
+                        {
+                            self.launch_magnet_pull(caster_idx, t_idx);
+                        } else {
+                            self.activate_item_at(caster_idx, kind, pose_override);
+                        }
+                    }
+                    _ => {
+                        self.activate_item_at(caster_idx, kind, pose_override);
+                    }
+                }
+                true
+            }
+            ItemControlMsg::TrappedBreakout { remaining_ms } => {
+                let now = self.now_ms;
+                let clamped = (remaining_ms as u32).min(5_000);
+                let st = self.status_mut(caster_idx);
+                if st.trapped_until_ms > now {
+                    st.trapped_until_ms = st.trapped_until_ms.min(now + clamped);
+                }
+                true
+            }
+        }
     }
 
     /// Hold the race parked on the starting grid while waiting for all room members to finish
@@ -1382,6 +1541,16 @@ impl RaceWorld {
                     .player_status
                     .trapped_until_ms
                     .saturating_sub(breakout_taps.saturating_mul(320));
+                if !self.remote_karts.is_empty() {
+                    let rem = self
+                        .player_status
+                        .trapped_until_ms
+                        .saturating_sub(self.now_ms)
+                        .min(u16::MAX as u32) as u16;
+                    self.push_remote_item_control(ItemControlMsg::TrappedBreakout {
+                        remaining_ms: rem,
+                    });
+                }
             }
         }
         if player_immobilized
@@ -1389,6 +1558,18 @@ impl RaceWorld {
             && !self.player.boost_kind.is_sticky()
         {
             self.player.trigger_boost(0, BoostKind::None);
+        }
+        // Authentic `GoItemRocket::AfterBoost` (`strokeBoost`): pressing Up/Accel right as a Rocket
+        // airborne flip lands triggers a short recovery Mini-Boost (`750 ms`)!
+        if can_move
+            && !self.player_finished
+            && !player_immobilized
+            && self.now_ms < self.player_status.rocket_recover_until_ms
+            && key_events.iter().any(|ev| ev.down && ev.key == KartKey::Accel)
+        {
+            self.player_status.rocket_recover_until_ms = 0;
+            self.player.trigger_boost(750, BoostKind::Mini);
+            self.events.push(RaceEvent::MiniBoost { racer_idx: 0 });
         }
         if !can_move || self.player_finished || player_immobilized {
             input.throttle = 0.0;
@@ -1510,9 +1691,25 @@ impl RaceWorld {
                     impact_speed: self.player.wall_impact_speed,
                 });
             }
-            let sscale = self.player_status.speed_scale(self.now_ms);
-            if sscale < 0.99 {
-                self.player.vel *= sscale.powf(step_ms as f32 * 0.004);
+            // Authentic item physics modulation on player kart:
+            // - `GoItemUfo::onStateChange` (`0x4093cd`: `0.5f` top-speed cap, ~105-115 km/h — NOT stalling to 22 km/h!)
+            // - Trapped / Spinout immobilization smoothly damps horizontal velocity.
+            if self.player_status.is_ufo_slowed(self.now_ms) {
+                let ufo_cap = 30.5f32; // ~110 km/h (0.5x top speed)
+                let h_vel = Vec3::new(self.player.vel.x, self.player.vel.y, 0.0);
+                let h_spd = h_vel.length();
+                if h_spd > ufo_cap {
+                    let blend = 1.0 - (-7.5 * (step_ms as f32 * 0.001)).exp();
+                    let new_spd = h_spd + (ufo_cap - h_spd) * blend;
+                    let scale = new_spd / h_spd;
+                    self.player.vel.x *= scale;
+                    self.player.vel.y *= scale;
+                }
+            }
+            if self.now_ms < self.player_status.trapped_until_ms {
+                self.player.vel *= 0.12f32.powf(step_ms as f32 * 0.004);
+            } else if self.now_ms < self.player_status.spin_until_ms {
+                self.player.vel *= 0.35f32.powf(step_ms as f32 * 0.004);
             }
             let ce = self.course.update_kart(
                 &mut self.player_progress,
@@ -1756,7 +1953,34 @@ impl RaceWorld {
             if can_move && self.config.mode.is_item_mode() {
                 let seed = self.next_rand();
                 let rank = self.rank_of(idx);
-                if let Some(kind) = self.ai_karts[i].poll_use_item(self.now_ms, rank, total, seed) {
+                let now = self.now_ms;
+                let incoming_missile_soon = self.active_missiles.iter().any(|m| {
+                    m.target_idx == idx
+                        && m.started_at_ms.saturating_add(m.duration_ms).saturating_sub(now) <= 800
+                });
+                let ai_team = self.ai_karts[i].team;
+                let team_has_ufo = if self.config.mode.is_team_mode() {
+                    (0..total).any(|r| {
+                        self.racer_team(r) == ai_team && self.status_ref(r).has_active_ufo(now)
+                    })
+                } else {
+                    self.ai_karts[i].status.has_active_ufo(now)
+                };
+                let has_forward_target = if self.config.mode.is_team_mode() {
+                    (0..rank).any(|r| self.racer_team(self.racers_order[r]) != ai_team)
+                        || (self.ai_karts[i].inventory.slots[0] == Some(ItemKind::Magnet) && rank > 0)
+                } else {
+                    rank > 0
+                };
+                if let Some(kind) = self.ai_karts[i].poll_use_item(
+                    now,
+                    rank,
+                    total,
+                    seed,
+                    incoming_missile_soon,
+                    team_has_ufo,
+                    has_forward_target,
+                ) {
                     self.activate_item(idx, kind);
                 }
             }
@@ -2253,6 +2477,7 @@ impl RaceWorld {
                             caster_idx: usize::MAX,
                             target_idx: 0,
                             start_pos: spawn_pos,
+                            launch_fwd: self.player.forward,
                             pos: spawn_pos,
                             prev_pos: spawn_pos,
                             dir: self.player.forward,
@@ -2278,7 +2503,7 @@ impl RaceWorld {
                     {
                         self.triggered_road_zones.push(cur_tag);
                         m.special_trigger_stage = m.special_trigger_stage.saturating_add(1);
-                        self.player_status.devil_until_ms = self.now_ms + 5_000;
+                        self.player_status.apply_devil(self.now_ms, 1_000, 5_000);
                         self.events.push(RaceEvent::ItemUsed {
                             racer_idx: usize::MAX,
                             item: ItemKind::Devil,
@@ -2293,11 +2518,34 @@ impl RaceWorld {
                     } else if zone_hit && cur_tag == "cloud70" {
                         self.triggered_road_zones.push(cur_tag);
                         self.player_status.cloud_until_ms = self.now_ms + 3_500;
+                        let (c_pt, c_dir) = self.course.sample_ahead(&self.player_progress, 26.0);
+                        self.hazards.push(ActiveHazard {
+                            kind: HazardKind::Cloud,
+                            owner_idx: usize::MAX,
+                            attached_to_racer: None,
+                            pos: c_pt,
+                            launch_pos: c_pt,
+                            launch_fwd: c_dir,
+                            drop_fwd: c_dir,
+                            radius: 10.0,
+                            launched_at_ms: self.now_ms,
+                            activate_at_ms: self.now_ms + 666,
+                            expires_at_ms: self.now_ms + 30_666,
+                            remove_started_ms: 0,
+                            triggered: false,
+                            detonated: false,
+                            hit_mask: 0,
+                            balloon_scale: 1.0,
+                        });
+                        self.events.push(RaceEvent::ItemUsed {
+                            racer_idx: 0,
+                            item: ItemKind::Cloud,
+                        });
                         m.set_hint("前方云雾弥漫！稳住车头冲向终点！", 2800);
                     } else if m.special_trigger_stage == 0 && m.elapsed_ms >= 2_500 {
                         // Fallback if track lacks section tag
                         m.special_trigger_stage = 1;
-                        self.player_status.devil_until_ms = self.now_ms + 5_000;
+                        self.player_status.apply_devil(self.now_ms, 1_000, 5_000);
                         self.events.push(RaceEvent::ItemUsed {
                             racer_idx: usize::MAX,
                             item: ItemKind::Devil,
@@ -2325,6 +2573,7 @@ impl RaceWorld {
                             self.hazards.push(ActiveHazard {
                                 kind: HazardKind::WaterBomb,
                                 owner_idx: usize::MAX,
+                                attached_to_racer: None,
                                 pos: pt,
                                 launch_pos: pt,
                                 launch_fwd: dir,
@@ -2335,6 +2584,7 @@ impl RaceWorld {
                                 launched_at_ms: act.saturating_sub(1_000),
                                 activate_at_ms: act,
                                 expires_at_ms: act + 1_200,
+                                remove_started_ms: 0,
                                 triggered: false,
                                 detonated: false,
                                 hit_mask: 0,
@@ -2356,6 +2606,7 @@ impl RaceWorld {
                             caster_idx: usize::MAX,
                             target_idx: 0,
                             start_pos: spawn_pos,
+                            launch_fwd: self.player.forward,
                             pos: spawn_pos,
                             prev_pos: spawn_pos,
                             dir: self.player.forward,
@@ -2431,14 +2682,16 @@ impl RaceWorld {
                             self.hazards.push(ActiveHazard {
                                 kind: HazardKind::TimeBomb,
                                 owner_idx: usize::MAX,
+                                attached_to_racer: None,
                                 pos: drop_pt,
                                 launch_pos: drop_pt,
                                 launch_fwd: ally.forward,
                                 drop_fwd: ally.forward,
-                                radius: 12.0,
+                                radius: 15.0,
                                 launched_at_ms: self.now_ms,
                                 activate_at_ms: self.now_ms + 1_000,
                                 expires_at_ms: self.now_ms + 2_000,
+                                remove_started_ms: 0,
                                 triggered: false,
                                 detonated: false,
                                 hit_mask: 0,
@@ -2449,14 +2702,19 @@ impl RaceWorld {
                     } else if zone_hit && cur_tag == "event:ufo" {
                         self.triggered_road_zones.push(cur_tag);
                         let p_team = self.config.player_team;
-                        if !self.player_status.has_shield(self.now_ms) {
-                            self.player_status.ufo_until_ms = self.now_ms + 3_500;
-                        }
+                        // Authentic `GoItemUfo`: unblockable by Shield/Angel — EMP clears the whole team!
+                        self.player_status.apply_ufo(self.now_ms, 1_500, 3_000);
                         for ai in &mut self.ai_karts {
-                            if ai.team == p_team && !ai.status.has_shield(self.now_ms) {
-                                ai.status.ufo_until_ms = self.now_ms + 3_500;
+                            if ai.team == p_team {
+                                ai.status.apply_ufo(self.now_ms, 1_500, 3_000);
                             }
                         }
+                        self.events.push(RaceEvent::ItemHit {
+                            attacker_idx: usize::MAX,
+                            target_idx: 0,
+                            item: ItemKind::Ufo,
+                            blocked: false,
+                        });
                         m.set_hint("UFO 减速干扰！使用电磁波解除减速助红队夺冠！", 3000);
                     }
                 }
@@ -3118,7 +3376,9 @@ impl RaceWorld {
             if idx == caster_idx {
                 continue;
             }
-            if is_team && self.racer_team(idx) == caster_team {
+            // Binary-exact (`item_magnet.asm`): Rocket skips teammates in Team mode, whereas
+            // Magnet CAN lock onto teammates for iconic Team Item slingshot pulls!
+            if is_team && item != ItemKind::Magnet && self.racer_team(idx) == caster_team {
                 continue;
             }
             if idx >= ai_base {
@@ -3257,8 +3517,18 @@ impl RaceWorld {
     ) {
         // Exact `0x65ae10..0x65ae56`: missile spawns 1 m ahead of caster (Z offset `+1.0` comes from
         // the `0x65df5a` parabolic arc so it is not double-counted).
-        let start_pos = self.racer_pos(caster_idx) + self.racer_fwd(caster_idx);
-        let dir = (self.racer_pos(target_idx) - start_pos).normalize_or(self.racer_fwd(caster_idx));
+        let launch_fwd = self.racer_fwd(caster_idx).normalize_or(Vec3::Y);
+        let caster_pos = self.racer_pos(caster_idx);
+        let start_pos = caster_pos + launch_fwd;
+        if caster_idx == 0 && !self.remote_karts.is_empty() {
+            self.push_remote_item_control(ItemControlMsg::ItemCast {
+                item_idx: kind.to_idx(),
+                target_slot: self.slot_for_racer_idx(target_idx),
+                pos: caster_pos.to_array(),
+                fwd: launch_fwd.to_array(),
+            });
+        }
+        let dir = (self.racer_pos(target_idx) - start_pos).normalize_or(launch_fwd);
         self.events.push(RaceEvent::ItemUsed {
             racer_idx: caster_idx,
             item: kind,
@@ -3272,6 +3542,7 @@ impl RaceWorld {
             caster_idx,
             target_idx,
             start_pos,
+            launch_fwd,
             pos: start_pos,
             prev_pos: start_pos,
             dir,
@@ -3284,12 +3555,27 @@ impl RaceWorld {
     pub fn launch_magnet_pull(&mut self, caster_idx: usize, target_idx: usize) {
         let now = self.now_ms;
         let dur_ms = self.item_tables.spec(ItemKind::Magnet).use_ms.max(2500);
-        self.status_mut(caster_idx).magnet_until_ms = now + dur_ms;
+        {
+            let st = self.status_mut(caster_idx);
+            st.magnet_started_ms = now;
+            st.magnet_until_ms = now + dur_ms;
+        }
         self.active_magnets.push(ActiveMagnetPull {
             caster_idx,
             target_idx,
+            started_at_ms: now,
             until_ms: now + dur_ms,
         });
+        if caster_idx == 0 && !self.remote_karts.is_empty() {
+            let caster_pos = self.racer_pos(0);
+            let caster_fwd = self.racer_fwd(0).normalize_or(Vec3::Y);
+            self.push_remote_item_control(ItemControlMsg::ItemCast {
+                item_idx: ItemKind::Magnet.to_idx(),
+                target_slot: self.slot_for_racer_idx(target_idx),
+                pos: caster_pos.to_array(),
+                fwd: caster_fwd.to_array(),
+            });
+        }
         self.events.push(RaceEvent::ItemUsed {
             racer_idx: caster_idx,
             item: ItemKind::Magnet,
@@ -3302,7 +3588,8 @@ impl RaceWorld {
         });
     }
 
-    /// Steps all in-flight parabolic homing missiles (`0x65d3c0` case 1) and resolves impact on arrival.
+    /// Steps all in-flight homing projectiles (`Rocket` parabolic arc `0x65d3c0` & `WaterFly`
+    /// `0..400 ms` rise + cubic Bézier curve `0x74e260`) and resolves impact on arrival.
     fn step_active_missiles(&mut self) {
         if self.active_missiles.is_empty() {
             return;
@@ -3318,20 +3605,42 @@ impl RaceWorld {
                 continue;
             }
             let target_pos = self.racer_pos(target_idx);
+            let target_fwd = self.racer_fwd(target_idx).normalize_or(Vec3::Y);
             let m = &mut self.active_missiles[idx];
             let elapsed = now.saturating_sub(m.started_at_ms);
             let dur = m.duration_ms.max(1);
-            let s = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
-            // Exact `0x65d3c0` (`0x65de9e..0x65df64`) homing curve + parabolic Z arc peaking at +4m:
-            // original applies `pos += (target - pos) * s^2` per tick (framerate-independent continuous
-            // curve `u = (1 - e^(-3.5*s^2)) / (1 - e^-3.5)` launches cleanly into center frame and
-            // closes smoothly onto the target at `s = 1.0`).
-            let u = ((1.0 - (-3.5 * s * s).exp()) / (1.0 - (-3.5f32).exp())).clamp(0.0, 1.0);
-            let base_pos = m.start_pos.lerp(target_pos, u);
-            let tf = elapsed as f32;
-            let df = dur as f32;
-            let z_arc = ((tf - df) * tf) * (-12.0 / (df * df)) + 1.0;
-            let next_pos = base_pos + Vec3::Z * z_arc;
+            let next_pos = if m.kind == ItemKind::WaterFly {
+                // Binary-exact `GoItemWaterfly::onUpdate` (`0x74e260`):
+                // `0..400 ms`: vertical buzzing ascent above caster;
+                // `400..dur`: cubic Bézier (`P1 = launch + fwd * dist_a`, `P2 = target - target_fwd * dist_b`).
+                let rise_ms = (dur / 5).clamp(200, 400);
+                let rise_top = m.start_pos + Vec3::Z * 3.8;
+                if elapsed < rise_ms {
+                    let rt = elapsed as f32 / rise_ms as f32;
+                    m.start_pos.lerp(rise_top, rt)
+                } else {
+                    let t = ((elapsed - rise_ms) as f32 / (dur - rise_ms).max(1) as f32).clamp(0.0, 1.0);
+                    let sep = (target_pos - rise_top).length();
+                    let p0 = rise_top;
+                    let p1 = rise_top + m.launch_fwd * (sep * 0.75).clamp(18.0, 140.0) + Vec3::Z * 8.0;
+                    let p2 = target_pos - target_fwd * (sep * 0.40).clamp(10.0, 50.0) + Vec3::Z * 4.5;
+                    let p3 = target_pos + Vec3::Z * 1.4;
+                    let omt = 1.0 - t;
+                    p0 * (omt * omt * omt)
+                        + p1 * (3.0 * omt * omt * t)
+                        + p2 * (3.0 * omt * t * t)
+                        + p3 * (t * t * t)
+                }
+            } else {
+                // Exact `0x65d3c0` (`0x65de9e..0x65df64`) homing curve + parabolic Z arc peaking at +4m.
+                let s = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
+                let u = ((1.0 - (-3.5 * s * s).exp()) / (1.0 - (-3.5f32).exp())).clamp(0.0, 1.0);
+                let base_pos = m.start_pos.lerp(target_pos, u);
+                let tf = elapsed as f32;
+                let df = dur as f32;
+                let z_arc = ((tf - df) * tf) * (-12.0 / (df * df)) + 1.0;
+                base_pos + Vec3::Z * z_arc
+            };
             let delta = next_pos - m.pos;
             m.prev_pos = m.pos;
             m.pos = next_pos;
@@ -3348,14 +3657,18 @@ impl RaceWorld {
 
         let ai_base = self.ai_base();
         for (kind, caster_idx, target_idx) in arrived {
-            let blocked = self.status_mut(target_idx).try_block_attack(now);
+            let blocked = self.status_mut(target_idx).try_block_attack(now, kind);
             let spec = self.item_tables.spec(kind).clone();
             if !blocked {
                 if kind == ItemKind::WaterFly {
-                    self.status_mut(target_idx).trapped_until_ms = now + spec.affect_ms;
-                    self.damp_racer_velocity(target_idx, 0.2, 3.2);
+                    // Authentic `waterFly/item.bml`: `Affect 1000 ms + EscapeAffect 2000 ms = 3000 ms`
+                    // (accelerated by rapid `←/→` tapping `-320 ms/tap`!).
+                    self.status_mut(target_idx)
+                        .apply_trapped(now, 3_000, TrappedKind::WaterFly);
+                    self.damp_racer_velocity(target_idx, 0.20, 3.2);
                 } else {
-                    self.status_mut(target_idx).spin_until_ms = now + spec.affect_ms;
+                    self.status_mut(target_idx)
+                        .apply_spin(now, spec.affect_ms.max(1_500), SpinKind::Rocket);
                     let factor = if target_idx == 0 { 0.25 } else { 0.18 };
                     let z_kick = if target_idx == 0 { 7.5 } else { 0.0 };
                     self.damp_racer_velocity(target_idx, factor, z_kick);
@@ -3388,7 +3701,8 @@ impl RaceWorld {
         }
     }
 
-    /// Applies authentic 4000N magnetic pull (`GoItemMagnet`, `0x660550`) toward each locked target.
+    /// Applies authentic 4000N magnetic pull (`GoItemMagnet`, `0x660550`) toward each locked target
+    /// for BOTH player and AI casters, guarded so overtaking the target never pulls backward!
     fn step_active_magnets(&mut self, step_ms: u32) {
         if self.active_magnets.is_empty() {
             return;
@@ -3396,21 +3710,30 @@ impl RaceWorld {
         let now = self.now_ms;
         let dt_s = step_ms as f32 * 0.001;
         let total = self.total_racers();
+        let ai_base = self.ai_base();
         for mag in &self.active_magnets {
-            if now >= mag.until_ms || mag.target_idx >= total {
+            if now >= mag.until_ms || mag.target_idx >= total || mag.caster_idx >= total {
                 continue;
             }
             let target_pos = self.racer_pos(mag.target_idx);
             let caster_pos = self.racer_pos(mag.caster_idx);
+            let caster_fwd = self.racer_fwd(mag.caster_idx).normalize_or(Vec3::Y);
             let diff = target_pos - caster_pos;
-            let dist = diff.length();
-            if dist > 2.5 && mag.caster_idx == 0 {
-                let pull_dir = Vec3::new(diff.x, diff.y, 0.0).normalize_or_zero();
-                // Authentic `4000 N / mass (~145 kg) ≈ 27.5 m/s²` forward magnetic pull capped safely!
-                self.player.vel += pull_dir * (26.5 * dt_s);
-                let spd = self.player.vel.length();
-                if spd > 82.0 {
-                    self.player.vel *= 82.0 / spd;
+            let fwd_proj = diff.dot(caster_fwd);
+            // Forward-hemisphere guard: stop pulling once caster overtakes target!
+            if fwd_proj > 1.5 && diff.length() > 2.5 {
+                if mag.caster_idx == 0 {
+                    let pull_dir = Vec3::new(diff.x, diff.y, 0.0).normalize_or_zero();
+                    // Authentic `4000 N / mass (~145 kg) ≈ 27.5 m/s²` forward magnetic pull capped safely!
+                    self.player.vel += pull_dir * (26.5 * dt_s);
+                    let spd = self.player.vel.length();
+                    if spd > 82.0 {
+                        self.player.vel *= 82.0 / spd;
+                    }
+                } else if mag.caster_idx >= ai_base {
+                    if let Some(ai) = self.ai_karts.get_mut(mag.caster_idx - ai_base) {
+                        ai.speed = (ai.speed + 24.0 * dt_s).min(78.0);
+                    }
                 }
             }
         }
@@ -3538,6 +3861,20 @@ impl RaceWorld {
                     } else {
                         self.ai_karts[r_idx - remote_end].inventory.push_item(rolled)
                     };
+                    self.events.push(RaceEvent::ItemCubeBroken {
+                        cube_idx: c_idx,
+                        pos: cpos,
+                        racer_idx: r_idx,
+                        item: pushed.then_some(rolled),
+                    });
+                    if r_idx == 0 && !self.remote_karts.is_empty() {
+                        if let Ok(cube_idx_u16) = u16::try_from(c_idx) {
+                            self.push_remote_item_control(ItemControlMsg::CubeBroken {
+                                cube_idx: cube_idx_u16,
+                                respawn_delay_ms: 3000,
+                            });
+                        }
+                    }
                     if pushed {
                         self.events.push(RaceEvent::ItemPickedUp {
                             racer_idx: r_idx,
@@ -3547,6 +3884,17 @@ impl RaceWorld {
                     break;
                 }
             }
+        }
+    }
+
+    pub fn status_ref(&self, idx: usize) -> &RacerItemStatus {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            &self.player_status
+        } else if idx < remote_end {
+            &self.remote_karts[idx - 1].status
+        } else {
+            &self.ai_karts[idx - remote_end].status
         }
     }
 
@@ -3574,16 +3922,42 @@ impl RaceWorld {
     }
 
     pub fn activate_item(&mut self, caster_idx: usize, kind: ItemKind) {
-        self.events.push(RaceEvent::ItemUsed {
-            racer_idx: caster_idx,
-            item: kind,
-        });
+        self.activate_item_at(caster_idx, kind, None);
+    }
+
+    fn activate_item_at(
+        &mut self,
+        caster_idx: usize,
+        kind: ItemKind,
+        pose_override: Option<(Vec3, Vec3)>,
+    ) {
         let now = self.now_ms;
         let spec = self.item_tables.spec(kind).clone();
-        let caster_pos = self.racer_pos(caster_idx);
-        let caster_fwd = self.racer_fwd(caster_idx);
+        let (caster_pos, caster_fwd) = pose_override.unwrap_or_else(|| {
+            (
+                self.racer_pos(caster_idx),
+                self.racer_fwd(caster_idx).normalize_or(Vec3::Y),
+            )
+        });
         let remote_end = self.ai_base();
         let total = self.total_racers();
+
+        // Projectile & tether items emit their own `ItemUsed` + `ItemControlMsg::ItemCast` inside
+        // `launch_homing_missile` / `launch_magnet_pull` so events are never double-emitted!
+        if !matches!(kind, ItemKind::Rocket | ItemKind::WaterFly | ItemKind::Magnet) {
+            self.events.push(RaceEvent::ItemUsed {
+                racer_idx: caster_idx,
+                item: kind,
+            });
+            if caster_idx == 0 && !self.remote_karts.is_empty() {
+                self.push_remote_item_control(ItemControlMsg::ItemCast {
+                    item_idx: kind.to_idx(),
+                    target_slot: None,
+                    pos: caster_pos.to_array(),
+                    fwd: caster_fwd.to_array(),
+                });
+            }
+        }
 
         match kind {
             ItemKind::Booster => {
@@ -3594,31 +3968,61 @@ impl RaceWorld {
                 }
             }
             ItemKind::Shield => {
-                self.status_mut(caster_idx).shield_until_ms = now + spec.use_ms;
+                self.status_mut(caster_idx).apply_shield(now, spec.use_ms.max(2_000));
             }
             ItemKind::Angel => {
+                let use_ms = spec.use_ms.max(500);
+                let affect_ms = spec.affect_ms.max(4_000);
                 if self.config.mode.is_team_mode() {
                     let caster_team = self.racer_team(caster_idx);
                     for r in 0..total {
                         if self.racer_team(r) == caster_team {
-                            self.status_mut(r).angel_until_ms = now + spec.affect_ms;
+                            self.status_mut(r).apply_angel(now, use_ms, affect_ms);
                         }
                     }
                 } else {
-                    self.status_mut(caster_idx).angel_until_ms = now + spec.affect_ms;
+                    self.status_mut(caster_idx).apply_angel(now, use_ms, affect_ms);
                 }
+                self.events.push(RaceEvent::AngelAffect { caster_idx });
             }
             ItemKind::Emp => {
-                let st = self.status_mut(caster_idx);
-                st.ufo_until_ms = 0;
-                st.devil_until_ms = 0;
+                // Binary-exact `GoItemEmp::onStateChange` (`0x692e10..0x692f7b`):
+                // loops over ALL karts on the caster's team and cancels ONLY active `GoItemUfo`
+                // (`0x4089e0`), NEVER `Devil`!
+                let is_team = self.config.mode.is_team_mode();
+                let caster_team = self.racer_team(caster_idx);
+                for r in 0..total {
+                    let same_side = if is_team {
+                        self.racer_team(r) == caster_team
+                    } else {
+                        r == caster_idx
+                    };
+                    if same_side && self.status_mut(r).clear_ufo_by_emp(now) {
+                        self.events.push(RaceEvent::EmpClearedUfo {
+                            caster_idx,
+                            target_idx: r,
+                        });
+                    }
+                }
             }
             ItemKind::Magnet => {
-                self.status_mut(caster_idx).magnet_until_ms = now + spec.use_ms;
-                if caster_idx == 0 {
-                    self.player.trigger_boost(1500, BoostKind::Normal);
-                } else if caster_idx >= remote_end {
-                    self.ai_karts[caster_idx - remote_end].trigger_boost(1500, now, 1.35);
+                // AI / direct cast: lock onto best valid kart ahead (including teammates in Team Mode!)
+                let (_, _, target_opt) = self.eval_aim_target(caster_idx, ItemKind::Magnet);
+                let fallback_target = target_opt.or_else(|| {
+                    let rank = self.rank_of(caster_idx);
+                    if rank > 0 {
+                        Some(self.racers_order[rank - 1])
+                    } else {
+                        None
+                    }
+                });
+                if let Some(t_idx) = fallback_target {
+                    self.launch_magnet_pull(caster_idx, t_idx);
+                } else {
+                    self.events.push(RaceEvent::ItemUsed {
+                        racer_idx: caster_idx,
+                        item: ItemKind::Magnet,
+                    });
                 }
             }
             ItemKind::Banana => {
@@ -3626,14 +4030,16 @@ impl RaceWorld {
                 self.hazards.push(ActiveHazard {
                     kind: HazardKind::Banana,
                     owner_idx: caster_idx,
+                    attached_to_racer: None,
                     pos: drop_pos,
-                    launch_pos: drop_pos,
+                    launch_pos: caster_pos - caster_fwd * 0.8,
                     launch_fwd: caster_fwd,
                     drop_fwd: caster_fwd,
                     radius: spec.size.max(2.0),
                     launched_at_ms: now,
-                    activate_at_ms: now + spec.use_ms,
-                    expires_at_ms: now + spec.use_ms + spec.set_ms,
+                    activate_at_ms: now + spec.use_ms.max(500),
+                    expires_at_ms: now + spec.use_ms.max(500) + spec.set_ms.max(30_000),
+                    remove_started_ms: 0,
                     triggered: false,
                     detonated: false,
                     hit_mask: 0,
@@ -3641,25 +4047,57 @@ impl RaceWorld {
                 });
             }
             ItemKind::Cloud => {
-                let drop_pos = caster_pos - caster_fwd * 4.0;
+                // Binary-exact `GoItemCloud` (`0x61c0c8`): `20 m` wide x `5 m` tall opaque 3D fog
+                // wall placed behind caster along the road (`Use 666 ms` -> `Set 30000 ms` -> `Remove 666 ms`).
+                let drop_pos = caster_pos - caster_fwd * 4.5;
+                let use_ms = spec.use_ms.max(666);
+                let set_ms = spec.set_ms.max(30_000);
                 self.hazards.push(ActiveHazard {
                     kind: HazardKind::Cloud,
                     owner_idx: caster_idx,
+                    attached_to_racer: None,
                     pos: drop_pos,
-                    launch_pos: drop_pos,
+                    launch_pos: caster_pos,
                     launch_fwd: caster_fwd,
                     drop_fwd: caster_fwd,
-                    radius: 8.0,
+                    radius: 10.0,
                     launched_at_ms: now,
-                    activate_at_ms: now + spec.use_ms,
-                    expires_at_ms: now + spec.use_ms + spec.set_ms,
+                    activate_at_ms: now + use_ms,
+                    expires_at_ms: now + use_ms + set_ms,
+                    remove_started_ms: 0,
                     triggered: false,
                     detonated: false,
                     hit_mask: 0,
                     balloon_scale: 1.0,
                 });
             }
-            ItemKind::WaterBomb | ItemKind::TimeBomb => {
+            ItemKind::TimeBomb => {
+                // Binary-exact `GoItemTimebomb` (`0x4ab6e0..0x4ad390`):
+                // Attaches a live `3000 ms` ticking fuse directly ON THE CASTER'S KART (with
+                // accelerating blink warning), then detonates a huge `15.0 m` water dome at the
+                // caster's LIVE position (`Set 1000 ms`), trapping everyone inside!
+                let use_ms = spec.use_ms.max(3_000);
+                let set_ms = spec.set_ms.max(1_000);
+                self.hazards.push(ActiveHazard {
+                    kind: HazardKind::TimeBomb,
+                    owner_idx: caster_idx,
+                    attached_to_racer: Some(caster_idx),
+                    pos: caster_pos,
+                    launch_pos: caster_pos,
+                    launch_fwd: caster_fwd,
+                    drop_fwd: caster_fwd,
+                    radius: spec.size.max(15.0),
+                    launched_at_ms: now,
+                    activate_at_ms: now + use_ms,
+                    expires_at_ms: now + use_ms + set_ms,
+                    remove_started_ms: 0,
+                    triggered: false,
+                    detonated: false,
+                    hit_mask: 0,
+                    balloon_scale: 1.0,
+                });
+            }
+            ItemKind::WaterBomb => {
                 let prog = if caster_idx == 0 {
                     self.player_progress.clone()
                 } else if caster_idx < remote_end {
@@ -3668,21 +4106,12 @@ impl RaceWorld {
                     self.ai_karts[caster_idx - remote_end].progress.clone()
                 };
                 // Authentic `GoItemWaterBomb::ctor` (`0x746bb4`: `0x43480000 = 200.0f` ahead along road spline).
-                let throw_dist = if kind == ItemKind::WaterBomb {
-                    200.0
-                } else {
-                    48.0
-                };
-                let (mut drop_pt, drop_dir) = self.course.sample_ahead(&prog, throw_dist);
+                let (mut drop_pt, drop_dir) = self.course.sample_ahead(&prog, 200.0);
                 let is_0x11_wb = caster_idx == 0
-                    && kind == ItemKind::WaterBomb
                     && self
                         .mission
                         .as_ref()
                         .is_some_and(|m| m.config.special_drill == "waterbomb_target");
-                // On `0x11` WaterBomb Practice (`village_C108`), `event:waterbomb` spans `x=590..572`
-                // (`220..202 m` ahead of `target0`) and the painted "CTRL" road mark sits at `x=567..573`
-                // (`196..203 m` ahead). Gently snap onto `target0` anywhere across that marked window.
                 if is_0x11_wb {
                     if let Some(t) = self
                         .ai_karts
@@ -3695,34 +4124,34 @@ impl RaceWorld {
                         }
                     }
                 }
+                let use_ms = spec.use_ms.max(1_000);
+                let set_ms = spec.set_ms.max(1_000);
                 self.hazards.push(ActiveHazard {
-                    kind: if kind == ItemKind::WaterBomb {
-                        HazardKind::WaterBomb
-                    } else {
-                        HazardKind::TimeBomb
-                    },
+                    kind: HazardKind::WaterBomb,
                     owner_idx: caster_idx,
+                    attached_to_racer: None,
                     pos: drop_pt,
                     launch_pos: caster_pos + caster_fwd * 2.0,
                     launch_fwd: caster_fwd,
                     drop_fwd: drop_dir,
                     radius: spec.size.max(10.0),
                     launched_at_ms: now,
-                    activate_at_ms: now + spec.use_ms,
-                    expires_at_ms: now + spec.use_ms + spec.set_ms,
+                    activate_at_ms: now + use_ms,
+                    expires_at_ms: now + use_ms + set_ms,
+                    remove_started_ms: 0,
                     triggered: false,
                     detonated: false,
                     hit_mask: 0,
-                    // `ChallengeItemStage` (`0x739dde`: `push 0x40a00000` = `5.0f`) scales `fired02.1s`
-                    // 5.0x around the 8 m Captain Lodumani (`target.1s`) target!
                     balloon_scale: if is_0x11_wb { 5.0 } else { 1.0 },
                 });
             }
             ItemKind::Rocket | ItemKind::WaterFly => {
+                // Unified real-projectile launch for BOTH player WaterFly AND AI Rocket/WaterFly!
+                // Never instant-hit: flies 1500 ms (Rocket) or 2000 ms (WaterFly) with incoming
+                // red Alert crosshair so the victim can react with Shield / Angel!
                 let rank = self.rank_of(caster_idx);
                 let target_opt = if self.config.mode.is_team_mode() {
                     let caster_team = self.racer_team(caster_idx);
-                    // Target the closest ENEMY ahead of caster; never shoot a teammate!
                     (0..rank)
                         .rev()
                         .map(|r| self.racers_order[r])
@@ -3733,36 +4162,42 @@ impl RaceWorld {
                     None
                 };
                 if let Some(target_idx) = target_opt {
-                    let blocked = self.status_mut(target_idx).try_block_attack(now);
-                    if !blocked {
-                        self.status_mut(target_idx).trapped_until_ms = now + spec.affect_ms;
-                        let factor = if target_idx == 0 { 0.25 } else { 0.2 };
-                        let z_kick = if target_idx == 0 { 7.5 } else { 0.0 };
-                        self.damp_racer_velocity(target_idx, factor, z_kick);
-                    }
-                    self.events.push(RaceEvent::ItemHit {
-                        attacker_idx: caster_idx,
-                        target_idx,
+                    let dur = if kind == ItemKind::WaterFly {
+                        spec.use_ms.max(2_000)
+                    } else {
+                        spec.use_ms.max(1_500)
+                    };
+                    self.launch_homing_missile(kind, caster_idx, target_idx, dur);
+                } else {
+                    self.events.push(RaceEvent::ItemUsed {
+                        racer_idx: caster_idx,
                         item: kind,
-                        blocked,
                     });
                 }
             }
             ItemKind::Ufo => {
                 let target_opt = if self.config.mode.is_team_mode() {
                     let caster_team = self.racer_team(caster_idx);
-                    // Lock onto the highest-ranked ENEMY racer!
                     self.racers_order
                         .iter()
                         .copied()
                         .find(|&idx| self.racer_team(idx) != caster_team)
                 } else {
-                    self.racers_order.first().copied().filter(|&idx| idx != caster_idx)
+                    self.racers_order
+                        .first()
+                        .copied()
+                        .filter(|&idx| idx != caster_idx)
                 };
                 if let Some(target_idx) = target_opt {
-                    let blocked = self.status_mut(target_idx).try_block_attack(now);
+                    // Binary-exact `GoItemUfo`: NOT blocked by Shield or Angel (countered only by EMP!).
+                    // `Use` (`1500 ms` swoop-in) -> `Affect` (`3000 ms` 0.5x top-speed cap) -> `PostAffect` (`500 ms`).
+                    let blocked = self.status_mut(target_idx).try_block_attack(now, ItemKind::Ufo);
                     if !blocked {
-                        self.status_mut(target_idx).ufo_until_ms = now + spec.affect_ms;
+                        self.status_mut(target_idx).apply_ufo(
+                            now,
+                            spec.use_ms.max(1_500),
+                            spec.affect_ms.max(3_000),
+                        );
                     }
                     self.events.push(RaceEvent::ItemHit {
                         attacker_idx: caster_idx,
@@ -3775,11 +4210,14 @@ impl RaceWorld {
             ItemKind::Devil => {
                 let is_team = self.config.mode.is_team_mode();
                 let caster_team = self.racer_team(caster_idx);
+                let affect_ms = spec.affect_ms.max(5_000);
                 for r in 0..total {
                     if r != caster_idx && (!is_team || self.racer_team(r) != caster_team) {
-                        let blocked = self.status_mut(r).try_block_attack(now);
+                        // Binary-exact `GoItemDevil`: blocked ONLY by Angel (`0x5d7a5c`), NOT regular Shield!
+                        // `Preaffect` (`1000 ms` overhead spinning devil warning) -> `Affect` (`5000 ms` inverted controls).
+                        let blocked = self.status_mut(r).try_block_attack(now, ItemKind::Devil);
                         if !blocked {
-                            self.status_mut(r).devil_until_ms = now + spec.affect_ms;
+                            self.status_mut(r).apply_devil(now, 1_000, affect_ms);
                         }
                         self.events.push(RaceEvent::ItemHit {
                             attacker_idx: caster_idx,
@@ -3796,15 +4234,42 @@ impl RaceWorld {
     fn step_hazards(&mut self) {
         let now = self.now_ms;
         let total = self.total_racers();
-        let is_team_mode = self.config.mode.is_team_mode();
-        let player_team = self.config.player_team;
         let remote_len = self.remote_karts.len();
         let mut hits: Vec<(usize, usize, HazardKind)> = Vec::new();
         let mut detonations: Vec<(Vec3, ItemKind)> = Vec::new();
+        let mut cloud_dissipations: Vec<Vec3> = Vec::new();
+
+        // Live-track caster-attached TimeBombs during their `3000 ms` `Use` fuse (`0x4ac19a`).
+        let mut attached_updates: Vec<(usize, Vec3, Vec3)> = Vec::new();
+        for (hi, h) in self.hazards.iter().enumerate() {
+            if let Some(c_idx) = h.attached_to_racer {
+                if now < h.activate_at_ms && c_idx < total {
+                    attached_updates.push((hi, self.racer_pos(c_idx), self.racer_fwd(c_idx)));
+                }
+            }
+        }
+        for (hi, c_pos, c_fwd) in attached_updates {
+            if let Some(h) = self.hazards.get_mut(hi) {
+                h.pos = c_pos;
+                h.drop_fwd = c_fwd.normalize_or(Vec3::Y);
+            }
+        }
 
         for h in &mut self.hazards {
+            // Cloud `Remove` (`666 ms` dissipation `item02.1s`): trigger when `expires_at_ms` arrives.
+            if h.kind == HazardKind::Cloud && now >= h.expires_at_ms {
+                if h.remove_started_ms == 0 {
+                    h.remove_started_ms = now;
+                    cloud_dissipations.push(h.pos);
+                }
+                continue;
+            }
             if h.triggered || now < h.activate_at_ms || now >= h.expires_at_ms {
                 continue;
+            }
+            // Detach TimeBomb at exact detonation instant so the 15 m water dome stays planted at blast site.
+            if h.attached_to_racer.is_some() {
+                h.attached_to_racer = None;
             }
             if !h.detonated && matches!(h.kind, HazardKind::WaterBomb | HazardKind::TimeBomb) {
                 h.detonated = true;
@@ -3815,55 +4280,42 @@ impl RaceWorld {
                 };
                 detonations.push((h.pos, item_k));
             }
-            let owner_team = if h.owner_idx == usize::MAX {
-                player_team.other()
-            } else if h.owner_idx == 0 {
-                player_team
-            } else if h.owner_idx <= remote_len {
-                self.remote_karts[h.owner_idx - 1].team
-            } else {
-                self.ai_karts
-                    .get(h.owner_idx - 1 - remote_len)
-                    .map(|a| a.team)
-                    .unwrap_or(player_team.other())
-            };
+            if h.kind == HazardKind::Cloud {
+                // Cloud is a pure `20 m x 5 m` opaque 3D vision blocker (`0x61c0c8`) — no status stun.
+                continue;
+            }
             for r_idx in 0..total {
-                let (rpos, rteam, already_hit_target) = if r_idx == 0 {
-                    (self.player.pos, player_team, false)
+                let (rpos, already_hit_target) = if r_idx == 0 {
+                    (self.player.pos, false)
                 } else if r_idx <= remote_len {
-                    let rk = &self.remote_karts[r_idx - 1];
-                    (rk.net.pos, rk.team, false)
+                    (self.remote_karts[r_idx - 1].net.pos, false)
                 } else {
                     let ai = &self.ai_karts[r_idx - 1 - remote_len];
-                    (ai.pos, ai.team, ai.is_stationary_target && ai.target_hit_done)
+                    (ai.pos, ai.is_stationary_target && ai.target_hit_done)
                 };
                 if already_hit_target {
                     continue;
                 }
                 if (rpos - h.pos).length_squared() <= h.radius * h.radius {
-                    let is_friendly = is_team_mode && owner_team == rteam;
                     match h.kind {
                         HazardKind::Banana => {
-                            if r_idx != h.owner_idx && !is_friendly {
-                                h.triggered = true;
-                                hits.push((h.owner_idx, r_idx, h.kind));
-                                break;
-                            }
+                            // Binary-exact (`0x75e640`): once armed after `500 ms` `Use`, ANY kart
+                            // (enemy, teammate, or caster on next lap!) slips on the peel!
+                            h.triggered = true;
+                            hits.push((h.owner_idx, r_idx, h.kind));
+                            break;
                         }
                         HazardKind::WaterBomb | HazardKind::TimeBomb => {
-                            // `GoItemWaterBomb::onCollision` (`0x747c60`): dome stays alive for its
-                            // full `1000 ms` `Set` duration and traps each victim once via `hit_mask`.
+                            // Binary-exact `GoItemWaterBomb::onCollision` (`0x747c60`) & `GoItemTimebomb`:
+                            // dome stays alive for its full `1000 ms` `Set` duration and traps EVERY
+                            // kart inside (enemies, teammates, AND caster unless shielded!) once via `hit_mask`.
                             let bit = 1u64 << (r_idx.min(63));
-                            if !is_friendly && (h.hit_mask & bit) == 0 {
+                            if (h.hit_mask & bit) == 0 {
                                 h.hit_mask |= bit;
                                 hits.push((h.owner_idx, r_idx, h.kind));
                             }
                         }
-                        HazardKind::Cloud => {
-                            if r_idx != h.owner_idx && !is_friendly {
-                                hits.push((h.owner_idx, r_idx, h.kind));
-                            }
-                        }
+                        HazardKind::Cloud => {}
                     }
                 }
             }
@@ -3871,6 +4323,9 @@ impl RaceWorld {
 
         for (pos, kind) in detonations {
             self.events.push(RaceEvent::WaterBombDetonate { pos, kind });
+        }
+        for pos in cloud_dissipations {
+            self.events.push(RaceEvent::CloudDissipate { pos });
         }
 
         for (owner_idx, target_idx, kind) in hits {
@@ -3881,13 +4336,12 @@ impl RaceWorld {
                 HazardKind::Cloud => ItemKind::Cloud,
             };
             match kind {
-                HazardKind::Cloud => {
-                    self.status_mut(target_idx).cloud_until_ms = now + 2000;
-                }
+                HazardKind::Cloud => {}
                 HazardKind::Banana => {
-                    let blocked = self.status_mut(target_idx).try_block_attack(now);
+                    let blocked = self.status_mut(target_idx).try_block_attack(now, item);
                     if !blocked {
-                        self.status_mut(target_idx).spin_until_ms = now + 2000;
+                        self.status_mut(target_idx)
+                            .apply_spin(now, 2_000, SpinKind::Banana);
                     }
                     self.events.push(RaceEvent::ItemHit {
                         attacker_idx: owner_idx,
@@ -3897,9 +4351,14 @@ impl RaceWorld {
                     });
                 }
                 HazardKind::WaterBomb | HazardKind::TimeBomb => {
-                    let blocked = self.status_mut(target_idx).try_block_attack(now);
+                    let blocked = self.status_mut(target_idx).try_block_attack(now, item);
                     if !blocked {
-                        self.status_mut(target_idx).trapped_until_ms = now + 2000;
+                        let tkind = if kind == HazardKind::TimeBomb {
+                            TrappedKind::TimeBomb
+                        } else {
+                            TrappedKind::WaterBomb
+                        };
+                        self.status_mut(target_idx).apply_trapped(now, 2_000, tkind);
                         self.damp_racer_velocity(target_idx, 0.15, 0.0);
                         let ai_base = self.ai_base();
                         if target_idx >= ai_base {
@@ -3920,8 +4379,15 @@ impl RaceWorld {
             }
         }
 
-        self.hazards
-            .retain(|h| !h.triggered && now < h.expires_at_ms);
+        self.hazards.retain(|h| {
+            if h.triggered {
+                return false;
+            }
+            if h.kind == HazardKind::Cloud && h.remove_started_ms > 0 {
+                return now < h.remove_started_ms.saturating_add(666);
+            }
+            now < h.expires_at_ms
+        });
     }
 
     /// Exact decompiled KartRider kart-vs-kart collision & bouncing:
@@ -4395,7 +4861,17 @@ impl RaceWorld {
             "sound/fx/item/devil/using",
             "sound/fx/item/devil/affecting",
             "sound/fx/item/angel/using",
+            "sound/fx/item/angel/affecting",
             "sound/fx/item/emp/using",
+            "sound/fx/item/emp/affecting",
+            "sound/fx/item/ufo/using",
+            "sound/fx/item/ufo/affecting",
+            "sound/fx/item/banana/firing",
+            "sound/fx/item/banana/trapped",
+            "sound/fx/item/cloud/born",
+            "sound/fx/item/cloud/disappear",
+            "sound/fx/item/timeBomb/firing",
+            "sound/fx/item/timeBomb/set",
             "sound/fx/item/timeBomb/trapped",
             "sound/bgm/main/game_win",
             "sound/bgm/main/game_lose",
@@ -4666,7 +5142,7 @@ impl RaceWorld {
                         }
                     }
                 }
-                RaceEvent::ItemPickedUp { racer_idx: 0, .. } => {
+                RaceEvent::ItemCubeBroken { racer_idx: 0, .. } => {
                     let _ = kr_audio::trigger_cue(
                         bank,
                         vfs,
@@ -4717,16 +5193,53 @@ impl RaceWorld {
                     };
                     let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, 0.90, 0.0);
                 }
-                RaceEvent::WaterBombDetonate { pos, .. } => {
+                RaceEvent::WaterBombDetonate { pos, kind } => {
                     let dist = pos.distance(self.player.pos);
                     if dist <= 280.0 {
                         let gain = (0.92 * (1.0 - dist / 340.0)).clamp(0.45, 0.92);
+                        let path = if *kind == ItemKind::TimeBomb {
+                            "sound/fx/item/timeBomb/set"
+                        } else {
+                            "sound/fx/item/waterBomb/set"
+                        };
+                        let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, gain, 0.0);
+                    }
+                }
+                RaceEvent::EmpClearedUfo { caster_idx, target_idx } => {
+                    if *caster_idx == 0 || *target_idx == 0 {
                         let _ = kr_audio::trigger_cue(
                             bank,
                             vfs,
                             mixer,
-                            "sound/fx/item/waterBomb/set",
-                            gain,
+                            "sound/fx/item/emp/affecting",
+                            0.92,
+                            0.0,
+                        );
+                    }
+                }
+                RaceEvent::AngelAffect { caster_idx } => {
+                    let same_team = self.config.mode.is_team_mode()
+                        && self.racer_team(*caster_idx) == self.config.player_team;
+                    if *caster_idx == 0 || same_team {
+                        let _ = kr_audio::trigger_cue(
+                            bank,
+                            vfs,
+                            mixer,
+                            "sound/fx/item/angel/affecting",
+                            0.86,
+                            0.0,
+                        );
+                    }
+                }
+                RaceEvent::CloudDissipate { pos } => {
+                    let dist = pos.distance(self.player.pos);
+                    if dist <= 90.0 {
+                        let _ = kr_audio::trigger_cue(
+                            bank,
+                            vfs,
+                            mixer,
+                            "sound/fx/item/cloud/disappear",
+                            0.70,
                             0.0,
                         );
                     }
@@ -4752,6 +5265,8 @@ impl RaceWorld {
                             ItemKind::WaterBomb => "sound/fx/item/waterBomb/trapped",
                             ItemKind::WaterFly => "sound/fx/item/waterFly/fired",
                             ItemKind::TimeBomb => "sound/fx/item/timeBomb/trapped",
+                            ItemKind::Banana => "sound/fx/item/banana/trapped",
+                            ItemKind::Ufo => "sound/fx/item/ufo/affecting",
                             ItemKind::Devil => "sound/fx/item/devil/affecting",
                             ItemKind::Magnet => continue, // `magnet/using` already triggered
                             _ => "sound/fx/kart/crash",
@@ -4761,14 +5276,13 @@ impl RaceWorld {
                 }
                 RaceEvent::ItemUsed { racer_idx, item } => {
                     // `ItemKind::Booster` audio is driven 100% statefully by `sync_booster_sound`
-                    // above (`0x6806e9`), and personal item-use cues only play for the local kart
-                    // (except global offensive attacks like Devil/UFO at softer volume when fired by rivals).
-                    if *item == ItemKind::Booster {
+                    // (`0x6806e9`), and `Shield` has no cast sound (`shield/shield.ogg` plays on block!).
+                    if matches!(item, ItemKind::Booster | ItemKind::Shield) {
                         continue;
                     }
                     let gain = if *racer_idx == 0 {
                         0.88
-                    } else if matches!(item, ItemKind::Devil | ItemKind::Ufo) {
+                    } else if matches!(item, ItemKind::Devil | ItemKind::Ufo | ItemKind::Angel) {
                         0.55
                     } else {
                         continue;
@@ -4780,13 +5294,12 @@ impl RaceWorld {
                         ItemKind::Devil => "sound/fx/item/devil/using",
                         ItemKind::Emp => "sound/fx/item/emp/using",
                         ItemKind::Magnet => "sound/fx/item/magnet/using",
-                        ItemKind::Ufo => "sound/fx/item/areaUfo/using",
-                        ItemKind::Shield => "sound/fx/item/shield/shield",
+                        ItemKind::Ufo => "sound/fx/item/ufo/using",
                         ItemKind::Angel => "sound/fx/item/angel/using",
-                        ItemKind::Cloud => "sound/fx/item/cloud/disappear",
-                        ItemKind::Banana => "sound/fx/kart/throw",
+                        ItemKind::Cloud => "sound/fx/item/cloud/born",
+                        ItemKind::Banana => "sound/fx/item/banana/firing",
                         ItemKind::TimeBomb => "sound/fx/item/timeBomb/firing",
-                        ItemKind::Booster => unreachable!(),
+                        ItemKind::Booster | ItemKind::Shield => unreachable!(),
                     };
                     let _ = kr_audio::trigger_cue(bank, vfs, mixer, path, gain, 0.0);
                 }

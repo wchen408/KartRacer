@@ -9,8 +9,8 @@ pub mod transport;
 pub mod ws;
 
 pub use packets::{
-    GameControlPacket, GameKartBumpPacket, GameKartPacket, NetPacket, UdpTimeSyncReq,
-    UdpTimeSyncResp, UdpTimeSyncUsReq, UdpTimeSyncUsResp,
+    GameControlPacket, GameKartBumpPacket, GameKartPacket, ITEM_CONTROL_KIND, ItemControlMsg,
+    NetPacket, UdpTimeSyncReq, UdpTimeSyncResp, UdpTimeSyncUsReq, UdpTimeSyncUsResp,
 };
 pub use room::{
     MAX_ROOM_SLOTS, RoomCmd, RoomMember, RoomPhase, RoomServerMsg, RoomSettings, RoomSnapshot,
@@ -362,5 +362,55 @@ mod tests {
             (nk.pos - pos_before_post).length() < 1e-4,
             "post-bounce handover must stay C0 continuous"
         );
+    }
+
+    #[test]
+    fn item_control_msg_roundtrips_through_game_control_packet() {
+        let msgs = [
+            ItemControlMsg::CubeBroken {
+                cube_idx: 17,
+                respawn_delay_ms: 3000,
+            },
+            ItemControlMsg::ItemCast {
+                item_idx: 7, // Rocket
+                target_slot: Some(2),
+                pos: [12.5, -45.25, 3.0],
+                fwd: [0.0, 1.0, 0.0],
+            },
+            ItemControlMsg::ItemCast {
+                item_idx: 9, // WaterBomb (no specific target)
+                target_slot: None,
+                pos: [-100.0, 220.5, 4.25],
+                fwd: [0.6, 0.8, 0.0],
+            },
+            ItemControlMsg::TrappedBreakout { remaining_ms: 480 },
+        ];
+        for (i, msg) in msgs.iter().enumerate() {
+            let pkt = msg.to_packet(9000 + i as u32 * 50, 1);
+            let wire = pkt.encode();
+            let decoded_net = NetPacket::decode_datagram(&wire).expect("decode NetPacket::Control");
+            match decoded_net {
+                NetPacket::Control(cp) => {
+                    assert_eq!(cp.kind, ITEM_CONTROL_KIND);
+                    let decoded_msg =
+                        ItemControlMsg::from_packet(&cp).expect("decode ItemControlMsg");
+                    assert_eq!(decoded_msg, *msg);
+                }
+                other => panic!("expected NetPacket::Control, got {other:?}"),
+            }
+        }
+
+        // Reject NaN/Inf payload floats and wrong kind tag.
+        let mut bad_pkt = ItemControlMsg::ItemCast {
+            item_idx: 4,
+            target_slot: Some(0),
+            pos: [f32::NAN, 0.0, 0.0],
+            fwd: [0.0, 1.0, 0.0],
+        }
+        .to_packet(100, 0);
+        assert_eq!(ItemControlMsg::from_packet(&bad_pkt), None);
+
+        bad_pkt.kind = 0x1234_5678;
+        assert_eq!(ItemControlMsg::from_packet(&bad_pkt), None);
     }
 }

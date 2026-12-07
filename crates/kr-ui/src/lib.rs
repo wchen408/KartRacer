@@ -1852,4 +1852,140 @@ mod tests {
         let p_pop = out_dir.join("verify_license_11_wb_05_balloon_pop.png");
         session.capture_png(&gpu, 1920, 1080, &p_pop);
     }
+
+    #[test]
+    fn renders_1080p_item_mode_3d_fx_and_hud_audit() {
+        use kr_game::{ItemKind, TeamId};
+
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        // Verify 100% CJK glyph atlas coverage for every Item Mode HUD string!
+        let hud_zh_strings = [
+            "CTRL 使用 · ALT 换位",
+            "方向键驾驶 | SHIFT 漂移 | CTRL/SPACE 道具 | ALT/TAB 换位 | R 复位 | ESC 菜单",
+            "快速按 ← → 挣脱！",
+            "自爆水炸弹 2.5s",
+            "大魔王来袭！",
+            "大魔王 · 方向反转 4.2s",
+            "飞碟来袭！",
+            "飞碟减速 3.1s",
+            "天使护体 3.8s",
+            "护盾防御 1.8s",
+            "磁铁加速 2.4s",
+        ];
+        for s in hud_zh_strings {
+            for ch in s.chars() {
+                if ch as u32 > 127 {
+                    assert!(
+                        crate::cjk_font::cjk_slot(ch).is_some(),
+                        "Missing CJK glyph '{ch}' (U+{:04X}) in Item Mode HUD string {s:?}",
+                        ch as u32
+                    );
+                }
+            }
+        }
+
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let out_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        // Boot ItemTeam on `castle_I01` (classic castle themed ItemCubes + 2v2 grid!)
+        let cfg = RaceConfig {
+            track_id: "castle_I01".into(),
+            mode: GameMode::ItemTeam,
+            speed_type: 2,
+            kart_id: 114,
+            player_team: TeamId::Red,
+            ai_count: 3,
+            skip_countdown: true,
+            laps_override: Some(2),
+            ..Default::default()
+        };
+        let mut session =
+            KartRiderSession::boot(&gpu, Arc::clone(&vfs), None, cfg, CLASSIC_ASPECT, false)
+                .expect("boot castle_I01 ItemTeam");
+        let mut drv = InputState::default();
+        drv.set_throttle_bit(1, true);
+        for _ in 0..35 {
+            session.step_frame(20, drv, &gpu);
+        }
+
+        // Shot 1: Themed castle ItemCubes + Item Slots (`Rocket`, `Shield`) + Team Scoreboard + Teammate item icons!
+        session.world.player_inventory.slots = [Some(ItemKind::Rocket), Some(ItemKind::Shield)];
+        if let Some(mate) = session.world.ai_karts.iter_mut().find(|a| a.team == TeamId::Red) {
+            mate.inventory.slots = [Some(ItemKind::Emp), Some(ItemKind::Angel)];
+        }
+        // Position player right before the first ItemCube row so cubes shine brightly ahead!
+        if let Some(cube) = session.world.cubes.first().cloned() {
+            let fwd = session.world.player.forward.normalize_or(glam::Vec3::Y);
+            session.world.player.pos = cube.pos - fwd * 12.0;
+        }
+        session.step_frame(16, drv, &gpu);
+        let p1 = out_dir.join("kr_item_audit_01_cubes_and_hud.png");
+        session.capture_png(&gpu, 1920, 1080, &p1);
+        assert!(p1.exists());
+
+        // Shot 2: Active UFO hover + Devil overhead + Shield dome + Magnet beam + Status Pills!
+        let now = session.world.now_ms;
+        session.world.player_status.apply_ufo(now.saturating_sub(1700), 1500, 4500);
+        session.world.player_status.apply_devil(now.saturating_sub(1300), 1000, 5000);
+        session.world.player_status.apply_shield(now, 2500);
+        // Place AI 0 right ahead and attach Magnet beam + WaterFly in flight!
+        let fwd = session.world.player.forward.normalize_or(glam::Vec3::Y);
+        let right = fwd.cross(glam::Vec3::Z).normalize_or(glam::Vec3::X);
+        session.world.ai_karts[0].pos = session.world.player.pos + fwd * 14.0 + right * 1.5;
+        session.world.launch_magnet_pull(0, 1);
+        session.world.launch_homing_missile(ItemKind::WaterFly, 0, 1, 2000);
+        for _ in 0..18 {
+            session.step_frame(20, drv, &gpu);
+        }
+        let p2 = out_dir.join("kr_item_audit_02_ufo_devil_shield_magnet_wf.png");
+        session.capture_png(&gpu, 1920, 1080, &p2);
+        assert!(p2.exists());
+
+        // Shot 3: Trapped player in WaterBomb bubble + pulsing `← →` Escape Prompt + TimeBomb ticking fuse + Cloud + Banana!
+        let now3 = session.world.now_ms;
+        session.world.player_status = Default::default();
+        session.world.player_status.apply_trapped(
+            now3,
+            3000,
+            kr_game::TrappedKind::WaterBomb,
+        );
+        session.world.activate_item(0, ItemKind::TimeBomb);
+        session.world.activate_item(0, ItemKind::Cloud);
+        session.world.activate_item(0, ItemKind::Banana);
+        // Put Cloud & Banana slightly ahead so we can see them cleanly too
+        let p_pos = session.world.player.pos;
+        let p_fwd = session.world.player.forward.normalize_or(glam::Vec3::Y);
+        let p_right = p_fwd.cross(glam::Vec3::Z).normalize_or(glam::Vec3::X);
+        for h in &mut session.world.hazards {
+            match h.kind {
+                kr_game::HazardKind::Cloud => h.pos = p_pos + p_fwd * 18.0,
+                kr_game::HazardKind::Banana => h.pos = p_pos + p_fwd * 9.0 + p_right * 2.4,
+                _ => {}
+            }
+        }
+        for _ in 0..12 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        let p3 = out_dir.join("kr_item_audit_03_trapped_breakout_cloud_tb_banana.png");
+        session.capture_png(&gpu, 1920, 1080, &p3);
+        assert!(p3.exists());
+
+        // Shot 4: Angel wings + EMP lightning zap + Angel/Shield buff pills!
+        let now4 = session.world.now_ms;
+        session.world.player_status = Default::default();
+        session.world.player_status.apply_angel(now4.saturating_sub(600), 500, 4000);
+        session.world.player_status.apply_ufo(now4.saturating_sub(2000), 1500, 4500);
+        session.world.player_status.clear_ufo_by_emp(now4);
+        for _ in 0..8 {
+            session.step_frame(20, drv, &gpu);
+        }
+        let p4 = out_dir.join("kr_item_audit_04_angel_and_emp_zap.png");
+        session.capture_png(&gpu, 1920, 1080, &p4);
+        assert!(p4.exists());
+    }
 }

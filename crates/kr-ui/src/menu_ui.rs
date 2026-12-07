@@ -1780,17 +1780,25 @@ impl MenuState {
                 }
                 self.mode_idx = (self.mode_idx + 1) % MODES.len();
                 self.ensure_track_matches_mode();
-                // Entering SpeedTeam / ItemTeam in a solo room with 0 bots auto-fills a 2v2 grid!
+                // Entering SpeedTeam / ItemIndi / ItemTeam in a solo room with 0 bots auto-fills
+                // 3 AI rivals so you immediately have opponents to battle with items or as teams!
                 let remote_len = self
                     .room_snapshot
                     .as_ref()
                     .map(|s| s.members.len().saturating_sub(1))
                     .unwrap_or(0);
-                if self.current_mode().is_team_mode() && remote_len == 0 && self.ai_count == 0 {
+                if (self.current_mode().is_team_mode() || self.current_mode().is_item_mode())
+                    && remote_len == 0
+                    && self.ai_count == 0
+                {
                     self.ai_slots = [true, true, true, false, false, false, false];
                     self.ai_count = 3;
                 }
-                Some(MenuAction::UpdateSettings(self.room_settings()))
+                let settings = self.room_settings();
+                if let Some(ref mut snap) = self.room_snapshot {
+                    snap.settings = settings.clone();
+                }
+                Some(MenuAction::UpdateSettings(settings))
             }
             MenuHitAction::ToggleTeam => {
                 let next_team = self.local_team().other();
@@ -1821,7 +1829,11 @@ impl MenuState {
                 slots[idx] = !slots[idx];
                 self.ai_slots = slots;
                 self.ai_count = slots.iter().skip(remote_len).filter(|&&b| b).count();
-                Some(MenuAction::UpdateSettings(self.room_settings()))
+                let settings = self.room_settings();
+                if let Some(ref mut snap) = self.room_snapshot {
+                    snap.settings = settings.clone();
+                }
+                Some(MenuAction::UpdateSettings(settings))
             }
             MenuHitAction::LeaveToLobby => {
                 self.modal = RoomModal::None;
@@ -1896,7 +1908,11 @@ impl MenuState {
             MenuHitAction::PickTrack(tid) => {
                 self.select_track_id(&tid);
                 self.modal = RoomModal::None;
-                Some(MenuAction::UpdateSettings(self.room_settings()))
+                let settings = self.room_settings();
+                if let Some(ref mut snap) = self.room_snapshot {
+                    snap.settings = settings.clone();
+                }
+                Some(MenuAction::UpdateSettings(settings))
             }
             MenuHitAction::SelectKartGen(gen_opt) => {
                 self.kart_gen_filter = gen_opt;
@@ -1988,7 +2004,11 @@ impl MenuState {
                 }
                 self.speed_type = canon;
                 self.modal = RoomModal::None;
-                Some(MenuAction::UpdateSettings(self.room_settings()))
+                let settings = self.room_settings();
+                if let Some(ref mut snap) = self.room_snapshot {
+                    snap.settings = settings.clone();
+                }
+                Some(MenuAction::UpdateSettings(settings))
             }
             MenuHitAction::PrevPage => {
                 match self.modal {
@@ -4027,23 +4047,22 @@ fn build_room_screen(
         MenuHitAction::LeaveToLobby,
     );
 
-    let (code_title, mode_txt, speed_txt) = if let Some(ref snap) = menu.room_snapshot {
-        (
-            format!("{} [{}]", tr(zh, "房间", "ROOM"), snap.room_code),
-            mode_label(&snap.settings.mode, zh),
-            speed_label(snap.settings.speed_type, zh),
-        )
+    let code_title = if let Some(ref snap) = menu.room_snapshot {
+        format!("{} [{}]", tr(zh, "房间", "ROOM"), snap.room_code)
     } else {
-        (
-            tr(zh, "单人房间", "SOLO ROOM").to_string(),
-            mode_label(menu.current_mode_str(), zh),
-            speed_label(menu.speed_type, zh),
-        )
+        tr(zh, "单人房间", "SOLO ROOM").to_string()
     };
+    // Always display live `menu.current_mode_str()` and `menu.speed_type` (synced automatically on
+    // every incoming `apply_room_snapshot` and updated immediately on frame 0 when the owner clicks
+    // `CycleMode` / `PickSpeedChannel`, preventing any stale pill label desync!).
+    let mode_txt = mode_label(menu.current_mode_str(), zh);
+    let speed_txt = speed_label(menu.speed_type, zh);
     let code_fh = 13.5;
     let tag_fh = 9.5;
     let code_w = measure_hd_text_for(tex.hd.ui_font, code_fh, &code_title);
-    let mode_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, mode_txt) + 18.0).max(66.0);
+    let mode_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, mode_txt)
+        + if is_owner { 26.0 } else { 18.0 })
+        .max(if is_owner { 74.0 } else { 66.0 });
     let speed_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, speed_txt)
         + if is_owner { 26.0 } else { 16.0 })
         .max(if is_owner { 64.0 } else { 52.0 });
@@ -4060,26 +4079,55 @@ fn build_room_screen(
         [1.0, 1.0, 1.0, 1.0],
     );
     let mode_x = cluster_x + code_w + 10.0;
+    let mode_rect = vp.rect(mode_x, 16.5, mode_w, 21.0);
+    let mode_hovered = is_owner
+        && menu.modal == RoomModal::None
+        && menu.hover_action.as_ref() == Some(&MenuHitAction::CycleMode);
     draw_nine_slice(
         q,
         tex.hd.pill_cyan,
-        vp.x(mode_x),
-        vp.y(16.5),
-        vp.l(mode_w),
-        vp.l(21.0),
+        mode_rect[0],
+        mode_rect[1],
+        mode_rect[2],
+        mode_rect[3],
         vp.l(9.0),
         vp.l(8.0),
-        [1.0, 1.0, 1.0, 1.0],
+        if mode_hovered {
+            [1.14, 1.14, 1.14, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        },
     );
+    if mode_hovered {
+        draw_hover_highlight_frame(q, vp, mode_x, 16.5, mode_w, 21.0, [0.58, 0.94, 1.0, 0.95]);
+    }
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
-        vp.x(mode_x + mode_w * 0.5),
+        vp.x(mode_x + (mode_w - if is_owner { 9.0 } else { 0.0 }) * 0.5),
         vp.y(20.6),
         vp.l(tag_fh),
         mode_txt,
         [1.0, 1.0, 1.0, 1.0],
     );
+    if is_owner {
+        // Crisp cycle chevron indicating clickable mode switcher pill (`SpeedIndi -> SpeedTeam -> ItemIndi -> ItemTeam`)
+        let cx = mode_x + mode_w - 11.0;
+        let cy = 24.8;
+        for (row, w) in [(0.0, 6.0), (1.3, 4.0), (2.6, 2.0)] {
+            q.push(UiQuad::rect(
+                vp.x(cx - w * 0.5),
+                vp.y(cy + row),
+                vp.l(w),
+                vp.l(1.3),
+                [0.92, 0.98, 1.0, 0.96],
+            ));
+        }
+        hits.push(UiHitBox {
+            rect: mode_rect,
+            action: MenuHitAction::CycleMode,
+        });
+    }
     let speed_x = mode_x + mode_w + 6.0;
     let speed_rect = vp.rect(speed_x, 16.5, speed_w, 21.0);
     let speed_hovered = menu.modal == RoomModal::None
@@ -7709,6 +7757,68 @@ mod tests {
         assert!(z7_only.len() >= 40, "expected >= 40 Z7 karts, got {}", z7_only.len());
         for &idx in &z7_only {
             assert_eq!(menu.kart_gen_of(idx), 7);
+        }
+    }
+
+    #[test]
+    fn cycle_mode_updates_snapshot_immediately_and_autofills_item_bots() {
+        let mut menu = test_menu();
+        menu.room_snapshot = Some(RoomSnapshot {
+            room_code: "KR1001".into(),
+            you_slot: 0,
+            owner_slot: 0,
+            phase: NetRoomPhase::Lobby,
+            race_id: 1,
+            server_now_ms: 0,
+            server_race_start_ms: 0,
+            server_now_us: 0,
+            server_race_start_us: 0,
+            finish_countdown_end_us: 0,
+            winner_slot: None,
+            settings: RoomSettings {
+                track_id: "village_R01".into(),
+                mode: "speed".into(),
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                ai_count: 0,
+            },
+            members: vec![kr_net::room::RoomMember {
+                slot: 0,
+                name: "HOST".into(),
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+                ready: true,
+                is_owner: true,
+                team: 0,
+                loaded: false,
+                finished: false,
+                finish_time_ms: None,
+                rp: 0,
+                license_level: 0,
+            }],
+            notice: None,
+        });
+        assert_eq!(menu.current_mode_str(), "speed");
+        assert_eq!(menu.ai_count, 0);
+
+        // Cycle SpeedIndi -> ItemIndi: auto-fills 3 AI rivals AND syncs room_snapshot immediately!
+        assert!(matches!(
+            menu.dispatch_hit(MenuHitAction::CycleMode),
+            Some(MenuAction::UpdateSettings(ref s)) if s.mode == "item" && s.ai_count == 3
+        ));
+        assert_eq!(menu.current_mode_str(), "item");
+        assert_eq!(menu.ai_count, 3);
+        assert_eq!(
+            menu.room_snapshot.as_ref().unwrap().settings.mode,
+            "item",
+            "room_snapshot.settings.mode must stay synced immediately on CycleMode"
+        );
+
+        // Cycle through TimeAttack -> SpeedTeam -> ItemTeam: never stale!
+        for expected in ["time", "speedteam", "itemteam", "speed"] {
+            menu.dispatch_hit(MenuHitAction::CycleMode);
+            assert_eq!(menu.current_mode_str(), expected);
+            assert_eq!(menu.room_snapshot.as_ref().unwrap().settings.mode, expected);
         }
     }
 }

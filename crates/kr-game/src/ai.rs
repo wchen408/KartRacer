@@ -689,6 +689,10 @@ impl AiKart {
             base_pace * corner_scale
         };
         desired *= self.status.speed_scale(now_ms);
+        if self.status.invert_steering(now_ms) {
+            // Devil steering inversion slows AI slightly while swerving across lanes.
+            desired *= 0.84;
+        }
         if self.bounce_active {
             let along = self.forward.dot(self.bounce_dir).clamp(-1.0, 1.0);
             let speed_mul = if bounce_elapsed_s < 0.5 {
@@ -916,14 +920,21 @@ impl AiKart {
         let prev_lane = self.cur_lane;
         // Authentic racing line: carve smoothly toward inside apex during curves/drifts!
         let weave = ((now_ms as f32 * 0.00045) + self.index as f32 * 1.7).sin() * 0.55;
+        let devil_inverted = self.status.invert_steering(now_ms);
         let apex_pull = if self.is_drifting {
             -self.drift_dir * 2.0
         } else if turn_mag_mid > 0.12 {
-            -primary_turn.signum() * (turn_mag_mid * 2.1).min(1.5)
+            let sign = if devil_inverted { 1.0 } else { -1.0 };
+            sign * primary_turn.signum() * (turn_mag_mid * 2.1).min(1.5)
         } else {
             0.0
         };
-        let desired_lane = (self.lane_offset * 0.75 + weave + apex_pull + self.bump_lane_avoid)
+        let devil_swerve = if devil_inverted {
+            ((now_ms as f32 * 0.0055) + self.index as f32 * 2.1).sin() * 2.6
+        } else {
+            0.0
+        };
+        let desired_lane = (self.lane_offset * 0.75 + weave + apex_pull + devil_swerve + self.bump_lane_avoid)
             .clamp(-self.smooth_max_left, self.smooth_max_right);
 
         // Hold strictly in starting-grid lane for the first 1.2s AFTER `GO!` so launch stays tidy!
@@ -1192,20 +1203,59 @@ impl AiKart {
     }
 
     /// Decide if this AI kart should fire its front item slot right now.
+    /// Reacts authentically to incoming missiles (`Shield` / `Angel`), active team UFOs (`Emp`),
+    /// and avoids wasting targeted attacks when no valid target exists ahead.
     pub fn poll_use_item(
         &mut self,
         now_ms: u32,
         rank: usize,
-        total_racers: usize,
+        _total_racers: usize,
         seed: u64,
+        incoming_missile_soon: bool,
+        team_has_ufo: bool,
+        has_forward_target: bool,
     ) -> Option<ItemKind> {
+        // Also check slot 1 if slot 0 isn't the urgent defensive counter (AI swaps slots!).
+        if team_has_ufo && self.inventory.slots[0] != Some(ItemKind::Emp) && self.inventory.slots[1] == Some(ItemKind::Emp) {
+            self.inventory.swap_slots();
+        } else if incoming_missile_soon
+            && !matches!(self.inventory.slots[0], Some(ItemKind::Shield | ItemKind::Angel))
+            && matches!(self.inventory.slots[1], Some(ItemKind::Shield | ItemKind::Angel))
+        {
+            self.inventory.swap_slots();
+        }
         let front = self.inventory.slots[0]?;
-        let should_defend = matches!(front, ItemKind::Shield | ItemKind::Angel | ItemKind::Emp)
-            && (now_ms < self.status.ufo_until_ms
-                || now_ms < self.status.devil_until_ms
-                || (seed & 3 == 0));
-        if should_defend || now_ms >= self.next_item_use_ms {
-            let _ = (rank, total_racers);
+        let urgent_defend = match front {
+            ItemKind::Emp => team_has_ufo,
+            ItemKind::Shield => incoming_missile_soon && !self.status.has_shield(now_ms),
+            ItemKind::Angel => {
+                (incoming_missile_soon || self.status.is_devil_preaffect(now_ms))
+                    && !self.status.has_angel(now_ms)
+            }
+            _ => false,
+        };
+        if urgent_defend {
+            let span = (self.max_item_interval_ms.saturating_sub(self.min_item_interval_ms)).max(1);
+            let jitter = (seed % span as u64) as u32;
+            self.next_item_use_ms = now_ms + self.min_item_interval_ms + jitter;
+            return self.inventory.consume_front();
+        }
+        // Hold EMP strictly until a teammate (or self) is actually hit by a UFO.
+        if front == ItemKind::Emp {
+            return None;
+        }
+        // Don't waste forward-targeting attacks when in 1st place / no valid target exists.
+        if matches!(front, ItemKind::Rocket | ItemKind::WaterFly | ItemKind::Magnet | ItemKind::Ufo)
+            && !has_forward_target
+            && rank == 0
+        {
+            return None;
+        }
+        // Hold Shield until threatened or next normal interval if already shielded.
+        if matches!(front, ItemKind::Shield | ItemKind::Angel) && self.status.has_shield(now_ms) {
+            return None;
+        }
+        if now_ms >= self.next_item_use_ms {
             let span = (self.max_item_interval_ms.saturating_sub(self.min_item_interval_ms)).max(1);
             let jitter = (seed % span as u64) as u32;
             self.next_item_use_ms = now_ms + self.min_item_interval_ms + jitter;

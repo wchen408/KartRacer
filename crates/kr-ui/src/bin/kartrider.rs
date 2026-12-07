@@ -744,6 +744,13 @@ impl NativeWsClient {
                                         }
                                     }
                                 }
+                                NetPacket::Control(cp) => {
+                                    if let Some(ref mut w) = world {
+                                        if w.apply_remote_control_packet(slot, &cp) {
+                                            self.rx_pkts += 1;
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -856,10 +863,17 @@ impl NativeWsClient {
     fn maybe_send_state(&mut self, world: &mut RaceWorld, force: bool) {
         if self.launched_race_id == 0 || world.remote_karts.is_empty() {
             world.pending_remote_bumps.clear();
+            world.pending_remote_controls.clear();
             return;
         }
         for bp in world.pending_remote_bumps.drain(..) {
             let pkt = bp.encode();
+            if self.conn.send_binary(&pkt).is_ok() {
+                self.tx_pkts += 1;
+            }
+        }
+        for cp in world.pending_remote_controls.drain(..) {
+            let pkt = cp.encode();
             if self.conn.send_binary(&pkt).is_ok() {
                 self.tx_pkts += 1;
             }

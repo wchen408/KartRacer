@@ -18,7 +18,7 @@ pub use course::{
 pub use items::{
     ActiveHazard, ActiveMagnetPull, ActiveMissile, AiLevelTier, AimItemState, FlagState,
     HazardKind, ItemBehaviorSpec, ItemKind, ItemSlotInventory, ItemTableConfig, RacerItemStatus,
-    RankTier, WorldItemCube, WorldLucciCoin,
+    RankTier, SpinKind, TrappedKind, WorldItemCube, WorldLucciCoin,
 };
 pub use kart_catalog::{KartCatalog, KartEntry};
 pub use license::{
@@ -199,15 +199,24 @@ mod tests {
             .status
             .has_shield(world.now_ms);
         world.activate_item(back_idx, ItemKind::Rocket);
-        let events = world.drain_events();
-        let hit = events.iter().find_map(|e| match e {
-            RaceEvent::ItemHit {
-                item: ItemKind::Rocket,
-                blocked,
-                ..
-            } => Some(*blocked),
-            _ => None,
-        });
+        // Rocket is a real 1500 ms parabolic homing projectile — step 1600 ms for flight & impact!
+        let mut hit = None;
+        for _ in 0..85 {
+            for e in world.drain_events() {
+                if let RaceEvent::ItemHit {
+                    item: ItemKind::Rocket,
+                    blocked,
+                    ..
+                } = e
+                {
+                    hit = Some(blocked);
+                }
+            }
+            if hit.is_some() {
+                break;
+            }
+            world.step(20, KartInput::default(), false, false);
+        }
         assert_eq!(hit, Some(before_shield));
 
         for _ in 0..10_000 {
@@ -262,6 +271,7 @@ mod tests {
         world.hazards.push(ActiveHazard {
             kind: HazardKind::WaterBomb,
             owner_idx: 0,
+            attached_to_racer: None,
             pos: target_pos,
             launch_pos: target_pos,
             launch_fwd: target_fwd,
@@ -270,6 +280,7 @@ mod tests {
             launched_at_ms: world.now_ms,
             activate_at_ms: world.now_ms,
             expires_at_ms: world.now_ms + 5000,
+            remove_started_ms: 0,
             triggered: false,
             detonated: false,
             hit_mask: 0,
@@ -3609,5 +3620,344 @@ mod tests {
         }
         assert!(w.player_finished, "player must finish village_C108");
         assert_eq!(w.mission.as_ref().unwrap().outcome, MissionOutcome::Passed);
+    }
+
+    #[test]
+    fn all_13_classic_items_mechanics_defense_matrix_team_rules_and_net_sync() {
+        use crate::items::{RankTier, SpinKind, TrappedKind};
+        use crate::stage::RemoteKartConfig;
+        use glam::Vec3;
+        use kr_net::ItemControlMsg;
+        use kr_physics::{BoostKind, KartKey, KartKeyEvent};
+
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+
+        // 1) Binary-exact `RankTier::from_rank`: ONLY 1st place (`rank == 0`) gets `High`;
+        //    2nd place (`rank == 1`) rolls `Mid` catch-up / offensive items!
+        assert_eq!(RankTier::from_rank(0, 4), RankTier::High);
+        assert_eq!(RankTier::from_rank(1, 4), RankTier::Mid);
+        assert_eq!(RankTier::from_rank(2, 4), RankTier::Low);
+        assert_eq!(RankTier::from_rank(3, 4), RankTier::Low);
+        assert_eq!(RankTier::from_rank(0, 8), RankTier::High);
+        assert_eq!(RankTier::from_rank(1, 8), RankTier::Mid);
+        assert_eq!(RankTier::from_rank(5, 8), RankTier::Mid);
+        assert_eq!(RankTier::from_rank(6, 8), RankTier::Low);
+
+        // 2) Full Attack-vs-Defense Matrix on `RacerItemStatus::try_block_attack`:
+        let mut st = crate::items::RacerItemStatus::default();
+        st.apply_shield(1000, 2000);
+        // Shield blocks Rocket/WaterBomb/WaterFly/TimeBomb/Banana...
+        assert!(st.try_block_attack(1200, ItemKind::Rocket));
+        assert!(st.shield_block_at_ms == 1200 && st.shield_until_ms == 0);
+        // ...but Shield NEVER blocks Devil, UFO, Cloud, or Magnet!
+        st.apply_shield(2000, 2000);
+        assert!(!st.try_block_attack(2100, ItemKind::Devil));
+        assert!(!st.try_block_attack(2100, ItemKind::Ufo));
+        assert!(!st.try_block_attack(2100, ItemKind::Cloud));
+        assert!(!st.try_block_attack(2100, ItemKind::Magnet));
+        assert!(st.shield_until_ms == 4000, "unblockable attacks must not consume Shield");
+        // Angel blocks Devil AND projectiles, and lasts its full window (not consumed on 1st hit),
+        // while STILL never blocking UFO!
+        st.apply_angel(5000, 500, 4000);
+        assert!(st.try_block_attack(5600, ItemKind::Devil));
+        assert!(st.try_block_attack(5700, ItemKind::WaterBomb));
+        assert!(!st.try_block_attack(5800, ItemKind::Ufo));
+
+        // 3) Boot ItemTeam 2v2 world (`castle_I01`) to exercise ALL 13 items end-to-end!
+        let mut w = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "castle_I01".into(),
+                mode: GameMode::ItemTeam,
+                speed_type: 2,
+                kart_id: 114,
+                player_team: TeamId::Red,
+                ai_count: 3,
+                skip_countdown: true,
+                laps_override: Some(2),
+                ..Default::default()
+            },
+        )
+        .expect("boot castle_I01 ItemTeam");
+        assert!(
+            w.cubes.len() >= 10,
+            "castle_I01 must spawn native ToItemCube rows (got {})",
+            w.cubes.len()
+        );
+        let gas = KartInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+        for _ in 0..25 {
+            w.step(20, gas, false, false);
+            let _ = w.drain_events();
+        }
+
+        // Item 1 — Booster
+        w.activate_item(0, ItemKind::Booster);
+        assert_eq!(w.player.boost_kind, BoostKind::Normal);
+        w.player.trigger_boost(0, BoostKind::None);
+
+        // Item 2 & 3 — UFO (1500 ms arrival + ~30.5 m/s speed cap) + EMP (team-wide UFO clear, NEVER clears Devil)
+        let red_ai = w
+            .ai_karts
+            .iter()
+            .position(|a| a.team == TeamId::Red)
+            .expect("red teammate");
+        let blue_ai = w
+            .ai_karts
+            .iter()
+            .position(|a| a.team == TeamId::Blue)
+            .expect("blue opponent");
+        let ai_base = w.ai_base();
+        let now = w.now_ms;
+        // Enemy casts UFO + Devil onto Red teammate (`ai_base + red_ai`) and Player (`0`)
+        w.player_status.apply_ufo(now, 1500, 4500);
+        w.ai_karts[red_ai].status.apply_ufo(now, 1500, 4500);
+        w.player_status.apply_devil(now, 1000, 5000);
+        // During Preaffect (0..1000 ms), steering is NOT inverted yet; during UFO arrival (0..1500 ms), NOT slowed yet!
+        assert!(w.player_status.is_devil_preaffect(now + 400));
+        assert!(!w.player_status.invert_steering(now + 400));
+        assert!(w.player_status.has_active_ufo(now + 400));
+        assert!(!w.player_status.is_ufo_slowed(now + 400));
+        // Advance 2100 ms (600 ms into UFO beam): NOW Devil inverts steering AND UFO caps horizontal speed (~30.5-33 m/s)!
+        for _ in 0..105 {
+            w.step(20, gas, false, false);
+            let _ = w.drain_events();
+        }
+        assert!(w.player_status.invert_steering(w.now_ms));
+        assert!(w.player_status.is_ufo_slowed(w.now_ms));
+        let ufo_hspeed = Vec3::new(w.player.vel.x, w.player.vel.y, 0.0).length();
+        assert!(
+            ufo_hspeed <= 33.5,
+            "UFO must smoothly cap player horizontal speed near 30.5 m/s (got {ufo_hspeed:.2})"
+        );
+        // Player fires EMP -> clears UFO on BOTH Player AND Red teammate, while Devil stays active!
+        w.activate_item(0, ItemKind::Emp);
+        let emp_evs = w.drain_events();
+        let emp_clears = emp_evs
+            .iter()
+            .filter(|e| matches!(e, RaceEvent::EmpClearedUfo { .. }))
+            .count();
+        assert_eq!(emp_clears, 2, "EMP in ItemTeam must clear UFO on entire team");
+        assert!(!w.player_status.has_active_ufo(w.now_ms));
+        assert!(!w.ai_karts[red_ai].status.has_active_ufo(w.now_ms));
+        assert!(
+            w.player_status.invert_steering(w.now_ms),
+            "EMP must NEVER cancel Devil!"
+        );
+
+        // Item 4 — Cloud (20 m wall, 666 ms grow + 30000 ms set + 666 ms Remove dissipation)
+        w.activate_item(0, ItemKind::Cloud);
+        assert!(
+            w.hazards.iter().any(|h| h.kind == HazardKind::Cloud && h.radius >= 9.5),
+            "Cloud must spawn 20 m wide fog hazard"
+        );
+
+        // Item 5 — TimeBomb (attaches to caster for 3000 ms fuse, tracks caster live pos, then detonates 15 m dome)
+        let tb_start = w.player.pos;
+        w.activate_item(0, ItemKind::TimeBomb);
+        assert!(w.hazards.iter().any(|h| {
+            h.kind == HazardKind::TimeBomb && h.attached_to_racer == Some(0) && !h.detonated
+        }));
+        for _ in 0..50 {
+            w.step(20, gas, false, false);
+            let _ = w.drain_events();
+        }
+        let tb_mid = w
+            .hazards
+            .iter()
+            .find(|h| h.kind == HazardKind::TimeBomb && h.attached_to_racer == Some(0))
+            .expect("TimeBomb still ticking at +1000 ms");
+        assert!(
+            (tb_mid.pos - w.player.pos).length() < 0.5 && (tb_mid.pos - tb_start).length() > 5.0,
+            "TimeBomb fuse must move live with caster kart!"
+        );
+        // Place Blue AI right next to player before fuse ends at +3000 ms -> detonation traps them!
+        w.ai_karts[blue_ai].pos = w.player.pos + w.player.forward * 4.0;
+        let mut saw_tb_det = false;
+        for _ in 0..115 {
+            w.ai_karts[blue_ai].pos = w.player.pos + w.player.forward * 4.0;
+            w.step(20, gas, false, false);
+            for ev in w.drain_events() {
+                if matches!(ev, RaceEvent::WaterBombDetonate { kind: ItemKind::TimeBomb, .. }) {
+                    saw_tb_det = true;
+                }
+            }
+            if saw_tb_det {
+                break;
+            }
+        }
+        assert!(saw_tb_det, "TimeBomb must detonate at +3000 ms");
+        assert_eq!(w.ai_karts[blue_ai].status.trapped_kind, TrappedKind::TimeBomb);
+
+        // Item 6 — WaterFly (2000 ms Bézier flight + red Alert + trap + rapid ←/→ breakout)
+        w.player_status = Default::default();
+        w.launch_homing_missile(ItemKind::WaterFly, ai_base + blue_ai, 0, 2_000);
+        assert!(
+            w.player_incoming_alert_active(),
+            "WaterFly targeting player must trigger incoming red Alert crosshair!"
+        );
+        for _ in 0..105 {
+            w.step(20, gas, false, false);
+            let _ = w.drain_events();
+        }
+        assert_eq!(w.player_status.trapped_kind, TrappedKind::WaterFly);
+        let before_mash = w.player_status.trapped_until_ms;
+        let taps = [
+            KartKeyEvent { key: KartKey::Left, down: true },
+            KartKeyEvent { key: KartKey::Right, down: true },
+        ];
+        w.step_with_events(20, gas, &taps, false, false);
+        assert!(
+            w.player_status.trapped_until_ms <= before_mash.saturating_sub(640),
+            "rapid ←/→ taps must shave 320 ms/tap off WaterFly trap!"
+        );
+        w.player_status = Default::default();
+
+        // Item 7 — Rocket (1500 ms parabolic arc + spin + `AfterBoost` recovery mini-boost on Accel tap)
+        w.launch_homing_missile(ItemKind::Rocket, ai_base + blue_ai, 0, 1_500);
+        for _ in 0..80 {
+            w.step(20, gas, false, false);
+            let _ = w.drain_events();
+        }
+        assert_eq!(w.player_status.spin_kind, SpinKind::Rocket);
+        // Wait for spin to land, then tap Accel inside `rocket_recover_until_ms` -> mini-boost!
+        for _ in 0..76 {
+            w.step(20, KartInput::default(), false, false);
+            let _ = w.drain_events();
+        }
+        let accel_tap = [KartKeyEvent { key: KartKey::Accel, down: true }];
+        w.step_with_events(20, gas, &accel_tap, false, false);
+        assert!(
+            w.player.is_boosting(),
+            "pressing Up/Accel on Rocket landing must trigger AfterBoost mini-boost!"
+        );
+
+        // Item 8 — Banana (armed peel hits even caster on return pass -> SpinKind::Banana)
+        w.player_status = Default::default();
+        w.activate_item(0, ItemKind::Banana);
+        let peel_pos = w
+            .hazards
+            .iter()
+            .rev()
+            .find(|h| h.kind == HazardKind::Banana)
+            .expect("Banana hazard")
+            .pos;
+        for _ in 0..30 {
+            w.step(20, KartInput::default(), false, false);
+            let _ = w.drain_events();
+        }
+        w.player.pos = peel_pos;
+        w.step(20, KartInput::default(), false, false);
+        assert_eq!(
+            w.player_status.spin_kind,
+            SpinKind::Banana,
+            "armed Banana must spin out any kart including its own owner"
+        );
+
+        // Item 9 — Magnet (in ItemTeam can lock onto a TEAMMATE ahead; overtake guard prevents backward pull!)
+        let mate_ahead = w.player.pos + w.player.forward * 25.0;
+        w.ai_karts[red_ai].pos = mate_ahead;
+        w.ai_karts[blue_ai].pos = w.player.pos - w.player.forward * 50.0;
+        let (lock_st, _, lock_tgt) = w.eval_aim_target(0, ItemKind::Magnet);
+        assert_eq!(lock_st, 2, "Magnet must reach red OnTarget lock on teammate ahead");
+        assert_eq!(lock_tgt, Some(ai_base + red_ai));
+        // Overtake guard: when caster passes target (`diff.dot(fwd) <= 1.5`), Magnet stops pulling backward!
+        w.launch_magnet_pull(0, ai_base + red_ai);
+        w.ai_karts[red_ai].pos = w.player.pos - w.player.forward * 10.0;
+        let speed_before_overtake = w.player.vel.dot(w.player.forward);
+        w.step(20, gas, false, false);
+        assert!(
+            w.player.vel.dot(w.player.forward) >= speed_before_overtake - 1.5,
+            "Magnet must never yank caster backwards after overtaking target!"
+        );
+
+        // 4) Multiplayer PvP Item Control sync (`NetPacket::Control` / `ItemControlMsg`):
+        //    Host (slot 0) breaks cube & casts WaterBomb + Rocket + Shield -> Guest (slot 1) receives & mirrors!
+        let mut host = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "castle_I01".into(),
+                mode: GameMode::ItemIndi,
+                speed_type: 2,
+                kart_id: 114,
+                local_slot: 0,
+                ai_count: 0,
+                skip_countdown: true,
+                remote_racers: vec![RemoteKartConfig {
+                    slot: 1,
+                    name: "GUEST".into(),
+                    kart_id: 114,
+                    kart_folder: String::new(),
+                    char_name: "bazzi".into(),
+                    team: TeamId::Blue,
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("boot host");
+        let mut guest = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "castle_I01".into(),
+                mode: GameMode::ItemIndi,
+                speed_type: 2,
+                kart_id: 114,
+                local_slot: 1,
+                ai_count: 0,
+                skip_countdown: true,
+                remote_racers: vec![RemoteKartConfig {
+                    slot: 0,
+                    name: "HOST".into(),
+                    kart_id: 114,
+                    kart_folder: String::new(),
+                    char_name: "dao".into(),
+                    team: TeamId::Red,
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("boot guest");
+
+        // Host fires Rocket at Guest (racer_idx 1 = slot 1), casts Shield, and breaks cube 0.
+        host.launch_homing_missile(ItemKind::Rocket, 0, 1, 1500);
+        host.activate_item(0, ItemKind::Shield);
+        host.player.pos = host.cubes[0].pos;
+        host.step(20, KartInput::default(), false, false);
+        let pkts: Vec<_> = host.pending_remote_controls.drain(..).collect();
+        assert!(
+            pkts.len() >= 3,
+            "Host must queue Rocket, Shield, and CubeBroken control packets (got {})",
+            pkts.len()
+        );
+        for cp in &pkts {
+            // Wire roundtrip check + apply on Guest from sender_slot = 0!
+            let decoded = kr_net::NetPacket::decode_datagram(&cp.encode()).expect("wire decode");
+            let kr_net::NetPacket::Control(wire_cp) = decoded else {
+                panic!("expected NetPacket::Control");
+            };
+            assert!(ItemControlMsg::from_packet(&wire_cp).is_some());
+            assert!(guest.apply_remote_control_packet(0, &wire_cp));
+        }
+        assert!(
+            guest.player_incoming_alert_active(),
+            "Guest must see incoming Rocket red Alert crosshair from Host!"
+        );
+        assert!(
+            guest.remote_karts[0].status.shield_until_ms > guest.now_ms,
+            "Guest must see Shield dome on Host!"
+        );
+        assert!(
+            guest.cubes[0].respawn_at_ms > guest.now_ms,
+            "Guest must see Cube 0 broken and on 3s respawn!"
+        );
+        assert!(
+            guest.pending_remote_controls.is_empty(),
+            "Applying remote control packets must NEVER echo back out!"
+        );
     }
 }
