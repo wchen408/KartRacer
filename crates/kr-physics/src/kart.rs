@@ -351,7 +351,7 @@ pub struct GoPlayKart {
     pad_cooldown_s: f32,
     dirt_release_grace_s: f32,
     last_ground_tri: usize,
-    last_ground_is_wall: bool,
+    pub last_ground_is_wall: bool,
     floor_scratch: Vec<usize>,
     wall_scratch: Vec<usize>,
     ray_scratch: Vec<usize>,

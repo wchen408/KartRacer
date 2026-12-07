@@ -1988,4 +1988,186 @@ mod tests {
         session.capture_png(&gpu, 1920, 1080, &p4);
         assert!(p4.exists());
     }
+
+    #[cfg(feature = "dev_debug_hooks")]
+    #[test]
+    fn renders_1080p_ice_r01_ski_lift_cutscene_and_village_r12_nanshan_tunnel() {
+        use glam::{Vec2, Vec3};
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let out_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        // ── PART A: `ice_R01` (冰山滑雪场) Ski-Lift Cutscene & `liftup` Respawn ──
+        let ice_cfg = RaceConfig {
+            track_id: "ice_R01".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 3,
+            kart_id: 114,
+            ai_count: 1,
+            skip_countdown: true,
+            laps_override: Some(2),
+            ..Default::default()
+        };
+        let mut ice =
+            KartRiderSession::boot(&gpu, Arc::clone(&vfs), None, ice_cfg, CLASSIC_ASPECT, false)
+                .expect("boot ice_R01");
+        assert!(ice.world.debug_teleport_before_warp(22.0, 160.0));
+        ice.world.player_progress.lap = 1;
+        ice.world.player_progress.lap_sector_mask = 0b111;
+
+        let mut drv = InputState::default();
+        drv.set_throttle_bit(1, true);
+        let mut entered_warp = false;
+        for _ in 0..120 {
+            ice.step_frame(20, drv, &gpu);
+            if ice.world.player_warp.is_active() {
+                entered_warp = true;
+                break;
+            }
+        }
+        assert!(entered_warp, "ice_R01 must enter ski-lift warpnext");
+
+        // Shot 1: Entering ski-lift (`t ~ 260 ms`, fade-out + letterbox + HUD hidden)
+        while ice.world.player_warp.elapsed_ms < 260 {
+            ice.step_frame(20, drv, &gpu);
+        }
+        let p_ice_1 = out_dir.join("kr_warp_01_ice_r01_fade_out_letterbox.png");
+        ice.capture_png(&gpu, 1920, 1080, &p_ice_1);
+        assert!(p_ice_1.exists());
+
+        // Shot 2: Mid scenic `warpnextcamera_cam` ski-lift overlook (`t ~ 1500 ms`, full letterbox, HUD hidden)
+        while ice.world.player_warp.elapsed_ms < 1500 {
+            ice.step_frame(20, drv, &gpu);
+        }
+        assert!(ice.world.player_warp.use_cutscene_camera());
+        let p_ice_2 = out_dir.join("kr_warp_02_ice_r01_cutscene_cam.png");
+        ice.capture_png(&gpu, 1920, 1080, &p_ice_2);
+        assert!(p_ice_2.exists());
+
+        // Shot 3: Post-teleport on top of the mountain (`liftup`, `t >= 4500 ms`, chase cam snapped, HUD restored)
+        for _ in 0..165 {
+            ice.step_frame(20, drv, &gpu);
+        }
+        assert!(!ice.world.player_warp.is_active());
+        assert_eq!(ice.world.respawn_count, 0);
+        let p_ice_3 = out_dir.join("kr_warp_03_ice_r01_liftup_respawn.png");
+        ice.capture_png(&gpu, 1920, 1080, &p_ice_3);
+        assert!(p_ice_3.exists());
+
+        // ── PART B: `village_R12` (城镇 南山) N2O Tunnel Shortcut ──
+        if !kr_game::TrackCatalog::load(&vfs).has_track_assets(&vfs, "village_R12") {
+            return;
+        }
+        let nanshan_cfg = RaceConfig {
+            track_id: "village_R12".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 3,
+            kart_id: 114,
+            ai_count: 0,
+            skip_countdown: true,
+            laps_override: Some(2),
+            ..Default::default()
+        };
+        let mut ns = KartRiderSession::boot(
+            &gpu,
+            Arc::clone(&vfs),
+            None,
+            nanshan_cfg,
+            CLASSIC_ASPECT,
+            false,
+        )
+        .expect("boot village_R12");
+        let start_pos = Vec3::new(1015.0, 625.0, 73.2);
+        let landing_deck = Vec3::new(888.0, 615.0, 71.3);
+        let init_dir = (landing_deck - start_pos).normalize();
+        ns.world.debug_teleport_player(start_pos, init_dir, 195.0, 2);
+        ns.world.player_progress.section_id = 45;
+        ns.world.player_progress.lap = 1;
+        ns.world.player_progress.lap_sector_mask = 0b011;
+
+        let waypoints = [
+            Vec3::new(888.0, 615.0, 71.3),
+            Vec3::new(848.0, 610.0, 72.4),
+            Vec3::new(825.0, 606.0, 72.7),
+            Vec3::new(785.0, 600.0, 73.3),
+            Vec3::new(745.0, 595.0, 73.4),
+            Vec3::new(700.0, 589.0, 73.2),
+            Vec3::new(660.0, 580.0, 72.4),
+            Vec3::new(620.0, 553.0, 66.6),
+            Vec3::new(580.0, 526.0, 59.6),
+            Vec3::new(540.0, 485.0, 51.4),
+            Vec3::new(500.0, 466.0, 45.0),
+            Vec3::new(460.0, 438.0, 42.0),
+            Vec3::new(420.0, 422.0, 42.0),
+            Vec3::new(375.0, 405.0, 41.0),
+        ];
+        let mut wp_idx = 0usize;
+        let mut shot_approach = false;
+        let mut shot_tunnel = false;
+        let mut shot_descent = false;
+
+        for step_i in 0..800 {
+            let reach_r = if wp_idx >= 5 { 34.0 } else { 18.0 };
+            while wp_idx + 1 < waypoints.len()
+                && (ns.world.player.pos.truncate() - waypoints[wp_idx].truncate()).length() < reach_r
+            {
+                wp_idx += 1;
+            }
+            let target = waypoints[wp_idx];
+            let to_t = (target.truncate() - ns.world.player.pos.truncate()).normalize_or_zero();
+            let fwd2 = ns.world.player.forward.truncate().normalize_or_zero();
+            let right2 = Vec2::new(fwd2.y, -fwd2.x);
+            let steer = (to_t.dot(right2) * 3.0).clamp(-1.0, 1.0);
+            let mut inp = InputState::default();
+            let coast = wp_idx >= 6 && steer.abs() > 0.55 && ns.world.player.speed_kmh > 140.0;
+            inp.set_throttle_bit(1, !coast);
+            inp.set_left_bit(1, steer < -0.08);
+            inp.set_right_bit(1, steer > 0.08);
+            if step_i == 1 {
+                inp.item_or_boost = true;
+            }
+            ns.step_frame(20, inp, &gpu);
+            assert_eq!(
+                ns.world.respawn_count, 0,
+                "village_R12 N2O tunnel shortcut must NEVER false-respawn!"
+            );
+
+            if !shot_approach && ns.world.player.pos.x < 945.0 {
+                shot_approach = true;
+                let p = out_dir.join("kr_nanshan_01_n2o_tunnel_approach.png");
+                ns.capture_png(&gpu, 1920, 1080, &p);
+                assert!(p.exists());
+            }
+            if !shot_tunnel && ns.world.player.pos.x < 795.0 {
+                shot_tunnel = true;
+                let p = out_dir.join("kr_nanshan_02_inside_tunnel.png");
+                ns.capture_png(&gpu, 1920, 1080, &p);
+                assert!(p.exists());
+            }
+            if !shot_descent && ns.world.player.pos.x < 575.0 {
+                shot_descent = true;
+                let p = out_dir.join("kr_nanshan_03_shortcut_descent.png");
+                ns.capture_png(&gpu, 1920, 1080, &p);
+                assert!(p.exists());
+            }
+            if ns.world.player_progress.section_id >= 55 {
+                let p = out_dir.join("kr_nanshan_04_rejoined_main_road.png");
+                ns.capture_png(&gpu, 1920, 1080, &p);
+                assert!(p.exists());
+                break;
+            }
+        }
+        assert!(shot_approach && shot_tunnel && shot_descent);
+        assert!(
+            ns.world.player_progress.section_id >= 55,
+            "village_R12 shortcut must rejoin main road at sec >= 55 (got sec={} pos={:?})",
+            ns.world.player_progress.section_id,
+            ns.world.player.pos
+        );
+    }
 }

@@ -462,6 +462,10 @@ pub fn build_race_hud_quads_with_summaries(
     q.clear();
     let scale = (vh / 600.0).max(0.1);
     world.racer_summaries_into(summaries);
+    if world.player_warp.hide_hud() {
+        append_warp_transition_quads(world, vw, vh, q);
+        return;
+    }
     let player_sum = &summaries[0];
 
     // 1) Top-right Lap / Time / Best telemetry — 100% original KartRider `aw_01` + `aw_02` typography
@@ -2225,6 +2229,32 @@ pub fn build_race_hud_quads_with_summaries(
             cbuf.as_str(),
             [1.0, 0.86, 0.24, 1.0],
         );
+    }
+    append_warp_transition_quads(world, vw, vh, q);
+}
+
+/// Renders authentic KartRider `warpnext` transition overlays (`0x82e4f0` + `0x83a4e0`):
+/// 1. Ski-Lift top/bottom black cinema letterbox bars (`9.375%` screen height, `375 ms` slide).
+/// 2. Full-screen black scene-transition fades (`500 ms` ramps at `0/500/2500/3000 ms`).
+/// 3. Fairy portal luminous cyan-white flash pulse (`0..420 ms`).
+fn append_warp_transition_quads(world: &RaceWorld, vw: f32, vh: f32, q: &mut Vec<UiQuad>) {
+    let w = &world.player_warp;
+    if !w.is_active() {
+        return;
+    }
+    let lb = w.letterbox_progress();
+    if lb > 0.001 {
+        let bar_h = (vh * 0.09375 * lb).round().max(1.0);
+        q.push(UiQuad::rect(0.0, 0.0, vw, bar_h, [0.0, 0.0, 0.0, 1.0]));
+        q.push(UiQuad::rect(0.0, vh - bar_h, vw, bar_h, [0.0, 0.0, 0.0, 1.0]));
+    }
+    let fade = w.fade_black_alpha();
+    if fade > 0.001 {
+        q.push(UiQuad::rect(0.0, 0.0, vw, vh, [0.0, 0.0, 0.0, fade]));
+    }
+    let flash = w.fairy_flash_alpha();
+    if flash > 0.001 {
+        q.push(UiQuad::rect(0.0, 0.0, vw, vh, [0.84, 0.96, 1.0, flash]));
     }
 }
 

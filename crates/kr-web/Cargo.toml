@@ -3,6 +3,11 @@ name = "kr-web"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+# Local-only verification/debugging hooks (teleport/state inspection). NEVER enabled in production.
+dev_debug_hooks = ["kr-game/dev_debug_hooks", "kr-ui/dev_debug_hooks"]
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

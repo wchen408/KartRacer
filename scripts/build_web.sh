@@ -14,7 +14,12 @@ export RUSTFLAGS="${RUSTFLAGS:-} \
   --remap-path-prefix=crates/=m/ \
   --remap-path-prefix=${HOME}/.cargo=c \
   --remap-path-prefix=${HOME}/.rustup=r"
-cargo build --profile wasm-release --target wasm32-unknown-unknown -p kr-web
+if [[ -n "${KR_DEV_DEBUG_HOOKS:-}" ]]; then
+  echo "[WARN] KR_DEV_DEBUG_HOOKS=1 set — building LOCAL-ONLY debug-hook WASM (DO NOT SHIP TO PROD!)"
+  cargo build --profile wasm-release --target wasm32-unknown-unknown -p kr-web --features dev_debug_hooks
+else
+  cargo build --profile wasm-release --target wasm32-unknown-unknown -p kr-web
+fi
 
 STAGE_DIR="target/web-stage"
 echo "[2/3] Generating staged JS/WASM bindings into ${STAGE_DIR}..."
@@ -25,6 +30,13 @@ wasm-bindgen \
   --no-typescript \
   --out-dir "$STAGE_DIR" \
   target/wasm32-unknown-unknown/wasm-release/kr_web.wasm
+
+if [[ -z "${KR_DEV_DEBUG_HOOKS:-}" ]]; then
+  if grep -q "kr_web_debug_" "$STAGE_DIR/kr_web.js"; then
+    echo "[ERROR] Production build leaked kr_web_debug_* symbol into kr_web.js! Aborting." >&2
+    exit 1
+  fi
+fi
 
 if command -v wasm-opt >/dev/null 2>&1; then
   echo "[2b/3] Running wasm-opt -O3 --merge-functions --reorder-functions..."
@@ -44,10 +56,19 @@ if command -v wasm-opt >/dev/null 2>&1; then
 fi
 
 echo "[3/3] Stripping custom sections, mangling WASM/JS symbols, compressing vault & bundling minified JS..."
-python3 scripts/obfuscate_web.py \
-  --stage-dir "$STAGE_DIR" \
-  --web-dir "$ROOT_DIR/web" \
-  --salt "$BUILD_SALT"
+WEB_OUT_DIR="${KR_WEB_OUT_DIR:-$ROOT_DIR/web}"
+if [[ -n "${KR_DEV_DEBUG_HOOKS:-}" ]]; then
+  python3 scripts/obfuscate_web.py \
+    --stage-dir "$STAGE_DIR" \
+    --web-dir "$WEB_OUT_DIR" \
+    --salt "$BUILD_SALT" \
+    --dev-debug-hooks
+else
+  python3 scripts/obfuscate_web.py \
+    --stage-dir "$STAGE_DIR" \
+    --web-dir "$WEB_OUT_DIR" \
+    --salt "$BUILD_SALT"
+fi
 
-ls -lh web/.vault/engine.z web/dist/app.min.js web/dist/aw.min.js
+ls -lh "$WEB_OUT_DIR/.vault/engine.z" "$WEB_OUT_DIR/dist/app.min.js" "$WEB_OUT_DIR/dist/aw.min.js"
 echo "Done. Launch server with: ./target/release/kartrider --web"

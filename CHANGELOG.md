@@ -4,6 +4,34 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf52] — 2026-12-07 — Ski-Lift / Fairy `warpnext` Cutscenes (`冰山滑雪场`), `南山` N2O Tunnel Out-of-Track Fix & Compile-Time Gated Dev Debug Hooks
+
+### Summary
+Disassembled `kartrider_unpacked.exe` (`0x82e4f0`, `0x83a4e0`, `0x778d92`, `0x77a00e`) and implemented authentic `warpnext` ski-lift & fairy portal transitions, fixed false out-of-track auto-respawns and shortcut progress re-sync on `village_R12` (`城镇 南山`) and all un-sectioned `<road>` shortcuts, and added strictly compile-time feature-gated (`dev_debug_hooks`, OFF by default and actively blocked from production builds) teleport hooks for rapid verification:
+
+1. **Authentic Ski-Lift / Cable-Car Cutscene & Fairy Portal Transitions (`ice_R01` 冰山滑雪场 + All 26 `<warp inType='fairy'/>` Tracks)** ([crates/kr-game/src/course.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/course.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs), [crates/kr-game/src/ai.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/ai.rs), [crates/kr-ui/src/stage_flow.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/stage_flow.rs), [crates/kr-ui/src/overlay_builder.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/overlay_builder.rs)):
+   - Parsed native `<warp inType='fairy' outType='fairy' outTime='...' outFovAdjust='...' outFovBase='...'/>` from `track.bml`/`track.xml` (`CourseGraph::load_warp_config`) and extracted `ReCamera "warpnextcamera_cam"` (`eye`, `-world.y_axis` look direction, `+world.z_axis` up, `f0 = 39.6°` FOV) from `TrackContainer::scene`.
+   - Implemented the exact binary Ski-Lift timeline (`PlayerWarpState`, `0x82e4f0` + `0x83a4e0`): `0..500 ms` input lock + ghost protection + HUD hide + black fade-out + `9.375%` cinema letterbox bars sliding in (`375 ms`) → `500..2500 ms` `warpnextcamera_cam` scenic overlook showing the twin animated red cable-car gondolas gliding along the snow slope (`500..1000 ms` fade-in) → `2500..3000 ms` fade-out → `3000 ms` `zeroVel` teleport onto `liftup` (`[1210.2, 1254.4, 554.4]`), immediate input unlock, instant `DriveCameraman` rear chase-camera snap, and `3000..3500 ms` fade-in → `4000..4375 ms` end `1.0 s` post-teleport ghost protection, restore HUD, and retract letterbox bars.
+   - Implemented instant speed-preserving Fairy portals (`warpMode = 5`, `zeroVel = false`) with dynamic `outFovAdjust`/`outFovBase` FOV sweep and luminous cyan-white flash pulse (`fairy_R01`, `fairy_I01`, `tomb_I05`, `nymph_R01`, etc.), plus 3000 ms AI ski-lift parity (`AiKart::warp_hold_until_ms`).
+
+2. **`village_R12` (`城镇 南山`) N2O Tunnel Shortcut Out-of-Track Fix & Native `ToRoadSection::tris2` Triggers** ([crates/kr-game/src/course.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/course.rs), [crates/kr-game/src/stage.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/stage.rs), [crates/kr-physics/src/kart.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-physics/src/kart.rs)):
+   - Fixed the three root causes that reset players entering `village_R12`'s N2O tunnel shortcut (`Cylinder120@s0` → `O_021_Geom` → `O_018_Geom` → `O_020_Geom` → `RoadObj122226@s0` rejoining `RoadObj01` at `cs[55]`):
+     - Exposed `GoPlayKart::last_ground_is_wall` and exempted valid `<road>` asphalt (`!last_ground_is_wall && surface != Reset && up.z >= 0.65`) from `stranded_far_off_corridor`, while preserving cliff-fall recovery onto canyon catch-boxes (`forest_R04` `Box02@s0` 51 m below `sec[58]`) and `desert_R01` broken-bridge chasms.
+     - Verified non-wall `<road>` clearance directly beneath airborne karts before triggering `falling_below_corridor` over steep downhill shortcut ramps.
+     - Expanded `CourseGraph::update_kart` zero-allocation forward shortcut portal lookahead BFS from `3` → `18` hops (`len >= 4` strictly forbidden from crossing `start_section` / `finish_targets` / `is_final_portal` and capped at `< 45%` of loop length), cleanly re-syncing `section_id` to `55` on tunnel exit without breaking any short-loop track (`387/387` installed tracks finish cleanly).
+   - Collected native `ToRoadSection::tris2` out-of-track reset trigger triangles (`GoCourse + 0xdc`) into `CourseGraph::out_of_track_tris` (`hits_out_of_track_tri`).
+
+3. **Strictly Compile-Time Feature-Gated Dev Teleport Hook (`dev_debug_hooks`, Excluded from Production)** ([crates/kr-game/Cargo.toml](file:///Users/t/workspace/kartrider-rs/crates/kr-game/Cargo.toml), [crates/kr-ui/Cargo.toml](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/Cargo.toml), [crates/kr-web/Cargo.toml](file:///Users/t/workspace/kartrider-rs/crates/kr-web/Cargo.toml), [crates/kr-web/src/lib.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-web/src/lib.rs), [scripts/build_web.sh](file:///Users/t/workspace/kartrider-rs/scripts/build_web.sh), [scripts/obfuscate_web.py](file:///Users/t/workspace/kartrider-rs/scripts/obfuscate_web.py)):
+   - Added opt-in Cargo feature `dev_debug_hooks` (default OFF) gating `RaceWorld::debug_teleport_{player,to_section,before_warp}` and `kr_web_debug_*` WASM exports.
+   - Added hard production leak guards in both `scripts/build_web.sh` (aborts if `kr_web_debug_` appears in `kr_web.js`) and `scripts/obfuscate_web.py` (only injects the dev bridge under explicit `--dev-debug-hooks`, and actively aborts production builds if `__krDebug`, `kr_web_debug_`, `dev_dbg_req`, or `kr-dev-debug` appear anywhere in `web/dist/*.js`; verified `72` production WASM exports vs `76` in isolated dev builds).
+
+4. **Verification**:
+   - All `34/34` `kr-game` release tests pass (including `ice_r01_ski_lift_warpnext_cutscene_timeline_and_fairy_portal`, `village_r12_nanshan_n2o_tunnel_shortcut_never_false_respawns_and_advances_progress`, `cliff_fall_and_desert_broken_bridge_always_auto_recover_onto_safe_road`, and `387/387` tracks in `final_portal_and_branch_tracks_finish_at_exact_finish_line`).
+   - 1080p headless GPU visual verification (`renders_1080p_ice_r01_ski_lift_cutscene_and_village_r12_nanshan_tunnel`) and live Chrome WebGPU verification against an isolated `127.0.0.1:8099` dev-hook build confirmed both `ice_R01`'s animated twin red cable-car ski-lift cutscene + `liftup` respawn and `village_R12`'s full N2O chasm jump → stone tunnel → dirt shortcut descent → `cs[55]` highway rejoin with `respawnCount = 0`, `wrongWay = false`, and `0` console errors.
+   - Rebuilt clean production `20261206-obf52` WITHOUT `dev_debug_hooks`, verified zero debug symbols in served WASM/JS, and confirmed clean live production boot on `:8080`.
+
+---
+
 ## [20261206-obf51] — 2026-12-07 — Full Classic Item Mode (`个人道具` & `组队道具`), Native 3D `.1s` Item FX, Smart AI, PvP Control Sync & Live WebGPU Playthrough Audit
 
 ### Summary
