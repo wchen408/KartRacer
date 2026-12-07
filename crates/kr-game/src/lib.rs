@@ -12,8 +12,8 @@ pub mod story;
 
 pub use ai::AiKart;
 pub use course::{
-    BlackPlane, CourseGraph, CourseSection, CourseStepEvents, KartCourseProgress, TrackCatalog,
-    TrackMeta,
+    BlackPlane, CourseGraph, CourseSection, CourseStepEvents, KartCourseProgress, OutOfTrackTri,
+    TrackCatalog, TrackMeta, WarpCameraRig, WarpConfig,
 };
 pub use items::{
     ActiveHazard, ActiveMagnetPull, ActiveMissile, AiLevelTier, AimItemState, FlagState,
@@ -29,8 +29,8 @@ pub use mission::{
     ActiveMission, MissionConfig, MissionKind, MissionOutcome, MissionRivalSpec,
 };
 pub use stage::{
-    GameMode, RaceConfig, RaceEvent, RacePhase, RaceWorld, RacerSummary, RemoteKart,
-    RemoteKartConfig, SPEED_TEAM_POINTS, TeamId, speed_team_points_for_rank,
+    GameMode, PlayerWarpState, RaceConfig, RaceEvent, RacePhase, RaceWorld, RacerSummary,
+    RemoteKart, RemoteKartConfig, SPEED_TEAM_POINTS, TeamId, WarpPhase, speed_team_points_for_rank,
 };
 pub use story::{
     CutsceneChar, CutsceneFrame, MapTileSpec, StoryCatalog, StoryChapterSpec, StoryRoadSegment,
@@ -1250,7 +1250,21 @@ mod tests {
                     break;
                 }
             }
-            assert!(recovered, "{tid}: falling off cliff MUST auto-recover within 2.4s");
+            assert!(
+                recovered,
+                "{tid}: falling off cliff MUST auto-recover within 2.4s (pos={:?} on_ground={} wall={} surf={:?} up_z={:.2} sec={} nearest={:?} tag={:?} wp={:?})",
+                w.player.pos,
+                w.player.on_ground,
+                w.player.last_ground_is_wall,
+                w.player.ground_surface,
+                w.player.up.z,
+                w.player_progress.section_id,
+                w.course.nearest_section_to_pos(w.player.pos),
+                w.track
+                    .raycast_track(w.player.pos + Vec3::Z * 1.0, Vec3::new(0.0, 0.0, -3.0), false)
+                    .map(|h| (h.tag, h.is_mesh_wall, h.surface)),
+                wp
+            );
             for _ in 0..10 {
                 w.step(20, KartInput::default(), false, false);
             }
@@ -3958,6 +3972,366 @@ mod tests {
         assert!(
             guest.pending_remote_controls.is_empty(),
             "Applying remote control packets must NEVER echo back out!"
+        );
+    }
+
+    #[test]
+    fn ice_r01_ski_lift_warpnext_cutscene_timeline_and_fairy_portal() {
+        use glam::Vec3;
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "ice_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 1,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        )
+        .expect("load ice_R01");
+
+        // 1) Verify `ice_R01` extracted `warpnextcamera_cam` (`f0 ~ 39.6°`) and defaults to Ski-Lift mode (`!is_fairy`).
+        assert!(
+            !world.course.warp_config.is_fairy,
+            "ice_R01 must use Ski-Lift cutscene mode (not fairy)"
+        );
+        let cam = world
+            .course
+            .warp_camera
+            .expect("ice_R01 must extract ReCamera warpnextcamera_cam");
+        assert!(
+            (cam.eye - Vec3::new(1228.25, 1255.48, 746.97)).length() < 2.0,
+            "unexpected warpnextcamera_cam eye: {:?}",
+            cam.eye
+        );
+        assert!(
+            (cam.fov_deg - 39.6).abs() < 1.0,
+            "unexpected warpnextcamera_cam fov: {}",
+            cam.fov_deg
+        );
+        assert!(
+            cam.look_dir.z < -0.5 && cam.up.z > 0.4,
+            "warpnextcamera_cam must look down the ski-lift slope (look_dir={:?}, up={:?})",
+            cam.look_dir,
+            cam.up
+        );
+
+        // 2) Teleport 22m upstream of `warpnext` (`RoadObj16[49]`) at 160 km/h on Lap 1 with full sectors.
+        assert!(
+            world.debug_teleport_before_warp(22.0, 160.0),
+            "ice_R01 must locate warpnext section"
+        );
+        world.player_progress.lap = 1;
+        world.player_progress.lap_sector_mask = 0b111;
+        let pre_warp_pos = world.player.pos;
+        let pre_warp_respawns = world.respawn_count;
+
+        let drive_in = KartInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+        let mut triggered = false;
+        for _ in 0..120 {
+            world.step(20, drive_in, false, false);
+            if world.player_warp.is_active() {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(
+            triggered,
+            "driving into ice_R01 ski-lift escalator MUST trigger player_warp! pos={:?} sec={}",
+            world.player.pos,
+            world.player_progress.section_id
+        );
+        assert_eq!(
+            world.respawn_count, pre_warp_respawns,
+            "entering ice_R01 ski-lift must NOT trigger false out-of-track respawn"
+        );
+        assert_eq!(world.player_warp.phase, WarpPhase::SkiFadeOut);
+        assert!(world.player_warp.input_locked());
+        assert!(world.player_warp.is_ghost());
+        assert!(world.player_warp.hide_hud());
+        assert!(!world.player_warp.use_cutscene_camera());
+
+        // Step to t = 260 ms (mid fade-out + sliding letterbox).
+        for _ in 0..13 {
+            world.step(20, drive_in, false, false);
+        }
+        assert_eq!(world.player_warp.phase, WarpPhase::SkiFadeOut);
+        assert!(world.player_warp.fade_black_alpha() > 0.45);
+        assert!(world.player_warp.letterbox_progress() > 0.65);
+
+        // Step to t = 1500 ms (mid scenic `warpnextcamera_cam` overlook, fade = 0, full letterbox, HUD hidden).
+        while world.player_warp.elapsed_ms < 1500 {
+            world.step(20, drive_in, false, false);
+        }
+        assert_eq!(world.player_warp.phase, WarpPhase::SkiCutscene);
+        assert!(world.player_warp.use_cutscene_camera());
+        assert!(world.player_warp.fade_black_alpha() < 0.05);
+        assert!((world.player_warp.letterbox_progress() - 1.0).abs() < 1e-3);
+        assert!(world.player_warp.hide_hud());
+        assert!(!world.player_warp.teleported);
+
+        // Step to t = 2760 ms (cutscene fade-out before teleport).
+        while world.player_warp.elapsed_ms < 2760 {
+            world.step(20, drive_in, false, false);
+        }
+        assert_eq!(world.player_warp.phase, WarpPhase::SkiCutsceneFadeOut);
+        assert!(world.player_warp.use_cutscene_camera());
+        assert!(world.player_warp.fade_black_alpha() > 0.45);
+
+        // Step across t = 3000 ms (teleport to `liftup`, zero velocity, unlock input, snap camera!).
+        while world.player_warp.elapsed_ms < 3020 {
+            world.step(20, drive_in, false, false);
+        }
+        assert_eq!(world.player_warp.phase, WarpPhase::SkiRespawnFadeIn);
+        assert!(world.player_warp.teleported);
+        assert!(!world.player_warp.input_locked());
+        assert!(!world.player_warp.use_cutscene_camera());
+        assert!(world.player_warp.is_ghost());
+        assert!(world.player_warp.hide_hud());
+        assert!(
+            world.camera_snap_requested,
+            "teleporting to liftup MUST request immediate chase camera snap"
+        );
+        assert!(
+            world.player.pos.z > pre_warp_pos.z + 350.0,
+            "liftup respawn must elevate kart from ski-lift bottom ({:.1}) to mountain top ({:.1})!",
+            pre_warp_pos.z,
+            world.player.pos.z
+        );
+        assert!(
+            (world.player.pos - Vec3::new(1210.2, 1254.4, 554.4)).length() < 25.0,
+            "liftup respawn pos {:?} should sit near RoadObj01 liftup [1210, 1254, 554]",
+            world.player.pos
+        );
+        assert!(
+            world.player.speed_kmh < 45.0,
+            "ski-lift respawn must reset velocity (zeroVel=1), got {:.1} km/h",
+            world.player.speed_kmh
+        );
+
+        // Step past t = 4000 ms (ghost ends, HUD restored, letterbox retracting) and t = 4375 ms (Idle).
+        while world.player_warp.elapsed_ms < 4100 && world.player_warp.is_active() {
+            world.step(20, drive_in, false, false);
+        }
+        assert_eq!(world.player_warp.phase, WarpPhase::SkiLetterboxExit);
+        assert!(!world.player_warp.is_ghost());
+        assert!(!world.player_warp.hide_hud());
+        assert!(world.player_warp.letterbox_progress() > 0.2 && world.player_warp.letterbox_progress() < 0.9);
+
+        for _ in 0..30 {
+            world.step(20, drive_in, false, false);
+        }
+        assert!(!world.player_warp.is_active(), "warp must return to Idle after 4375 ms");
+
+        // Drive following the course spline from `liftup` (`sec[91]`) across `goalin` (`sec[100]`)
+        // -> `start` (`sec[0]`) -> must enter Lap 2!
+        for _ in 0..950 {
+            let (tgt, _) = world.course.sample_ahead(&world.player_progress, 18.0);
+            let to_t = (tgt.truncate() - world.player.pos.truncate()).normalize_or_zero();
+            let fwd2 = world.player.forward.truncate().normalize_or_zero();
+            let right2 = glam::Vec2::new(fwd2.y, -fwd2.x);
+            let steer = (to_t.dot(right2) * 2.4).clamp(-1.0, 1.0);
+            world.step(
+                20,
+                KartInput {
+                    throttle: 1.0,
+                    steer,
+                    left_down: Some(steer < -0.1),
+                    right_down: Some(steer > 0.1),
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+            if world.player_progress.lap >= 2 {
+                break;
+            }
+        }
+        assert_eq!(
+            world.player_progress.lap, 2,
+            "driving forward after ice_R01 ski-lift teleport to liftup MUST advance into Lap 2! pos={:?} sec={}",
+            world.player.pos,
+            world.player_progress.section_id
+        );
+        assert_eq!(world.respawn_count, 0, "zero false respawns throughout ice_R01 ski-lift");
+
+        // 3) Verify `<warp inType='fairy'/>` track (`fairy_R01`) performs instant speed-preserving warp!
+        if let Ok(mut fairy) = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "fairy_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        ) {
+            assert!(
+                fairy.course.warp_config.is_fairy,
+                "fairy_R01 must parse <warp inType='fairy'/> from track.bml/track.xml"
+            );
+            assert!(fairy.debug_teleport_before_warp(18.0, 180.0));
+            let mut warped = false;
+            for _ in 0..100 {
+                fairy.step(20, drive_in, false, false);
+                if fairy.player_warp.phase == WarpPhase::FairyFlash {
+                    warped = true;
+                    break;
+                }
+            }
+            assert!(warped, "fairy_R01 must trigger FairyFlash warp");
+            assert!(fairy.player_warp.teleported, "fairy warp must teleport immediately at t=0");
+            assert!(!fairy.player_warp.input_locked());
+            assert!(!fairy.player_warp.hide_hud());
+            assert!(
+                fairy.player.speed_kmh > 130.0,
+                "fairy warp must preserve forward speed (zeroVel=0), got {:.1} km/h",
+                fairy.player.speed_kmh
+            );
+        }
+    }
+
+    #[test]
+    fn village_r12_nanshan_n2o_tunnel_shortcut_never_false_respawns_and_advances_progress() {
+        use glam::{Vec2, Vec3};
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        if !TrackCatalog::load(&vfs).has_track_assets(&vfs, "village_R12") {
+            return;
+        }
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R12".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 0,
+                skip_countdown: true,
+                ..RaceConfig::default()
+            },
+        )
+        .expect("load village_R12");
+
+        // Teleport onto `cs[45]` approaching the N2O tunnel shortcut lip (`[928, 618, 73.6]`)
+        // aimed straight toward the center of `Cylinder120@s0` (`[890, 615, 71.3]`) and tunnel
+        // mouth (`[848, 610, 72.4]`), jump the 25m chasm with N2O, blast through `O_021_Geom` ->
+        // `O_018_Geom` -> `O_020_Geom`, descend `RoadObj122226@s0`, and rejoin `RoadObj01` at `cs[55]`!
+        let start_pos = Vec3::new(1015.0, 625.0, 73.2);
+        let landing_deck = Vec3::new(888.0, 615.0, 71.3);
+        let init_dir = (landing_deck - start_pos).normalize();
+        world.debug_teleport_player(start_pos, init_dir, 195.0, 2);
+        world.player_progress.section_id = 45;
+        world.player_progress.lap = 1;
+        world.player_progress.lap_sector_mask = 0b011;
+        let initial_progress = world.player_progress.total_progress;
+
+        // Authentic N2O tunnel shortcut centerline verified from `track_village_R12.krp`:
+        let waypoints = [
+            Vec3::new(888.0, 615.0, 71.3), // Landing deck `Cylinder120@s0` dead center (`y=607..622`)
+            Vec3::new(848.0, 610.0, 72.4), // Tunnel mouth open center (`y=602..617`)
+            Vec3::new(825.0, 606.0, 72.7), // Tunnel entry `O_021_Geom`
+            Vec3::new(785.0, 600.0, 73.3), // Inside tunnel `O_018_Geom`
+            Vec3::new(745.0, 595.0, 73.4), // Inside tunnel `O_018_Geom`
+            Vec3::new(700.0, 589.0, 73.2), // Tunnel exit `O_020_Geom`
+            Vec3::new(660.0, 580.0, 72.4), // Upper `RoadObj122226@s0` curve entry
+            Vec3::new(620.0, 553.0, 66.6), // Mid `RoadObj122226@s0` (formerly false-respawned!)
+            Vec3::new(580.0, 526.0, 59.6), // Mid-lower `RoadObj122226@s0` (line up left of pylon)
+            Vec3::new(540.0, 485.0, 51.4), // Dodge cleanly left of steel pylon `(537, 501)`
+            Vec3::new(500.0, 466.0, 45.0), // Lower `RoadObj122226@s0` curve
+            Vec3::new(460.0, 438.0, 42.0), // Shortcut exit ramp
+            Vec3::new(420.0, 422.0, 42.0), // Rejoin into `RoadObj01`
+            Vec3::new(375.0, 405.0, 41.0), // Past `cs[55]` portal on main track!
+        ];
+        let mut wp_idx = 0usize;
+        let mut entered_tunnel = false;
+        let mut traversed_lower_shortcut = false;
+        let mut rejoined_main_track = false;
+
+        for step_i in 0..800 {
+            let reach_r = if wp_idx >= 5 { 34.0 } else { 18.0 };
+            while wp_idx + 1 < waypoints.len()
+                && (world.player.pos.truncate() - waypoints[wp_idx].truncate()).length() < reach_r
+            {
+                wp_idx += 1;
+            }
+            let target = waypoints[wp_idx];
+            let to_t = (target.truncate() - world.player.pos.truncate()).normalize_or_zero();
+            let fwd2 = world.player.forward.truncate().normalize_or_zero();
+            let right2 = Vec2::new(fwd2.y, -fwd2.x);
+            let steer = (to_t.dot(right2) * 3.0).clamp(-1.0, 1.0);
+            let fire_n2o = step_i == 1;
+            let throttle = if wp_idx >= 6 && steer.abs() > 0.55 && world.player.speed_kmh > 140.0 {
+                0.0
+            } else {
+                1.0
+            };
+            let input = KartInput {
+                throttle,
+                steer,
+                left_down: Some(steer < -0.1),
+                right_down: Some(steer > 0.1),
+                ..Default::default()
+            };
+            world.step(20, input, fire_n2o, false);
+
+            assert_eq!(
+                world.respawn_count, 0,
+                "village_R12 N2O tunnel shortcut MUST NEVER false-respawn! step={step_i} pos={:?} sec={} on_ground={} wall={} surf={:?}",
+                world.player.pos,
+                world.player_progress.section_id,
+                world.player.on_ground,
+                world.player.last_ground_is_wall,
+                world.player.ground_surface
+            );
+            assert!(
+                !world.player_progress.is_wrong_way,
+                "village_R12 shortcut must NOT trigger WRONG WAY! step={step_i} pos={:?} sec={}",
+                world.player.pos,
+                world.player_progress.section_id
+            );
+
+            if world.player.pos.x < 810.0 && world.player.pos.x > 710.0 {
+                entered_tunnel = true;
+            }
+            if world.player.pos.x < 640.0 && world.player.pos.z < 66.0 {
+                traversed_lower_shortcut = true;
+            }
+            if world.player_progress.section_id >= 55 {
+                rejoined_main_track = true;
+                break;
+            }
+        }
+
+        assert!(entered_tunnel, "kart must drive through village_R12 tunnel O_018_Geom");
+        assert!(
+            traversed_lower_shortcut,
+            "kart must traverse descending shortcut RoadObj122226@s0 (past z < 66m)"
+        );
+        assert!(
+            rejoined_main_track,
+            "exiting village_R12 tunnel shortcut MUST re-sync section_id >= 55! ended at sec={} pos={:?}",
+            world.player_progress.section_id,
+            world.player.pos
+        );
+        assert!(
+            world.player_progress.total_progress > initial_progress + 200.0,
+            "completing village_R12 shortcut must advance total_progress cleanly ({:.1} -> {:.1})",
+            initial_progress,
+            world.player_progress.total_progress
         );
     }
 }

@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use glam::{Mat3, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use kr_physics::collision::mat3_from_row_major;
 use kr_physics::{RailSample, RailSplineSampler};
-use kr_rho::reobject::{ReObject, ReObjectKind, ReXmlNode, ToRoadSection};
-use kr_rho::Vfs;
+use kr_rho::reobject::{ReNode, ReObject, ReObjectKind, ReXmlNode, ToRoadSection};
+use kr_rho::{BinXmlNode, Vfs};
 
 /// Track entry parsed from `track/common/track.xml` (plus display title from `trackLocale@cn.xml`).
 #[derive(Debug, Clone)]
@@ -381,6 +381,59 @@ impl CourseSection {
             t.eq_ignore_ascii_case("rail") || t.eq_ignore_ascii_case("raiil")
         })
     }
+
+    /// Returns true when `ToRoadSection.name2` marks this section as a warp / ski-lift portal
+    /// (`"warpnext"`, `GameStage::onCourseEvent` `0x82e4f0`).
+    #[inline]
+    pub fn is_warpnext(&self) -> bool {
+        if self.zone_tag.is_empty() {
+            return false;
+        }
+        self.zone_tag
+            .split(',')
+            .any(|tok| tok.trim().eq_ignore_ascii_case("warpnext"))
+    }
+}
+
+/// Native `<warp .../>` config parsed from `track/<id>/track.bml` or `track/<id>/track.xml`.
+/// When absent (e.g. `ice_R01` 冰山滑雪场), defaults to classic Ski-Lift / Cable-Car mode (`is_fairy = false`).
+#[derive(Debug, Clone, Copy)]
+pub struct WarpConfig {
+    /// `false` = classic 4.0 s ski-lift cutscene (`warpMode = 0`, `ice_R01`),
+    /// `true` = instant velocity-preserving fairy portal (`warpMode = 5`, `fairy_R01`, `tomb_I05`, etc.).
+    pub is_fairy: bool,
+    pub out_time_ms: u32,
+    pub out_fov_adjust: bool,
+    pub out_fov_base: f32,
+}
+
+impl Default for WarpConfig {
+    fn default() -> Self {
+        Self {
+            is_fairy: false,
+            out_time_ms: 1300,
+            out_fov_adjust: false,
+            out_fov_base: 1000.0,
+        }
+    }
+}
+
+/// Static cutscene camera extracted from `ReCamera "warpnextcamera_cam"` inside `track.1s`
+/// (`0x83a54a..0x83a61d`, `0x9b247c`).
+#[derive(Debug, Clone, Copy)]
+pub struct WarpCameraRig {
+    pub eye: Vec3,
+    pub look_dir: Vec3,
+    pub up: Vec3,
+    pub fov_deg: f32,
+}
+
+/// Out-of-track reset trigger triangle (`ToRoadSection::tris2`, `GoCourse + 0xdc` `0x778d92`).
+#[derive(Debug, Clone, Copy)]
+pub struct OutOfTrackTri {
+    pub verts: [Vec3; 3],
+    pub aabb_min: Vec3,
+    pub aabb_max: Vec3,
 }
 
 /// Respawn black-plane quad (`ToBlackPlane`).
@@ -429,6 +482,12 @@ pub struct CourseGraph {
     /// Authentic `ToDummy` world rotation matrices (`mat3_from_row_major(rot_3x3)`, matching
     /// `ChallengeItemStage::spawnTarget` `0x739aa7`) paired with `dummy_targets`.
     pub dummy_target_rots: Vec<(String, Mat3)>,
+    /// Native `<warp .../>` config (`ice_R01` ski-lift mode vs `<warp inType='fairy'/>` instant portal).
+    pub warp_config: WarpConfig,
+    /// Native `ReCamera "warpnextcamera_cam"` scenic camera rig for `warpnext` cutscenes (`ice_R01`).
+    pub warp_camera: Option<WarpCameraRig>,
+    /// Authentic `ToRoadSection::tris2` out-of-track reset trigger triangles (`GoCourse + 0xdc`, `0x778d92`).
+    pub out_of_track_tris: Vec<OutOfTrackTri>,
     /// Precomputed C1-smooth, gap-bridged centerline path for organic, teleport-free AI driving.
     pub ai_path: AiPath,
 }
@@ -600,15 +659,17 @@ impl AiPath {
 impl CourseGraph {
     /// Build a `CourseGraph` from a parsed `track.1s` root object and lap count (`track.xml`).
     pub fn from_track(root: &ReObject, total_laps: i32) -> Result<Self, String> {
-        let ReObjectKind::TrackContainer { objects, .. } = &root.kind else {
+        let ReObjectKind::TrackContainer { scene, objects, .. } = &root.kind else {
             return Err("track root is not a TrackContainer".into());
         };
 
+        let warp_camera = find_warpnext_camera(scene, Mat4::IDENTITY);
         let mut roads: HashMap<String, (u8, Vec<ToRoadSection>)> = HashMap::new();
         let mut course_xml: Option<&ReXmlNode> = None;
         let mut black_planes = Vec::new();
         let mut dummy_targets = Vec::new();
         let mut dummy_target_rots = Vec::new();
+        let mut out_of_track_tris = Vec::new();
 
         for obj in objects {
             match &obj.kind {
@@ -618,6 +679,27 @@ impl CourseGraph {
                     sections,
                     ..
                 } => {
+                    // Collect native `ToRoadSection::tris2` out-of-track reset triggers (`0x778d92`).
+                    for rs in sections {
+                        for tri in &rs.tris2 {
+                            if let (Some(&a), Some(&b), Some(&c)) = (
+                                rs.vertices.get(tri[0] as usize),
+                                rs.vertices.get(tri[1] as usize),
+                                rs.vertices.get(tri[2] as usize),
+                            ) {
+                                let va = Vec3::from_array(a);
+                                let vb = Vec3::from_array(b);
+                                let vc = Vec3::from_array(c);
+                                let aabb_min = va.min(vb).min(vc);
+                                let aabb_max = va.max(vb).max(vc);
+                                out_of_track_tris.push(OutOfTrackTri {
+                                    verts: [va, vb, vc],
+                                    aabb_min,
+                                    aabb_max,
+                                });
+                            }
+                        }
+                    }
                     // Preserve the populated road if a track has an empty duplicate `ToRoad` with the same name.
                     let replace = roads
                         .get(name)
@@ -816,8 +898,184 @@ impl CourseGraph {
             aux_road_points,
             dummy_targets,
             dummy_target_rots,
+            warp_config: WarpConfig::default(),
+            warp_camera,
+            out_of_track_tris,
             ai_path,
         })
+    }
+
+    /// Parses optional `<warp inType='fairy' outType='fairy' outTime='...' outFovAdjust='...' outFovBase='...'/>`
+    /// from `track/<folder>/track.bml` (classic `.rho`) or `track/<folder>/track.xml` (P3587 `.krp`).
+    pub fn load_warp_config(&mut self, vfs: &Vfs, track_folder: &str) {
+        fn find_bml_attr<'a>(node: &'a BinXmlNode, key: &str) -> Option<&'a str> {
+            node.attrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.as_str())
+        }
+        fn parse_warp_bml(node: &BinXmlNode) -> Option<WarpConfig> {
+            if node.tag.eq_ignore_ascii_case("warp") {
+                let is_fairy = find_bml_attr(node, "inType")
+                    .or_else(|| find_bml_attr(node, "outType"))
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("fairy"));
+                let out_time_ms = find_bml_attr(node, "outTime")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(1300);
+                let out_fov_adjust = find_bml_attr(node, "outFovAdjust")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1");
+                let out_fov_base = find_bml_attr(node, "outFovBase")
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|&x| x.is_finite() && x > 1.0)
+                    .unwrap_or(1000.0);
+                return Some(WarpConfig {
+                    is_fairy,
+                    out_time_ms,
+                    out_fov_adjust,
+                    out_fov_base,
+                });
+            }
+            for ch in &node.children {
+                if let Some(found) = parse_warp_bml(ch) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+
+        // 1) Try native BML `track/<folder>/track.bml`
+        for p in [
+            format!("KartRider/track/{track_folder}/track.bml"),
+            format!("track/{track_folder}/track.bml"),
+        ] {
+            if let Ok(bml) = vfs.read_bml(&p) {
+                if let Some(cfg) = parse_warp_bml(&bml) {
+                    self.warp_config = cfg;
+                    return;
+                }
+            }
+        }
+        // 2) Try plain XML `track/<folder>/track.xml` (P3587 `.krp` tracks)
+        for p in [
+            format!("KartRider/track/{track_folder}/track.xml"),
+            format!("track/{track_folder}/track.xml"),
+        ] {
+            if let Ok(raw) = vfs.read(&p) {
+                let text = decode_xml_text(&raw);
+                if let Some(w_idx) = text.to_ascii_lowercase().find("<warp") {
+                    let rest = &text[w_idx..];
+                    let end = rest.find('>').unwrap_or(rest.len());
+                    let tag = &rest[..end];
+                    let get_attr = |key: &str| -> Option<String> {
+                        let low = tag.to_ascii_lowercase();
+                        let needle = format!("{}=", key.to_ascii_lowercase());
+                        let pos = low.find(&needle)?;
+                        let after = &tag[pos + needle.len()..];
+                        let q = after.chars().next()?;
+                        if q == '\'' || q == '"' {
+                            let inner = &after[1..];
+                            let close = inner.find(q)?;
+                            Some(inner[..close].trim().to_string())
+                        } else {
+                            None
+                        }
+                    };
+                    let is_fairy = get_attr("inType")
+                        .or_else(|| get_attr("outType"))
+                        .is_some_and(|v| v.eq_ignore_ascii_case("fairy"));
+                    let out_time_ms = get_attr("outTime")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(1300);
+                    let out_fov_adjust = get_attr("outFovAdjust")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+                    let out_fov_base = get_attr("outFovBase")
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|&x| x.is_finite() && x > 1.0)
+                        .unwrap_or(1000.0);
+                    self.warp_config = WarpConfig {
+                        is_fairy,
+                        out_time_ms,
+                        out_fov_adjust,
+                        out_fov_base,
+                    };
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Advances `state` across an explicit warp edge (`warp_sec -> target_sec`) upon teleport
+    /// completion (`0x83a6b1` / `0x82e785`), preserving lap & sector tracking.
+    pub fn advance_warp_edge(
+        &self,
+        state: &mut KartCourseProgress,
+        warp_sec: usize,
+        target_sec: usize,
+    ) -> CourseStepEvents {
+        let mut ev = CourseStepEvents::default();
+        if warp_sec < self.sections.len() && target_sec < self.sections.len() {
+            self.advance_edge_forward(state, warp_sec, target_sec, &mut ev);
+            state.section_id = target_sec;
+            state.section_progress = 0.0;
+            let sec = &self.sections[target_sec];
+            state.total_progress =
+                ((state.lap - 1) as f32) * self.primary_loop_length + sec.cumulative_dist;
+            state.clear_wrong_way();
+        }
+        ev
+    }
+
+    /// Finds the nearest course section & arc offset `(sec_id, local_s)` to `pos` (used by debug teleport).
+    pub fn nearest_section_to_pos(&self, pos: Vec3) -> (usize, f32) {
+        let mut best_sec = self.start_section;
+        let mut best_score = f32::INFINITY;
+        for (i, sec) in self.sections.iter().enumerate() {
+            let d_xy = self.min_xy_dist_to_section(i, pos);
+            let ref_z = sec
+                .waypoints
+                .first()
+                .map(|w| w.z)
+                .unwrap_or(sec.portal_center.z);
+            let dz = (pos.z - ref_z).abs();
+            let score = d_xy * d_xy + (dz * 1.5) * (dz * 1.5);
+            if score < best_score {
+                best_score = score;
+                best_sec = i;
+            }
+        }
+        let s = project_onto_section(&self.sections[best_sec], pos);
+        (best_sec, s)
+    }
+
+    /// Tests segment `[prev_pos, cur_pos]` against native `ToRoadSection::tris2` out-of-track
+    /// reset trigger triangles (`GoCourse + 0xdc`, `0x77a00e` -> `0x797360`).
+    pub fn hits_out_of_track_tri(&self, prev_pos: Vec3, cur_pos: Vec3) -> bool {
+        if self.out_of_track_tris.is_empty() {
+            return false;
+        }
+        let delta = cur_pos - prev_pos;
+        let dlen = delta.length();
+        if dlen < 1e-6 {
+            return false;
+        }
+        let seg_min = prev_pos.min(cur_pos) - Vec3::splat(0.4);
+        let seg_max = prev_pos.max(cur_pos) + Vec3::splat(0.4);
+        let dir = delta / dlen;
+        for t in &self.out_of_track_tris {
+            if seg_max.x < t.aabb_min.x
+                || seg_min.x > t.aabb_max.x
+                || seg_max.y < t.aabb_min.y
+                || seg_min.y > t.aabb_max.y
+                || seg_max.z < t.aabb_min.z
+                || seg_min.z > t.aabb_max.z
+            {
+                continue;
+            }
+            if segment_intersects_tri_expanded(prev_pos, dir, dlen, t.verts, 0.15) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Returns whether crossing forward across edge `from -> to` advances the lap counter.
@@ -1131,6 +1389,13 @@ impl CourseGraph {
         if !from_rail && to_rail {
             ev.entered_rail = true;
         }
+        let from_warp = from_sec.is_warpnext();
+        let to_warp = self.sections[to].is_warpnext();
+        if !from_warp && to_warp {
+            if let Some(&target_sec) = self.sections[to].nexts.first() {
+                ev.entered_warpnext = Some((to, target_sec));
+            }
+        }
         self.record_sector_progress(state, from_sec.cumulative_dist + from_sec.length * 0.5);
         self.record_sector_progress(state, from_sec.cumulative_dist + from_sec.length);
 
@@ -1312,6 +1577,11 @@ impl CourseGraph {
         // Respawn surfaces come exclusively from `SurfaceKind::Reset` (`"리셋"`/`"reset"`/`"retire"`),
         // wrong-way timeout (`>5s`), and off-track cliff/void recovery in `RaceWorld`.
 
+        // Authentic `ToRoadSection::tris2` out-of-track reset trigger check (`0x77a00e` -> `0x797360`).
+        if self.hits_out_of_track_tri(prev_pos, cur_pos) {
+            ev.hit_out_of_track_tri = true;
+        }
+
         // Check forward crossings into `nexts` of current section (matching `GoCourse` `0x77a648..0x77a73f`:
         // repeat on the same movement segment in case the kart crosses 2+ short adjacent portals in one tick).
         let mut moved = false;
@@ -1332,22 +1602,37 @@ impl CourseGraph {
             }
         }
 
-        // Fallback: if kart skipped 1..=2 short portals (e.g. jump coil or high-speed boost tunnel),
-        // check 2-hop and 3-hop forward portals via zero-allocation stack BFS and evaluate
-        // `advance_edge_forward` on every edge crossed.
+        // Fallback: if kart skipped intermediate portals via a valid track shortcut tunnel/jump
+        // (e.g. `village_R12` 南山 N2O tunnel skipping `cs[47..54]` to rejoin at `cs[55]`, or
+        // high-speed jump coils), search up to 16 hops forward via zero-allocation stack BFS.
+        // Strictly forbids skipping across `start_section` / `finish_targets` / `is_final_portal`
+        // and caps total skipped road distance at `< 45%` of `primary_loop_length` so lap skipping
+        // is mathematically impossible.
         let cur_id = state.section_id;
         if !moved && (cur_pos - prev_pos).length_squared() > 1e-10 {
-            let mut bfs: [([usize; 4], usize); 32] = [([0; 4], 0); 32];
+            const MAX_HOPS: usize = 18;
+            let max_skip_dist = (self.primary_loop_length * 0.45).max(200.0);
+            let mut bfs: [([usize; MAX_HOPS], usize, f32); 64] = [([0; MAX_HOPS], 0, 0.0); 64];
             let mut head = 0usize;
             let mut tail = 0usize;
+            let mut visited = [false; 512];
+            if cur_id < visited.len() {
+                visited[cur_id] = true;
+            }
             for &nxt in &self.sections[cur_id].nexts {
-                if tail < bfs.len() {
-                    bfs[tail] = ([cur_id, nxt, 0, 0], 2);
+                if nxt != cur_id && tail < bfs.len() {
+                    let mut p = [0usize; MAX_HOPS];
+                    p[0] = cur_id;
+                    p[1] = nxt;
+                    bfs[tail] = (p, 2, self.sections[cur_id].length);
                     tail += 1;
+                    if nxt < visited.len() {
+                        visited[nxt] = true;
+                    }
                 }
             }
             'lookahead: while head < tail {
-                let (path, len) = bfs[head];
+                let (path, len, skipped_m) = bfs[head];
                 head += 1;
                 let last = path[len - 1];
                 if len >= 3 && self.check_portal_crossing(last, prev_pos, cur_pos) > 0 {
@@ -1358,13 +1643,26 @@ impl CourseGraph {
                     moved = true;
                     break 'lookahead;
                 }
-                if len < 4 {
+                if len < MAX_HOPS && (len < 4 || skipped_m < max_skip_dist) {
+                    let next_skip = skipped_m + self.sections[last].length;
                     for &nxt in &self.sections[last].nexts {
-                        if !path[..len].contains(&nxt) && tail < bfs.len() {
+                        let crosses_lap = len >= 4
+                            && (self.sections[last].finish_targets.contains(&nxt)
+                                || nxt == self.start_section
+                                || self.sections[nxt].is_final_portal);
+                        let seen = if nxt < visited.len() {
+                            visited[nxt]
+                        } else {
+                            path[..len].contains(&nxt)
+                        };
+                        if !crosses_lap && !seen && tail < bfs.len() {
                             let mut next_path = path;
                             next_path[len] = nxt;
-                            bfs[tail] = (next_path, len + 1);
+                            bfs[tail] = (next_path, len + 1, next_skip);
                             tail += 1;
+                            if nxt < visited.len() {
+                                visited[nxt] = true;
+                            }
                         }
                     }
                 }
@@ -1517,11 +1815,78 @@ pub struct CourseStepEvents {
     pub lap_changed: Option<(i32, i32)>,
     pub finished_race: bool,
     pub hit_black_plane: bool,
+    /// Fired when movement segment crosses a native `ToRoadSection::tris2` out-of-track triangle (`0x77a00e`).
+    pub hit_out_of_track_tri: bool,
     pub request_wrong_way_reset: bool,
     /// Fired on `rail:in:next` (`0x77a286` -> `0x82eca0` -> `0x67f420`) when entering a `name2="rail"` section.
     pub entered_rail: bool,
     /// Fired on `rail:out:next` (`0x77a1ca` -> `0x82ec75` -> `0x67f520`) when leaving a `name2="rail"` section.
     pub exited_rail: bool,
+    /// Fired on `warpnext:in:next` (`0x82e4f0`): `Some((warp_sec_id, target_sec_id))`.
+    pub entered_warpnext: Option<(usize, usize)>,
+}
+
+fn node_local_mat4(node: &ReNode) -> Mat4 {
+    let r = mat3_from_row_major(&node.rot_3x3);
+    let s = node.scale;
+    Mat4::from_cols(
+        (r.x_axis * s[0]).extend(0.0),
+        (r.y_axis * s[1]).extend(0.0),
+        (r.z_axis * s[2]).extend(0.0),
+        Vec3::from_array(node.trans).extend(1.0),
+    )
+}
+
+/// Recursively traverses `TrackContainer::scene` to find `ReCamera "warpnextcamera_cam"`
+/// (`0x83a54a..0x83a61d`, `0x9b247c`) and extract its world-space pose & FOV.
+fn find_warpnext_camera(obj: &ReObject, parent_world: Mat4) -> Option<WarpCameraRig> {
+    match &obj.kind {
+        ReObjectKind::ReCamera { node, f0, .. } => {
+            let world = parent_world * node_local_mat4(node);
+            if node.name.eq_ignore_ascii_case("warpnextcamera_cam")
+                || node.name.to_ascii_lowercase().contains("warpnextcamera")
+            {
+                let eye = world.w_axis.truncate();
+                // KartRider `ReCamera` uses the same basis as `DriveCameraman` (`col0 = left`,
+                // `col1 = -look`, `col2 = up`): child `warpnextcamera_cam` rotates parent `warpnextcamera`
+                // so `-world.y_axis` points straight down the ski-lift cable slope and `+world.z_axis` is up!
+                let look_dir = (-world.y_axis.truncate()).normalize_or(Vec3::Y);
+                let up = world.z_axis.truncate().normalize_or(Vec3::Z);
+                let fov_deg = if f0.is_finite() && *f0 > 5.0 && *f0 < 150.0 {
+                    *f0
+                } else {
+                    40.0
+                };
+                return Some(WarpCameraRig {
+                    eye,
+                    look_dir,
+                    up,
+                    fov_deg,
+                });
+            }
+            for ch in &node.children {
+                if let Some(found) = find_warpnext_camera(ch, world) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        ReObjectKind::Relement(node)
+        | ReObjectKind::ReBillboard(node)
+        | ReObjectKind::ReTriList { node, .. }
+        | ReObjectKind::ReTriStrip { node, .. }
+        | ReObjectKind::ReToonRigid { node, .. }
+        | ReObjectKind::ReToonSkinned { node, .. } => {
+            let world = parent_world * node_local_mat4(node);
+            for ch in &node.children {
+                if let Some(found) = find_warpnext_camera(ch, world) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Zero-allocation `RailSplineSampler` backed by a `CourseGraph` anchored at a kart's current section.

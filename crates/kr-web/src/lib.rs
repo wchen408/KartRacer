@@ -2451,6 +2451,129 @@ mod wasm_app {
         send_web_event(WebEvent::SetChatFocused(focused));
     }
 
+    /// STRICTLY DEV-ONLY (`dev_debug_hooks` feature, OFF by default & blocked by `build_web.sh`
+    /// in production builds!) — teleports the local kart to `(x, y, z)` facing `(fx, fy)` for
+    /// rapid mid-track verification without driving full laps.
+    #[cfg(feature = "dev_debug_hooks")]
+    #[wasm_bindgen]
+    pub fn kr_web_debug_teleport(
+        x: f32,
+        y: f32,
+        z: f32,
+        fx: f32,
+        fy: f32,
+        speed_kmh: f32,
+        grant_n2o: u8,
+    ) -> bool {
+        ENGINE.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(eng) = guard.as_mut() else {
+                return false;
+            };
+            let Some(sess) = eng.session.as_mut() else {
+                return false;
+            };
+            sess.world.debug_teleport_player(
+                glam::Vec3::new(x, y, z),
+                glam::Vec3::new(fx, fy, 0.0),
+                speed_kmh,
+                grant_n2o,
+            );
+            true
+        })
+    }
+
+    /// STRICTLY DEV-ONLY (`dev_debug_hooks` feature, OFF in production) — teleports to course section `sec_idx`.
+    #[cfg(feature = "dev_debug_hooks")]
+    #[wasm_bindgen]
+    pub fn kr_web_debug_teleport_section(
+        sec_idx: u32,
+        offset_m: f32,
+        speed_kmh: f32,
+        grant_n2o: u8,
+    ) -> bool {
+        ENGINE.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(eng) = guard.as_mut() else {
+                return false;
+            };
+            let Some(sess) = eng.session.as_mut() else {
+                return false;
+            };
+            sess.world
+                .debug_teleport_to_section(sec_idx as usize, offset_m, speed_kmh, grant_n2o)
+        })
+    }
+
+    /// STRICTLY DEV-ONLY (`dev_debug_hooks` feature, OFF in production) — teleports `lead_m` ahead of `warpnext`.
+    #[cfg(feature = "dev_debug_hooks")]
+    #[wasm_bindgen]
+    pub fn kr_web_debug_teleport_before_warp(lead_m: f32, speed_kmh: f32) -> bool {
+        ENGINE.with(|cell| {
+            let Ok(mut guard) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(eng) = guard.as_mut() else {
+                return false;
+            };
+            let Some(sess) = eng.session.as_mut() else {
+                return false;
+            };
+            sess.world.debug_teleport_before_warp(lead_m, speed_kmh)
+        })
+    }
+
+    /// STRICTLY DEV-ONLY (`dev_debug_hooks` feature, OFF in production) — returns live JSON telemetry.
+    #[cfg(feature = "dev_debug_hooks")]
+    #[wasm_bindgen]
+    pub fn kr_web_debug_state_json() -> String {
+        ENGINE.with(|cell| {
+            let Ok(guard) = cell.try_borrow() else {
+                return String::new();
+            };
+            let Some(eng) = guard.as_ref() else {
+                return String::new();
+            };
+            let Some(sess) = eng.session.as_ref() else {
+                return String::new();
+            };
+            let w = &sess.world;
+            let p = &w.player;
+            let pr = &w.player_progress;
+            let wp = &w.player_warp;
+            format!(
+                "{{\"trackId\":{},\"pos\":[{:.2},{:.2},{:.2}],\"fwd\":[{:.3},{:.3},{:.3}],\"speedKmh\":{:.1},\"lap\":{},\"secId\":{},\"secS\":{:.1},\"totalProgress\":{:.1},\"respawnCount\":{},\"wrongWay\":{},\"onGround\":{},\"wall\":{},\"warpPhase\":{:?},\"warpElapsedMs\":{},\"hideHud\":{},\"cutCam\":{},\"fade\":{:.2},\"lb\":{:.2},\"n2o\":{}}}",
+                json_escape(&w.config.track_id),
+                p.pos.x,
+                p.pos.y,
+                p.pos.z,
+                p.forward.x,
+                p.forward.y,
+                p.forward.z,
+                p.speed_kmh,
+                pr.lap,
+                pr.section_id,
+                pr.section_progress,
+                pr.total_progress,
+                w.respawn_count,
+                if pr.is_wrong_way { "true" } else { "false" },
+                if p.on_ground { "true" } else { "false" },
+                if p.last_ground_is_wall { "true" } else { "false" },
+                format!("{:?}", wp.phase),
+                wp.elapsed_ms,
+                if wp.hide_hud() { "true" } else { "false" },
+                if wp.use_cutscene_camera() { "true" } else { "false" },
+                wp.fade_black_alpha(),
+                wp.letterbox_progress(),
+                p.n2o_stock,
+            )
+        })
+    }
+
     fn is_dom_text_input_focused() -> bool {
         web_sys::window()
             .and_then(|w| w.document())

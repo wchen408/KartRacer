@@ -111,6 +111,169 @@ pub enum RacePhase {
     Finished,
 }
 
+/// Authentic KartRider `warpnext` transition phases (`0x82e4f0` + `0x83a4e0`):
+/// - Ski-Lift / Escalator mode (`warpMode = 0`, e.g. `ice_R01` 冰山滑雪场):
+///   `0..500 ms` fade-out + letterbox in + input lock/ghost + HUD hide →
+///   `500..2500 ms` `warpnextcamera_cam` scenic overlook (`500..1000 ms` fade-in) →
+///   `2500..3000 ms` fade-out →
+///   `3000..4000 ms` teleport to `liftup` (`zeroVel`), unlock input, snap chase cam, fade-in (`3000..3500 ms`) →
+///   `4000..4375 ms` end ghost, restore HUD, retract letterbox bars.
+/// - Fairy Portal mode (`warpMode = 5`, 26 `<warp inType='fairy'/>` tracks):
+///   instant velocity-preserving teleport + dynamic FOV sweep (`outFovAdjust`/`outFovBase`) + luminous flash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WarpPhase {
+    #[default]
+    Idle,
+    SkiFadeOut,
+    SkiCutscene,
+    SkiCutsceneFadeOut,
+    SkiRespawnFadeIn,
+    SkiLetterboxExit,
+    FairyFlash,
+}
+
+/// Active player warp/ski-lift transition state (`0x82e4f0` / `0x83a4e0`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlayerWarpState {
+    pub phase: WarpPhase,
+    pub is_fairy: bool,
+    pub elapsed_ms: u32,
+    pub total_ms: u32,
+    pub warp_sec: usize,
+    pub target_sec: usize,
+    pub entry_pos: Vec3,
+    pub target_pos: Vec3,
+    pub target_fwd: Vec3,
+    pub teleported: bool,
+    pub out_fov_adjust: bool,
+    pub out_fov_base: f32,
+}
+
+impl PlayerWarpState {
+    pub const SKI_FADE_MS: u32 = 500;
+    pub const SKI_LETTERBOX_MS: u32 = 375;
+    pub const SKI_TELEPORT_MS: u32 = 3000;
+    pub const SKI_GHOST_END_MS: u32 = 4000;
+    pub const SKI_TOTAL_MS: u32 = 4375;
+
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.phase != WarpPhase::Idle
+    }
+
+    #[inline]
+    pub fn input_locked(&self) -> bool {
+        matches!(
+            self.phase,
+            WarpPhase::SkiFadeOut | WarpPhase::SkiCutscene | WarpPhase::SkiCutsceneFadeOut
+        )
+    }
+
+    #[inline]
+    pub fn is_ghost(&self) -> bool {
+        match self.phase {
+            WarpPhase::SkiFadeOut
+            | WarpPhase::SkiCutscene
+            | WarpPhase::SkiCutsceneFadeOut
+            | WarpPhase::SkiRespawnFadeIn => true,
+            WarpPhase::FairyFlash => self.elapsed_ms < 500,
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub fn use_cutscene_camera(&self) -> bool {
+        matches!(
+            self.phase,
+            WarpPhase::SkiCutscene | WarpPhase::SkiCutsceneFadeOut
+        )
+    }
+
+    #[inline]
+    pub fn hide_hud(&self) -> bool {
+        matches!(
+            self.phase,
+            WarpPhase::SkiFadeOut
+                | WarpPhase::SkiCutscene
+                | WarpPhase::SkiCutsceneFadeOut
+                | WarpPhase::SkiRespawnFadeIn
+        )
+    }
+
+    /// Cinema letterbox bar extension `0.0..=1.0` (`375 ms` slide in at `0 ms`, `375 ms` retract at `4000 ms`).
+    #[inline]
+    pub fn letterbox_progress(&self) -> f32 {
+        match self.phase {
+            WarpPhase::SkiFadeOut => {
+                (self.elapsed_ms as f32 / Self::SKI_LETTERBOX_MS as f32).clamp(0.0, 1.0)
+            }
+            WarpPhase::SkiCutscene
+            | WarpPhase::SkiCutsceneFadeOut
+            | WarpPhase::SkiRespawnFadeIn => 1.0,
+            WarpPhase::SkiLetterboxExit => {
+                let rem = self.elapsed_ms.saturating_sub(Self::SKI_GHOST_END_MS);
+                (1.0 - rem as f32 / Self::SKI_LETTERBOX_MS as f32).clamp(0.0, 1.0)
+            }
+            WarpPhase::Idle | WarpPhase::FairyFlash => 0.0,
+        }
+    }
+
+    /// Black fade overlay alpha `0.0..=1.0` (`0.002/ms` = exact `500 ms` ramps at `0/500/2500/3000 ms`).
+    #[inline]
+    pub fn fade_black_alpha(&self) -> f32 {
+        match self.phase {
+            WarpPhase::SkiFadeOut => {
+                (self.elapsed_ms as f32 / Self::SKI_FADE_MS as f32).clamp(0.0, 1.0)
+            }
+            WarpPhase::SkiCutscene => {
+                let dt = self.elapsed_ms.saturating_sub(500);
+                if dt < Self::SKI_FADE_MS {
+                    (1.0 - dt as f32 / Self::SKI_FADE_MS as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+            WarpPhase::SkiCutsceneFadeOut => {
+                let dt = self.elapsed_ms.saturating_sub(2500);
+                (dt as f32 / Self::SKI_FADE_MS as f32).clamp(0.0, 1.0)
+            }
+            WarpPhase::SkiRespawnFadeIn => {
+                let dt = self.elapsed_ms.saturating_sub(Self::SKI_TELEPORT_MS);
+                if dt < Self::SKI_FADE_MS {
+                    (1.0 - dt as f32 / Self::SKI_FADE_MS as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+            WarpPhase::Idle | WarpPhase::SkiLetterboxExit | WarpPhase::FairyFlash => 0.0,
+        }
+    }
+
+    /// Brief luminous portal flash alpha for instant `<warp inType='fairy'/>` warps.
+    #[inline]
+    pub fn fairy_flash_alpha(&self) -> f32 {
+        if self.phase != WarpPhase::FairyFlash || self.elapsed_ms >= 420 {
+            return 0.0;
+        }
+        let u = (1.0 - self.elapsed_ms as f32 / 420.0).clamp(0.0, 1.0);
+        0.72 * u * u
+    }
+
+    /// Dynamic 4:3 hFOV sweep during `<warp outFovAdjust='true' outFovBase='...'/>` (`0x82e4f0`).
+    #[inline]
+    pub fn fairy_fov_override(&self, base_hfov_deg: f32) -> Option<f32> {
+        if self.phase != WarpPhase::FairyFlash
+            || !self.out_fov_adjust
+            || self.out_fov_base <= 1.0
+            || self.elapsed_ms >= self.total_ms
+        {
+            return None;
+        }
+        let raw = base_hfov_deg * (self.elapsed_ms as f32 / self.out_fov_base);
+        Some(raw.clamp(65.0, base_hfov_deg.max(105.0)))
+    }
+}
+
 /// Audio/UI events emitted by `RaceWorld::step`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RaceEvent {
@@ -454,6 +617,12 @@ pub struct RaceWorld {
     pub player_progress: KartCourseProgress,
     pub player_inventory: ItemSlotInventory,
     pub player_status: RacerItemStatus,
+    /// Active ski-lift / fairy portal `warpnext` transition state (`0x82e4f0` + `0x83a4e0`).
+    pub player_warp: PlayerWarpState,
+    /// One-shot hint to `DriveCameraman` to snap immediately behind the kart (after warp or respawn).
+    pub camera_snap_requested: bool,
+    /// Total count of manual/auto respawns during this race session (used for telemetry & tests).
+    pub respawn_count: u32,
     pub player_finished: bool,
     pub player_finish_ms: Option<u32>,
     /// Race clock (`elapsed_race_ms`) when the first racer (player, remote, or AI) finished.
@@ -592,6 +761,7 @@ impl RaceWorld {
         };
 
         let mut world = Self::from_track_object(&root, laps, item_tables, &ai_tier, config)?;
+        world.course.load_warp_config(vfs, &folder);
         if let Some(ref bml) = practice_body_param {
             world.player.spec.apply_body_param_bml(bml);
         }
@@ -883,6 +1053,9 @@ impl RaceWorld {
             player_progress: prog,
             player_inventory,
             player_status: RacerItemStatus::default(),
+            player_warp: PlayerWarpState::default(),
+            camera_snap_requested: false,
+            respawn_count: 0,
             player_finished: false,
             player_finish_ms: None,
             first_finish_ms: None,
@@ -1518,18 +1691,26 @@ impl RaceWorld {
             RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
         );
 
-        // Lock player controls once finished or retired (`FUN_00493450(1)` -> `kart+0x142 = 1`),
+        // Advance active `warpnext` ski-lift / fairy transition (`0x82e4f0` + `0x83a4e0`)
+        // before reading player controls so input unlocks on the exact `t = 3000 ms` respawn tick.
+        if can_move && self.player_warp.is_active() {
+            self.step_player_warp(step_ms);
+        }
+
+        // Lock player controls once finished, retired, or inside a ski-lift warp (`FUN_00493450(1)`),
         // letting `FUN_00676c40` decelerate the kart smoothly to a halt under authentic racing inertia!
-        self.player.is_locked = self.player_finished || self.phase == RacePhase::Finished;
+        let warp_locked = self.player_warp.input_locked();
+        self.player.is_locked =
+            self.player_finished || self.phase == RacePhase::Finished || warp_locked;
         let mut ev_buf = [KartKeyEvent {
             key: KartKey::Accel,
             down: false,
         }; 32];
         let mut ev_len = 0usize;
-        let player_immobilized = self.player_status.is_immobilized(self.now_ms);
+        let player_immobilized = self.player_status.is_immobilized(self.now_ms) || warp_locked;
         // Authentic KartRider WaterBomb / WaterFly bubble breakout: tapping Left/Right rapidly
         // shaves 320ms off `trapped_until_ms` per key press (essential for L3 exam `0x23`!).
-        if can_move && self.now_ms < self.player_status.trapped_until_ms {
+        if can_move && !warp_locked && self.now_ms < self.player_status.trapped_until_ms {
             let mut breakout_taps = 0u32;
             for ev in key_events {
                 if ev.down && matches!(ev.key, KartKey::Left | KartKey::Right) {
@@ -1601,7 +1782,7 @@ impl RaceWorld {
             }
         }
 
-        if can_move && reset_trigger && !self.player_finished {
+        if can_move && reset_trigger && !self.player_finished && !warp_locked {
             self.respawn_player();
         }
 
@@ -1726,6 +1907,17 @@ impl RaceWorld {
             if ce.entered_rail {
                 self.player.enter_rail();
             }
+            // Exact `0x82e4f0` / `0x83a4e0`: entering a `name2="warpnext"` section triggers either
+            // the 4.375 s Ski-Lift cutscene (`ice_R01`) or instant velocity-preserving Fairy portal!
+            if let Some((warp_sec, target_sec)) = ce.entered_warpnext {
+                if !self.player_finished && can_move && !self.player_warp.is_active() {
+                    self.begin_player_warp(warp_sec, target_sec);
+                }
+            }
+            let in_warp_lock = self.player_warp.input_locked();
+            if in_warp_lock {
+                self.player_progress.clear_wrong_way();
+            }
             if self.player_progress.is_wrong_way != self.prev_wrong_way && !self.player_finished {
                 self.prev_wrong_way = self.player_progress.is_wrong_way;
                 if !self.prev_wrong_way {
@@ -1736,10 +1928,11 @@ impl RaceWorld {
                     wrong_way: self.prev_wrong_way,
                 });
             }
-            if !self.player_finished && can_move {
+            if !self.player_finished && can_move && !in_warp_lock {
                 // Record verified safe road pose periodically (~8 Hz) while cleanly driving on road.
                 if self.now_ms.saturating_sub(self.last_safe_record_ms) >= 120
                     && self.player.on_ground
+                    && !self.player.last_ground_is_wall
                     && self.player.ground_surface != SurfaceKind::Reset
                     && !matches!(
                         self.player.ground_surface,
@@ -1769,43 +1962,99 @@ impl RaceWorld {
                 }
 
                 // Auto-recovery triggers:
-                // 1) Original `ToBlackPlane` (`ce.hit_black_plane`) or `>5s` wrong-way reset.
+                // 1) Original `ToBlackPlane` (`ce.hit_black_plane`), native `ToRoadSection::tris2`
+                //    out-of-track triangles (`ce.hit_out_of_track_tri`), or `>5s` wrong-way reset.
                 // 2) Original `"리셋"` / `"retire"` / `"reset"` surface (`SurfaceKind::Reset`,
                 //    e.g. under `desert_R01` 断桥, `mine_R01`, `northeu_R01`, `forest_R04`).
                 // 3) Hard void floor below track AABB (`bounds_min.z - 8m`).
-                // 4) Cliff/chasm drop below active corridor road deck (falling OR landed on canyon
-                //    scenery / wrong lower deck) or stranded far outside the track corridor.
+                // 4) Cliff/chasm drop below active corridor road deck (ONLY when off valid `<road>`
+                //    asphalt — NEVER while driving on un-sectioned `<road>` shortcuts such as
+                //    `village_R12` 南山's N2O tunnel `Cylinder120` / `O_018_Geom` / `RoadObj122226`!).
                 let hit_reset_surface =
                     self.player.on_ground && self.player.ground_surface == SurfaceKind::Reset;
                 let fell_below_world =
                     !self.player.on_ground && self.player.pos.z < self.track.bounds_min.z - 8.0;
 
-        // If wrong-way auto-reset is disabled for a license drill (`wrongWayOff='true'`), ignore wrong-way resets.
-        let wrong_way_off = self
-            .mission
-            .as_ref()
-            .is_some_and(|m| m.config.wrong_way_off);
-        let mut trigger_auto_respawn = ce.hit_black_plane
-            || (!wrong_way_off && ce.request_wrong_way_reset)
-            || hit_reset_surface
-            || fell_below_world
-            || self.player.rail_reset_requested;
+                // If wrong-way auto-reset is disabled for a license drill (`wrongWayOff='true'`), ignore wrong-way resets.
+                let wrong_way_off = self
+                    .mission
+                    .as_ref()
+                    .is_some_and(|m| m.config.wrong_way_off);
+                let mut trigger_auto_respawn = ce.hit_black_plane
+                    || ce.hit_out_of_track_tri
+                    || (!wrong_way_off && ce.request_wrong_way_reset)
+                    || hit_reset_surface
+                    || fell_below_world
+                    || self.player.rail_reset_requested;
 
                 if self.player.is_on_rail() {
                     self.off_track_fall_ms = 0;
                 } else if !trigger_auto_respawn {
+                    // Valid `<road>` asphalt (`!last_ground_is_wall`, non-Reset, drivable slope):
+                    // original KartRider NEVER auto-resets a kart driving on valid `<road>` mesh!
+                    let on_valid_road = self.player.on_ground
+                        && !self.player.last_ground_is_wall
+                        && self.player.ground_surface != SurfaceKind::Reset
+                        && self.player.up.z >= 0.65;
                     let cor_z = self.corridor_min_road_z(self.player_progress.section_id);
-                    let falling_below_corridor = !self.player.on_ground
+                    let mut falling_below_corridor = !self.player.on_ground
                         && self.player.pos.z < cor_z - 8.5
                         && (self.player.vel.z < -3.0 || self.player.airborne_ms >= 800);
-                    let sustained_abyss_fall = !self.player.on_ground
+                    let mut sustained_abyss_fall = !self.player.on_ground
                         && self.player.airborne_ms >= 2400
                         && self.player.vel.z < -4.0
                         && self.player.pos.z < cor_z - 3.5;
-                    let stranded_below_deck =
-                        self.player.on_ground && self.player.pos.z < cor_z - 9.5;
-                    let stranded_far_off_corridor =
-                        self.player.on_ground && self.is_far_outside_corridor(self.player.pos);
+                    // If momentarily airborne over a steep downhill `<road>` shortcut ramp (like
+                    // `village_R12`'s `RoadObj122226`), confirm there is NO valid `<road>` surface
+                    // directly beneath the kart before counting toward cliff-fall auto-respawn!
+                    if falling_below_corridor || sustained_abyss_fall {
+                        let over_drivable_road = self
+                            .track
+                            .raycast_track(
+                                self.player.pos + Vec3::Z * 0.5,
+                                Vec3::new(0.0, 0.0, -10.5),
+                                false,
+                            )
+                            .is_some_and(|h| {
+                                !h.is_mesh_wall
+                                    && h.surface != SurfaceKind::Reset
+                                    && h.normal.z >= 0.65
+                            });
+                        if over_drivable_road {
+                            falling_below_corridor = false;
+                            sustained_abyss_fall = false;
+                        }
+                    }
+                    let stranded_below_canyon_floor = if on_valid_road
+                        && self.player.pos.z < cor_z - 15.0
+                    {
+                        // Catch cliff-bottom `<road>` catch-boxes (e.g. `forest_R04` `Box02@s0`
+                        // 51 m directly underneath `sec[58]`) without ever falsely resetting
+                        // valid un-sectioned `<road>` shortcuts (e.g. `village_R12` `RoadObj122226`).
+                        let mut nearest_xy = f32::INFINITY;
+                        let mut nearest_sz = f32::INFINITY;
+                        for si in 0..self.course.sections.len() {
+                            let d_xy = self.course.min_xy_dist_to_section(si, self.player.pos);
+                            if d_xy < nearest_xy {
+                                nearest_xy = d_xy;
+                                nearest_sz = self
+                                    .section_min_road_z
+                                    .get(si)
+                                    .copied()
+                                    .unwrap_or(self.player.pos.z);
+                            }
+                        }
+                        nearest_xy <= 42.0 && self.player.pos.z < nearest_sz - 15.0
+                    } else {
+                        false
+                    };
+                    let stranded_below_deck = (self.player.on_ground
+                        && !on_valid_road
+                        && self.player.pos.z < cor_z - 9.5)
+                        || stranded_below_canyon_floor;
+                    let stranded_far_off_corridor = self.player.on_ground
+                        && !on_valid_road
+                        && self.is_far_outside_corridor(self.player.pos);
 
                     if falling_below_corridor || sustained_abyss_fall {
                         self.off_track_fall_ms = self.off_track_fall_ms.saturating_add(step_ms);
@@ -1830,7 +2079,10 @@ impl RaceWorld {
                 if trigger_auto_respawn {
                     self.respawn_player();
                 }
-            } else if (ce.hit_black_plane || ce.request_wrong_way_reset) && !self.player_finished {
+            } else if !in_warp_lock
+                && (ce.hit_black_plane || ce.request_wrong_way_reset)
+                && !self.player_finished
+            {
                 self.respawn_player();
             }
             if let Some((_old, new_lap)) = ce.lap_changed {
@@ -3269,7 +3521,277 @@ impl RaceWorld {
         self.prev_wrong_way = false;
         self.last_wrong_way_sfx_ms = 0;
         self.off_track_fall_ms = 0;
+        self.player_warp = PlayerWarpState::default();
+        self.camera_snap_requested = true;
+        self.respawn_count = self.respawn_count.saturating_add(1);
         self.events.push(RaceEvent::Respawn { racer_idx: 0 });
+    }
+
+    /// Initiates a native `name2="warpnext"` transition (`0x82e4f0` + `0x83a4e0`):
+    /// - `<warp inType='fairy'/>` (26 tracks): instant velocity-preserving teleport + dynamic FOV sweep.
+    /// - Default / Ski-Lift (`ice_R01` 冰山滑雪场): 4.375 s cinema cutscene with `warpnextcamera_cam`,
+    ///   500 ms black fades, 9.375% letterbox bars, input lock, ghost protection, and `liftup` respawn.
+    fn begin_player_warp(&mut self, warp_sec: usize, target_sec: usize) {
+        let Some(t_sec) = self.course.sections.get(target_sec) else {
+            return;
+        };
+        let raw_p = t_sec
+            .waypoints
+            .first()
+            .copied()
+            .unwrap_or(t_sec.portal_center);
+        let raw_d = t_sec
+            .wp_dirs
+            .first()
+            .copied()
+            .filter(|d| d.length_squared() > 0.01)
+            .unwrap_or(t_sec.portal_normal);
+        let target_fwd = flatten_dir(raw_d, self.start_pose.forward);
+        let nominal_pos = raw_p + target_fwd * 0.2;
+        let target_pos = validate_respawn_spot(&self.track, nominal_pos, target_fwd, false)
+            .unwrap_or(nominal_pos);
+        let cfg = self.course.warp_config;
+        let entry_pos = self.player.pos;
+
+        if cfg.is_fairy {
+            self.execute_warp_teleport(warp_sec, target_sec, target_pos, target_fwd, false);
+            self.player_warp = PlayerWarpState {
+                phase: WarpPhase::FairyFlash,
+                is_fairy: true,
+                elapsed_ms: 0,
+                total_ms: cfg.out_time_ms.max(420),
+                warp_sec,
+                target_sec,
+                entry_pos,
+                target_pos,
+                target_fwd,
+                teleported: true,
+                out_fov_adjust: cfg.out_fov_adjust,
+                out_fov_base: cfg.out_fov_base,
+            };
+        } else {
+            self.player.trigger_boost(0, BoostKind::None);
+            self.player_warp = PlayerWarpState {
+                phase: WarpPhase::SkiFadeOut,
+                is_fairy: false,
+                elapsed_ms: 0,
+                total_ms: PlayerWarpState::SKI_TOTAL_MS,
+                warp_sec,
+                target_sec,
+                entry_pos,
+                target_pos,
+                target_fwd,
+                teleported: false,
+                out_fov_adjust: false,
+                out_fov_base: 1000.0,
+            };
+        }
+    }
+
+    fn step_player_warp(&mut self, step_ms: u32) {
+        if !self.player_warp.is_active() {
+            return;
+        }
+        self.player_warp.elapsed_ms = self.player_warp.elapsed_ms.saturating_add(step_ms);
+        let t = self.player_warp.elapsed_ms;
+
+        if self.player_warp.is_fairy {
+            if t >= self.player_warp.total_ms {
+                self.player_warp = PlayerWarpState::default();
+            }
+            return;
+        }
+
+        // Exact binary Ski-Lift timeline (`0x82e4f0` + `0x83a4e0`):
+        // 0..500: SkiFadeOut | 500..2500: SkiCutscene | 2500..3000: SkiCutsceneFadeOut
+        // 3000: teleport (`zeroVel`), unlock input, snap chase cam
+        // 3000..4000: SkiRespawnFadeIn (ghost=true, hide_hud=true)
+        // 4000..4375: SkiLetterboxExit (ghost=false, hide_hud=false, retract letterbox)
+        if t >= PlayerWarpState::SKI_TELEPORT_MS && !self.player_warp.teleported {
+            let warp_sec = self.player_warp.warp_sec;
+            let target_sec = self.player_warp.target_sec;
+            let target_pos = self.player_warp.target_pos;
+            let target_fwd = self.player_warp.target_fwd;
+            self.player_warp.teleported = true;
+            self.execute_warp_teleport(warp_sec, target_sec, target_pos, target_fwd, true);
+        }
+
+        if t >= PlayerWarpState::SKI_TOTAL_MS {
+            self.player_warp = PlayerWarpState::default();
+        } else if t >= PlayerWarpState::SKI_GHOST_END_MS {
+            self.player_warp.phase = WarpPhase::SkiLetterboxExit;
+        } else if t >= PlayerWarpState::SKI_TELEPORT_MS {
+            self.player_warp.phase = WarpPhase::SkiRespawnFadeIn;
+        } else if t >= 2500 {
+            self.player_warp.phase = WarpPhase::SkiCutsceneFadeOut;
+        } else if t >= 500 {
+            self.player_warp.phase = WarpPhase::SkiCutscene;
+        } else {
+            self.player_warp.phase = WarpPhase::SkiFadeOut;
+        }
+    }
+
+    fn execute_warp_teleport(
+        &mut self,
+        warp_sec: usize,
+        target_sec: usize,
+        target_pos: Vec3,
+        target_fwd: Vec3,
+        zero_vel: bool,
+    ) {
+        let saved_drift_gauge = if self.player.drift_gauge.is_finite() {
+            self.player
+                .drift_gauge
+                .clamp(0.0, self.player.spec.drift_max_gauge)
+        } else {
+            0.0
+        };
+        let saved_speed = self.player.vel.dot(self.player.forward).max(0.0);
+        let saved_boost_kind = self.player.boost_kind;
+        let saved_boost_timer_ms = self.player.boost_timer_ms;
+        let saved_transform = self.player.transform_progress;
+
+        let pose = pose_from_pos_dir_up("warp", target_pos + Vec3::Z * 0.45, target_fwd, Vec3::Z);
+        self.player.spawn_at(&pose, Some(&self.track));
+        self.player.drift_gauge = saved_drift_gauge;
+        if !zero_vel {
+            let fwd = self.player.forward.normalize_or(target_fwd);
+            self.player.vel = fwd * saved_speed;
+            self.player.speed_ms = saved_speed;
+            self.player.speed_kmh = saved_speed * 3.6;
+            self.player.boost_kind = saved_boost_kind;
+            self.player.boost_timer_ms = saved_boost_timer_ms;
+            self.player.transform_progress = saved_transform;
+        }
+        self.player_prev_pos = self.player.pos;
+        self.off_track_fall_ms = 0;
+        self.camera_snap_requested = true;
+
+        let ce = self
+            .course
+            .advance_warp_edge(&mut self.player_progress, warp_sec, target_sec);
+        self.prev_wrong_way = false;
+        self.last_wrong_way_sfx_ms = 0;
+        if let Some((_old, new_lap)) = ce.lap_changed {
+            if !self.player_finished {
+                let race_ms = self.elapsed_race_ms();
+                if new_lap > 1 && new_lap <= self.course.total_laps + 1 {
+                    self.lap_splits_ms.push(race_ms);
+                }
+                if new_lap <= self.course.total_laps {
+                    self.events.push(RaceEvent::LapAdvance {
+                        racer_idx: 0,
+                        new_lap,
+                        total_laps: self.course.total_laps,
+                        is_final: new_lap == self.course.total_laps,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY — strictly compiled OUT of production builds)
+    /// debug teleport hook for rapid verification of mid-track shortcuts and ski-lift warps.
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_teleport_player(
+        &mut self,
+        pos: Vec3,
+        fwd: Vec3,
+        speed_kmh: f32,
+        grant_n2o: u8,
+    ) {
+        let dir = flatten_dir(fwd, self.start_pose.forward);
+        let grounded = validate_respawn_spot(&self.track, pos, dir, false).unwrap_or(pos);
+        let pose = pose_from_pos_dir_up("dbg_tp", grounded + Vec3::Z * 0.35, dir, Vec3::Z);
+        self.player.spawn_at(&pose, Some(&self.track));
+        let spd_ms = (speed_kmh.max(0.0)) / 3.6;
+        let f = self.player.forward.normalize_or(dir);
+        self.player.vel = f * spd_ms;
+        self.player.speed_ms = spd_ms;
+        self.player.speed_kmh = spd_ms * 3.6;
+        if grant_n2o > 0 {
+            let cap = 2usize;
+            for i in 0..cap {
+                if (i as u8) < grant_n2o {
+                    self.player.n2o_slots[i] = N2oSlotKind::Normal;
+                }
+            }
+            self.player.n2o_stock = self
+                .player
+                .n2o_slots
+                .iter()
+                .filter(|s| **s != N2oSlotKind::Empty)
+                .count() as u8;
+        }
+        let (sec_id, sec_s) = self.course.nearest_section_to_pos(self.player.pos);
+        self.player_progress.lap = self.player_progress.lap.max(1);
+        self.player_progress.highest_lap_reached =
+            self.player_progress.highest_lap_reached.max(self.player_progress.lap);
+        self.player_progress.has_left_start = true;
+        self.player_progress.section_id = sec_id;
+        self.player_progress.section_progress = sec_s;
+        let sec = &self.course.sections[sec_id];
+        let dist_in_lap = sec.cumulative_dist + sec_s;
+        if self.course.primary_loop_length > 1.0 && dist_in_lap >= self.course.primary_loop_length * 0.5
+        {
+            self.player_progress.lap_sector_mask = 0b111;
+        }
+        self.player_progress.total_progress = ((self.player_progress.lap - 1) as f32)
+            * self.course.primary_loop_length
+            + dist_in_lap;
+        self.player_progress.clear_wrong_way();
+        self.player_prev_pos = self.player.pos;
+        self.prev_wrong_way = false;
+        self.off_track_fall_ms = 0;
+        self.player_warp = PlayerWarpState::default();
+        self.camera_snap_requested = true;
+        if matches!(self.phase, RacePhase::Init | RacePhase::Countdown(_)) {
+            self.phase = RacePhase::Racing;
+            self.race_start_ms = self.now_ms;
+        }
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY) teleport onto a specific course section.
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_teleport_to_section(
+        &mut self,
+        sec_idx: usize,
+        offset_m: f32,
+        speed_kmh: f32,
+        grant_n2o: u8,
+    ) -> bool {
+        if sec_idx >= self.course.sections.len() {
+            return false;
+        }
+        let s = offset_m.clamp(0.0, self.course.sections[sec_idx].length);
+        let (pt, dir) = self.course.sample_section_at(sec_idx, s);
+        let fwd = flatten_dir(dir, self.course.sections[sec_idx].portal_normal);
+        self.debug_teleport_player(pt, fwd, speed_kmh, grant_n2o);
+        // Pin exact requested section_id so branching/overlapping sections never pick an adjacent road.
+        self.player_progress.section_id = sec_idx;
+        self.player_progress.section_progress = s;
+        let sec = &self.course.sections[sec_idx];
+        let dist_in_lap = sec.cumulative_dist + s;
+        if self.course.primary_loop_length > 1.0 && dist_in_lap >= self.course.primary_loop_length * 0.5
+        {
+            self.player_progress.lap_sector_mask = 0b111;
+        }
+        self.player_progress.total_progress = ((self.player_progress.lap - 1) as f32)
+            * self.course.primary_loop_length
+            + dist_in_lap;
+        true
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY) teleport `lead_m` upstream of the first `warpnext` section.
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_teleport_before_warp(&mut self, lead_m: f32, speed_kmh: f32) -> bool {
+        let Some(warp_idx) = self.course.sections.iter().position(|s| s.is_warpnext()) else {
+            return false;
+        };
+        let (sec_id, sec_s) = self
+            .course
+            .step_backward_no_wrap(warp_idx, 0.0, lead_m.max(2.0));
+        self.debug_teleport_to_section(sec_id, sec_s, speed_kmh, 1)
     }
 
     pub fn racer_pos(&self, idx: usize) -> Vec3 {
@@ -4400,8 +4922,10 @@ impl RaceWorld {
     ///   (`0x511f60` / `0x50fcd0` / `0x5127d0`) for Player-vs-AI, Remote-vs-AI, and AI-vs-AI traffic.
     fn resolve_kart_bumps(&mut self, dt_s: f32) {
         let now_ms = self.now_ms;
+        let player_ghost = self.player_warp.is_ghost();
 
         // 1) Local Player vs Remote Human Peers (`FUN_0067cd00`)
+        if !player_ghost {
         for r in &mut self.remote_karts {
             if r.disconnected {
                 continue;
@@ -4499,6 +5023,7 @@ impl RaceWorld {
                 }
             }
         }
+        } // end !player_ghost
 
         // 3) Remote Human Peers vs AI Karts (`GoAiKart::onCollide` with `base_kick = 20.0`)
         const AI_HW: f32 = 0.72;

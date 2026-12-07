@@ -3158,6 +3158,11 @@ impl KartRiderSession {
             self.sync_award_podium_visuals(queue, dt_sec);
             return;
         }
+        if self.world.camera_snap_requested {
+            self.cam_initialized = false;
+            self.prev_player_pose = None;
+            self.world.camera_snap_requested = false;
+        }
         let alpha = self.render_interp_alpha.clamp(0.0, 1.0);
         let t_sec = ((self.world.now_ms as f32) - (1.0 - alpha) * 2.0).max(0.0) * 0.001;
         let dt_safe = dt_sec.clamp(0.0002, 0.1);
@@ -4158,12 +4163,33 @@ impl KartRiderSession {
         //   focusing on the driver (`dist = 8.0`, `yaw` 6000 ms loop `π-1.32 -> π+1.20 -> π-1.32`,
         //   `pitch` 5000 ms loop `0.50 -> 0.25 -> 0.50`, `focus = pos + (0,0,1)`, `hfov = 75°`).
         // - During `Init` / `Countdown`: intro pan from front-left 3/4 smoothly behind the kart.
+        let in_warp_cutscene = world.player_warp.use_cutscene_camera();
         let watching_explosion =
             !active_explosions.is_empty() && world.phase == RacePhase::FinishHold;
         let in_intro_pan = !race_finished
             && !world.config.skip_countdown
             && matches!(world.phase, RacePhase::Init | RacePhase::Countdown(_));
-        if race_finished && !watching_explosion {
+        if in_warp_cutscene {
+            // Exact `0x83a54a..0x83a61d` (`warpnextcamera_cam`): static scenic ski-lift overlook
+            // camera (`ice_R01` 冰山滑雪场 cable-car slope), with clean elevated midpoint fallback.
+            if let Some(rig) = world.course.warp_camera {
+                camera.eye = rig.eye;
+                camera.target = rig.eye + rig.look_dir * 60.0;
+                camera.up = rig.up;
+            } else {
+                let mid = 0.5 * (world.player_warp.entry_pos + world.player_warp.target_pos);
+                let span = (world.player_warp.target_pos - world.player_warp.entry_pos).length();
+                let side = Vec3::new(
+                    -(world.player_warp.target_pos.y - world.player_warp.entry_pos.y),
+                    world.player_warp.target_pos.x - world.player_warp.entry_pos.x,
+                    0.0,
+                )
+                .normalize_or(Vec3::X);
+                camera.eye = mid + side * (span * 0.35).clamp(24.0, 95.0) + Vec3::Z * 35.0;
+                camera.target = mid;
+                camera.up = Vec3::Z;
+            }
+        } else if race_finished && !watching_explosion {
             let surround_dist = 8.0f32;
             let yaw = eval_surround_loop(
                 *finish_cam_elapsed_ms,
@@ -4217,8 +4243,22 @@ impl KartRiderSession {
         };
         let tf = 1.0 - (-dt_ms / fov_tau_ms).exp();
         *cam_hfov_43_deg += (target_hfov_43 - *cam_hfov_43_deg) * tf;
-        let half_h = 0.5 * cam_hfov_43_deg.to_radians();
-        camera.fovy_rad = 2.0 * (half_h.tan() / (4.0 / 3.0)).atan();
+        if in_warp_cutscene {
+            let cut_fov_deg = world
+                .course
+                .warp_camera
+                .map(|r| r.fov_deg)
+                .unwrap_or(45.0)
+                .clamp(22.0, 90.0);
+            camera.fovy_rad = cut_fov_deg.to_radians();
+        } else {
+            let eff_hfov = world
+                .player_warp
+                .fairy_fov_override(*cam_hfov_43_deg)
+                .unwrap_or(*cam_hfov_43_deg);
+            let half_h = 0.5 * eff_hfov.to_radians();
+            camera.fovy_rad = 2.0 * (half_h.tan() / (4.0 / 3.0)).atan();
+        }
 
         // 4a) Live 3D Rocket Impact Explosions (`item/rocket/item02.1s`, `1500 ms` `Affect` state)
         //     updated right after camera finalization so `Plane01` (`ro-boom-2`) billboard faces `camera.eye`!

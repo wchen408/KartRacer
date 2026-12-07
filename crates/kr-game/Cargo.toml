@@ -3,6 +3,11 @@ name = "kr-game"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+# Local-only verification/debugging hooks (teleport/respawn helpers). NEVER enabled in production.
+dev_debug_hooks = []
+
 [dependencies]
 glam = "0.34"
 kr-audio = { path = "../kr-audio" }

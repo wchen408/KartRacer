@@ -118,6 +118,9 @@ pub struct AiKart {
     /// Last position written internally by `step_with_mode` / `apply_bump_separation` so external
     /// position overrides (e.g. respawn or test placement) seamlessly re-sync `cur_lane` & `smooth_z`.
     last_computed_pos: Vec3,
+    /// Non-zero while an AI kart is riding a non-fairy `warpnext` ski-lift (`ice_R01`, `3000 ms` hold).
+    warp_hold_until_ms: u32,
+    warp_hold_target_s: f32,
 
     /// Exact decompiled `GoAiKart` collision bounce state (`0x511f60` / `0x50fcd0` / `0x5127d0`).
     pub bounce_active: bool,
@@ -251,6 +254,8 @@ impl AiKart {
             ungrounded_ms: 0,
             bump_lane_avoid: 0.0,
             last_computed_pos: start.pos,
+            warp_hold_until_ms: 0,
+            warp_hold_target_s: 0.0,
             bounce_active: false,
             bounce_start_ms: 0,
             bounce_dir: Vec3::ZERO,
@@ -739,12 +744,27 @@ impl AiKart {
             }
         }
 
-        let prev_eval = ai_path.sample_at(self.spline_s);
+        let prev_s = self.spline_s;
+        let prev_eval = ai_path.sample_at(prev_s);
         let prev_sec_id = prev_eval.section_id;
         let mut warped_this_tick = false;
         let mut coasting_past_open_end = false;
 
-        if !ai_path.is_closed_loop && self.finished {
+        // Authentic 3000 ms ski-lift cable-car ride hold on non-fairy `warpnext` tracks (`ice_R01`)
+        // so AI racers spend the exact same 3.0 s riding the lift as human players!
+        if self.warp_hold_until_ms > 0 {
+            if now_ms < self.warp_hold_until_ms {
+                self.speed = (self.speed * 0.80).max(0.0);
+                self.velocity = Vec3::ZERO;
+                self.visual_steer_rad = 0.0;
+                return;
+            }
+            self.spline_s = self.warp_hold_target_s;
+            self.warp_hold_until_ms = 0;
+            self.speed = 0.0;
+            self.velocity = Vec3::ZERO;
+            warped_this_tick = true;
+        } else if !ai_path.is_closed_loop && self.finished {
             coasting_past_open_end = true;
         } else if rem > 0.0 {
             let next_s = self.spline_s + rem;
@@ -782,7 +802,15 @@ impl AiKart {
 
         let cur_eval = ai_path.sample_at(self.spline_s);
         // Only permit an instant jump across an explicit cross-map warp portal (e.g. `ice_R01` ski-lift).
-        if prev_eval.is_warp_next && prev_eval.pos.distance(cur_eval.pos) > 120.0 {
+        if !warped_this_tick && prev_eval.is_warp_next && prev_eval.pos.distance(cur_eval.pos) > 120.0 {
+            if !course.warp_config.is_fairy {
+                self.warp_hold_target_s = self.spline_s;
+                self.spline_s = prev_s;
+                self.warp_hold_until_ms = now_ms.saturating_add(3_000);
+                self.speed = 0.0;
+                self.velocity = Vec3::ZERO;
+                return;
+            }
             warped_this_tick = true;
         }
         if cur_eval.section_id != prev_sec_id {

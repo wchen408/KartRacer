@@ -299,6 +299,11 @@ def main() -> None:
     ap.add_argument("--stage-dir", required=True)
     ap.add_argument("--web-dir", required=True)
     ap.add_argument("--salt", default="kr-obf-20261204")
+    ap.add_argument(
+        "--dev-debug-hooks",
+        action="store_true",
+        help="LOCAL DEV ONLY: wire dev_debug_hooks teleport bridge (NEVER use in production!)",
+    )
     args = ap.parse_args()
 
     stage_dir = Path(args.stage_dir)
@@ -349,6 +354,124 @@ def main() -> None:
             f'from "{campaign_in.resolve()}"',
             app_patched,
         )
+    if args.dev_debug_hooks:
+        print("[WARN] Injecting LOCAL-ONLY dev_debug_hooks bridge into staged app & worker (DO NOT SHIP!)")
+        app_patched = app_patched.replace(
+            "  kr_web_start_mission,\n",
+            "  kr_web_start_mission,\n"
+            "  kr_web_debug_teleport,\n"
+            "  kr_web_debug_teleport_section,\n"
+            "  kr_web_debug_teleport_before_warp,\n"
+            "  kr_web_debug_state_json,\n",
+            1,
+        )
+        app_patched = app_patched.replace(
+            '          case "worker_failed":',
+            '          case "dev_dbg_resp":\n'
+            '            if (window.__krDbgPending && window.__krDbgPending.has(m.id)) {\n'
+            '              const fn = window.__krDbgPending.get(m.id);\n'
+            '              window.__krDbgPending.delete(m.id);\n'
+            '              fn(m.val);\n'
+            '            }\n'
+            '            break;\n'
+            '          case "worker_failed":',
+            1,
+        )
+        app_patched += (
+            '\nwindow.__krDbgPending = new Map();\n'
+            'let __krDbgSeq = 1;\n'
+            'function __krDbgRpc(op, args) {\n'
+            '  if (workerActive && engineWorker) {\n'
+            '    return new Promise((resolve) => {\n'
+            '      const id = __krDbgSeq++;\n'
+            '      window.__krDbgPending.set(id, resolve);\n'
+            '      engineWorker.postMessage({ type: "dev_dbg_req", id, op, args });\n'
+            '    });\n'
+            '  }\n'
+            '  if (!wasmReady) return Promise.resolve(null);\n'
+            '  if (op === "tp") return Promise.resolve(kr_web_debug_teleport(...args));\n'
+            '  if (op === "sec") return Promise.resolve(kr_web_debug_teleport_section(...args));\n'
+            '  if (op === "warp") return Promise.resolve(kr_web_debug_teleport_before_warp(...args));\n'
+            '  if (op === "state") {\n'
+            '    const s = kr_web_debug_state_json();\n'
+            '    return Promise.resolve(s ? JSON.parse(s) : null);\n'
+            '  }\n'
+            '  return Promise.resolve(null);\n'
+            '}\n'
+            'window.__krDebug = {\n'
+            '  teleport: (x, y, z, fx, fy, speedKmh = 160, grantN2o = 2) => __krDbgRpc("tp", [x, y, z, fx, fy, speedKmh, grantN2o]),\n'
+            '  teleportSection: (secIdx, offsetM = 0, speedKmh = 160, grantN2o = 2) => __krDbgRpc("sec", [secIdx, offsetM, speedKmh, grantN2o]),\n'
+            '  teleportBeforeWarp: (leadM = 24, speedKmh = 165) => __krDbgRpc("warp", [leadM, speedKmh]),\n'
+            '  state: () => __krDbgRpc("state", []),\n'
+            '};\n'
+            '(function __installDevDbgBar() {\n'
+            '  if (typeof document === "undefined") return;\n'
+            '  const bar = document.createElement("div");\n'
+            '  bar.id = "kr-dev-debug-bar";\n'
+            '  bar.style.cssText = "position:fixed;top:6px;left:8px;max-width:calc(100vw - 16px);z-index:99999;display:flex;gap:6px;align-items:center;background:rgba(8,14,26,0.88);color:#e6f7ff;border:1px solid #38bdf8;border-radius:8px;padding:4px 8px;font:11px/1.2 monospace;";\n'
+            '  const mkBtn = (id, label, fn) => {\n'
+            '    const b = document.createElement("button");\n'
+            '    b.id = id; b.textContent = label;\n'
+            '    b.style.cssText = "flex-shrink:0;background:#0ea5e9;color:#02101c;border:0;border-radius:5px;padding:4px 8px;font:bold 11px monospace;cursor:pointer;";\n'
+            '    b.addEventListener("click", (e) => { e.stopPropagation(); fn(); const cv = document.getElementById("kartrider-canvas"); if (cv) cv.focus(); });\n'
+            '    return b;\n'
+            '  };\n'
+            '  const pre = document.createElement("span");\n'
+            '  pre.id = "kr-dev-debug-state";\n'
+            '  pre.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;";\n'
+            '  pre.textContent = "ready";\n'
+            '  const sendKey = (code, down) => {\n'
+            '    const ev = new KeyboardEvent(down ? "keydown" : "keyup", { code, key: code, bubbles: true, cancelable: true });\n'
+            '    window.dispatchEvent(ev);\n'
+            '  };\n'
+            '  let autoTimer = null;\n'
+            '  const stopAuto = () => { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } sendKey("ArrowUp", false); sendKey("ArrowLeft", false); sendKey("ArrowRight", false); sendKey("ControlLeft", false); };\n'
+            '  bar.appendChild(mkBtn("dbg-tp-warp", "TP:Warp", async () => {\n'
+            '    stopAuto();\n'
+            '    await window.__krDebug.teleportBeforeWarp(24, 165);\n'
+            '    sendKey("ArrowUp", true);\n'
+            '    setTimeout(() => sendKey("ArrowUp", false), 6500);\n'
+            '  }));\n'
+            '  bar.appendChild(mkBtn("dbg-tp-nanshan", "TP:Nanshan-Auto", async () => {\n'
+            '    stopAuto();\n'
+            '    const wps = [[888,615],[848,610],[825,606],[785,600],[745,595],[700,589],[660,580],[620,553],[580,526],[540,485],[500,466],[460,438],[420,422],[375,405]];\n'
+            '    let wi = 0, ticks = 0;\n'
+            '    await window.__krDebug.teleport(1015, 625, 73.2, -0.996, -0.078, 195, 2);\n'
+            '    sendKey("ArrowUp", true);\n'
+            '    setTimeout(() => { sendKey("ControlLeft", true); setTimeout(() => sendKey("ControlLeft", false), 80); }, 40);\n'
+            '    autoTimer = setInterval(async () => {\n'
+            '      ticks++;\n'
+            '      const st = await window.__krDebug.state();\n'
+            '      if (!st || ticks > 500 || st.secId >= 55) { stopAuto(); return; }\n'
+            '      const reach = wi >= 5 ? 34 : 18;\n'
+            '      while (wi + 1 < wps.length && Math.hypot(st.pos[0]-wps[wi][0], st.pos[1]-wps[wi][1]) < reach) wi++;\n'
+            '      const dx = wps[wi][0] - st.pos[0], dy = wps[wi][1] - st.pos[1];\n'
+            '      const dl = Math.hypot(dx, dy) || 1;\n'
+            '      const fx = st.fwd[0], fy = st.fwd[1];\n'
+            '      const fl = Math.hypot(fx, fy) || 1;\n'
+            '      const rx = fy / fl, ry = -fx / fl;\n'
+            '      const dotR = (dx / dl) * rx + (dy / dl) * ry;\n'
+            '      const steer = Math.max(-1, Math.min(1, dotR * 3.0));\n'
+            '      const coast = wi >= 6 && Math.abs(steer) > 0.55 && st.speedKmh > 140;\n'
+            '      sendKey("ArrowUp", !coast);\n'
+            '      sendKey("ArrowLeft", steer < -0.08);\n'
+            '      sendKey("ArrowRight", steer > 0.08);\n'
+            '    }, 35);\n'
+            '  }));\n'
+            '  bar.appendChild(pre);\n'
+            '  document.body.appendChild(bar);\n'
+            '  let peakCut = false, seenTunnel = false, seenDescent = false, maxSec = 0;\n'
+            '  setInterval(async () => {\n'
+            '    const st = await window.__krDebug.state();\n'
+            '    if (!st) return;\n'
+            '    if (st.cutCam) peakCut = true;\n'
+            '    if (st.trackId.toLowerCase() === "village_r12" && st.pos[0] < 810 && st.pos[0] > 710) seenTunnel = true;\n'
+            '    if (st.trackId.toLowerCase() === "village_r12" && st.pos[0] < 640 && st.pos[2] < 66) seenDescent = true;\n'
+            '    if (st.secId > maxSec) maxSec = st.secId;\n'
+            '    pre.textContent = JSON.stringify({ ...st, peakCut, seenTunnel, seenDescent, maxSec });\n'
+            '  }, 120);\n'
+            '})();\n'
+        )
     staged_app = stage_dir / "app_entry.js"
     staged_app.write_text(app_patched, "utf-8")
 
@@ -369,6 +492,36 @@ def main() -> None:
             f'from "{staged_glue.resolve()}"',
             wk_src,
         )
+        if args.dev_debug_hooks:
+            wk_patched = wk_patched.replace(
+                "  kr_web_start_mission,\n",
+                "  kr_web_start_mission,\n"
+                "  kr_web_debug_teleport,\n"
+                "  kr_web_debug_teleport_section,\n"
+                "  kr_web_debug_teleport_before_warp,\n"
+                "  kr_web_debug_state_json,\n",
+                1,
+            )
+            wk_patched = wk_patched.replace(
+                '    case "sync_stats_req":',
+                '    case "dev_dbg_req":\n'
+                '      if (wasmReady) {\n'
+                '        let val = null;\n'
+                '        try {\n'
+                '          if (m.op === "tp") val = kr_web_debug_teleport(...m.args);\n'
+                '          else if (m.op === "sec") val = kr_web_debug_teleport_section(...m.args);\n'
+                '          else if (m.op === "warp") val = kr_web_debug_teleport_before_warp(...m.args);\n'
+                '          else if (m.op === "state") {\n'
+                '            const s = kr_web_debug_state_json();\n'
+                '            val = s ? JSON.parse(s) : null;\n'
+                '          }\n'
+                '        } catch (err) { val = { err: String(err) }; }\n'
+                '        self.postMessage({ type: "dev_dbg_resp", id: m.id, val });\n'
+                '      }\n'
+                '      break;\n'
+                '    case "sync_stats_req":',
+                1,
+            )
         staged_wk = stage_dir / "worker_entry.js"
         staged_wk.write_text(wk_patched, "utf-8")
         run_esbuild(staged_wk, wk_out, bundle=True, fmt="iife")
@@ -382,6 +535,17 @@ def main() -> None:
             f"[obfuscate] Bundled {app_out} ({app_out.stat().st_size:,} bytes) & "
             f"{aw_out} ({aw_out.stat().st_size:,} bytes)"
         )
+
+    if not args.dev_debug_hooks:
+        for bundle_path in (app_out, wk_out):
+            if bundle_path.is_file():
+                txt = bundle_path.read_text("utf-8", errors="ignore")
+                for forbidden in ("__krDebug", "kr_web_debug_", "dev_dbg_req", "kr-dev-debug"):
+                    if forbidden in txt:
+                        raise RuntimeError(
+                            f"Production bundle {bundle_path.name} leaked forbidden debug symbol '{forbidden}'!"
+                        )
+        print("[audit] Production JS bundles verified CLEAN (0 dev_debug_hooks symbols).")
 
 
 if __name__ == "__main__":
