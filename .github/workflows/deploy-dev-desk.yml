@@ -1,0 +1,134 @@
+name: Build & Deploy KartRacer to OCI dev-desk
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-dev-desk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    name: Build Linux + WASM Bundle & Deploy to dev-desk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Configure Rust toolchain + wasm32 target
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          rustc --version
+          cargo --version
+
+      - name: Install wasm-bindgen-cli (matching Cargo.lock) & esbuild
+        run: |
+          WBG_VER="$(python3 -c 'import pathlib, tomllib; d = tomllib.loads(pathlib.Path("Cargo.lock").read_text()); print(next(p["version"] for p in d["package"] if p["name"] == "wasm-bindgen"))')"
+          echo "Cargo.lock wasm-bindgen version: ${WBG_VER}"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WBG_VER}/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl.tar.gz" -o /tmp/wbg.tar.gz
+          tar -xzf /tmp/wbg.tar.gz -C /tmp
+          install -m 755 "/tmp/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.cargo/bin/wasm-bindgen"
+          rm -rf /tmp/wbg.tar.gz "/tmp/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl"
+          npm install -g esbuild
+          wasm-bindgen --version
+          esbuild --version
+
+      - name: Cache Cargo registry & compiled targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/release/build
+            target/release/deps
+            target/release/.fingerprint
+            target/wasm32-unknown-unknown/wasm-release/build
+            target/wasm32-unknown-unknown/wasm-release/deps
+            target/wasm32-unknown-unknown/wasm-release/.fingerprint
+          key: oci-ol9-rust-wasm-v1-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            oci-ol9-rust-wasm-v1-
+
+      - name: Build Oracle Linux 9 (glibc 2.34) native kartrider binary
+        run: |
+          TOOLCHAIN_NAME="$(basename "$(dirname "$(dirname "$(rustup which rustc)")")")"
+          docker run --rm \
+            -v "$PWD:$PWD" \
+            -v "$HOME/.rustup:/rustup:ro" \
+            -v "$HOME/.cargo:/cargo" \
+            -w "$PWD" \
+            -e HOME=/tmp \
+            -e RUSTUP_HOME=/rustup \
+            -e CARGO_HOME=/cargo \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e PATH="/rustup/toolchains/${TOOLCHAIN_NAME}/bin:/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            oraclelinux:9 \
+            bash -euo pipefail -c '
+              dnf --disablerepo="*" --enablerepo="ol9_baseos_latest,ol9_appstream" --setopt=install_weak_deps=False install -y \
+                gcc gcc-c++ make pkgconf-pkg-config alsa-lib-devel sqlite-devel zlib-devel
+              cargo build --release --bin kartrider
+              echo "=== VERIFY ORACLE LINUX 9 SHARED LIBS & MAX GLIBC ==="
+              ldd target/release/kartrider
+              objdump -T target/release/kartrider | grep -oE "GLIBC_[0-9.]+" | sort -Vu
+              chown -R "${HOST_UID}:${HOST_GID}" target /cargo
+            '
+          ls -lh target/release/kartrider
+
+      - name: Build hardened WASM web bundle
+        run: |
+          ./scripts/build_web.sh
+          ls -lh web/.vault/engine.z web/dist/app.min.js web/dist/aw.min.js web/dist/wk.min.js
+
+      - name: Package ~28 MB server + web deployment bundle
+        id: pkg
+        run: |
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          SUBJECT="$(git log -1 --format=%s | tr -cd "A-Za-z0-9 ._()+/-")"
+          mkdir -p dist-oci
+          cp target/release/kartrider dist-oci/kartrider
+          cp -a web dist-oci/web
+          tar -czf "/tmp/kartrider-bundle-${SHORT_SHA}.tar.gz" -C dist-oci kartrider web
+          ls -lh "/tmp/kartrider-bundle-${SHORT_SHA}.tar.gz"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "subject=${SUBJECT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload bundle & trigger Blue/Green drain-safe deploy on dev-desk
+        env:
+          DEV_DESK_SSH_KEY: ${{ secrets.DEV_DESK_SSH_KEY }}
+          DEV_DESK_HOST: ${{ secrets.DEV_DESK_HOST }}
+          DEV_DESK_USER: ${{ secrets.DEV_DESK_USER }}
+          SHORT_SHA: ${{ steps.pkg.outputs.short_sha }}
+          SUBJECT: ${{ steps.pkg.outputs.subject }}
+        run: |
+          mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+          python3 -c 'import os, pathlib; p = pathlib.Path.home() / ".ssh" / "dev_desk_deploy"; p.write_text(os.environ["DEV_DESK_SSH_KEY"].strip() + chr(10)); p.chmod(0o600)'
+          ssh-keyscan -H "$DEV_DESK_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null
+
+          REMOTE_BUNDLE="/opt/kartrider/incoming/bundle-${SHORT_SHA}.tar.gz"
+          scp -i "$HOME/.ssh/dev_desk_deploy" -o IdentitiesOnly=yes \
+            "/tmp/kartrider-bundle-${SHORT_SHA}.tar.gz" \
+            "${DEV_DESK_USER}@${DEV_DESK_HOST}:${REMOTE_BUNDLE}"
+
+          ssh -i "$HOME/.ssh/dev_desk_deploy" -o IdentitiesOnly=yes \
+            "${DEV_DESK_USER}@${DEV_DESK_HOST}" \
+            "/usr/local/bin/kartracer-deploy-bundle.sh '${REMOTE_BUNDLE}' '${GITHUB_SHA}' '${SUBJECT}'"
+
+      - name: Verify live production site after cutover
+        run: |
+          sleep 2
+          curl -fsSI -m 15 https://play.popkart.top/ | head -n 8
+          curl -fsSI -m 15 https://play.popkart.top/dist/app.min.js | head -n 5
+          API_CODE="$(curl -sS -m 15 -o /dev/null -w "%{http_code}" https://play.popkart.top/api/profile)"
+          echo "API /api/profile HTTP status: ${API_CODE}"
+          test "$API_CODE" = "401"
