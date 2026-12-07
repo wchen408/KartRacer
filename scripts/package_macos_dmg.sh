@@ -19,7 +19,7 @@ Options:
   --arch <arm64|x86_64>   Target macOS architecture label (required)
   --version <ver>         CFBundleShortVersionString (default: 0.1.0)
   --build <id>            CFBundleVersion / short SHA (default: git short HEAD)
-  --output <path>         Output .dmg path (default: dist/KartRider-RS-macos-<arch>.dmg)
+  --output <path>         Output .dmg path (default: dist/KartRider-macos-<arch>.dmg)
   --sign-identity <id>    codesign identity (default: "-" for ad-hoc signing)
 EOF
 }
@@ -58,7 +58,7 @@ if [[ -z "$BUILD_ID" ]]; then
 fi
 
 if [[ -z "$OUTPUT" ]]; then
-  OUTPUT="$ROOT_DIR/dist/KartRider-RS-macos-${ARCH}.dmg"
+  OUTPUT="$ROOT_DIR/dist/KartRider-macos-${ARCH}.dmg"
 fi
 
 # Verify binary architecture matches requested --arch
@@ -80,7 +80,7 @@ cleanup() {
 trap cleanup EXIT
 
 DMG_STAGE="$STAGE_ROOT/dmg"
-APP_NAME="KartRider-RS.app"
+APP_NAME="KartRider.app"
 APP_DIR="$DMG_STAGE/$APP_NAME"
 CONTENTS="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
@@ -91,8 +91,8 @@ mkdir -p "$MACOS_DIR" "$RESOURCES" "$(dirname "$OUTPUT")"
 echo "[2/5] Assembling $APP_NAME bundle..."
 # Install the native Mach-O binary directly as CFBundleExecutable (no bash wrapper script)
 # so macOS Gatekeeper sees a proper signed Mach-O app bundle instead of a generic script bundle.
-cp -f "$BINARY" "$MACOS_DIR/KartRider-RS"
-chmod 755 "$MACOS_DIR/KartRider-RS"
+cp -f "$BINARY" "$MACOS_DIR/KartRider"
+chmod 755 "$MACOS_DIR/KartRider"
 
 # Copy self-contained game assets (702 packs in assets/packs + HD campaign artwork)
 if [[ ! -f "$ROOT_DIR/assets/packs/aaa.pk" ]]; then
@@ -142,17 +142,17 @@ cat > "$CONTENTS/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>KartRider-RS</string>
+  <string>KartRider</string>
   <key>CFBundleExecutable</key>
-  <string>KartRider-RS</string>
+  <string>KartRider</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>top.popkart.kartrider-rs</string>
+  <string>top.popkart.kartrider</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>KartRider-RS</string>
+  <string>KartRider</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -184,29 +184,29 @@ echo "[4/5] Creating macOS disk image ($OUTPUT)..."
 ln -s /Applications "$DMG_STAGE/Applications"
 
 cat > "$DMG_STAGE/README-FIRST-LAUNCH.txt" <<EOF
-KartRider-RS (Native Metal · macOS ${ARCH})
+KartRider (macOS ${ARCH})
 Version ${VERSION} (${BUILD_ID})
 
 INSTALL
-1. Drag KartRider-RS.app into the Applications folder.
+1. Drag KartRider.app into the Applications folder.
 2. Eject this disk image.
 
 FIRST LAUNCH (macOS Gatekeeper)
 Because this build is ad-hoc signed rather than notarized with a paid Apple
 Developer ID, macOS may block the first launch from a downloaded DMG:
   - Option A: Run once in Terminal:
-      xattr -cr /Applications/KartRider-RS.app && open /Applications/KartRider-RS.app
-  - Option B: Double-click KartRider-RS.app, then open
+      xattr -cr /Applications/KartRider.app && open /Applications/KartRider.app
+  - Option B: Double-click KartRider.app, then open
       System Settings -> Privacy & Security -> "Open Anyway".
 
 ONLINE MULTIPLAYER (OPTIONAL CLI LAUNCH)
 You can also launch with custom flags from Terminal, e.g.:
-  /Applications/KartRider-RS.app/Contents/MacOS/KartRider-RS --help
+  /Applications/KartRider.app/Contents/MacOS/KartRider --help
 EOF
 
 rm -f "$OUTPUT"
 hdiutil create \
-  -volname "KartRider-RS (${ARCH})" \
+  -volname "KartRider (${ARCH})" \
   -srcfolder "$DMG_STAGE" \
   -ov \
   -format UDZO \

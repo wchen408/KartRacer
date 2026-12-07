@@ -1,4 +1,4 @@
-//! WebAssembly + WebGPU / WebGL2 browser entry point for KartRider Rust Edition.
+//! WebAssembly + WebGPU / WebGL2 browser entry point for KartRider.
 //! Keeps native macOS Metal desktop builds untouched via `#[cfg(target_arch = "wasm32")]`.
 
 #[cfg(not(target_arch = "wasm32"))]

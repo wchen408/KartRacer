@@ -94,7 +94,7 @@ struct CliArgs {
 
 fn print_help() {
     println!(
-        "KartRider-RS — Native Metal client & built-in WebAssembly server\n\
+        "KartRider — Native desktop client & built-in web server\n\
          \n\
          USAGE:\n\
            kartrider [NATIVE FLAGS]             Launch native macOS Metal window (direct GPU)\n\
@@ -1386,7 +1386,7 @@ impl ApplicationHandler for App {
         // Classic KartRider 4:3 aspect ratio (matching original 800x600 / 1600x1200 client):
         // default 960x720 logical (1920x1440 Retina), min 640x480, locked strictly to 4:3 scaling.
         let attrs = Window::default_attributes()
-            .with_title("KartRider Rust Edition (4:3 Metal)")
+            .with_title("跑跑卡丁车 · KartRider")
             .with_inner_size(LogicalSize::new(960.0, 720.0))
             .with_min_inner_size(LogicalSize::new(640.0, 480.0))
             .with_resize_increments(LogicalSize::new(4.0, 3.0));
@@ -2101,7 +2101,7 @@ fn main() {
                     let app_support = PathBuf::from(home)
                         .join("Library")
                         .join("Application Support")
-                        .join("KartRider-RS");
+                        .join("KartRider");
                     let _ = std::fs::create_dir_all(&app_support);
                     let _ = std::env::set_current_dir(&app_support);
                 }
