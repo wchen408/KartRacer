@@ -329,7 +329,7 @@ fn main() {
     let theme = args.get(1).map(String::as_str).unwrap_or("village");
     let kart_id = args.get(2).map(String::as_str).unwrap_or("Brutus_Z7");
     let (track_s, sky_s, kart_s, cam) = load_track_bundle(&vfs, track_id, theme, kart_id);
-    ViewerApp::run(format!("KartRider-RS 1080p - {track_id} ({kart_id})"), move |gpu| {
+    ViewerApp::run(format!("KartRider 1080p - {track_id} ({kart_id})"), move |gpu| {
         let kart_dir = format!("KartRider/kart/{kart_id}");
         let mut list: Vec<(&CompiledScene, Option<&str>, Option<&str>, Vec<&str>)> = Vec::new();
         if let Some(ref sky) = sky_s {
