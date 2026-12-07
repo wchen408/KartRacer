@@ -246,10 +246,13 @@ pub struct TrackAnimNode {
     pub rest_scale: [f32; 3],
     pub prs: Option<TrackPrsAnim>,
     pub vis: Option<TrackVisAnim>,
+    /// True for animated `ReBillboard` nodes (e.g. `item/rocket/item02.1s` `Plane01` explosion comic burst)
+    /// whose local `XY` plane faces the live camera when evaluated via `apply_with_parent`.
+    pub is_billboard: bool,
 }
 
 impl TrackAnimNode {
-    pub fn eval_local(&self, elapsed_ms: f32) -> (Mat4, bool) {
+    pub fn eval_local_trs(&self, elapsed_ms: f32) -> Option<([f32; 9], [f32; 3], [f32; 3])> {
         let vis = if let Some(ref v) = self.vis {
             let t = eval_tontroller_time(v.header, v.start_ms, v.end_ms, elapsed_ms);
             eval_vis_track(&v.track, t).unwrap_or(true)
@@ -257,7 +260,7 @@ impl TrackAnimNode {
             true
         };
         if !vis {
-            return (Mat4::IDENTITY, false);
+            return None;
         }
         let mut rot_3x3 = self.rest_rot_3x3;
         let mut trans = self.rest_trans;
@@ -282,6 +285,13 @@ impl TrackAnimNode {
                 }
             }
         }
+        Some((rot_3x3, trans, scale))
+    }
+
+    pub fn eval_local(&self, elapsed_ms: f32) -> (Mat4, bool) {
+        let Some((rot_3x3, trans, scale)) = self.eval_local_trs(elapsed_ms) else {
+            return (Mat4::IDENTITY, false);
+        };
         (self.pre_xf * local_matrix(rot_3x3, trans, scale), true)
     }
 }
@@ -334,9 +344,25 @@ impl TrackAnimator {
 
     /// Evaluates every animated node and material channel at `elapsed_ms` and pushes dirty GPU uniforms.
     pub fn apply(&mut self, queue: &wgpu::Queue, gpu_scene: &mut GpuScene, elapsed_ms: f32) {
+        self.apply_with_parent(queue, gpu_scene, Mat4::IDENTITY, None, elapsed_ms);
+    }
+
+    /// Evaluates every animated node and material channel under an arbitrary `parent_world` root
+    /// transform (used for animated 3D projectiles/effects like `item/rocket/item01.1s` &
+    /// `item02.1s`). When `cam_eye_up` is provided, animated `ReBillboard` nodes automatically
+    /// orient their local `XY` plane toward the camera eye while preserving PRS translation/scale.
+    pub fn apply_with_parent(
+        &mut self,
+        queue: &wgpu::Queue,
+        gpu_scene: &mut GpuScene,
+        parent_world: Mat4,
+        cam_eye_up: Option<(Vec3, Vec3)>,
+        elapsed_ms: f32,
+    ) {
         if self.groups.is_empty() {
             return;
         }
+        let has_parent = parent_world != Mat4::IDENTITY;
         let n = self.nodes.len();
         self.node_worlds_scratch.clear();
         self.node_worlds_scratch.reserve(n);
@@ -344,15 +370,37 @@ impl TrackAnimator {
             let node = &self.nodes[i];
             let (parent_m, parent_vis) = match node.parent {
                 Some(pi) if pi < self.node_worlds_scratch.len() => self.node_worlds_scratch[pi],
-                _ => (Mat4::IDENTITY, true),
+                _ => (parent_world, true),
             };
             if !parent_vis {
                 self.node_worlds_scratch.push((Mat4::IDENTITY, false));
                 continue;
             }
-            let (loc, loc_vis) = node.eval_local(elapsed_ms);
-            if loc_vis && loc.is_finite() {
-                self.node_worlds_scratch.push((parent_m * loc, true));
+            let Some((rot_3x3, trans, scale)) = node.eval_local_trs(elapsed_ms) else {
+                self.node_worlds_scratch.push((Mat4::IDENTITY, false));
+                continue;
+            };
+            let world_m = if node.is_billboard {
+                if let Some((cam_eye, cam_up)) = cam_eye_up {
+                    let base_m = parent_m * node.pre_xf;
+                    let world_pos = base_m.transform_point3(Vec3::from_array(trans));
+                    let to_cam = (cam_eye - world_pos).normalize_or(Vec3::Y);
+                    let right = cam_up.cross(to_cam).normalize_or(Vec3::X);
+                    let up = to_cam.cross(right).normalize_or(Vec3::Z);
+                    Mat4::from_cols(
+                        (right * scale[0]).extend(0.0),
+                        (up * scale[1]).extend(0.0),
+                        (to_cam * scale[2]).extend(0.0),
+                        world_pos.extend(1.0),
+                    )
+                } else {
+                    parent_m * node.pre_xf * local_matrix(rot_3x3, trans, scale)
+                }
+            } else {
+                parent_m * node.pre_xf * local_matrix(rot_3x3, trans, scale)
+            };
+            if world_m.is_finite() {
+                self.node_worlds_scratch.push((world_m, true));
             } else {
                 self.node_worlds_scratch.push((Mat4::IDENTITY, false));
             }
@@ -362,13 +410,13 @@ impl TrackAnimator {
             let grp = self.base_group + g.local_idx;
             let (world_m, vis) = match g.node_idx {
                 Some(ni) if ni < self.node_worlds_scratch.len() => self.node_worlds_scratch[ni],
-                _ => (Mat4::IDENTITY, true),
+                _ => (parent_world, true),
             };
             gpu_scene.set_group_visible(grp, vis);
             if !vis {
                 continue;
             }
-            if g.node_idx.is_some() {
+            if g.node_idx.is_some() || has_parent {
                 gpu_scene.set_group_transform(queue, grp, world_m);
             }
             if let Some(ref uv) = g.uv_anim {
@@ -765,6 +813,7 @@ impl AnimatedSceneCompiler {
                         active_node,
                         &inherited,
                         &inherited_anim,
+                        is_billboard,
                     ) else {
                         continue;
                     };
@@ -791,6 +840,7 @@ impl AnimatedSceneCompiler {
                         active_node,
                         &inherited,
                         &inherited_anim,
+                        false,
                     ) else {
                         continue;
                     };
@@ -814,6 +864,7 @@ impl AnimatedSceneCompiler {
                         active_node,
                         &inherited,
                         &inherited_anim,
+                        false,
                     ) else {
                         continue;
                     };
@@ -849,6 +900,7 @@ impl AnimatedSceneCompiler {
                         active_node,
                         &inherited,
                         &inherited_anim,
+                        false,
                     ) else {
                         continue;
                     };
@@ -883,6 +935,7 @@ impl AnimatedSceneCompiler {
                         active_node,
                         &inherited,
                         &inherited_anim,
+                        false,
                     ) else {
                         continue;
                     };
@@ -915,6 +968,7 @@ impl AnimatedSceneCompiler {
     }
 
     /// Returns `None` if this node is permanently hidden by a constant-false `VisTontroller`.
+    #[allow(clippy::too_many_arguments)]
     fn enter_node(
         &mut self,
         node: &ReNode,
@@ -923,6 +977,7 @@ impl AnimatedSceneCompiler {
         active_node: Option<usize>,
         inherited: &Rc<MaterialState>,
         inherited_anim: &Rc<InheritedAnimMat>,
+        is_billboard: bool,
     ) -> Option<(Mat4, Mat4, Option<usize>, Rc<MaterialState>, Rc<InheritedAnimMat>)> {
         let has_any_prop = node.properties.iter().any(Option::is_some);
         if !has_any_prop {
@@ -1101,6 +1156,7 @@ impl AnimatedSceneCompiler {
                 rest_scale,
                 prs: prs_anim,
                 vis: vis_anim,
+                is_billboard,
             });
             Some((Mat4::IDENTITY, next_world, Some(new_idx), mat_rc, anim_rc))
         } else {

@@ -3,7 +3,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use glam::Vec3;
+use glam::{Mat3, Vec3};
+use kr_physics::collision::mat3_from_row_major;
 use kr_physics::{RailSample, RailSplineSampler};
 use kr_rho::reobject::{ReObject, ReObjectKind, ReXmlNode, ToRoadSection};
 use kr_rho::Vfs;
@@ -425,6 +426,9 @@ pub struct CourseGraph {
     /// Named `ToDummy` anchor positions (`target0..target4`, `iron`, `target_brodi`, `portal0`, etc.)
     /// parsed from `track.1s`, used by License Exam target/flag drills and Story triggers.
     pub dummy_targets: Vec<(String, Vec3)>,
+    /// Authentic `ToDummy` world rotation matrices (`mat3_from_row_major(rot_3x3)`, matching
+    /// `ChallengeItemStage::spawnTarget` `0x739aa7`) paired with `dummy_targets`.
+    pub dummy_target_rots: Vec<(String, Mat3)>,
     /// Precomputed C1-smooth, gap-bridged centerline path for organic, teleport-free AI driving.
     pub ai_path: AiPath,
 }
@@ -604,6 +608,7 @@ impl CourseGraph {
         let mut course_xml: Option<&ReXmlNode> = None;
         let mut black_planes = Vec::new();
         let mut dummy_targets = Vec::new();
+        let mut dummy_target_rots = Vec::new();
 
         for obj in objects {
             match &obj.kind {
@@ -642,9 +647,15 @@ impl CourseGraph {
                         });
                     }
                 }
-                ReObjectKind::ToDummy { name, trans, .. } => {
+                ReObjectKind::ToDummy {
+                    name,
+                    rot_3x3,
+                    trans,
+                    ..
+                } => {
                     if !name.is_empty() {
                         dummy_targets.push((name.clone(), Vec3::from_array(*trans)));
+                        dummy_target_rots.push((name.clone(), mat3_from_row_major(rot_3x3)));
                     }
                 }
                 _ => {}
@@ -804,6 +815,7 @@ impl CourseGraph {
             black_planes,
             aux_road_points,
             dummy_targets,
+            dummy_target_rots,
             ai_path,
         })
     }

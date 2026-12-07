@@ -1518,9 +1518,11 @@ mod tests {
             up: glam::Vec3::Z,
         };
         session.world.player.spawn_at(&pose04, Some(&session.world.track));
+        // Let DriveCameraman settle behind the kart first, then verify crosshair rotates strictly
+        // in-place (local pivot == [w*0.5, h*0.5], zero orbiting) and sticks dead-on Lodumani!
         let mut hold_ctrl = InputState::default();
         hold_ctrl.set_item_bit(2, true);
-        for _ in 0..8 {
+        for _ in 0..80 {
             session.step_frame(20, hold_ctrl, &gpu);
             hold_ctrl.clear_events();
         }
@@ -1532,6 +1534,130 @@ mod tests {
         let ch_png = out_dir.join("verify_license_04_crosshair_lock.png");
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &ch_png);
         assert!(ch_png.exists());
+
+        let ch_c_id = session.ui_tex.crosshair_c.expect("crosshair_c").id;
+        let find_ch = |sess: &KartRiderSession| {
+            sess.build_overlay_quads(RENDER_WIDTH as f32, RENDER_HEIGHT as f32)
+                .into_iter()
+                .find(|q| q.tex == ch_c_id)
+                .expect("expected active red crosshair quad")
+        };
+        let project_target = |sess: &KartRiderSession| -> (f32, f32) {
+            let ai = &sess.world.ai_karts[0];
+            let lift = sess
+                .target_dummy_groups
+                .first()
+                .and_then(|x| x.map(|(_, l)| l))
+                .unwrap_or(0.0);
+            let pt = (ai.pos + glam::Vec3::Z * lift)
+                + ai.rot.y_axis * 2.0
+                + ai.rot.z_axis * 1.5;
+            let vp = sess.camera.view_proj(sess.render_opts.left_handed_world);
+            let clip = vp * glam::Vec4::new(pt.x, pt.y, pt.z, 1.0);
+            let ndc = clip.truncate() / clip.w;
+            (
+                (ndc.x * 0.5 + 0.5) * RENDER_WIDTH as f32,
+                (0.5 - ndc.y * 0.5) * RENDER_HEIGHT as f32,
+            )
+        };
+        let q_t0 = find_ch(&session);
+        assert!(
+            (q_t0.pivot[0] - q_t0.w * 0.5).abs() < 0.05
+                && (q_t0.pivot[1] - q_t0.h * 0.5).abs() < 0.05,
+            "crosshair pivot must be local center [w/2, h/2], got {:?} for {}x{}",
+            q_t0.pivot,
+            q_t0.w,
+            q_t0.h
+        );
+        let c0 = (q_t0.x + q_t0.w * 0.5, q_t0.y + q_t0.h * 0.5);
+        let p0 = project_target(&session);
+        assert!(
+            (c0.0 - p0.0).abs() < 0.5 && (c0.1 - p0.1).abs() < 0.5,
+            "t0 crosshair must stick dead-on projected 3D target: ch={c0:?} vs proj={p0:?}"
+        );
+        // Advance 1800 ms (~90 degrees rotation): crosshair MUST remain glued to projected 3D target!
+        for _ in 0..90 {
+            session.step_frame(20, hold_ctrl, &gpu);
+        }
+        let q_t1 = find_ch(&session);
+        let c1 = (q_t1.x + q_t1.w * 0.5, q_t1.y + q_t1.h * 0.5);
+        let p1 = project_target(&session);
+        assert!(
+            (c1.0 - p1.0).abs() < 0.5 && (c1.1 - p1.1).abs() < 0.5,
+            "t1 crosshair must stick dead-on projected 3D target after 90 deg spin: ch={c1:?} vs proj={p1:?}"
+        );
+        assert!(
+            (q_t1.angle_rad - q_t0.angle_rad).abs() > 0.5,
+            "crosshair must spin continuously while aiming"
+        );
+
+        // Angle player 8 degrees right so Lodumani sits on the LEFT side of the viewport (still OnTarget d<0.5):
+        // red crosshair MUST follow Lodumani left instead of staying frozen at screen center!
+        let yaw_off = -8.0f32.to_radians();
+        let fwd_off = (glam::Mat3::from_rotation_z(yaw_off) * fwd_t).normalize();
+        let right_off = fwd_off.cross(glam::Vec3::Z).normalize_or(glam::Vec3::X);
+        let pose_off = kr_physics::StartPose {
+            name: "aim04_off".into(),
+            pos: tpos - fwd_t * 32.0 + glam::Vec3::Z * 0.5,
+            rot: glam::Mat3::from_cols(-right_off, -fwd_off, glam::Vec3::Z),
+            right: right_off,
+            forward: fwd_off,
+            up: glam::Vec3::Z,
+        };
+        session.world.player.spawn_at(&pose_off, Some(&session.world.track));
+        for _ in 0..80 {
+            session.step_frame(20, hold_ctrl, &gpu);
+        }
+        assert_eq!(session.world.player_aim.map(|a| a.lock_state), Some(2));
+        let q_off = find_ch(&session);
+        let c_off = (q_off.x + q_off.w * 0.5, q_off.y + q_off.h * 0.5);
+        let p_off = project_target(&session);
+        assert!(
+            (c_off.0 - p_off.0).abs() < 0.5 && (c_off.1 - p_off.1).abs() < 0.5,
+            "off-center crosshair must stick dead-on projected target: ch={c_off:?} vs proj={p_off:?}"
+        );
+        assert!(
+            c_off.0 < (RENDER_WIDTH as f32) * 0.45,
+            "red crosshair must track off-center target to the left of screen center, got x={:.1}",
+            c_off.0
+        );
+        let off_png = out_dir.join("verify_license_04_crosshair_offcenter.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &off_png);
+
+        // Re-center and release Ctrl -> verify corkscrewing 3D missile flight & native 3D explosion!
+        session.world.player.spawn_at(&pose04, Some(&session.world.track));
+        for _ in 0..80 {
+            session.step_frame(20, hold_ctrl, &gpu);
+        }
+        let mut rel_ctrl = InputState::default();
+        rel_ctrl.set_item_bit(2, false);
+        session.step_frame(20, rel_ctrl, &gpu);
+        rel_ctrl.clear_events();
+        assert_eq!(session.world.active_missiles.len(), 1);
+        for _ in 0..34 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        let fly_png = out_dir.join("verify_license_04_missile_flight.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &fly_png);
+        assert!(fly_png.exists());
+        // Advance past impact (1500 ms total flight): capture at ~140 ms (flash + ring + comic BOOM!)
+        // AND at ~380 ms (expanding `ro-boom-1` fireball) while camera stays facing the explosion!
+        for _ in 0..46 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        assert!(
+            session.world.ai_karts[0].target_hit_done,
+            "target0 should be knocked out by rocket impact"
+        );
+        let boom_png = out_dir.join("verify_license_04_missile_explosion.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &boom_png);
+        assert!(boom_png.exists());
+        for _ in 0..16 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        let boom2_png = out_dir.join("verify_license_04_missile_explosion_fireball.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &boom2_png);
+        assert!(boom2_png.exists());
 
         // 2) 0x05 Novice Final Loop (`village_C101`): verifies 50 spinning golden 3D `ToLucci`
         //    coins (`item/lucci/item00.1s`) lined up along the loop + `COINS` HUD counter!

@@ -722,8 +722,15 @@ impl RaceWorld {
                         .find(|(n, _)| n.eq_ignore_ascii_case(dn))
                         .map(|(_, p)| *p)
                 });
+                let dummy_rot = mr.dummy_name.as_deref().and_then(|dn| {
+                    course
+                        .dummy_target_rots
+                        .iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(dn))
+                        .map(|(_, r)| *r)
+                });
                 if mr.start_lead_m > 0.5 || dummy_pos.is_some() {
-                    ai.place_for_mission(mr.start_lead_m, dummy_pos, &course, &track);
+                    ai.place_for_mission(mr.start_lead_m, dummy_pos, dummy_rot, &course, &track);
                 }
                 ai_karts.push(ai);
             }
@@ -2983,7 +2990,7 @@ impl RaceWorld {
         self.events.push(RaceEvent::Respawn { racer_idx: 0 });
     }
 
-    fn racer_pos(&self, idx: usize) -> Vec3 {
+    pub fn racer_pos(&self, idx: usize) -> Vec3 {
         let remote_end = self.ai_base();
         if idx == 0 {
             self.player.pos
@@ -2994,7 +3001,7 @@ impl RaceWorld {
         }
     }
 
-    fn racer_fwd(&self, idx: usize) -> Vec3 {
+    pub fn racer_fwd(&self, idx: usize) -> Vec3 {
         let remote_end = self.ai_base();
         if idx == 0 {
             self.player.forward
@@ -3002,6 +3009,21 @@ impl RaceWorld {
             self.remote_karts[idx - 1].net.forward
         } else {
             self.ai_karts[idx - remote_end].forward
+        }
+    }
+
+    pub fn racer_rot(&self, idx: usize) -> Mat3 {
+        let remote_end = self.ai_base();
+        if idx == 0 {
+            self.player.rot
+        } else if idx < remote_end {
+            let r = &self.remote_karts[idx - 1].net;
+            let fwd = r.forward.normalize_or(Vec3::Y);
+            let up = r.up.normalize_or(Vec3::Z);
+            let right = fwd.cross(up).normalize_or(Vec3::X);
+            Mat3::from_cols(right, -fwd, up)
+        } else {
+            self.ai_karts[idx - remote_end].rot
         }
     }
 
@@ -3209,7 +3231,9 @@ impl RaceWorld {
         target_idx: usize,
         duration_ms: u32,
     ) {
-        let start_pos = self.racer_pos(caster_idx) + Vec3::Z * 1.2;
+        // Exact `0x65ae10..0x65ae56`: missile spawns 1 m ahead of caster (Z offset `+1.0` comes from
+        // the `0x65df5a` parabolic arc so it is not double-counted).
+        let start_pos = self.racer_pos(caster_idx) + self.racer_fwd(caster_idx);
         let dir = (self.racer_pos(target_idx) - start_pos).normalize_or(self.racer_fwd(caster_idx));
         self.events.push(RaceEvent::ItemUsed {
             racer_idx: caster_idx,
@@ -3274,8 +3298,12 @@ impl RaceWorld {
             let elapsed = now.saturating_sub(m.started_at_ms);
             let dur = m.duration_ms.max(1);
             let s = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
-            // Exact `0x65d3c0` quadratic homing interpolation + parabolic Z arc peaking at +4m!
-            let base_pos = m.start_pos.lerp(target_pos, s * s);
+            // Exact `0x65d3c0` (`0x65de9e..0x65df64`) homing curve + parabolic Z arc peaking at +4m:
+            // original applies `pos += (target - pos) * s^2` per tick (framerate-independent continuous
+            // curve `u = (1 - e^(-3.5*s^2)) / (1 - e^-3.5)` launches cleanly into center frame and
+            // closes smoothly onto the target at `s = 1.0`).
+            let u = ((1.0 - (-3.5 * s * s).exp()) / (1.0 - (-3.5f32).exp())).clamp(0.0, 1.0);
+            let base_pos = m.start_pos.lerp(target_pos, u);
             let tf = elapsed as f32;
             let df = dur as f32;
             let z_arc = ((tf - df) * tf) * (-12.0 / (df * df)) + 1.0;

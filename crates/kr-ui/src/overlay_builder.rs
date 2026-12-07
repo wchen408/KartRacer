@@ -409,6 +409,19 @@ fn draw_atlas_digits(
     }
 }
 
+/// Live 3D camera + target projection anchors for authentic 3D-tracked Rocket/Magnet crosshairs
+/// (`GoItemRocket::render` `0x65e3b0` & `GoItemMagnet::render` `0x660fc0`).
+#[derive(Debug, Clone, Copy)]
+pub struct HudCameraContext {
+    pub view_proj: Mat4,
+    /// `caster.pos - 2.0 * caster.rot.col(1) + 1.5 * caster.rot.col(2)` (`0x65e418`)
+    pub caster_aim_world: Vec3,
+    /// `target.pos + 2.0 * target.rot.col(1) + 1.5 * target.rot.col(2)` (`0x65e54e`)
+    pub target_aim_world: Option<Vec3>,
+    /// `victim.pos + 2.0 * victim.rot.col(1) + 1.5 * victim.rot.col(2)` (`0x65eb4f`)
+    pub victim_alert_world: Vec3,
+}
+
 pub fn build_race_hud_quads(
     hud: &ParsedHud,
     world: &RaceWorld,
@@ -430,7 +443,7 @@ pub fn build_race_hud_quads_into(
     q: &mut Vec<UiQuad>,
 ) {
     let mut summaries = Vec::with_capacity(world.total_racers());
-    build_race_hud_quads_with_summaries(hud, world, tex, 0, vw, vh, &mut summaries, q);
+    build_race_hud_quads_with_summaries(hud, world, tex, 0, None, vw, vh, &mut summaries, q);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -439,6 +452,7 @@ pub fn build_race_hud_quads_with_summaries(
     world: &RaceWorld,
     tex: &UiTextures,
     player_lucci: u32,
+    cam_ctx: Option<&HudCameraContext>,
     vw: f32,
     vh: f32,
     summaries: &mut Vec<RacerSummary>,
@@ -1570,67 +1584,84 @@ pub fn build_race_hud_quads_with_summaries(
             );
         }
         RacePhase::FinishHold | RacePhase::Finished => {
-            let mut banner = StackStr::<64>::new();
-            let (title_text, title_col, pill_rim, pill_bg, sub_col) = if player_sum.finished {
-                let t_ms = world.player_race_time_ms();
-                let (fm, fs, fc) = format_mm_ss_cc_stack(t_ms);
-                let _ = write!(
-                    banner,
-                    "RANK #{}   TIME {}:{}:{}",
-                    player_sum.rank,
-                    fm.as_str(),
-                    fs.as_str(),
-                    fc.as_str()
-                );
-                let col = if player_sum.rank == 1 {
-                    [1.0, 0.88, 0.24, 1.0]
+            // Keep the 3D rocket impact explosion (`item/rocket/item02.1s`) 100% unobstructed during
+            // `0x04` Missile Practice `FinishHold` before the License Pass screen opens.
+            let watching_target_boom = world.phase == RacePhase::FinishHold
+                && world
+                    .mission
+                    .as_ref()
+                    .is_some_and(|m| m.config.special_drill == "rocket_target");
+            if !watching_target_boom {
+                let mut banner = StackStr::<64>::new();
+                let (title_text, title_col, pill_rim, pill_bg, sub_col) = if player_sum.finished {
+                    let t_ms = world.player_race_time_ms();
+                    let (fm, fs, fc) = format_mm_ss_cc_stack(t_ms);
+                    let _ = write!(
+                        banner,
+                        "RANK #{}   TIME {}:{}:{}",
+                        player_sum.rank,
+                        fm.as_str(),
+                        fs.as_str(),
+                        fc.as_str()
+                    );
+                    let col = if player_sum.rank == 1 {
+                        [1.0, 0.88, 0.24, 1.0]
+                    } else {
+                        [0.64, 0.92, 1.0, 1.0]
+                    };
+                    (
+                        "FINISH!",
+                        col,
+                        [0.36, 0.78, 1.0, 0.82],
+                        [0.04, 0.10, 0.22, 0.84],
+                        [0.98, 0.99, 1.0, 1.0],
+                    )
                 } else {
-                    [0.64, 0.92, 1.0, 1.0]
+                    let _ = write!(banner, "RANK #{}   DID NOT FINISH", player_sum.rank);
+                    (
+                        "RETIRE!",
+                        [1.0, 0.34, 0.28, 1.0],
+                        [1.0, 0.38, 0.32, 0.88],
+                        [0.20, 0.05, 0.08, 0.86],
+                        [1.0, 0.88, 0.86, 1.0],
+                    )
                 };
-                (
-                    "FINISH!",
-                    col,
-                    [0.36, 0.78, 1.0, 0.82],
-                    [0.04, 0.10, 0.22, 0.84],
-                    [0.98, 0.99, 1.0, 1.0],
-                )
-            } else {
-                let _ = write!(banner, "RANK #{}   DID NOT FINISH", player_sum.rank);
-                (
-                    "RETIRE!",
-                    [1.0, 0.34, 0.28, 1.0],
-                    [1.0, 0.38, 0.32, 0.88],
-                    [0.20, 0.05, 0.08, 0.86],
-                    [1.0, 0.88, 0.86, 1.0],
-                )
-            };
-            let th_big = 82.0 * scale;
-            let top_y = vh * 0.17;
-            draw_banner_text_center(q, tex.hd.font, vw * 0.5, top_y, th_big, title_text, title_col);
+                let th_big = 82.0 * scale;
+                let top_y = vh * 0.17;
+                draw_banner_text_center(
+                    q,
+                    tex.hd.font,
+                    vw * 0.5,
+                    top_y,
+                    th_big,
+                    title_text,
+                    title_col,
+                );
 
-            let th_sub = 21.0 * scale;
-            let tw_sub = measure_hd_text_for(tex.hd.ui_font, th_sub, banner.as_str());
-            let pill_w = tw_sub + 36.0 * scale;
-            let pill_h = 34.0 * scale;
-            let pill_x = (vw - pill_w) * 0.5;
-            let pill_y = top_y + th_big + 6.0 * scale;
-            q.push(UiQuad::rect(
-                pill_x - 2.0,
-                pill_y - 2.0,
-                pill_w + 4.0,
-                pill_h + 4.0,
-                pill_rim,
-            ));
-            q.push(UiQuad::rect(pill_x, pill_y, pill_w, pill_h, pill_bg));
-            draw_hd_text(
-                q,
-                tex.hd.ui_font,
-                (vw - tw_sub) * 0.5,
-                pill_y + (pill_h - th_sub) * 0.5,
-                th_sub,
-                banner.as_str(),
-                sub_col,
-            );
+                let th_sub = 21.0 * scale;
+                let tw_sub = measure_hd_text_for(tex.hd.ui_font, th_sub, banner.as_str());
+                let pill_w = tw_sub + 36.0 * scale;
+                let pill_h = 34.0 * scale;
+                let pill_x = (vw - pill_w) * 0.5;
+                let pill_y = top_y + th_big + 6.0 * scale;
+                q.push(UiQuad::rect(
+                    pill_x - 2.0,
+                    pill_y - 2.0,
+                    pill_w + 4.0,
+                    pill_h + 4.0,
+                    pill_rim,
+                ));
+                q.push(UiQuad::rect(pill_x, pill_y, pill_w, pill_h, pill_bg));
+                draw_hd_text(
+                    q,
+                    tex.hd.ui_font,
+                    (vw - tw_sub) * 0.5,
+                    pill_y + (pill_h - th_sub) * 0.5,
+                    th_sub,
+                    banner.as_str(),
+                    sub_col,
+                );
+            }
         }
         RacePhase::Racing => {
             if let Some(rem_ms) = world.finish_remaining_ms() {
@@ -1714,22 +1745,39 @@ pub fn build_race_hud_quads_with_summaries(
         );
     }
 
-    // Authentic Hold-Ctrl Rocket & Magnet 3-stage rotating targeting crosshair (`0x65d3c0` / `0x660550`):
-    // Centered at native 800×600 `(400, 200)` (`vw*0.5, vh*0.333`), spinning at `50 deg/s` (`(now_ms/20)%360`).
-    let cx = vw * 0.5;
-    let cy = vh * (200.0 / 600.0);
+    // Authentic Hold-Ctrl Rocket & Magnet 3-stage 3D-tracked rotating targeting crosshair
+    // (`GoItemRocket::update` `0x65d3c0`, `GoItemRocket::render` `0x65e3b0`, `GoItemMagnet::render` `0x660fc0`):
+    // - Spin: `((now_ms / 20) % 360)` degrees clockwise around local sprite center `[half, half]` (`0x57521a`).
+    // - Stage 0 (`Aim`, green `crosshaira`, `256 px`): projected at `caster + 2*fwd + 1.5*up`.
+    // - Stage 1 (`InRange`, yellow `crosshairb`, `sqrt(t)*128 + 128`): glides linearly from `screen_caster`
+    //   to `screen_target` by `t = (score_d - 0.1) / 0.9` (`0x65e7ee..0x65e8b7`).
+    // - Stage 2 (`OnTarget`, red `crosshairc`, `64..128 px` 200 ms pulse): sticks directly onto `screen_target`!
+    // - Stage 3 (`Alert`, incoming rocket/waterfly, red `crosshairc`, `192..256 px`): sticks onto player kart!
+    let fallback_center = (vw * 0.5, vh * (200.0 / 600.0));
     let ch_scale = vh / 600.0;
     let angle_rad = (((world.now_ms / 20) % 360) as f32).to_radians();
     if let Some(aim) = world.player_aim {
-        let (ch_tex, size_v) = match aim.lock_state {
-            0 => (tex.crosshair_a, 256.0f32),
+        let screen_caster = cam_ctx
+            .and_then(|c| project_crosshair_point(c.view_proj, c.caster_aim_world, vw, vh))
+            .unwrap_or(fallback_center);
+        let screen_target = cam_ctx
+            .and_then(|c| {
+                c.target_aim_world
+                    .and_then(|pt| project_crosshair_point(c.view_proj, pt, vw, vh))
+            })
+            .unwrap_or(screen_caster);
+        let (ch_tex, size_v, (cx, cy)) = match aim.lock_state {
+            0 => (tex.crosshair_a, 256.0f32, screen_caster),
             1 => {
                 let t = ((aim.score_d - 0.1) / 0.9).clamp(0.0, 1.0);
-                (tex.crosshair_b, t * 128.0 + 128.0)
+                let sz_v = t.sqrt() * 128.0 + 128.0;
+                let lx = screen_target.0 + (screen_caster.0 - screen_target.0) * t;
+                let ly = screen_target.1 + (screen_caster.1 - screen_target.1) * t;
+                (tex.crosshair_b, sz_v, (lx, ly))
             }
             _ => {
                 let pulse = ((world.now_ms % 200) as f32 * 64.0) / 200.0 + 64.0;
-                (tex.crosshair_c, pulse)
+                (tex.crosshair_c, pulse, screen_target)
             }
         };
         if let Some(ct) = ch_tex {
@@ -1743,24 +1791,17 @@ pub fn build_race_hud_quads_with_summaries(
                 sz,
                 [0.0, 0.0, 1.0, 1.0],
                 [1.0, 1.0, 1.0, 0.96],
-                [cx, cy],
+                [half, half],
                 angle_rad,
             ));
         }
-        // Subtle crisp status label cleanly above the crosshair so it never overlaps the rider's head!
-        let (lbl, lcol) = match aim.lock_state {
-            2 => ("LOCKED - RELEASE CTRL!", [1.0, 0.28, 0.22, 1.0]),
-            1 => ("IN RANGE...", [1.0, 0.85, 0.22, 0.96]),
-            _ => ("AIMING - HOLD CTRL", [0.46, 1.0, 0.52, 0.92]),
-        };
-        let th = 19.0 * scale;
-        let tw = measure_hd_text_for(tex.hd.ui_font, th, lbl);
-        let ly = (cy - 122.0 * ch_scale).max(46.0 * scale);
-        draw_hd_text(q, tex.hd.ui_font, cx - tw * 0.5 + 1.5, ly + 1.5, th, lbl, [0.0, 0.0, 0.0, 0.85]);
-        draw_hd_text(q, tex.hd.ui_font, cx - tw * 0.5, ly, th, lbl, lcol);
     } else if world.player_incoming_alert_active() && !player_sum.finished {
-        // Exact `0x65d3c0` `case 3` (`Alert`): pulsing red warning crosshair `192..256 px` in 800×600!
+        // Exact `0x65d3c0` `case 3` + `0x65eb4f` (`Alert`): pulsing red warning crosshair `192..256 px`
+        // projected directly onto the player kart (`player - 2*fwd + 1.5*up`).
         if let Some(ct) = tex.crosshair_c {
+            let (cx, cy) = cam_ctx
+                .and_then(|c| project_crosshair_point(c.view_proj, c.victim_alert_world, vw, vh))
+                .unwrap_or(fallback_center);
             let size_v = ((world.now_ms % 200) as f32 * 64.0) / 200.0 + 192.0;
             let sz = size_v * ch_scale;
             let half = sz * 0.5;
@@ -1772,7 +1813,7 @@ pub fn build_race_hud_quads_with_summaries(
                 sz,
                 [0.0, 0.0, 1.0, 1.0],
                 [1.0, 1.0, 1.0, 0.92],
-                [cx, cy],
+                [half, half],
                 angle_rad,
             ));
         }
@@ -2601,6 +2642,22 @@ fn project_world_to_screen(view_proj: Mat4, world_pt: Vec3, vw: f32, vh: f32) ->
     }
     let ndc = clip.truncate() / clip.w;
     if ndc.x.abs() > 1.25 || ndc.y.abs() > 1.25 {
+        return None;
+    }
+    let sx = (ndc.x * 0.5 + 0.5) * vw;
+    let sy = (0.5 - ndc.y * 0.5) * vh;
+    Some((sx, sy))
+}
+
+/// Projects a 3D crosshair anchor point (`0x65e4da` / `0x65e610`) allowing slight off-screen
+/// target coordinates during `InRange` (`lock_state == 1`) linear interpolation.
+fn project_crosshair_point(view_proj: Mat4, world_pt: Vec3, vw: f32, vh: f32) -> Option<(f32, f32)> {
+    let clip = view_proj * Vec4::new(world_pt.x, world_pt.y, world_pt.z, 1.0);
+    if !clip.w.is_finite() || clip.w <= 1e-3 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    if !ndc.x.is_finite() || !ndc.y.is_finite() || ndc.x.abs() > 4.0 || ndc.y.abs() > 4.0 {
         return None;
     }
     let sx = (ndc.x * 0.5 + 0.5) * vw;
