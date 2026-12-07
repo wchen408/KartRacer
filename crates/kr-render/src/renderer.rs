@@ -111,11 +111,12 @@ impl Frustum {
 
 struct GpuMesh {
     name: String,
-    /// `Some` only for dynamic streaming meshes (`character_body`, `fx_skid_marks`, `fx_drift_smoke`);
-    /// `None` when vertex/index geometry is packed into `GpuScene::mega_vbuf` / `mega_ibuf`.
-    own_vbuf: Option<wgpu::Buffer>,
+    /// `Some(base_vertex)` for dynamic streaming meshes (`character_body`, `fx_skid_marks`,
+    /// `fx_drift_smoke`, etc.) packed into `GpuScene::dyn_vbuf`; `None` when static vertices live
+    /// in `GpuScene::mega_vbuf`. All static/quad indices live in `GpuScene::mega_ibuf` with
+    /// `base_vertex` baked in for full WebGPU/WebGL2 parity.
+    dyn_vert_offset: Option<u32>,
     own_ibuf: Option<wgpu::Buffer>,
-    own_hull_ibuf: Option<wgpu::Buffer>,
     index_first: u32,
     index_count: u32,
     hull_index_first: u32,
@@ -164,6 +165,50 @@ pub struct SceneGroup {
 }
 
 const DRAW_U_BLOCK_BYTES: usize = 4096;
+const DYN_V_MERGE_GAP_BYTES: usize = 2048;
+
+/// CPU-side shadow mirror of every dynamic mesh's vertex slice inside one single shared GPU vertex
+/// buffer (`GpuScene::dyn_vbuf`). Coalesces all per-frame skinned-rider + FX quad uploads (~15-25
+/// individual `queue.write_buffer` IPC hops/frame) into 1-3 tight byte-exact transfers before draw.
+struct DynamicVertexPool {
+    cpu: Vec<MeshVertex>,
+    dirty_ranges: Vec<(usize, usize)>,
+}
+
+impl DynamicVertexPool {
+    fn new(cpu: Vec<MeshVertex>) -> Self {
+        Self {
+            cpu,
+            dirty_ranges: Vec::with_capacity(32),
+        }
+    }
+
+    #[inline]
+    fn write_verts(&mut self, base_vert: usize, verts: &[MeshVertex]) {
+        if verts.is_empty() {
+            return;
+        }
+        let end_vert = (base_vert + verts.len()).min(self.cpu.len());
+        if end_vert <= base_vert {
+            return;
+        }
+        let count = end_vert - base_vert;
+        let dst_slice = &mut self.cpu[base_vert..end_vert];
+        let src_slice = &verts[..count];
+        // Fast skip only for small batches so stationary FX/lobby meshes skip GPU upload,
+        // without double-scanning large moving skinned characters.
+        if count <= 192 {
+            let dst_bytes: &[u8] = bytemuck::cast_slice(dst_slice);
+            let src_bytes: &[u8] = bytemuck::cast_slice(src_slice);
+            if dst_bytes == src_bytes {
+                return;
+            }
+        }
+        dst_slice.copy_from_slice(src_slice);
+        let vsz = std::mem::size_of::<MeshVertex>();
+        self.dirty_ranges.push((base_vert * vsz, end_vert * vsz));
+    }
+}
 
 /// CPU-side shadow mirror of every mesh's `DrawUniforms` slot inside one single GPU uniform
 /// buffer (`GpuScene::draw_u_buf`). Mutating group transforms/tints updates only changed CPU bytes
@@ -208,6 +253,9 @@ pub struct GpuScene {
     outlines: Vec<GpuOutline>,
     /// Shared static vertex buffer for all non-streaming meshes & toon outlines.
     mega_vbuf: wgpu::Buffer,
+    /// Shared dynamic vertex buffer for all streaming meshes (skinned riders + FX quad pools).
+    dyn_vbuf: wgpu::Buffer,
+    dyn_vbuf_pool: Mutex<DynamicVertexPool>,
     /// Shared static index buffer (base-vertex baked into `u32` indices for full WebGL2/WebGPU parity).
     mega_ibuf: wgpu::Buffer,
     /// Pre-recorded WebGPU/Metal render bundle for immutable static world opaque batches & outlines.
@@ -373,10 +421,42 @@ impl GpuScene {
         pool.any_dirty = false;
     }
 
+    fn flush_dynamic_vertices(&self, queue: &wgpu::Queue) {
+        let mut pool_guard = self.dyn_vbuf_pool.lock().expect("dyn_vbuf_pool mutex");
+        let DynamicVertexPool { cpu, dirty_ranges } = &mut *pool_guard;
+        if dirty_ranges.is_empty() {
+            return;
+        }
+        if dirty_ranges.len() > 1 {
+            dirty_ranges.sort_unstable_by_key(|&(s, _)| s);
+        }
+        let raw_bytes: &[u8] = bytemuck::cast_slice(cpu);
+        let byte_len = raw_bytes.len();
+        let mut cur_s = dirty_ranges[0].0.min(byte_len);
+        let mut cur_e = dirty_ranges[0].1.min(byte_len);
+        for &(ns, ne) in &dirty_ranges[1..] {
+            let ns = ns.min(byte_len);
+            let ne = ne.min(byte_len);
+            if ns <= cur_e.saturating_add(DYN_V_MERGE_GAP_BYTES) {
+                cur_e = cur_e.max(ne);
+            } else {
+                if cur_s < cur_e {
+                    queue.write_buffer(&self.dyn_vbuf, cur_s as u64, &raw_bytes[cur_s..cur_e]);
+                }
+                cur_s = ns;
+                cur_e = ne;
+            }
+        }
+        if cur_s < cur_e {
+            queue.write_buffer(&self.dyn_vbuf, cur_s as u64, &raw_bytes[cur_s..cur_e]);
+        }
+        dirty_ranges.clear();
+    }
+
     /// Streams updated vertices into an opaque batch of `group_idx` (used for live CPU-skinned Dao).
     pub fn update_group_opaque_vertices(
         &mut self,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         group_idx: usize,
         batch_offset: usize,
         verts: &[MeshVertex],
@@ -391,8 +471,9 @@ impl GpuScene {
         let mesh = &self.opaque[target];
         let count = verts.len().min(mesh.max_vertices);
         if count > 0 {
-            if let Some(vbuf) = &mesh.own_vbuf {
-                queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&verts[..count]));
+            if let Some(base_vert) = mesh.dyn_vert_offset {
+                let pool = self.dyn_vbuf_pool.get_mut().expect("dyn_vbuf_pool mutex");
+                pool.write_verts(base_vert as usize, &verts[..count]);
             }
         }
     }
@@ -415,8 +496,9 @@ impl GpuScene {
         let v_count = verts.len().min(mesh.max_vertices);
         let i_count = indices.len().min(mesh.max_indices);
         if v_count > 0 {
-            if let Some(vbuf) = &mesh.own_vbuf {
-                queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&verts[..v_count]));
+            if let Some(base_vert) = mesh.dyn_vert_offset {
+                let pool = self.dyn_vbuf_pool.get_mut().expect("dyn_vbuf_pool mutex");
+                pool.write_verts(base_vert as usize, &verts[..v_count]);
             }
         }
         if i_count > 0 {
@@ -432,7 +514,7 @@ impl GpuScene {
     /// re-uploading its pre-filled static quad index buffer (`0,1,2,0,2,3,...`).
     pub fn update_group_transparent_quad_verts(
         &mut self,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         group_idx: usize,
         verts: &[MeshVertex],
         index_count: usize,
@@ -447,8 +529,9 @@ impl GpuScene {
         let v_count = verts.len().min(mesh.max_vertices);
         let i_count = index_count.min(mesh.max_indices);
         if v_count > 0 {
-            if let Some(vbuf) = &mesh.own_vbuf {
-                queue.write_buffer(vbuf, 0, bytemuck::cast_slice(&verts[..v_count]));
+            if let Some(base_vert) = mesh.dyn_vert_offset {
+                let pool = self.dyn_vbuf_pool.get_mut().expect("dyn_vbuf_pool mutex");
+                pool.write_verts(base_vert as usize, &verts[..v_count]);
             }
         }
         mesh.index_count = i_count as u32;
@@ -1190,6 +1273,7 @@ impl KrGpu {
         let mut next_slot: usize = 0;
 
         let mut mega_verts: Vec<MeshVertex> = Vec::new();
+        let mut dyn_verts: Vec<MeshVertex> = Vec::new();
         let mut mega_indices: Vec<u32> = Vec::new();
 
         let mut opaque = Vec::new();
@@ -1349,6 +1433,7 @@ impl KrGpu {
                     slot_offset,
                     &mut draw_u_cpu,
                     &mut mega_verts,
+                    &mut dyn_verts,
                     &mut mega_indices,
                 );
                 gpu_mesh.tex_sort_id = tex_sort_id;
@@ -1401,6 +1486,14 @@ impl KrGpu {
                 color: [1.0; 4],
             });
         }
+        if dyn_verts.is_empty() {
+            dyn_verts.push(MeshVertex {
+                pos: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0; 2],
+                color: [1.0; 4],
+            });
+        }
         if mega_indices.is_empty() {
             mega_indices.push(0);
         }
@@ -1408,6 +1501,11 @@ impl KrGpu {
             label: Some("kr-scene-mega-vb"),
             contents: bytemuck::cast_slice(&mega_verts),
             usage: wgpu::BufferUsages::VERTEX,
+        });
+        let dyn_vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("kr-scene-dyn-vb"),
+            contents: bytemuck::cast_slice(&dyn_verts),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let mega_ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("kr-scene-mega-ib"),
@@ -1429,7 +1527,7 @@ impl KrGpu {
             0
         };
         let mut static_bundle_indices: Vec<usize> = (0..static_opaque_end)
-            .filter(|&i| opaque[i].own_vbuf.is_none() && opaque[i].index_count > 0)
+            .filter(|&i| opaque[i].dyn_vert_offset.is_none() && opaque[i].index_count > 0)
             .collect();
         static_bundle_indices.sort_by_key(|&i| (opaque[i].pipe_id, opaque[i].tex_sort_id));
         let has_static_outlines = (0..static_outline_end).any(|i| outlines[i].index_count > 0);
@@ -1491,7 +1589,7 @@ impl KrGpu {
 
         let mut opaque_draw_order: Vec<usize> = if static_opaque_bundle.is_some() {
             (0..opaque.len())
-                .filter(|&i| i >= static_opaque_end || opaque[i].own_vbuf.is_some())
+                .filter(|&i| i >= static_opaque_end || opaque[i].dyn_vert_offset.is_some())
                 .collect()
         } else {
             (0..opaque.len()).collect()
@@ -1499,14 +1597,14 @@ impl KrGpu {
         opaque_draw_order.sort_by_key(|&i| {
             (
                 opaque[i].pipe_id,
-                opaque[i].own_vbuf.is_some() as u8,
+                opaque[i].dyn_vert_offset.is_some() as u8,
                 opaque[i].tex_sort_id,
             )
         });
         let mut hull_draw_order: Vec<usize> = (0..opaque.len())
             .filter(|&i| opaque[i].draw_hull_outline)
             .collect();
-        hull_draw_order.sort_by_key(|&i| opaque[i].own_vbuf.is_some() as u8);
+        hull_draw_order.sort_by_key(|&i| opaque[i].dyn_vert_offset.is_some() as u8);
         let alpha_cap = transparent.len().max(16);
         let textures: Vec<wgpu::Texture> = tex_views.into_values().map(|(_, t, _, _)| t).collect();
         GpuScene {
@@ -1514,6 +1612,8 @@ impl KrGpu {
             transparent,
             outlines,
             mega_vbuf,
+            dyn_vbuf,
+            dyn_vbuf_pool: Mutex::new(DynamicVertexPool::new(dyn_verts)),
             mega_ibuf,
             static_opaque_bundle,
             outline_draw_start,
@@ -1617,6 +1717,7 @@ impl KrGpu {
         slot_offset: u32,
         draw_u_cpu: &mut [u8],
         mega_verts: &mut Vec<MeshVertex>,
+        dyn_verts: &mut Vec<MeshVertex>,
         mega_indices: &mut Vec<u32>,
     ) -> GpuMesh {
         let alpha_test = !mat.ignore_tex_alpha && (mat.alpha_test || (!mat.alpha_blend && tex_has_alpha));
@@ -1686,27 +1787,19 @@ impl KrGpu {
             && batch.name != "item_cube"
             && !batch.hull_indices.is_empty();
 
-        let (own_vbuf, own_ibuf, own_hull_ibuf, index_first, hull_index_first) = if is_dynamic {
-            let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&batch.name),
-                contents: bytemuck::cast_slice(&batch.vertices),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            });
-            let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&batch.name),
-                contents: bytemuck::cast_slice(&batch.indices),
-                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            });
-            let hull_ibuf = if want_hull {
-                Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(&batch.name),
-                    contents: bytemuck::cast_slice(&batch.hull_indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }))
+        let (dyn_vert_offset, own_ibuf, index_first, hull_index_first) = if is_dynamic {
+            let base_v = dyn_verts.len() as u32;
+            dyn_verts.extend_from_slice(&batch.vertices);
+            let idx_first = mega_indices.len() as u32;
+            mega_indices.extend(batch.indices.iter().map(|&i| i + base_v));
+            let hull_first = if want_hull {
+                let hf = mega_indices.len() as u32;
+                mega_indices.extend(batch.hull_indices.iter().map(|&i| i + base_v));
+                hf
             } else {
-                None
+                0
             };
-            (Some(vbuf), Some(ibuf), hull_ibuf, 0u32, 0u32)
+            (Some(base_v), None, idx_first, hull_first)
         } else {
             let base_v = mega_verts.len() as u32;
             mega_verts.extend_from_slice(&batch.vertices);
@@ -1719,7 +1812,7 @@ impl KrGpu {
             } else {
                 0
             };
-            (None, None, None, idx_first, hull_first)
+            (None, None, idx_first, hull_first)
         };
         let hull_index_count = if want_hull {
             batch.hull_indices.len() as u32
@@ -1796,9 +1889,8 @@ impl KrGpu {
 
         GpuMesh {
             name: batch.name.clone(),
-            own_vbuf,
+            dyn_vert_offset,
             own_ibuf,
-            own_hull_ibuf,
             index_first,
             index_count: batch.indices.len() as u32,
             hull_index_first,
@@ -2131,6 +2223,7 @@ impl KrGpu {
                     fog_params: [180.0, 1400.0, 1.0, camera.aspect.max(0.25)],
                 });
                 scene.flush_draw_uniforms(&self.queue);
+                scene.flush_dynamic_vertices(&self.queue);
             }
             self.queue.write_buffer(
                 &self.preview_frame_staging,
@@ -2347,7 +2440,8 @@ impl KrGpu {
         }
 
         pass.set_bind_group(0, &self.frame_bg, &[]);
-        let mut bound_mega_vb = false;
+        // 0 = unbound, 1 = scene.mega_vbuf, 2 = scene.dyn_vbuf
+        let mut bound_vb: u8 = 0;
         let mut bound_mega_ib = false;
 
         let mut last_opaque_pipe = u8::MAX;
@@ -2364,12 +2458,14 @@ impl KrGpu {
                 last_opaque_pipe = mesh.pipe_id;
             }
             pass.set_bind_group(1, &mesh.bind_group, &[]);
-            if let Some(vb) = &mesh.own_vbuf {
-                pass.set_vertex_buffer(0, vb.slice(..));
-                bound_mega_vb = false;
-            } else if !bound_mega_vb {
+            if mesh.dyn_vert_offset.is_some() {
+                if bound_vb != 2 {
+                    pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
+                    bound_vb = 2;
+                }
+            } else if bound_vb != 1 {
                 pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
-                bound_mega_vb = true;
+                bound_vb = 1;
             }
             if let Some(ib) = &mesh.own_ibuf {
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -2397,17 +2493,16 @@ impl KrGpu {
                     continue;
                 }
                 pass.set_bind_group(1, &mesh.bind_group, &[]);
-                if let Some(vb) = &mesh.own_vbuf {
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    bound_mega_vb = false;
-                } else if !bound_mega_vb {
+                if mesh.dyn_vert_offset.is_some() {
+                    if bound_vb != 2 {
+                        pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
+                        bound_vb = 2;
+                    }
+                } else if bound_vb != 1 {
                     pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
-                    bound_mega_vb = true;
+                    bound_vb = 1;
                 }
-                if let Some(hib) = &mesh.own_hull_ibuf {
-                    pass.set_index_buffer(hib.slice(..), wgpu::IndexFormat::Uint32);
-                    bound_mega_ib = false;
-                } else if !bound_mega_ib {
+                if !bound_mega_ib {
                     pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     bound_mega_ib = true;
                 }
@@ -2430,9 +2525,9 @@ impl KrGpu {
                     continue;
                 }
                 pass.set_bind_group(1, &ol.bind_group, &[]);
-                if !bound_mega_vb {
+                if bound_vb != 1 {
                     pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
-                    bound_mega_vb = true;
+                    bound_vb = 1;
                 }
                 if !bound_mega_ib {
                     pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -2465,12 +2560,14 @@ impl KrGpu {
                 last_alpha_pipe = mesh.pipe_id;
             }
             pass.set_bind_group(1, &mesh.bind_group, &[]);
-            if let Some(vb) = &mesh.own_vbuf {
-                pass.set_vertex_buffer(0, vb.slice(..));
-                bound_mega_vb = false;
-            } else if !bound_mega_vb {
+            if mesh.dyn_vert_offset.is_some() {
+                if bound_vb != 2 {
+                    pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
+                    bound_vb = 2;
+                }
+            } else if bound_vb != 1 {
                 pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
-                bound_mega_vb = true;
+                bound_vb = 1;
             }
             if let Some(ib) = &mesh.own_ibuf {
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -2506,12 +2603,14 @@ impl KrGpu {
                     last_dp_pipe = mesh.pipe_id;
                 }
                 pass.set_bind_group(1, &mesh.bind_group, &[]);
-                if let Some(vb) = &mesh.own_vbuf {
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    bound_mega_vb = false;
-                } else if !bound_mega_vb {
+                if mesh.dyn_vert_offset.is_some() {
+                    if bound_vb != 2 {
+                        pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
+                        bound_vb = 2;
+                    }
+                } else if bound_vb != 1 {
                     pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
-                    bound_mega_vb = true;
+                    bound_vb = 1;
                 }
                 if let Some(ib) = &mesh.own_ibuf {
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -2543,12 +2642,14 @@ impl KrGpu {
                     last_alpha_pipe = mesh.pipe_id;
                 }
                 pass.set_bind_group(1, &mesh.bind_group, &[]);
-                if let Some(vb) = &mesh.own_vbuf {
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    bound_mega_vb = false;
-                } else if !bound_mega_vb {
+                if mesh.dyn_vert_offset.is_some() {
+                    if bound_vb != 2 {
+                        pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
+                        bound_vb = 2;
+                    }
+                } else if bound_vb != 1 {
                     pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
-                    bound_mega_vb = true;
+                    bound_vb = 1;
                 }
                 if let Some(ib) = &mesh.own_ibuf {
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -2592,6 +2693,7 @@ impl KrGpu {
         };
         self.queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
         scene.flush_draw_uniforms(&self.queue);
+        scene.flush_dynamic_vertices(&self.queue);
 
         // Compute centered classic 4:3 sub-viewport inside the surface so fullscreen/maximized
         // widescreen displays preserve exact 4:3 proportions with crisp black pillarboxes!

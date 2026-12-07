@@ -32,9 +32,10 @@ use kr_rho::{BinXmlNode, ReObject, Vfs, parse_reobject};
 
 use crate::bml_hud::ParsedHud;
 use crate::menu_ui::{MenuScreen, MenuState, RoomModal, append_race_pause_popup_quads, build_menu_quads};
-pub use crate::overlay_builder::{AwardPodiumState, PodiumAction, PodiumEntry};
+pub use crate::overlay_builder::{AwardPodiumState, MissionHudAction, PodiumAction, PodiumEntry};
 use crate::overlay_builder::{
     StackStr, UiTextures, append_award_podium_overlay_quads, build_race_hud_quads_with_summaries,
+    mission_hud_hit_test,
 };
 
 /// Maximum discrete press/release transitions buffered per frame (`0x5aa680` DirectInput FIFO = 32).
@@ -5402,8 +5403,16 @@ impl KartRiderSession {
             let pad_y = 4.5 * scale;
             let pill_w = tw + pad_x * 2.0;
             let pill_h = font_h + pad_y * 2.0;
-            let px = (vw - pill_w) * 0.5;
-            let py = 12.0 * scale;
+            let mission_active = self
+                .world
+                .mission
+                .as_ref()
+                .is_some_and(|m| m.outcome == kr_game::MissionOutcome::Active);
+            let (px, py) = if mission_active {
+                (18.0 * scale, vh - pill_h - 44.0 * scale)
+            } else {
+                ((vw - pill_w) * 0.5, 12.0 * scale)
+            };
             quads.push(UiQuad::rect(
                 px - 1.5,
                 py - 1.5,
@@ -5423,6 +5432,14 @@ impl KartRiderSession {
         if self.menu.race_pause_open {
             append_race_pause_popup_quads(&self.menu, &self.ui_tex, vw, vh, quads);
         }
+    }
+
+    /// Hit-tests pointer clicks against the native WebGPU in-race Mission HUD (`RETRY` / `EXIT`).
+    pub fn mission_hud_click(&self, mx: f32, my: f32, vw: f32, vh: f32) -> Option<MissionHudAction> {
+        if self.menu.open || self.menu.race_pause_open || self.award_podium.is_some() {
+            return None;
+        }
+        mission_hud_hit_test(&self.world, &self.ui_tex, vw, vh, mx, my)
     }
 
     pub fn render_to_view(

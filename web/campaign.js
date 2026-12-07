@@ -1534,8 +1534,40 @@ export function initCampaignUi(bridge) {
     document.getElementById("kartrider-canvas")?.focus?.();
   }
 
+  function handleMissionAction(action) {
+    if (hudEl) {
+      hudEl.classList.add("hidden");
+      hudEl.dataset.builtId = "";
+      hudEl.innerHTML = "";
+    }
+    if (action === "retry") {
+      if (state.activeMission && state.activeContext) {
+        launchMission(state.activeMission, state.activeContext);
+      }
+      return;
+    }
+    if (action === "exit") {
+      // CRITICAL AUDIO GUARANTEE: mark campaign open FIRST so ReturnToLobby NEVER blips Lobby BGM!
+      if (state.activeContext?.type === "license") {
+        bridge.setCampaignOpen?.(true);
+        bridge.returnToLobby?.();
+        openLicense(state.selectedTier);
+      } else if (state.activeContext?.type === "story") {
+        bridge.setCampaignOpen?.(true);
+        bridge.returnToLobby?.();
+        openStory(state.activeContext.chapter?.name || null);
+      } else {
+        closeAllToLobby();
+      }
+    }
+  }
+
   function handleMissionHud(rawJson) {
-    if (!hudEl) return;
+    if (hudEl && !hudEl.classList.contains("hidden")) {
+      hudEl.classList.add("hidden");
+      hudEl.dataset.builtId = "";
+      hudEl.innerHTML = "";
+    }
     let data;
     try {
       data = JSON.parse(rawJson);
@@ -1543,138 +1575,13 @@ export function initCampaignUi(bridge) {
       return;
     }
     if (!data || !data.active) {
-      hudEl.classList.add("hidden");
-      hudEl.dataset.builtId = "";
-      hudEl.innerHTML = "";
       return;
     }
-
-    const buildKey = `${data.sourceKind}:${data.missionId}:${isZh() ? "zh" : "en"}`;
-    if (hudEl.dataset.builtId !== buildKey) {
-      hudEl.dataset.builtId = buildKey;
-      hudEl.innerHTML = `
-        <div class="mhud-pill">
-          <img class="mhud-icon" src="${missionKindIcon(data.kind)}" alt="" />
-          <div class="mhud-title-col">
-            <div class="mhud-title" id="mhud-title"></div>
-            <div class="mhud-obj" id="mhud-obj"></div>
-          </div>
-          <div class="mhud-timer" id="mhud-timer">00:00.00</div>
-          <div class="mhud-metric hidden" id="mhud-metric"></div>
-          <button class="mhud-mini-btn" id="mhud-retry">${tr("重来", "RETRY")}</button>
-          <button class="mhud-mini-btn mhud-mini-exit" id="mhud-exit">${tr("退出", "EXIT")}</button>
-        </div>
-        <div class="mhud-hint hidden" id="mhud-hint"></div>
-      `;
-      hudEl.querySelector("#mhud-retry")?.addEventListener("click", () => {
-        if (state.activeMission && state.activeContext) {
-          launchMission(state.activeMission, state.activeContext);
-        }
-      });
-      hudEl.querySelector("#mhud-exit")?.addEventListener("click", () => {
-        hudEl.classList.add("hidden");
-        hudEl.dataset.builtId = "";
-        hudEl.innerHTML = "";
-        // CRITICAL AUDIO GUARANTEE: mark campaign open FIRST so ReturnToLobby NEVER blips Lobby BGM!
-        if (state.activeContext?.type === "license") {
-          bridge.setCampaignOpen?.(true);
-          bridge.returnToLobby?.();
-          openLicense(state.selectedTier);
-        } else if (state.activeContext?.type === "story") {
-          bridge.setCampaignOpen?.(true);
-          bridge.returnToLobby?.();
-          openStory(state.activeContext.chapter?.name || null);
-        } else {
-          closeAllToLobby();
-        }
-      });
-    }
-
-    hudEl.classList.remove("hidden");
-    const titleEl = hudEl.querySelector("#mhud-title");
-    const objEl = hudEl.querySelector("#mhud-obj");
-    const timerEl = hudEl.querySelector("#mhud-timer");
-    const metricEl = hudEl.querySelector("#mhud-metric");
-    const hintEl = hudEl.querySelector("#mhud-hint");
-
-    if (titleEl) titleEl.textContent = data.title || missionKindLabel(data.kind, data.kindLabel);
-    if (objEl) objEl.textContent = translateRuntimeText(data.objectiveText || "");
-    if (timerEl) {
-      if (data.timeRemainingMs !== null && data.timeRemainingMs !== undefined) {
-        timerEl.classList.remove("hidden");
-        timerEl.textContent = fmtMs(data.timeRemainingMs);
-        timerEl.classList.toggle("low", Boolean(data.lowTimeWarn));
-      } else {
-        timerEl.classList.add("hidden");
-      }
-    }
-
-    let metricTxt = "";
-    let metricWarn = false;
-    if (data.coinsTotal > 0) {
-      const reqPart = data.coinsRequired > 0 ? ` (${tr("达标", "GOAL")} ${data.coinsRequired})` : "";
-      const metMark = data.coinsRequired > 0 && data.coinsCollected >= data.coinsRequired ? " ✓" : "";
-      metricTxt = `${tr("金币", "COINS")} ${data.coinsCollected}/${data.coinsTotal}${reqPart}${metMark}`;
-      metricWarn = data.coinsRequired > 0 && data.coinsCollected < data.coinsRequired;
-    } else if (data.aimActive) {
-      if (data.aimLockState === 2) {
-        metricTxt = tr("🔥 已锁定！松开 Ctrl 发射", "🔥 LOCKED! RELEASE CTRL");
-        metricWarn = true;
-      } else if (data.aimLockState === 1) {
-        metricTxt = tr("🎯 接近锁定... 继续瞄准", "🎯 IN RANGE... HOLD CTRL");
-      } else {
-        metricTxt = tr("🎯 瞄准中... 按住 Ctrl", "🎯 AIMING... HOLD CTRL");
-      }
-    } else if (data.incomingAlert) {
-      metricTxt = tr("⚠️ 攻击来袭！快按 Ctrl 防御", "⚠️ INCOMING! PRESS CTRL SHIELD");
-      metricWarn = true;
-    } else if (data.targetsNeeded > 0) {
-      metricTxt = `${data.kind === "drive_practice" ? tr("操控", "KEYS") : tr("目标", "HITS")} ${data.targetHits}/${data.targetsNeeded}`;
-    } else if (data.specialDrill === "item_pickup") {
-      metricTxt = data.itemsPickedUp > 0 ? tr("道具箱 ✓", "CUBE ✓") : tr("道具箱 0/1", "CUBE 0/1");
-    } else if (data.specialDrill === "booster_use") {
-      metricTxt = data.itemsUsed > 0 ? tr("加速 ✓", "BOOST ✓") : tr("加速 0/1", "BOOST 0/1");
-    } else if (data.specialDrill === "shield_block") {
-      metricTxt = data.shieldBlocked ? tr("护盾防御 ✓", "SHIELD ✓") : tr("等待攻击防御", "BLOCK ATTACK");
-    } else if (data.specialDrill === "drift_boost_req") {
-      metricTxt = data.driftBoostUsed ? tr("漂移加速 ✓", "DRIFT N2O ✓") : tr("漂移集气加速 0/1", "DRIFT N2O 0/1");
-    } else if (data.kind === "delivery") {
-      metricTxt = `${tr("碰撞", "HITS")} ${data.collisions}/${data.maxCollisions}`;
-      metricWarn = data.collisions >= data.maxCollisions;
-    } else if (data.kind === "checkpoint" && data.checkpointsTotal > 0) {
-      metricTxt = `${tr("检查点", "CP")} ${data.checkpointIdx}/${data.checkpointsTotal}`;
-    } else if (data.kind === "escape" && data.rivalGapM !== null) {
-      metricTxt = `${tr("领先", "LEAD")} ${data.rivalGapM >= 0 ? "+" : ""}${data.rivalGapM.toFixed(1)}m`;
-      metricWarn = Boolean(data.gapWarn);
-    } else if (data.kind === "tracing" && data.rivalGapM !== null) {
-      metricTxt = `${tr("距离", "GAP")} ${data.rivalGapM.toFixed(1)}m/${data.maxGapM.toFixed(0)}m`;
-      metricWarn = Boolean(data.gapWarn);
-    }
-    if (metricEl) {
-      if (metricTxt) {
-        metricEl.textContent = metricTxt;
-        metricEl.classList.remove("hidden");
-        metricEl.classList.toggle("warn", metricWarn);
-      } else {
-        metricEl.classList.add("hidden");
-      }
-    }
-    if (hintEl) {
-      if (data.hintBanner) {
-        hintEl.textContent = translateRuntimeText(data.hintBanner);
-        hintEl.classList.remove("hidden");
-      } else {
-        hintEl.classList.add("hidden");
-      }
-    }
-
     if ((data.outcome === "passed" || data.outcome === "failed") && !state.resultShown) {
       if (state.activeMission?.missionId && data.missionId && data.missionId !== state.activeMission.missionId) {
         return;
       }
       state.resultShown = true;
-      hudEl.classList.add("hidden");
-      hudEl.dataset.builtId = "";
       showMissionResult(data);
     }
   }
@@ -1984,6 +1891,7 @@ export function initCampaignUi(bridge) {
       };
     },
     handleMissionHud,
+    handleMissionAction,
     closeAllToLobby,
   };
 }
