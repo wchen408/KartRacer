@@ -309,6 +309,9 @@ pub fn kart_store_desc(folder: &str, grade: u8, zh: bool) -> &'static str {
     if low.starts_with("brutus") {
         return tr(zh, "霸气强攻型陆战舰 Z7 战车", "Aggressive Brutus Z7 dreadnought");
     }
+    if grade >= 8 {
+        return tr(zh, "次世代高阶引擎竞速战车", "Next-gen high-output racer");
+    }
     if low.contains("z7") || grade >= 7 {
         return tr(zh, "Z7 世代高阶变形氮气赛车", "Z7 transforming boost");
     }
@@ -318,7 +321,16 @@ pub fn kart_store_desc(folder: &str, grade: u8, zh: bool) -> &'static str {
     if low.contains("pro") || grade >= 5 {
         return tr(zh, "PRO 专业级操控竞速车", "PRO precision handling");
     }
-    tr(zh, "经典繁荣山丘竞速赛车", "Classic Boom Hill racer")
+    if grade == 4 {
+        return tr(zh, "R4 经典均衡动力竞速车", "R4 classic balanced chassis");
+    }
+    if grade == 3 {
+        return tr(zh, "G3 第三代经典动力赛车", "G3 classic 3rd-gen engine");
+    }
+    if grade == 2 {
+        return tr(zh, "E2 经典入门轻量化赛车", "E2 classic 2nd-gen engine");
+    }
+    tr(zh, "C1 繁荣山丘初代经典赛车", "C1 original Boom Hill classic")
 }
 
 /// Localized Track display name for Track Picker & Waiting Room cards.

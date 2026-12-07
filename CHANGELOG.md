@@ -4,6 +4,24 @@ All notable performance experiments, architectural upgrades, and production rele
 
 ---
 
+## [20261206-obf49] — 2026-12-07 — Kart Engine Generation Sorting (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`), Filter Tabs & Card Badges
+
+### Summary
+Further organized the 413-kart Garage & Shop by chronological KartRider engine generation (`C1`, `E2`, `G3`, `R4`, `PRO`, `SR`, `Z7`, and future `HT` / `NEW` / `9` / `X` / `V1` generations) on top of Owned-first sorting, with instant generation filter pills and per-card generation badges:
+
+1. **Canonical Engine Generation Resolver & Sorting** ([crates/kr-ui/src/kart_names.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/kart_names.rs), [crates/kr-game/src/kart_catalog.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-game/src/kart_catalog.rs), [crates/kr-ui/src/menu_ui.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/menu_ui.rs)):
+   - Added `kart_engine_gen`, `kart_engine_gen_sort_key`, `kart_engine_gen_label`, and `kart_engine_gen_badge_color` supporting `1=C1`, `2=E2`, `3=G3`, `4=R4`, `5=PRO`, `6=SR`, `7=Z7`, `8=HT`, `9=NEW`, `10=9`, `11=X`, `12=V1` (and unclassified `0=SP` cleanly last), automatically correcting the 21 Nexon `itemTable.xml` `grade` typos (e.g., `超级南瓜车 Z7`, `太极雪车 Z7`, `黄金捍卫者SR`, `魔力花篮车 E2`, `红鼻驯鹿车 E2`) using official PopKart CN/EN names.
+   - `MenuState::sorted_kart_indices()` now sorts: **1) Equipped kart first**, **2) All other owned karts sorted chronologically by engine generation (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`)**, and **3) All unowned karts sorted chronologically by engine generation (`C1 → E2 → G3 → R4 → PRO → SR → Z7+`)**, placing flagship models first within each generation.
+   - Fixed sequential keyboard kart cycling (`cursor == 3`) via `owned_kart_indices_by_gen()` so Left/Right cycles smoothly across every owned kart in chronological engine order without bouncing between two slots.
+2. **Garage Engine Generation Filter Bar & Per-Card Badges** ([crates/kr-ui/src/menu_ui.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/menu_ui.rs), [crates/kr-ui/src/ui_i18n.rs](file:///Users/t/workspace/kartrider-rs/crates/kr-ui/src/ui_i18n.rs)):
+   - Added a dynamic Engine Generation Filter Bar (`全部 / ALL`, `C1`, `E2`, `G3`, `R4`, `PRO`, `SR`, `Z7`, plus any `HT+` tiers automatically) matching the Track Picker pill aesthetic, with live per-generation owned/total counts and automatic pagination reset.
+   - Added color-coded top-left Engine Generation badges on every kart card (vibrant tier color when owned; muted cool slate on grayscale unowned cards) and updated `kart_store_desc` to use the resolved engine generation across all tiers (`C1` through `Z7` & next-gen).
+3. **Verification**:
+   - Extended `kart_picker_sorts_owned_first_and_separates_buy_button` to verify monotonic engine-generation ordering inside both owned and unowned partitions, XML typo overrides, `SelectKartGen` filtering, and full non-oscillating owned keyboard cycling; verified 100% CJK atlas coverage (`all_414_kart_names_have_complete_cjk_atlas_coverage`).
+   - Visually verified 1080p renders of Garage Page 1 (`ALL`), Page 2 (`C1 → E2` grayscale transition), and the `Z7` filter tab (`1/52` owned + flagship `Z7` lineup).
+
+---
+
 ## [20261206-obf48] — 2026-12-07 — Authentic 3-Stage WaterBomb Animations, `200 m` Throw & 5× Floating Water Balloon on Captain Lodumani (`0x11`)
 
 ### Summary
