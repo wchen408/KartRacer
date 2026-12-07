@@ -14,7 +14,7 @@ use std::io::{self, Read};
 #[cfg(all(not(target_arch = "wasm32"), unix))]
 use std::os::unix::fs::FileExt;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
 
@@ -181,8 +181,13 @@ pub struct RhoDir {
 
 #[derive(Debug)]
 enum RhoSource {
+    /// Ephemeral open file handle used only during initial header/directory parsing.
     #[cfg(not(target_arch = "wasm32"))]
     File(File),
+    /// On-demand path backing (0 persistent OS file descriptors so mounting 700+ packs works
+    /// cleanly even under macOS LaunchServices' default `RLIMIT_NOFILE = 256`).
+    #[cfg(not(target_arch = "wasm32"))]
+    Path(PathBuf),
     Bytes(Vec<u8>),
 }
 
@@ -195,6 +200,18 @@ impl RhoSource {
             Self::File(f) => {
                 use std::io::{Seek, SeekFrom};
                 let mut f = f;
+                f.seek(SeekFrom::Start(offset))?;
+                f.read_exact(buf)
+            }
+            #[cfg(all(not(target_arch = "wasm32"), unix))]
+            Self::Path(path) => {
+                let f = File::open(path)?;
+                f.read_exact_at(buf, offset)
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+            Self::Path(path) => {
+                use std::io::{Seek, SeekFrom};
+                let mut f = File::open(path)?;
                 f.seek(SeekFrom::Start(offset))?;
                 f.read_exact(buf)
             }
@@ -227,11 +244,15 @@ pub struct RhoArchive {
 }
 
 impl RhoArchive {
-    /// Open a `.rho` archive lazily from disk (`read_exact_at` per block on demand).
+    /// Open a `.rho` archive lazily from disk (reads header/dir once, then drops the OS FD
+    /// so mounting hundreds of packs never exhausts `RLIMIT_NOFILE = 256` on macOS Finder launch).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: impl AsRef<Path>, key: u32) -> Result<Self, RhoError> {
-        let file = File::open(path)?;
-        Self::from_source(RhoSource::File(file), key)
+        let path_buf = path.as_ref().to_path_buf();
+        let file = File::open(&path_buf)?;
+        let mut archive = Self::from_source(RhoSource::File(file), key)?;
+        archive.source = RhoSource::Path(path_buf);
+        Ok(archive)
     }
 
     /// Parse a `.rho` archive backed by an in-memory buffer.
