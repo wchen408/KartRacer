@@ -105,7 +105,7 @@ fn print_help() {
            --host <ADDR>                        Bind address for --web (default: 0.0.0.0)\n\
            --port <PORT>                        TCP port for --web (default: 8080)\n\
            --web-dir <DIR>                      Override path to built web/ assets\n\
-           --data-dir <DIR>                     Override KartRider data/ directory (aaa.pk + .rho)\n\
+           --data-dir <DIR>                     Override pack directory (default: assets/packs)\n\
            --db <FILE>                          SQLite WAL database path (default: kartrider.db)\n\
            --unlock-all                         Unlock all karts & characters for friend nights\n\
            --extra-ports <P1,P2,..>             Also listen on these ports (default: 80,8000,8888,3000)\n\

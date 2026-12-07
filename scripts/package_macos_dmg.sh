@@ -98,7 +98,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 APP_SUPPORT="$HOME/Library/Application Support/KartRider-RS"
 
 mkdir -p "$APP_SUPPORT"
-export KR_DATA_DIR="$RESOURCES_DIR/data"
+export KR_DATA_DIR="$RESOURCES_DIR/assets/packs"
 cd "$APP_SUPPORT"
 
 # Strip legacy macOS LaunchServices -psn_* argument if present
@@ -114,18 +114,12 @@ exec "$CONTENTS_DIR/MacOS/kartrider-bin" "${ARGS[@]+"${ARGS[@]}"}"
 EOF
 chmod 755 "$MACOS_DIR/KartRider-RS"
 
-# Copy self-contained game packs (data + data_p3587) and optional HD assets
-if [[ ! -f "$ROOT_DIR/data/aaa.pk" ]]; then
-  echo "Error: missing '$ROOT_DIR/data/aaa.pk'." >&2
+# Copy self-contained game assets (702 packs in assets/packs + HD campaign artwork)
+if [[ ! -f "$ROOT_DIR/assets/packs/aaa.pk" ]]; then
+  echo "Error: missing '$ROOT_DIR/assets/packs/aaa.pk'." >&2
   exit 1
 fi
-cp -R "$ROOT_DIR/data" "$RESOURCES/data"
-if [[ -d "$ROOT_DIR/data_p3587" ]]; then
-  cp -R "$ROOT_DIR/data_p3587" "$RESOURCES/data_p3587"
-fi
-if [[ -d "$ROOT_DIR/assets" ]]; then
-  cp -R "$ROOT_DIR/assets" "$RESOURCES/assets"
-fi
+cp -R "$ROOT_DIR/assets" "$RESOURCES/assets"
 
 # Generate native Retina AppIcon.icns from web/assets/favicon-512.png
 ICON_SRC="$ROOT_DIR/web/assets/favicon-512.png"

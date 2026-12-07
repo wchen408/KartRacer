@@ -14,9 +14,6 @@ kr_render_*.png
 /web/dist/
 /web/pkg/
 
-# Large reverse-engineering caches
-/re_evidence/ghidra_cache/
-
 # OS & editor junk
 .DS_Store
 *.swp
