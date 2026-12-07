@@ -9,6 +9,8 @@ pub mod ui_i18n;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod campaign_api;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod room_runtime;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod web_server;
 
 pub fn crate_ready() -> bool {

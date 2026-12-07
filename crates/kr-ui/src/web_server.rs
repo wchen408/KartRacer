@@ -4,11 +4,10 @@
 //! from a single `kartrider` binary without external Python or Node servers.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::fs;
+use std::io::{self, ErrorKind, SeekFrom, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,18 +18,19 @@ use aes_gcm::{
 use p256::elliptic_curve::rand_core::OsRng;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
 
-use kr_net::packets::{NetPacket, UdpTimeSyncResp, UdpTimeSyncUsResp};
-use kr_net::room::{
-    MAX_ROOM_SLOTS, RoomCmd, RoomListing, RoomMember, RoomPhase, RoomServerMsg, RoomSettings,
-    RoomSnapshot, SERVER_SENDER_SLOT, SPEED_CHANNEL_L2, SPEED_CHANNEL_ROOKIE,
-    can_enter_speed_channel, canonical_speed_type, default_speed_channel_for_license,
-    normalize_room_code, pack_relay_frame, required_license_for_speed_channel,
-};
-use kr_net::ws::{WsConn, WsMessage, take_reader_buffer, websocket_accept_key};
+use kr_net::room::{SPEED_CHANNEL_ROOKIE, can_enter_speed_channel, canonical_speed_type};
+use kr_net::ws::websocket_accept_key;
 use kr_store::{
     PlayerStore, SqliteStore, SubmitRunReq, base64_decode, escape_json, json_i64, json_str,
     json_u32_array,
+};
+
+use crate::room_runtime::{
+    ServerRegistry, WsAuthInfo, run_ws_connection, speed_channel_license_error,
 };
 
 const MAX_HEADER_LINES: usize = 64;
@@ -332,35 +332,46 @@ pub fn serve_forever(cfg: WebServerConfig) -> Result<(), String> {
             }
         }
     }
-    spawn_lan_self_test(addr.ip().is_unspecified(), bound_ports);
+    let wildcard_bind = addr.ip().is_unspecified();
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(16);
+    println!("  async engine: tokio multi-thread ({workers} workers, per-room actors, bounded non-blocking queues)");
 
-    serve_listeners(listeners, roots, store);
+    serve_listeners_with_options(
+        listeners,
+        roots,
+        store,
+        workers,
+        wildcard_bind.then_some(bound_ports),
+    );
     Ok(())
 }
 
 /// Connects to each advertised URL from this host itself and reports whether it really answers,
 /// catching bind-address mistakes and the macOS Application Firewall immediately at startup.
-fn spawn_lan_self_test(wildcard_bind: bool, ports: Vec<u16>) {
-    let Some(lan_ip) = detect_lan_ipv4().filter(|_| wildcard_bind) else {
+fn spawn_lan_self_test_async(ports: Vec<u16>) {
+    let Some(lan_ip) = detect_lan_ipv4() else {
         return;
     };
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
         let mut ok_ports = Vec::new();
         let mut bad_ports = Vec::new();
         for p in ports {
             let target = SocketAddr::new(lan_ip, p);
-            let ok = TcpStream::connect_timeout(&target, Duration::from_secs(2))
-                .and_then(|mut s| {
-                    s.set_read_timeout(Some(Duration::from_secs(2)))?;
-                    s.write_all(
-                        b"HEAD / HTTP/1.1\r\nHost: self-test\r\nConnection: close\r\n\r\n",
-                    )?;
-                    let mut buf = [0u8; 32];
-                    let n = s.read(&mut buf)?;
-                    Ok(buf[..n].starts_with(b"HTTP/1.1 200"))
-                })
-                .unwrap_or(false);
+            let ok = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut s = AsyncTcpStream::connect(target).await?;
+                s.write_all(b"HEAD / HTTP/1.1\r\nHost: self-test\r\nConnection: close\r\n\r\n")
+                    .await?;
+                let mut buf = [0u8; 32];
+                let n = s.read(&mut buf).await?;
+                Ok::<bool, io::Error>(buf[..n].starts_with(b"HTTP/1.1 200"))
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
             if ok {
                 ok_ports.push(p);
             } else {
@@ -388,48 +399,89 @@ fn serve_listener(
     roots: Arc<ResolvedRoots>,
     store: Arc<dyn PlayerStore>,
 ) {
-    serve_listeners(vec![listener], roots, store);
+    serve_listeners_with_options(vec![listener], roots, store, 4, None);
 }
 
-fn serve_listeners(
-    mut listeners: Vec<TcpListener>,
+#[cfg(test)]
+fn serve_listener_with_workers(
+    listener: TcpListener,
     roots: Arc<ResolvedRoots>,
     store: Arc<dyn PlayerStore>,
+    worker_threads: usize,
+) {
+    serve_listeners_with_options(vec![listener], roots, store, worker_threads, None);
+}
+
+fn serve_listeners_with_options(
+    listeners: Vec<TcpListener>,
+    roots: Arc<ResolvedRoots>,
+    store: Arc<dyn PlayerStore>,
+    worker_threads: usize,
+    self_test_ports: Option<Vec<u16>>,
 ) {
     if listeners.is_empty() {
         return;
     }
-    let primary = listeners.remove(0);
-    let room_tx = spawn_room_hub();
-    let campaign = Arc::new(crate::campaign_api::CampaignCache::from_vfs(
-        roots.vfs.as_deref(),
-    ));
-    for l in listeners {
-        let roots = Arc::clone(&roots);
-        let store = Arc::clone(&store);
-        let room_tx = room_tx.clone();
-        let campaign = Arc::clone(&campaign);
-        std::thread::spawn(move || accept_loop(l, roots, store, room_tx, campaign));
-    }
-    accept_loop(primary, roots, store, room_tx, campaign);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads.max(2))
+        .thread_name("kr-web-worker")
+        .enable_all()
+        .build()
+        .expect("build tokio multi-thread runtime");
+
+    rt.block_on(async move {
+        let registry = Arc::new(ServerRegistry::new());
+        let campaign = Arc::new(crate::campaign_api::CampaignCache::from_vfs(
+            roots.vfs.as_deref(),
+        ));
+
+        let mut async_listeners = Vec::with_capacity(listeners.len());
+        for l in listeners {
+            if let Err(e) = l.set_nonblocking(true) {
+                eprintln!("set_nonblocking listener error: {e}");
+                continue;
+            }
+            match AsyncTcpListener::from_std(l) {
+                Ok(al) => async_listeners.push(al),
+                Err(e) => eprintln!("tokio listener wrap error: {e}"),
+            }
+        }
+        if async_listeners.is_empty() {
+            return;
+        }
+        if let Some(ports) = self_test_ports {
+            spawn_lan_self_test_async(ports);
+        }
+        let primary = async_listeners.remove(0);
+        for l in async_listeners {
+            let roots = Arc::clone(&roots);
+            let store = Arc::clone(&store);
+            let registry = Arc::clone(&registry);
+            let campaign = Arc::clone(&campaign);
+            tokio::spawn(async move {
+                accept_loop(l, roots, store, registry, campaign).await;
+            });
+        }
+        accept_loop(primary, roots, store, registry, campaign).await;
+    });
 }
 
-fn accept_loop(
-    listener: TcpListener,
+async fn accept_loop(
+    listener: AsyncTcpListener,
     roots: Arc<ResolvedRoots>,
     store: Arc<dyn PlayerStore>,
-    room_tx: Sender<HubEvent>,
+    registry: Arc<ServerRegistry>,
     campaign: Arc<crate::campaign_api::CampaignCache>,
 ) {
-    for conn in listener.incoming() {
-        match conn {
-            Ok(stream) => {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _peer_addr)) => {
                 let roots = Arc::clone(&roots);
                 let store = Arc::clone(&store);
-                let room_tx = room_tx.clone();
+                let registry = Arc::clone(&registry);
                 let campaign = Arc::clone(&campaign);
-                std::thread::spawn(move || {
-                    handle_connection(stream, &roots, &store, &room_tx, &campaign)
+                tokio::spawn(async move {
+                    handle_connection(stream, roots, store, registry, campaign).await;
                 });
             }
             Err(e) if is_transient_accept_error(&e) => continue,
@@ -441,31 +493,29 @@ fn accept_loop(
     }
 }
 
-fn handle_connection(
-    stream: TcpStream,
-    roots: &ResolvedRoots,
-    store: &Arc<dyn PlayerStore>,
-    room_tx: &Sender<HubEvent>,
-    campaign: &crate::campaign_api::CampaignCache,
+async fn handle_connection(
+    stream: AsyncTcpStream,
+    roots: Arc<ResolvedRoots>,
+    store: Arc<dyn PlayerStore>,
+    registry: Arc<ServerRegistry>,
+    campaign: Arc<crate::campaign_api::CampaignCache>,
 ) {
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
-
-    let Ok(writer_clone) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::with_capacity(MAX_LINE_BYTES, stream);
-    let mut writer = writer_clone;
+    let (read_half, mut writer) = stream.into_split();
+    let mut reader = BufReader::with_capacity(MAX_LINE_BYTES, read_half);
 
     loop {
-        let req = match read_request(&mut reader) {
-            Ok(Some(req)) => req,
-            Ok(None) => break,
-            Err((status, reason)) => {
-                let _ = write_text_error(&mut writer, status, reason, false);
+        let req = match tokio::time::timeout(SOCKET_TIMEOUT, read_request_async(&mut reader)).await
+        {
+            Ok(Ok(Some(req))) => req,
+            Ok(Ok(None)) => break,
+            Ok(Err((status, reason))) => {
+                let mut buf = Vec::with_capacity(256);
+                let _ = write_text_error(&mut buf, status, reason, false);
+                let _ = tokio::time::timeout(SOCKET_TIMEOUT, writer.write_all(&buf)).await;
                 break;
             }
+            Err(_) => break,
         };
 
         let without_frag = req.target.split('#').next().unwrap_or("");
@@ -485,26 +535,32 @@ fn handle_connection(
                         })
                         .filter(|s| !s.is_empty());
                     let (auth_username, auth_rp, auth_license_level, auth_unlock_all) =
-                        if let Some(ref tok) = raw_tok {
-                            match store.resolve_session(tok) {
-                                Ok(Some(profile)) => (
+                        if let Some(tok) = raw_tok {
+                            let st = Arc::clone(&store);
+                            let res = tokio::task::spawn_blocking(move || st.resolve_session(&tok))
+                                .await;
+                            match res {
+                                Ok(Ok(Some(profile))) => (
                                     Some(profile.username),
                                     profile.rp,
                                     profile.license_level,
                                     profile.unlock_all,
                                 ),
-                                Ok(None) => {
-                                    let _ =
-                                        write_text_error(&mut writer, 401, "Unauthorized", false);
+                                Ok(Ok(None)) => {
+                                    let mut buf = Vec::with_capacity(256);
+                                    let _ = write_text_error(&mut buf, 401, "Unauthorized", false);
+                                    let _ = writer.write_all(&buf).await;
                                     return;
                                 }
-                                Err(_) => {
+                                _ => {
+                                    let mut buf = Vec::with_capacity(256);
                                     let _ = write_text_error(
-                                        &mut writer,
+                                        &mut buf,
                                         500,
                                         "Internal Server Error",
                                         false,
                                     );
+                                    let _ = writer.write_all(&buf).await;
                                     return;
                                 }
                             }
@@ -522,29 +578,41 @@ fn handle_connection(
                          Connection: Upgrade\r\n\
                          Sec-WebSocket-Accept: {accept}\r\n\r\n"
                     );
-                    if writer.write_all(resp.as_bytes()).is_ok() && writer.flush().is_ok() {
-                        drop(writer);
-                        let (raw_stream, preloaded) = take_reader_buffer(reader);
-                        if let Ok(ws_conn) = WsConn::from_accepted_stream(raw_stream, preloaded) {
-                            let _ = room_tx.send(HubEvent::Incoming(IncomingWs {
-                                conn: ws_conn,
+                    if tokio::time::timeout(SOCKET_TIMEOUT, writer.write_all(resp.as_bytes()))
+                        .await
+                        .is_ok_and(|r| r.is_ok())
+                        && writer.flush().await.is_ok()
+                    {
+                        let preloaded = reader.buffer().to_vec();
+                        let read_half = reader.into_inner();
+                        run_ws_connection(
+                            registry,
+                            read_half,
+                            writer,
+                            preloaded,
+                            WsAuthInfo {
                                 auth_username,
                                 auth_rp,
                                 auth_license_level,
                                 auth_unlock_all,
                                 claim_id,
-                            }));
-                        }
+                            },
+                        )
+                        .await;
                     }
                     return;
                 }
             }
-            let _ = write_text_error(&mut writer, 400, "WebSocket Upgrade Required", false);
+            let mut buf = Vec::with_capacity(256);
+            let _ = write_text_error(&mut buf, 400, "WebSocket Upgrade Required", false);
+            let _ = writer.write_all(&buf).await;
             return;
         }
 
         let keep_alive = req.keep_alive;
-        if let Err(err) = dispatch_request(&mut writer, &req, roots, store, room_tx, campaign) {
+        if let Err(err) =
+            dispatch_request(&mut writer, &req, &roots, &store, &registry, &campaign).await
+        {
             if !is_benign_disconnect(&err) {
                 eprintln!("http write error: {err}");
             }
@@ -556,9 +624,11 @@ fn handle_connection(
     }
 }
 
-fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<ParsedRequest>, (u16, &'static str)> {
+async fn read_request_async(
+    reader: &mut BufReader<OwnedReadHalf>,
+) -> Result<Option<ParsedRequest>, (u16, &'static str)> {
     let mut req_line = String::new();
-    match read_bounded_line(reader, &mut req_line) {
+    match read_bounded_line_async(reader, &mut req_line).await {
         Ok(0) => return Ok(None),
         Ok(_) => {}
         Err(e) if is_benign_disconnect(&e) => return Ok(None),
@@ -588,7 +658,9 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<ParsedReques
 
     for _ in 0..MAX_HEADER_LINES {
         let mut line = String::new();
-        let n = read_bounded_line(reader, &mut line).map_err(|_| (400, "Bad Request"))?;
+        let n = read_bounded_line_async(reader, &mut line)
+            .await
+            .map_err(|_| (400, "Bad Request"))?;
         if n == 0 {
             break;
         }
@@ -609,7 +681,10 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<ParsedReques
             }
             let mut body = vec![0u8; content_len as usize];
             if !body.is_empty() {
-                reader.read_exact(&mut body).map_err(|_| (400, "Bad Request"))?;
+                reader
+                    .read_exact(&mut body)
+                    .await
+                    .map_err(|_| (400, "Bad Request"))?;
             }
             let default_keep_alive = version == "HTTP/1.1";
             let keep_alive = match conn_hdr.as_deref().map(str::to_ascii_lowercase).as_deref() {
@@ -655,10 +730,13 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<ParsedReques
     Err((431, "Request Header Fields Too Large"))
 }
 
-fn read_bounded_line(reader: &mut BufReader<TcpStream>, out: &mut String) -> io::Result<usize> {
+async fn read_bounded_line_async(
+    reader: &mut BufReader<OwnedReadHalf>,
+    out: &mut String,
+) -> io::Result<usize> {
     let mut total = 0usize;
     loop {
-        let avail = reader.fill_buf()?;
+        let avail = reader.fill_buf().await?;
         if avail.is_empty() {
             return Ok(total);
         }
@@ -680,13 +758,22 @@ fn read_bounded_line(reader: &mut BufReader<TcpStream>, out: &mut String) -> io:
     }
 }
 
-fn dispatch_request(
-    writer: &mut TcpStream,
+async fn flush_buf_async(writer: &mut OwnedWriteHalf, buf: &[u8]) -> io::Result<()> {
+    tokio::time::timeout(SOCKET_TIMEOUT, async {
+        writer.write_all(buf).await?;
+        writer.flush().await
+    })
+    .await
+    .map_err(|_| io::Error::new(ErrorKind::TimedOut, "http write timeout"))?
+}
+
+async fn dispatch_request(
+    writer: &mut OwnedWriteHalf,
     req: &ParsedRequest,
-    roots: &ResolvedRoots,
+    roots: &Arc<ResolvedRoots>,
     store: &Arc<dyn PlayerStore>,
-    room_tx: &Sender<HubEvent>,
-    campaign: &crate::campaign_api::CampaignCache,
+    registry: &Arc<ServerRegistry>,
+    campaign: &Arc<crate::campaign_api::CampaignCache>,
 ) -> io::Result<()> {
     let without_frag = req.target.split('#').next().unwrap_or("");
     let (clean_target, query_str) = match without_frag.split_once('?') {
@@ -694,25 +781,49 @@ fn dispatch_request(
         None => (without_frag, ""),
     };
     if req.method == Method::Options {
-        return write_options_ok(writer, req.keep_alive);
+        let mut buf = Vec::with_capacity(256);
+        write_options_ok(&mut buf, req.keep_alive)?;
+        return flush_buf_async(writer, &buf).await;
     }
     if clean_target.starts_with("/api/") {
-        return dispatch_api(writer, req, clean_target, query_str, roots, store, room_tx, campaign);
+        let mut buf = Vec::with_capacity(1024);
+        dispatch_api(
+            &mut buf,
+            req,
+            clean_target,
+            query_str,
+            roots,
+            store,
+            registry,
+            campaign,
+        )
+        .await?;
+        return flush_buf_async(writer, &buf).await;
     }
 
     if !matches!(req.method, Method::Get | Method::Head) {
-        return write_text_error(writer, 405, "Method Not Allowed", req.keep_alive);
+        let mut buf = Vec::with_capacity(256);
+        write_text_error(&mut buf, 405, "Method Not Allowed", req.keep_alive)?;
+        return flush_buf_async(writer, &buf).await;
     }
 
     let is_data_req = clean_target.starts_with("/data/");
     let mut data_mask_key_nonce: Option<([u8; 32], [u8; 12])> = None;
     if is_data_req && roots.vault.is_some() {
         let Some(tok) = bearer_token(req) else {
-            return write_text_error(writer, 401, "Unauthorized", req.keep_alive);
+            let mut buf = Vec::with_capacity(256);
+            write_text_error(&mut buf, 401, "Unauthorized", req.keep_alive)?;
+            return flush_buf_async(writer, &buf).await;
         };
-        let authed = matches!(store.resolve_session(tok), Ok(Some(_)));
+        let tok_owned = tok.to_string();
+        let st = Arc::clone(store);
+        let authed = tokio::task::spawn_blocking(move || matches!(st.resolve_session(&tok_owned), Ok(Some(_))))
+            .await
+            .unwrap_or(false);
         if !authed {
-            return write_text_error(writer, 401, "Unauthorized", req.keep_alive);
+            let mut buf = Vec::with_capacity(256);
+            write_text_error(&mut buf, 401, "Unauthorized", req.keep_alive)?;
+            return flush_buf_async(writer, &buf).await;
         }
         if req.range.is_none() {
             if let Some(mask_hex) = req.kr_mask.as_deref() {
@@ -726,17 +837,31 @@ fn dispatch_request(
         }
     }
 
-    let Some(path) = resolve_request_path(&req.target, roots) else {
-        return write_text_error(writer, 404, "Not Found", req.keep_alive);
+    let target_owned = req.target.clone();
+    let roots_clone = Arc::clone(roots);
+    let path_opt = tokio::task::spawn_blocking(move || resolve_request_path(&target_owned, &roots_clone))
+        .await
+        .ok()
+        .flatten();
+    let Some(path) = path_opt else {
+        let mut buf = Vec::with_capacity(256);
+        write_text_error(&mut buf, 404, "Not Found", req.keep_alive)?;
+        return flush_buf_async(writer, &buf).await;
     };
 
-    let mut file = match File::open(&path) {
+    let mut file = match tokio::fs::File::open(&path).await {
         Ok(f) => f,
-        Err(_) => return write_text_error(writer, 404, "Not Found", req.keep_alive),
+        Err(_) => {
+            let mut buf = Vec::with_capacity(256);
+            write_text_error(&mut buf, 404, "Not Found", req.keep_alive)?;
+            return flush_buf_async(writer, &buf).await;
+        }
     };
-    let meta = file.metadata()?;
+    let meta = file.metadata().await?;
     if !meta.is_file() {
-        return write_text_error(writer, 404, "Not Found", req.keep_alive);
+        let mut buf = Vec::with_capacity(256);
+        write_text_error(&mut buf, 404, "Not Found", req.keep_alive)?;
+        return flush_buf_async(writer, &buf).await;
     }
 
     let total_len = meta.len();
@@ -768,11 +893,11 @@ fn dispatch_request(
              Cache-Control: no-store\r\n\
              Connection: {conn_val}\r\n\r\n"
         );
-        writer.write_all(head.as_bytes())?;
+        flush_buf_async(writer, head.as_bytes()).await?;
         if req.method == Method::Get {
-            stream_exact_bytes_chacha20(&mut file, writer, total_len, &key, &nonce)?;
+            stream_exact_bytes_chacha20_async(&mut file, writer, total_len, &key, &nonce).await?;
         }
-        return writer.flush();
+        return writer.flush().await;
     }
 
     if let Some(range_hdr) = req.range.as_deref() {
@@ -791,12 +916,12 @@ fn dispatch_request(
                      Cache-Control: {cache_hdr}\r\n\
                      Connection: {conn_val}\r\n\r\n"
                 );
-                writer.write_all(head.as_bytes())?;
+                flush_buf_async(writer, head.as_bytes()).await?;
                 if req.method == Method::Get {
-                    file.seek(SeekFrom::Start(start))?;
-                    stream_exact_bytes(&mut file, writer, len)?;
+                    file.seek(SeekFrom::Start(start)).await?;
+                    stream_exact_bytes_async(&mut file, writer, len).await?;
                 }
-                return writer.flush();
+                return writer.flush().await;
             }
             Some(ByteRange::Unsatisfiable) => {
                 let body = "Range Not Satisfiable\n";
@@ -811,8 +936,7 @@ fn dispatch_request(
                      Connection: {conn_val}\r\n\r\n{body}",
                     body.len()
                 );
-                writer.write_all(head.as_bytes())?;
-                return writer.flush();
+                return flush_buf_async(writer, head.as_bytes()).await;
             }
             None => {}
         }
@@ -829,11 +953,11 @@ fn dispatch_request(
          Cache-Control: {cache_hdr}\r\n\
          Connection: {conn_val}\r\n\r\n"
     );
-    writer.write_all(head.as_bytes())?;
+    flush_buf_async(writer, head.as_bytes()).await?;
     if req.method == Method::Get {
-        stream_exact_bytes(&mut file, writer, total_len)?;
+        stream_exact_bytes_async(&mut file, writer, total_len).await?;
     }
-    writer.flush()
+    writer.flush().await
 }
 
 fn bearer_token(req: &ParsedRequest) -> Option<&str> {
@@ -855,8 +979,8 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn write_json(
-    writer: &mut TcpStream,
+fn write_json<W: Write>(
+    writer: &mut W,
     status: u16,
     reason: &str,
     body: &str,
@@ -882,12 +1006,18 @@ fn write_json(
     writer.flush()
 }
 
-fn write_json_err(writer: &mut TcpStream, status: u16, reason: &str, msg: &str, keep_alive: bool) -> io::Result<()> {
+fn write_json_err<W: Write>(
+    writer: &mut W,
+    status: u16,
+    reason: &str,
+    msg: &str,
+    keep_alive: bool,
+) -> io::Result<()> {
     let body = format!("{{\"error\":\"{}\"}}", escape_json(msg));
     write_json(writer, status, reason, &body, keep_alive, false)
 }
 
-fn write_options_ok(writer: &mut TcpStream, keep_alive: bool) -> io::Result<()> {
+fn write_options_ok<W: Write>(writer: &mut W, keep_alive: bool) -> io::Result<()> {
     let conn_val = if keep_alive { "keep-alive" } else { "close" };
     let head = format!(
         "HTTP/1.1 204 No Content\r\n\
@@ -901,8 +1031,8 @@ fn write_options_ok(writer: &mut TcpStream, keep_alive: bool) -> io::Result<()> 
     writer.flush()
 }
 
-fn write_binary_ghost(
-    writer: &mut TcpStream,
+fn write_binary_ghost<W: Write>(
+    writer: &mut W,
     bytes: &[u8],
     run_id: Option<i64>,
     keep_alive: bool,
@@ -931,8 +1061,8 @@ fn write_binary_ghost(
     writer.flush()
 }
 
-fn write_png(
-    writer: &mut TcpStream,
+fn write_png<W: Write>(
+    writer: &mut W,
     bytes: &[u8],
     keep_alive: bool,
     head_only: bool,
@@ -956,43 +1086,75 @@ fn write_png(
     writer.flush()
 }
 
-fn dispatch_api(
-    writer: &mut TcpStream,
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_api(
+    writer: &mut Vec<u8>,
     req: &ParsedRequest,
     path: &str,
     query: &str,
-    roots: &ResolvedRoots,
+    roots: &Arc<ResolvedRoots>,
     store: &Arc<dyn PlayerStore>,
-    room_tx: &Sender<HubEvent>,
-    campaign: &crate::campaign_api::CampaignCache,
+    registry: &Arc<ServerRegistry>,
+    campaign: &Arc<crate::campaign_api::CampaignCache>,
 ) -> io::Result<()> {
     let head_only = req.method == Method::Head;
 
-    if crate::campaign_api::try_handle_campaign_route(
-        writer,
-        req.method == Method::Post,
-        matches!(req.method, Method::Get | Method::Head),
-        head_only,
-        req.keep_alive,
-        path,
-        query,
-        &req.body,
-        bearer_token(req),
-        roots.vfs.as_ref(),
-        store,
-        campaign,
-        |username, rp, license_level, unlock_all| {
-            if let Some(key) = RoomHub::normalize_user_key(username) {
-                let _ = room_tx.send(HubEvent::UpdateUserProgress {
-                    user_key: key,
-                    rp,
-                    license_level: Some(license_level),
-                    unlock_all: Some(unlock_all),
-                });
-            }
-        },
-    )? {
-        return Ok(());
+    if path.starts_with("/api/license/")
+        || path.starts_with("/api/story/")
+        || path.starts_with("/api/campaign_asset/")
+        || path.starts_with("/api/campaign/")
+    {
+        let method_is_post = req.method == Method::Post;
+        let method_is_get_or_head = matches!(req.method, Method::Get | Method::Head);
+        let keep_alive = req.keep_alive;
+        let path_owned = path.to_string();
+        let query_owned = query.to_string();
+        let body_owned = req.body.clone();
+        let tok_owned = bearer_token(req).map(str::to_string);
+        let vfs_opt = roots.vfs.clone();
+        let st = Arc::clone(store);
+        let camp = Arc::clone(campaign);
+        let block_res = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(1024);
+            let mut progress_updates: Vec<(String, u32, u8, bool)> = Vec::new();
+            let handled = crate::campaign_api::try_handle_campaign_route(
+                &mut out,
+                method_is_post,
+                method_is_get_or_head,
+                head_only,
+                keep_alive,
+                &path_owned,
+                &query_owned,
+                &body_owned,
+                tok_owned.as_deref(),
+                vfs_opt.as_ref(),
+                &st,
+                &camp,
+                |username, rp, license_level, unlock_all| {
+                    if let Some(key) = ServerRegistry::normalize_user_key(username) {
+                        progress_updates.push((key, rp, license_level, unlock_all));
+                    }
+                },
+            )?;
+            Ok::<(bool, Vec<u8>, Vec<(String, u32, u8, bool)>), io::Error>((
+                handled,
+                out,
+                progress_updates,
+            ))
+        })
+        .await
+        .map_err(|e| io::Error::new(ErrorKind::Other, format!("campaign task join: {e}")))??;
+
+        let (handled, out, progress_updates) = block_res;
+        for (user_key, rp, license_level, unlock_all) in progress_updates {
+            registry
+                .update_user_progress(&user_key, rp, Some(license_level), Some(unlock_all))
+                .await;
+        }
+        if handled {
+            writer.extend_from_slice(&out);
+            return Ok(());
+        }
     }
 
     if path == "/api/diag" && req.method == Method::Post {
@@ -1011,13 +1173,22 @@ fn dispatch_api(
         let claim_id = json_str(&body_str, "claimId")
             .map(|s| s.trim().chars().take(64).collect::<String>())
             .filter(|s| !s.is_empty());
-        return match store.login_or_register(&username, password.as_deref()) {
+        let st = Arc::clone(store);
+        let login_res = tokio::task::spawn_blocking(move || {
+            st.login_or_register(&username, password.as_deref())
+        })
+        .await
+        .map_err(|e| io::Error::new(ErrorKind::Other, format!("login task: {e}")))?;
+        return match login_res {
             Ok(out) => {
-                if let Err(reason) =
-                    acquire_user_session(room_tx, &out.profile.username, claim_id)
+                if let Err(reason) = registry
+                    .acquire_user_session(&out.profile.username, claim_id)
+                    .await
                 {
                     // Revoke only this newly minted token (never touches the active session's token).
-                    let _ = store.logout_session(&out.token);
+                    let st2 = Arc::clone(store);
+                    let tok_drop = out.token.clone();
+                    let _ = tokio::task::spawn_blocking(move || st2.logout_session(&tok_drop)).await;
                     return write_session_conflict(
                         writer,
                         &reason,
@@ -1046,14 +1217,15 @@ fn dispatch_api(
 
     if path == "/api/auth/logout" && req.method == Method::Post {
         let tok_opt = bearer_token(req)
-            .or_else(|| query_param(query, "token"));
+            .or_else(|| query_param(query, "token"))
+            .map(str::to_string);
         if let Some(tok) = tok_opt {
-            if let Ok(Some(uname)) = store.logout_session(tok) {
-                if let Some(key) = RoomHub::normalize_user_key(&uname) {
-                    let _ = room_tx.send(HubEvent::ReleaseSession {
-                        user_key: key,
-                        claim_id: None,
-                    });
+            let st = Arc::clone(store);
+            if let Ok(Ok(Some(uname))) =
+                tokio::task::spawn_blocking(move || st.logout_session(&tok)).await
+            {
+                if let Some(key) = ServerRegistry::normalize_user_key(&uname) {
+                    registry.release_user_session(&key, None).await;
                 }
             }
         }
@@ -1065,7 +1237,8 @@ fn dispatch_api(
         // live WS owned by THIS specific tab `claim` IMMEDIATELY (without revoking the persistent
         // login token and WITHOUT disturbing another active tab when a blocked tab closes!).
         let tok_opt = bearer_token(req)
-            .or_else(|| query_param(query, "token"));
+            .or_else(|| query_param(query, "token"))
+            .map(str::to_string);
         let body_str = String::from_utf8_lossy(&req.body);
         let claim_id = query_param(query, "claim")
             .and_then(percent_decode)
@@ -1073,12 +1246,12 @@ fn dispatch_api(
             .map(|s| s.trim().chars().take(64).collect::<String>())
             .filter(|s| !s.is_empty());
         if let Some(tok) = tok_opt {
-            if let Ok(Some(profile)) = store.resolve_session(tok) {
-                if let Some(key) = RoomHub::normalize_user_key(&profile.username) {
-                    let _ = room_tx.send(HubEvent::ReleaseSession {
-                        user_key: key,
-                        claim_id,
-                    });
+            let st = Arc::clone(store);
+            if let Ok(Ok(Some(profile))) =
+                tokio::task::spawn_blocking(move || st.resolve_session(&tok)).await
+            {
+                if let Some(key) = ServerRegistry::normalize_user_key(&profile.username) {
+                    registry.release_user_session(&key, claim_id.as_deref()).await;
                 }
             }
         }
@@ -1088,7 +1261,7 @@ fn dispatch_api(
     if path == "/api/session/claim" && req.method == Method::Post {
         // Acquires or refreshes the per-account loading lease while the client downloads WASM &
         // `.rho` packs on the login loading page, immediately blocking simultaneous 2nd tabs/devices!
-        let Some(tok) = bearer_token(req) else {
+        let Some(tok) = bearer_token(req).map(str::to_string) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
         let body_str = String::from_utf8_lossy(&req.body);
@@ -1098,9 +1271,16 @@ fn dispatch_api(
         else {
             return write_json_err(writer, 400, "Bad Request", "claimId is required", req.keep_alive);
         };
-        return match store.resolve_session(tok) {
+        let st = Arc::clone(store);
+        let res = tokio::task::spawn_blocking(move || st.resolve_session(&tok))
+            .await
+            .map_err(|e| io::Error::new(ErrorKind::Other, format!("claim task: {e}")))?;
+        return match res {
             Ok(Some(profile)) => {
-                match acquire_user_session(room_tx, &profile.username, Some(claim_id)) {
+                match registry
+                    .acquire_user_session(&profile.username, Some(claim_id))
+                    .await
+                {
                     Ok(()) => write_json(writer, 200, "OK", "{\"ok\":true}", req.keep_alive, false),
                     Err(reason) => write_session_conflict(
                         writer,
@@ -1116,19 +1296,24 @@ fn dispatch_api(
     }
 
     if path == "/api/profile" && matches!(req.method, Method::Get | Method::Head) {
-        let Some(tok) = bearer_token(req) else {
+        let Some(tok) = bearer_token(req).map(str::to_string) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
         let claim_id = query_param(query, "claim")
             .and_then(percent_decode)
             .map(|s| s.trim().chars().take(64).collect::<String>())
             .filter(|s| !s.is_empty());
-        return match store.resolve_session(tok) {
+        let st = Arc::clone(store);
+        let res = tokio::task::spawn_blocking(move || st.resolve_session(&tok))
+            .await
+            .map_err(|e| io::Error::new(ErrorKind::Other, format!("profile task: {e}")))?;
+        return match res {
             Ok(Some(profile)) => {
                 if !head_only {
                     if let Some(cid) = claim_id {
-                        if let Err(reason) =
-                            acquire_user_session(room_tx, &profile.username, Some(cid))
+                        if let Err(reason) = registry
+                            .acquire_user_session(&profile.username, Some(cid))
+                            .await
                         {
                             return write_session_conflict(
                                 writer,
@@ -1147,14 +1332,20 @@ fn dispatch_api(
     }
 
     if path == "/api/profile/equip" && req.method == Method::Post {
-        let Some(tok) = bearer_token(req) else {
+        let Some(tok) = bearer_token(req).map(str::to_string) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
         let body_str = String::from_utf8_lossy(&req.body);
         let kart_id = json_i64(&body_str, "kartId").map(|v| v as i16);
         let kart_folder = json_str(&body_str, "kartFolder");
         let char_name = json_str(&body_str, "charName");
-        return match store.equip_loadout(tok, kart_id, kart_folder.as_deref(), char_name.as_deref()) {
+        let st = Arc::clone(store);
+        let res = tokio::task::spawn_blocking(move || {
+            st.equip_loadout(&tok, kart_id, kart_folder.as_deref(), char_name.as_deref())
+        })
+        .await
+        .map_err(|e| io::Error::new(ErrorKind::Other, format!("equip task: {e}")))?;
+        return match res {
             Ok(profile) => write_json(writer, 200, "OK", &profile.to_json(), req.keep_alive, false),
             Err(msg) => {
                 let st = if msg == "unauthorized" { (401, "Unauthorized") } else { (400, "Bad Request") };
@@ -1164,7 +1355,7 @@ fn dispatch_api(
     }
 
     if path == "/api/shop/buy" && req.method == Method::Post {
-        let Some(tok) = bearer_token(req) else {
+        let Some(tok) = bearer_token(req).map(str::to_string) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
         let body_str = String::from_utf8_lossy(&req.body);
@@ -1177,7 +1368,13 @@ fn dispatch_api(
             return write_json_err(writer, 400, "Bad Request", "itemKey is required", req.keep_alive);
         };
         let kart_folder = json_str(&body_str, "kartFolder");
-        return match store.buy_item(tok, &item_kind, &item_key, kart_folder.as_deref()) {
+        let st = Arc::clone(store);
+        let res = tokio::task::spawn_blocking(move || {
+            st.buy_item(&tok, &item_kind, &item_key, kart_folder.as_deref())
+        })
+        .await
+        .map_err(|e| io::Error::new(ErrorKind::Other, format!("buy task: {e}")))?;
+        return match res {
             Ok(profile) => write_json(writer, 200, "OK", &profile.to_json(), req.keep_alive, false),
             Err(msg) => {
                 let st = if msg == "unauthorized" { (401, "Unauthorized") } else { (400, "Bad Request") };
@@ -1187,10 +1384,15 @@ fn dispatch_api(
     }
 
     if path == "/api/runs" && req.method == Method::Post {
-        let Some(tok) = bearer_token(req) else {
+        let Some(tok) = bearer_token(req).map(str::to_string) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
-        let profile = match store.resolve_session(tok) {
+        let st = Arc::clone(store);
+        let tok_check = tok.clone();
+        let prof_res = tokio::task::spawn_blocking(move || st.resolve_session(&tok_check))
+            .await
+            .map_err(|e| io::Error::new(ErrorKind::Other, format!("runs auth task: {e}")))?;
+        let profile = match prof_res {
             Ok(Some(p)) => p,
             Ok(None) => {
                 return write_json_err(writer, 401, "Unauthorized", "unauthorized", req.keep_alive);
@@ -1245,15 +1447,21 @@ fn dispatch_api(
             rank,
             ghost_bytes,
         };
-        return match store.submit_run(tok, run_req) {
+        let st2 = Arc::clone(store);
+        let run_res = tokio::task::spawn_blocking(move || st2.submit_run(&tok, run_req))
+            .await
+            .map_err(|e| io::Error::new(ErrorKind::Other, format!("submit_run task: {e}")))?;
+        return match run_res {
             Ok(resp) => {
-                if let Some(key) = RoomHub::normalize_user_key(&resp.profile.username) {
-                    let _ = room_tx.send(HubEvent::UpdateUserProgress {
-                        user_key: key,
-                        rp: resp.profile.rp,
-                        license_level: Some(resp.profile.license_level),
-                        unlock_all: Some(resp.profile.unlock_all),
-                    });
+                if let Some(key) = ServerRegistry::normalize_user_key(&resp.profile.username) {
+                    registry
+                        .update_user_progress(
+                            &key,
+                            resp.profile.rp,
+                            Some(resp.profile.license_level),
+                            Some(resp.profile.unlock_all),
+                        )
+                        .await;
                 }
                 write_json(writer, 200, "OK", &resp.to_json(), req.keep_alive, false)
             }
@@ -1266,7 +1474,7 @@ fn dispatch_api(
 
     if let Some(asset_name) = path.strip_prefix("/api/podium_asset/") {
         if matches!(req.method, Method::Get | Method::Head) {
-            let entry: Option<(&str, bool)> = match asset_name {
+            let entry: Option<(&'static str, bool)> = match asset_name {
                 "award_indi.1s" => Some(("stuff/award/board/award_indi.1s", false)),
                 "award_team.1s" => Some(("stuff/award/board/award_team.1s", false)),
                 "award_indi.png" => Some(("zeta/cn/ppl/result/default/award_indi.png", true)),
@@ -1279,7 +1487,10 @@ fn dispatch_api(
                 return write_json_err(writer, 404, "Not Found", "unknown podium asset", req.keep_alive);
             };
             if let Some(ref vfs) = roots.vfs {
-                if let Ok(bytes) = vfs.read(vfs_path) {
+                let v = Arc::clone(vfs);
+                if let Ok(Ok(bytes)) =
+                    tokio::task::spawn_blocking(move || v.read(vfs_path)).await
+                {
                     if is_png {
                         return write_png(writer, &bytes, req.keep_alive, head_only);
                     }
@@ -1295,11 +1506,11 @@ fn dispatch_api(
                          Connection: {conn_val}\r\n\r\n",
                         bytes.len()
                     );
-                    writer.write_all(head.as_bytes())?;
+                    writer.extend_from_slice(head.as_bytes());
                     if !head_only {
-                        writer.write_all(&bytes)?;
+                        writer.extend_from_slice(&bytes);
                     }
-                    return writer.flush();
+                    return Ok(());
                 }
             }
             return write_json_err(writer, 404, "Not Found", "podium asset unavailable", req.keep_alive);
@@ -1318,15 +1529,26 @@ fn dispatch_api(
                     return write_json_err(writer, 400, "Bad Request", "invalid track folder", req.keep_alive);
                 }
                 if let Some(ref vfs) = roots.vfs {
-                    for name in [
-                        "xt_trackCard.png",
-                        "xt_trackThumb.png",
-                        "xt_minimap.png",
-                        "xt_bigmap.png",
-                    ] {
-                        if let Ok(bytes) = vfs.read(&format!("KartRider/track/{folder}/{name}")) {
-                            return write_png(writer, &bytes, req.keep_alive, head_only);
+                    let v = Arc::clone(vfs);
+                    let folder_owned = folder.to_string();
+                    let found = tokio::task::spawn_blocking(move || {
+                        for name in [
+                            "xt_trackCard.png",
+                            "xt_trackThumb.png",
+                            "xt_minimap.png",
+                            "xt_bigmap.png",
+                        ] {
+                            if let Ok(bytes) = v.read(&format!("KartRider/track/{folder_owned}/{name}")) {
+                                return Some(bytes);
+                            }
                         }
+                        None
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(bytes) = found {
+                        return write_png(writer, &bytes, req.keep_alive, head_only);
                     }
                 }
                 return write_json_err(writer, 404, "Not Found", "track preview not found", req.keep_alive);
@@ -1337,8 +1559,15 @@ fn dispatch_api(
                 let speed = query_param(query, "speed")
                     .and_then(|s| s.parse::<u8>().ok())
                     .unwrap_or(3);
-                let tok = bearer_token(req);
-                return match store.track_leaderboard(tok, track_id, speed, 10) {
+                let tok = bearer_token(req).map(str::to_string);
+                let tid = track_id.to_string();
+                let st = Arc::clone(store);
+                let res = tokio::task::spawn_blocking(move || {
+                    st.track_leaderboard(tok.as_deref(), &tid, speed, 10)
+                })
+                .await
+                .map_err(|e| io::Error::new(ErrorKind::Other, format!("lb task: {e}")))?;
+                return match res {
                     Ok(lb) => write_json(writer, 200, "OK", &lb.to_json(), req.keep_alive, head_only),
                     Err(e) => write_json_err(writer, 500, "Internal Server Error", &e, req.keep_alive),
                 };
@@ -1349,9 +1578,16 @@ fn dispatch_api(
                 let speed = query_param(query, "speed")
                     .and_then(|s| s.parse::<u8>().ok())
                     .unwrap_or(3);
-                let target = query_param(query, "target").unwrap_or("pb");
-                let tok = bearer_token(req);
-                return match store.load_track_ghost(tok, track_id, speed, target) {
+                let target = query_param(query, "target").unwrap_or("pb").to_string();
+                let tok = bearer_token(req).map(str::to_string);
+                let tid = track_id.to_string();
+                let st = Arc::clone(store);
+                let res = tokio::task::spawn_blocking(move || {
+                    st.load_track_ghost(tok.as_deref(), &tid, speed, &target)
+                })
+                .await
+                .map_err(|e| io::Error::new(ErrorKind::Other, format!("ghost task: {e}")))?;
+                return match res {
                     Ok(Some((run_id, bytes))) => {
                         write_binary_ghost(writer, &bytes, Some(run_id), req.keep_alive, head_only)
                     }
@@ -1368,10 +1604,14 @@ fn dispatch_api(
                 return write_json_err(writer, 403, "Forbidden", "cross-site denied", req.keep_alive);
             }
         }
-        let Some(tok) = bearer_token(req) else {
+        let Some(tok) = bearer_token(req).map(str::to_string) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
-        let profile = match store.resolve_session(tok) {
+        let st = Arc::clone(store);
+        let prof_res = tokio::task::spawn_blocking(move || st.resolve_session(&tok))
+            .await
+            .map_err(|e| io::Error::new(ErrorKind::Other, format!("ticket task: {e}")))?;
+        let profile = match prof_res {
             Ok(Some(p)) => p,
             Ok(None) => return write_json_err(writer, 401, "Unauthorized", "session expired", req.keep_alive),
             Err(e) => return write_json_err(writer, 500, "Internal Server Error", &e, req.keep_alive),
@@ -1394,10 +1634,15 @@ fn dispatch_api(
                 return write_json_err(writer, 403, "Forbidden", "cross-site denied", req.keep_alive);
             }
         }
-        let Some(tok) = bearer_token(req) else {
+        let Some(tok) = bearer_token(req).map(str::to_string) else {
             return write_json_err(writer, 401, "Unauthorized", "missing bearer token", req.keep_alive);
         };
-        let profile = match store.resolve_session(tok) {
+        let st = Arc::clone(store);
+        let tok_check = tok.clone();
+        let prof_res = tokio::task::spawn_blocking(move || st.resolve_session(&tok_check))
+            .await
+            .map_err(|e| io::Error::new(ErrorKind::Other, format!("engine auth task: {e}")))?;
+        let profile = match prof_res {
             Ok(Some(p)) => p,
             Ok(None) => return write_json_err(writer, 401, "Unauthorized", "session expired", req.keep_alive),
             Err(e) => return write_json_err(writer, 500, "Internal Server Error", &e, req.keep_alive),
@@ -1415,83 +1660,90 @@ fn dispatch_api(
         let Some(sn) = vault.consume_ticket(&tid, &profile.username) else {
             return write_json_err(writer, 403, "Forbidden", "invalid or expired ticket", req.keep_alive);
         };
+        let cpk_opt = json_str(&body_str, "cpk").filter(|s| !s.is_empty());
+        let vault_arc = Arc::clone(vault);
+        let enc_res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, (u16, &'static str, &'static str)> {
+            if let Some(cpk_b64) = cpk_opt {
+                let cpk_bytes = base64_decode(&cpk_b64).map_err(|_| (400, "Bad Request", "invalid cpk"))?;
+                let client_pk = p256::PublicKey::from_sec1_bytes(&cpk_bytes)
+                    .map_err(|_| (400, "Bad Request", "invalid p256 key"))?;
+                let server_sk = p256::ecdh::EphemeralSecret::random(&mut OsRng);
+                let server_pk_point = server_sk.public_key().to_encoded_point(false);
+                let qs = server_pk_point.as_bytes();
+                if qs.len() != 65 {
+                    return Err((500, "Internal Server Error", "pubkey length"));
+                }
+                let shared = server_sk.diffie_hellman(&client_pk);
+                let aad = format!("{tid}|{cn}|{sn}");
+                let mut hasher = Sha256::new();
+                hasher.update(shared.raw_secret_bytes());
+                hasher.update(b"kr-ecdh-v1|");
+                hasher.update(aad.as_bytes());
+                let key_bytes: [u8; 32] = hasher.finalize().into();
 
-        if let Some(cpk_b64) = json_str(&body_str, "cpk").filter(|s| !s.is_empty()) {
-            let Ok(cpk_bytes) = base64_decode(&cpk_b64) else {
-                return write_json_err(writer, 400, "Bad Request", "invalid cpk", req.keep_alive);
-            };
-            let Ok(client_pk) = p256::PublicKey::from_sec1_bytes(&cpk_bytes) else {
-                return write_json_err(writer, 400, "Bad Request", "invalid p256 key", req.keep_alive);
-            };
-            let server_sk = p256::ecdh::EphemeralSecret::random(&mut OsRng);
-            let server_pk_point = server_sk.public_key().to_encoded_point(false);
-            let qs = server_pk_point.as_bytes();
-            if qs.len() != 65 {
-                return write_json_err(writer, 500, "Internal Server Error", "pubkey length", req.keep_alive);
+                let mut iv = [0u8; 12];
+                getrandom::getrandom(&mut iv).map_err(|_| (500, "Internal Server Error", "rng error"))?;
+                let cipher = Aes256Gcm::new_from_slice(&key_bytes)
+                    .map_err(|_| (500, "Internal Server Error", "cipher init"))?;
+                let ct = cipher
+                    .encrypt(
+                        &Nonce::from(iv),
+                        Payload {
+                            msg: &vault_arc.engine_z,
+                            aad: aad.as_bytes(),
+                        },
+                    )
+                    .map_err(|_| (500, "Internal Server Error", "encrypt failed"))?;
+                let mut out = Vec::with_capacity(4 + 65 + 12 + ct.len());
+                out.extend_from_slice(b"KRW1");
+                out.extend_from_slice(qs);
+                out.extend_from_slice(&iv);
+                out.extend_from_slice(&ct);
+                return Ok(out);
             }
-            let shared = server_sk.diffie_hellman(&client_pk);
-            let aad = format!("{tid}|{cn}|{sn}");
-            let mut hasher = Sha256::new();
-            hasher.update(shared.raw_secret_bytes());
-            hasher.update(b"kr-ecdh-v1|");
-            hasher.update(aad.as_bytes());
-            let key_bytes: [u8; 32] = hasher.finalize().into();
 
+            // Plain-HTTP LAN fallback (`KRW2`) when browser disables `crypto.subtle` on non-localhost HTTP.
+            let mut seed = [0u8; 32];
             let mut iv = [0u8; 12];
-            if getrandom::getrandom(&mut iv).is_err() {
-                return write_json_err(writer, 500, "Internal Server Error", "rng error", req.keep_alive);
+            if getrandom::getrandom(&mut seed).is_err() || getrandom::getrandom(&mut iv).is_err() {
+                return Err((500, "Internal Server Error", "rng error"));
             }
-            let Ok(cipher) = Aes256Gcm::new_from_slice(&key_bytes) else {
-                return write_json_err(writer, 500, "Internal Server Error", "cipher init", req.keep_alive);
-            };
-            let Ok(ct) = cipher.encrypt(
-                &Nonce::from(iv),
-                Payload {
-                    msg: &vault.engine_z,
-                    aad: aad.as_bytes(),
-                },
-            ) else {
-                return write_json_err(writer, 500, "Internal Server Error", "encrypt failed", req.keep_alive);
-            };
-            let mut out = Vec::with_capacity(4 + 65 + 12 + ct.len());
-            out.extend_from_slice(b"KRW1");
-            out.extend_from_slice(qs);
+            let mut hasher = Sha256::new();
+            hasher.update(seed);
+            hasher.update(b"kr-lan-v1|");
+            hasher.update(tok.as_bytes());
+            hasher.update(b"|");
+            hasher.update(tid.as_bytes());
+            hasher.update(b"|");
+            hasher.update(cn.as_bytes());
+            hasher.update(b"|");
+            hasher.update(sn.as_bytes());
+            let key_bytes: [u8; 32] = hasher.finalize().into();
+            let mut ct = (*vault_arc.engine_z).clone();
+            chacha20_xor(&key_bytes, &iv, 1, &mut ct);
+            let mut out = Vec::with_capacity(4 + 32 + 12 + ct.len());
+            out.extend_from_slice(b"KRW2");
+            out.extend_from_slice(&seed);
             out.extend_from_slice(&iv);
             out.extend_from_slice(&ct);
-            return write_binary_opaque(writer, &out, req.keep_alive, head_only);
-        }
-
-        // Plain-HTTP LAN fallback (`KRW2`) when browser disables `crypto.subtle` on non-localhost HTTP.
-        let mut seed = [0u8; 32];
-        let mut iv = [0u8; 12];
-        if getrandom::getrandom(&mut seed).is_err() || getrandom::getrandom(&mut iv).is_err() {
-            return write_json_err(writer, 500, "Internal Server Error", "rng error", req.keep_alive);
-        }
-        let mut hasher = Sha256::new();
-        hasher.update(seed);
-        hasher.update(b"kr-lan-v1|");
-        hasher.update(tok.as_bytes());
-        hasher.update(b"|");
-        hasher.update(tid.as_bytes());
-        hasher.update(b"|");
-        hasher.update(cn.as_bytes());
-        hasher.update(b"|");
-        hasher.update(sn.as_bytes());
-        let key_bytes: [u8; 32] = hasher.finalize().into();
-        let mut ct = (*vault.engine_z).clone();
-        chacha20_xor(&key_bytes, &iv, 1, &mut ct);
-        let mut out = Vec::with_capacity(4 + 32 + 12 + ct.len());
-        out.extend_from_slice(b"KRW2");
-        out.extend_from_slice(&seed);
-        out.extend_from_slice(&iv);
-        out.extend_from_slice(&ct);
-        return write_binary_opaque(writer, &out, req.keep_alive, head_only);
+            Ok(out)
+        })
+        .await
+        .map_err(|e| io::Error::new(ErrorKind::Other, format!("engine enc task: {e}")))?;
+        return match enc_res {
+            Ok(out) => write_binary_opaque(writer, &out, req.keep_alive, head_only),
+            Err((code, reason, msg)) => write_json_err(writer, code, reason, msg, req.keep_alive),
+        };
     }
 
     if let Some(run_id_str) = path.strip_prefix("/api/ghost/") {
         if matches!(req.method, Method::Get | Method::Head) {
             if let Ok(run_id) = run_id_str.parse::<i64>() {
-                return match store.load_ghost_by_run_id(run_id) {
+                let st = Arc::clone(store);
+                let res = tokio::task::spawn_blocking(move || st.load_ghost_by_run_id(run_id))
+                    .await
+                    .map_err(|e| io::Error::new(ErrorKind::Other, format!("ghost id task: {e}")))?;
+                return match res {
                     Ok(Some(bytes)) => {
                         write_binary_ghost(writer, &bytes, Some(run_id), req.keep_alive, head_only)
                     }
@@ -1505,8 +1757,8 @@ fn dispatch_api(
     write_json_err(writer, 404, "Not Found", "unknown api route", req.keep_alive)
 }
 
-fn write_binary_opaque(
-    writer: &mut TcpStream,
+fn write_binary_opaque<W: Write>(
+    writer: &mut W,
     bytes: &[u8],
     keep_alive: bool,
     head_only: bool,
@@ -1619,20 +1871,20 @@ fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, data: &mut [
     }
 }
 
-fn stream_exact_bytes_chacha20(
-    file: &mut File,
-    writer: &mut TcpStream,
+async fn stream_exact_bytes_chacha20_async(
+    file: &mut tokio::fs::File,
+    writer: &mut OwnedWriteHalf,
     mut remaining: u64,
     key: &[u8; 32],
     nonce: &[u8; 12],
 ) -> io::Result<()> {
-    let mut buf = [0u8; IO_CHUNK_BYTES];
+    let mut buf = vec![0u8; IO_CHUNK_BYTES];
     let mut block_counter: u32 = 1;
     let mut ks = [0u8; 64];
     let mut ks_pos: usize = 64;
     while remaining > 0 {
         let to_read = (remaining as usize).min(buf.len());
-        let n = file.read(&mut buf[..to_read])?;
+        let n = file.read(&mut buf[..to_read]).await?;
         if n == 0 {
             break;
         }
@@ -1645,28 +1897,36 @@ fn stream_exact_bytes_chacha20(
             *b ^= ks[ks_pos];
             ks_pos += 1;
         }
-        writer.write_all(&buf[..n])?;
+        tokio::time::timeout(SOCKET_TIMEOUT, writer.write_all(&buf[..n]))
+            .await
+            .map_err(|_| io::Error::new(ErrorKind::TimedOut, "masked stream write timeout"))??;
         remaining -= n as u64;
     }
     Ok(())
 }
 
-fn stream_exact_bytes(file: &mut File, writer: &mut TcpStream, mut remaining: u64) -> io::Result<()> {
-    let mut buf = [0u8; IO_CHUNK_BYTES];
+async fn stream_exact_bytes_async(
+    file: &mut tokio::fs::File,
+    writer: &mut OwnedWriteHalf,
+    mut remaining: u64,
+) -> io::Result<()> {
+    let mut buf = vec![0u8; IO_CHUNK_BYTES];
     while remaining > 0 {
         let to_read = (remaining as usize).min(buf.len());
-        let n = file.read(&mut buf[..to_read])?;
+        let n = file.read(&mut buf[..to_read]).await?;
         if n == 0 {
             break;
         }
-        writer.write_all(&buf[..n])?;
+        tokio::time::timeout(SOCKET_TIMEOUT, writer.write_all(&buf[..n]))
+            .await
+            .map_err(|_| io::Error::new(ErrorKind::TimedOut, "file stream write timeout"))??;
         remaining -= n as u64;
     }
     Ok(())
 }
 
-fn write_text_error(
-    writer: &mut TcpStream,
+fn write_text_error<W: Write>(
+    writer: &mut W,
     status: u16,
     reason: &str,
     keep_alive: bool,
@@ -1876,64 +2136,8 @@ fn is_benign_disconnect(err: &io::Error) -> bool {
     )
 }
 
-fn speed_channel_name_en(speed_type: u8) -> &'static str {
-    match canonical_speed_type(speed_type) {
-        SPEED_CHANNEL_ROOKIE => "S1 Rookie",
-        SPEED_CHANNEL_L2 => "L2 Fast",
-        _ => "L1 Pro",
-    }
-}
-
-fn required_license_name_en(speed_type: u8) -> &'static str {
-    match required_license_for_speed_channel(speed_type) {
-        4 => "L2",
-        5 => "L1",
-        _ => "Rookie",
-    }
-}
-
-fn speed_channel_license_error(speed_type: u8) -> String {
-    let req = required_license_name_en(speed_type);
-    let ch = speed_channel_name_en(speed_type);
-    format!("{req} license required for {ch} channel — pass Driver License exams first")
-}
-
-struct IncomingWs {
-    conn: WsConn,
-    auth_username: Option<String>,
-    auth_rp: u32,
-    auth_license_level: u8,
-    auth_unlock_all: bool,
-    claim_id: Option<String>,
-}
-
-struct LoadingLease {
-    claim_id: String,
-    expires_at: Instant,
-}
-
-enum HubEvent {
-    Incoming(IncomingWs),
-    AcquireSession {
-        user_key: String,
-        display_name: String,
-        claim_id: Option<String>,
-        reply: Sender<Result<(), String>>,
-    },
-    ReleaseSession {
-        user_key: String,
-        claim_id: Option<String>,
-    },
-    UpdateUserProgress {
-        user_key: String,
-        rp: u32,
-        license_level: Option<u8>,
-        unlock_all: Option<bool>,
-    },
-}
-
-fn write_session_conflict(
-    writer: &mut TcpStream,
+fn write_session_conflict<W: Write>(
+    writer: &mut W,
     reason: &str,
     username: &str,
     keep_alive: bool,
@@ -1946,1513 +2150,18 @@ fn write_session_conflict(
     write_json(writer, 409, "Conflict", &json, keep_alive, false)
 }
 
-fn acquire_user_session(
-    room_tx: &Sender<HubEvent>,
-    display_name: &str,
-    claim_id: Option<String>,
-) -> Result<(), String> {
-    let Some(user_key) = RoomHub::normalize_user_key(display_name) else {
-        return Ok(());
-    };
-    let (reply_tx, reply_rx) = mpsc::channel();
-    if room_tx
-        .send(HubEvent::AcquireSession {
-            user_key,
-            display_name: display_name.trim().to_string(),
-            claim_id,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        return Ok(());
-    }
-    match reply_rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(res) => res,
-        Err(_) => Ok(()),
-    }
-}
-
-struct HubClient {
-    conn: WsConn,
-    auth_username: Option<String>,
-    auth_rp: u32,
-    auth_license_level: u8,
-    auth_unlock_all: bool,
-    claim_id: Option<String>,
-    user_key: Option<String>,
-    room_code: Option<String>,
-    slot: u8,
-    last_activity: Instant,
-    last_ping_sent: Instant,
-}
-
-const WS_IDLE_PING_SECS: u64 = 5;
-const WS_DEAD_TIMEOUT_SECS: u64 = 20;
-const LOADING_LEASE_TTL_SECS: u64 = 15;
-
-const LOAD_BARRIER_TIMEOUT_MS: u32 = 25_000;
-/// 600 ms settle buffer + exact 3.000000 s `3-2-1-GO!` countdown so all clients receive the
-/// `Racing` epoch well before `3` triggers and schedule exact sample-locked audio tones.
-const SYNC_COUNTDOWN_LEAD_US: u64 = 3_600_000;
-/// Once the first racer crosses the finish line, give remaining players 10 seconds to finish
-/// before returning the room to the Waiting Lobby with the race winner promoted to Room Owner.
-const FINISH_RETURN_WAIT_US: u64 = 10_000_000;
-/// Celebration camera settle window once every human racer has already crossed the finish line.
-const FINISH_ALL_SETTLE_US: u64 = 3_200_000;
-
-struct RoomState {
-    code: String,
-    owner_slot: u8,
-    phase: RoomPhase,
-    race_id: u32,
-    loading_started_ms: u32,
-    race_start_server_us: u64,
-    finish_countdown_end_us: u64,
-    all_finished_return_us: Option<u64>,
-    winner_slot: Option<u8>,
-    settings: RoomSettings,
-    members: Vec<(u64, RoomMember)>,
-    notice: Option<String>,
-}
-
-impl RoomState {
-    fn loaded_count(&self) -> usize {
-        self.members.iter().filter(|(_, m)| m.loaded).count()
-    }
-
-    fn all_members_loaded(&self) -> bool {
-        !self.members.is_empty() && self.members.iter().all(|(_, m)| m.loaded)
-    }
-
-    fn all_members_finished(&self) -> bool {
-        !self.members.is_empty() && self.members.iter().all(|(_, m)| m.finished)
-    }
-
-    fn finalize_race_to_lobby(&mut self) {
-        let winner = self
-            .members
-            .iter()
-            .filter(|(_, m)| m.finished && m.finish_time_ms.is_some_and(|t| t < u32::MAX))
-            .min_by_key(|(_, m)| (m.finish_time_ms.unwrap_or(u32::MAX), m.slot))
-            .map(|(_, m)| (m.slot, m.name.clone()));
-        let (winner_slot, winner_name) = winner.unwrap_or_else(|| {
-            self.members
-                .iter()
-                .find(|(_, m)| m.slot == self.owner_slot)
-                .or_else(|| self.members.first())
-                .map(|(_, m)| (m.slot, m.name.clone()))
-                .unwrap_or((self.owner_slot, "Racer".into()))
-        });
-
-        self.owner_slot = winner_slot;
-        self.phase = RoomPhase::Lobby;
-        self.loading_started_ms = 0;
-        self.race_start_server_us = 0;
-        self.finish_countdown_end_us = 0;
-        self.all_finished_return_us = None;
-        self.winner_slot = Some(winner_slot);
-        for (_, m) in &mut self.members {
-            m.is_owner = m.slot == winner_slot;
-            m.ready = m.is_owner;
-            m.loaded = false;
-            m.finished = false;
-            m.finish_time_ms = None;
-        }
-        self.notice = Some(format!(
-            "{winner_name} won! {winner_name} is now room owner"
-        ));
-    }
-
-    fn snapshot_for(&self, you_slot: u8, server_now_us: u64) -> RoomSnapshot {
-        RoomSnapshot {
-            room_code: self.code.clone(),
-            you_slot,
-            owner_slot: self.owner_slot,
-            phase: self.phase,
-            race_id: self.race_id,
-            server_now_ms: (server_now_us / 1000).min(u32::MAX as u64) as u32,
-            server_race_start_ms: (self.race_start_server_us / 1000).min(u32::MAX as u64) as u32,
-            server_now_us,
-            server_race_start_us: self.race_start_server_us,
-            finish_countdown_end_us: self.finish_countdown_end_us,
-            winner_slot: self.winner_slot,
-            settings: self.settings.clone(),
-            members: self.members.iter().map(|(_, m)| m.clone()).collect(),
-            notice: self.notice.clone(),
-        }
-    }
-
-    fn first_free_slot(&self) -> Option<u8> {
-        (0..MAX_ROOM_SLOTS as u8)
-            .find(|&s| !self.members.iter().any(|(_, m)| m.slot == s))
-    }
-
-    fn find_member_mut(&mut self, slot: u8) -> Option<&mut RoomMember> {
-        self.members.iter_mut().map(|(_, m)| m).find(|m| m.slot == slot)
-    }
-}
-
-struct RoomHub {
-    clients: HashMap<u64, HubClient>,
-    loading_leases: HashMap<String, LoadingLease>,
-    rooms: HashMap<String, RoomState>,
-    start: Instant,
-    next_client_id: u64,
-    next_room_seq: u32,
-}
-
-impl RoomHub {
-    fn new() -> Self {
-        Self {
-            clients: HashMap::new(),
-            loading_leases: HashMap::new(),
-            rooms: HashMap::new(),
-            start: Instant::now(),
-            next_client_id: 1,
-            next_room_seq: 1,
-        }
-    }
-
-    fn active_conflict_reason(display_name: &str) -> String {
-        format!(
-            "Account '{display_name}' is already active in another tab or device. Close the other session first."
-        )
-    }
-
-    /// Checks whether an existing WS client is genuinely dead (exceeded `WS_DEAD_TIMEOUT_SECS` or
-    /// failed a live TCP ping probe after `WS_IDLE_PING_SECS`). Live background tabs answer browser
-    /// WebSocket Pings automatically every 5s and are NEVER falsely evicted by a second tab!
-    fn probe_existing_ws_dead(&mut self, existing_cid: u64, now: Instant) -> bool {
-        let Some(ec) = self.clients.get_mut(&existing_cid) else {
-            return true;
-        };
-        let idle = now.duration_since(ec.last_activity);
-        if idle >= Duration::from_secs(WS_DEAD_TIMEOUT_SECS) {
-            true
-        } else if idle >= Duration::from_secs(WS_IDLE_PING_SECS) {
-            ec.conn.send_ping(b"kr").is_err() || ec.conn.flush_tx().is_err()
-        } else {
-            false
-        }
-    }
-
-    fn evict_ws_client(&mut self, cid: u64) {
-        self.remove_client_from_room(cid);
-        if let Some(mut old) = self.clients.remove(&cid) {
-            let _ = old.conn.send_close();
-            let _ = old.conn.flush_tx();
-        }
-    }
-
-    fn build_room_list_msg(&self) -> RoomServerMsg {
-        let mut rooms: Vec<RoomListing> = self
-            .rooms
-            .values()
-            .map(|r| {
-                let owner_name = r
-                    .members
-                    .iter()
-                    .find(|(_, m)| m.is_owner)
-                    .or_else(|| r.members.first())
-                    .map(|(_, m)| m.name.clone())
-                    .unwrap_or_else(|| "Host".into());
-                RoomListing {
-                    room_code: r.code.clone(),
-                    owner_name,
-                    track_id: r.settings.track_id.clone(),
-                    mode: r.settings.mode.clone(),
-                    speed_type: r.settings.speed_type,
-                    player_count: r.members.len(),
-                    max_players: MAX_ROOM_SLOTS,
-                    phase: r.phase,
-                }
-            })
-            .collect();
-        rooms.sort_by(|a, b| a.room_code.cmp(&b.room_code));
-        RoomServerMsg::RoomList { rooms }
-    }
-
-    fn broadcast_room_list_to_lobby(&mut self) {
-        let json = self.build_room_list_msg().to_json();
-        let targets: Vec<u64> = self
-            .clients
-            .iter()
-            .filter_map(|(&cid, c)| c.room_code.is_none().then_some(cid))
-            .collect();
-        for cid in targets {
-            if let Some(c) = self.clients.get_mut(&cid) {
-                let _ = c.conn.send_text(&json);
-            }
-        }
-    }
-
-    fn now_us(&self) -> u64 {
-        self.start.elapsed().as_micros().min(i64::MAX as u128) as u64
-    }
-
-    fn now_ms(&self) -> u32 {
-        (self.now_us() / 1000).min(u32::MAX as u64) as u32
-    }
-
-    fn send_server_msg(&mut self, cid: u64, msg: &RoomServerMsg) {
-        if let Some(c) = self.clients.get_mut(&cid) {
-            let _ = c.conn.send_text(&msg.to_json());
-        }
-    }
-
-    fn normalize_user_key(name: &str) -> Option<String> {
-        let trimmed: String = name.trim().chars().take(16).collect();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_ascii_lowercase())
-        }
-    }
-
-    fn find_live_user_conflict(&self, exclude_cid: Option<u64>, user_key: &str) -> Option<u64> {
-        if user_key.is_empty() {
-            return None;
-        }
-        if let Some((&cid, _)) = self.clients.iter().find(|(cid, c)| {
-            Some(**cid) != exclude_cid && c.user_key.as_deref() == Some(user_key)
-        }) {
-            return Some(cid);
-        }
-        for room in self.rooms.values() {
-            for &(mcid, ref m) in &room.members {
-                if Some(mcid) != exclude_cid && m.name.trim().eq_ignore_ascii_case(user_key) {
-                    return Some(mcid);
-                }
-            }
-        }
-        None
-    }
-
-    fn reject_duplicate_ws(conn: &mut WsConn, display_name: &str) {
-        let msg = RoomServerMsg::Kicked {
-            reason: format!(
-                "Account '{display_name}' is already active in another tab or device. Close the other session first."
-            ),
-        };
-        let _ = conn.send_text(&msg.to_json());
-        let _ = conn.send_close();
-        let _ = conn.flush_tx();
-    }
-
-    fn broadcast_room(&mut self, code: &str) {
-        let now_us = self.now_us();
-        let Some(room) = self.rooms.get(code) else {
-            return;
-        };
-        let targets: Vec<(u64, String)> = room
-            .members
-            .iter()
-            .map(|&(cid, ref m)| {
-                let snap = room.snapshot_for(m.slot, now_us);
-                (cid, RoomServerMsg::Snapshot(snap).to_json())
-            })
-            .collect();
-        for (cid, json) in targets {
-            if let Some(c) = self.clients.get_mut(&cid) {
-                let _ = c.conn.send_text(&json);
-            }
-        }
-        self.broadcast_room_list_to_lobby();
-    }
-
-    fn remove_client_from_room(&mut self, cid: u64) {
-        let Some(old_code) = self.clients.get_mut(&cid).and_then(|c| c.room_code.take()) else {
-            return;
-        };
-        let Some(room) = self.rooms.get_mut(&old_code) else {
-            return;
-        };
-        let mut removed_name = None;
-        let mut was_owner = false;
-        if let Some(idx) = room.members.iter().position(|(id, _)| *id == cid) {
-            let (_, member) = room.members.remove(idx);
-            was_owner = member.is_owner;
-            removed_name = Some(member.name);
-        }
-        if room.members.is_empty() {
-            self.rooms.remove(&old_code);
-            self.broadcast_room_list_to_lobby();
-            return;
-        }
-        if was_owner {
-            if let Some((_, next_owner)) = room.members.get_mut(0) {
-                next_owner.is_owner = true;
-                room.owner_slot = next_owner.slot;
-                room.notice = Some(format!("Host migrated to {}", next_owner.name));
-            }
-        } else if let Some(name) = removed_name {
-            room.notice = Some(format!("{name} left the room"));
-        }
-        let now_us = self.now_us();
-        if let Some(room) = self.rooms.get_mut(&old_code) {
-            if room.phase == RoomPhase::Loading && room.all_members_loaded() {
-                room.phase = RoomPhase::Racing;
-                room.race_start_server_us = now_us.saturating_add(SYNC_COUNTDOWN_LEAD_US);
-                room.notice = Some(format!(
-                    "All {} remaining racer(s) loaded — 3-2-1 GO!",
-                    room.members.len()
-                ));
-            } else if room.phase == RoomPhase::Racing && room.all_members_finished() {
-                if room.finish_countdown_end_us == 0 {
-                    room.finish_countdown_end_us = now_us.saturating_add(FINISH_ALL_SETTLE_US);
-                }
-                room.all_finished_return_us = Some(
-                    now_us
-                        .saturating_add(FINISH_ALL_SETTLE_US)
-                        .min(room.finish_countdown_end_us),
-                );
-                let all_crossed = room
-                    .members
-                    .iter()
-                    .all(|(_, m)| m.finish_time_ms.is_some_and(|t| t < u32::MAX));
-                room.notice = Some(if all_crossed {
-                    "All remaining racer(s) finished! Returning to room...".into()
-                } else {
-                    "Race over! Returning to room...".into()
-                });
-            }
-        }
-        self.broadcast_room(&old_code);
-    }
-
-    fn require_owner<'a>(&'a mut self, cid: u64) -> Option<String> {
-        let (code, slot) = match self.clients.get(&cid) {
-            Some(c) => (c.room_code.clone()?, c.slot),
-            None => return None,
-        };
-        let is_owner = self
-            .rooms
-            .get(&code)
-            .is_some_and(|r| r.owner_slot == slot);
-        if !is_owner {
-            self.send_server_msg(
-                cid,
-                &RoomServerMsg::Error {
-                    message: "Only the room owner can modify settings or start the race".into(),
-                },
-            );
-            return None;
-        }
-        Some(code)
-    }
-
-    fn handle_cmd(&mut self, cid: u64, cmd: RoomCmd) {
-        match cmd {
-            RoomCmd::ListRooms => {
-                let msg = self.build_room_list_msg();
-                self.send_server_msg(cid, &msg);
-            }
-            RoomCmd::LeaveRoom => {
-                self.remove_client_from_room(cid);
-                let msg = self.build_room_list_msg();
-                self.send_server_msg(cid, &msg);
-            }
-            RoomCmd::CreateOrJoin {
-                room_code,
-                name,
-                kart_id,
-                kart_folder,
-                char_name,
-            } => {
-                let auth_name = self
-                    .clients
-                    .get(&cid)
-                    .and_then(|c| c.auth_username.clone());
-                let clean_name: String = if let Some(uname) = auth_name {
-                    uname.trim().chars().take(16).collect()
-                } else if name.trim().is_empty() {
-                    format!("Racer{}", cid % 100)
-                } else {
-                    name.trim().chars().take(16).collect()
-                };
-                if let Some(user_key) = Self::normalize_user_key(&clean_name) {
-                    if self.find_live_user_conflict(Some(cid), &user_key).is_some() {
-                        self.remove_client_from_room(cid);
-                        if let Some(mut dup) = self.clients.remove(&cid) {
-                            Self::reject_duplicate_ws(&mut dup.conn, &clean_name);
-                        }
-                        return;
-                    }
-                    if let Some(c) = self.clients.get_mut(&cid) {
-                        c.user_key = Some(user_key);
-                    }
-                }
-                self.remove_client_from_room(cid);
-                let mut code = room_code
-                    .as_deref()
-                    .map(normalize_room_code)
-                    .unwrap_or_default();
-                if code.is_empty() {
-                    loop {
-                        let cand = format!("KR{:04}", 1000 + (self.next_room_seq % 9000));
-                        self.next_room_seq += 1;
-                        if !self.rooms.contains_key(&cand) {
-                            code = cand;
-                            break;
-                        }
-                    }
-                }
-                let clean_folder = if kart_folder.trim().is_empty() {
-                    "cotton7".to_string()
-                } else {
-                    kart_folder.trim().to_string()
-                };
-                let clean_char = if char_name.trim().is_empty() {
-                    "dao".to_string()
-                } else {
-                    char_name.trim().to_string()
-                };
-
-                let (member_rp, member_license_level, member_unlock_all) = self
-                    .clients
-                    .get(&cid)
-                    .map(|c| (c.auth_rp, c.auth_license_level, c.auth_unlock_all))
-                    .unwrap_or((0, 0, false));
-
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    if room.phase != RoomPhase::Lobby {
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: format!("Room {code} race already in progress"),
-                            },
-                        );
-                        return;
-                    }
-                    if !can_enter_speed_channel(
-                        member_license_level,
-                        member_unlock_all,
-                        room.settings.speed_type,
-                    ) {
-                        let msg = speed_channel_license_error(room.settings.speed_type);
-                        self.send_server_msg(cid, &RoomServerMsg::Error { message: msg });
-                        return;
-                    }
-                    let Some(slot) = room.first_free_slot() else {
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: format!("Room {code} is full ({MAX_ROOM_SLOTS}/{MAX_ROOM_SLOTS})"),
-                            },
-                        );
-                        return;
-                    };
-                    let red_cnt = room.members.iter().filter(|(_, m)| m.team == 0).count();
-                    let blue_cnt = room.members.iter().filter(|(_, m)| m.team == 1).count();
-                    let balanced_team = if red_cnt <= blue_cnt { 0 } else { 1 };
-                    room.members.push((
-                        cid,
-                        RoomMember {
-                            slot,
-                            name: clean_name.clone(),
-                            rp: member_rp,
-                            license_level: member_license_level,
-                            team: balanced_team,
-                            kart_id,
-                            kart_folder: clean_folder,
-                            char_name: clean_char,
-                            ready: false,
-                            loaded: false,
-                            is_owner: false,
-                            finished: false,
-                            finish_time_ms: None,
-                        },
-                    ));
-                    room.notice = Some(format!("{clean_name} joined room {code}"));
-                    if let Some(c) = self.clients.get_mut(&cid) {
-                        c.room_code = Some(code.clone());
-                        c.slot = slot;
-                    }
-                } else {
-                    let member = RoomMember {
-                        slot: 0,
-                        name: clean_name.clone(),
-                        rp: member_rp,
-                        license_level: member_license_level,
-                        team: 0,
-                        kart_id,
-                        kart_folder: clean_folder,
-                        char_name: clean_char,
-                        ready: true,
-                        loaded: false,
-                        is_owner: true,
-                        finished: false,
-                        finish_time_ms: None,
-                    };
-                    let mut initial_settings = RoomSettings::default();
-                    initial_settings.speed_type =
-                        default_speed_channel_for_license(member_license_level, member_unlock_all);
-                    self.rooms.insert(
-                        code.clone(),
-                        RoomState {
-                            code: code.clone(),
-                            owner_slot: 0,
-                            phase: RoomPhase::Lobby,
-                            race_id: 0,
-                            loading_started_ms: 0,
-                            race_start_server_us: 0,
-                            finish_countdown_end_us: 0,
-                            all_finished_return_us: None,
-                            winner_slot: None,
-                            settings: initial_settings,
-                            members: vec![(cid, member)],
-                            notice: Some(format!("{clean_name} opened room {code}")),
-                        },
-                    );
-                    if let Some(c) = self.clients.get_mut(&cid) {
-                        c.room_code = Some(code.clone());
-                        c.slot = 0;
-                    }
-                }
-                self.broadcast_room(&code);
-            }
-            RoomCmd::UpdateMember {
-                name,
-                kart_id,
-                kart_folder,
-                char_name,
-                ready,
-                team,
-            } => {
-                let Some((code, slot, auth_locked)) = self
-                    .clients
-                    .get(&cid)
-                    .and_then(|c| {
-                        c.room_code
-                            .clone()
-                            .map(|r| (r, c.slot, c.auth_username.is_some()))
-                    })
-                else {
-                    return;
-                };
-                let mut rename_to: Option<(String, String)> = None;
-                if !auth_locked {
-                    if let Some(n) = name.as_deref() {
-                        let candidate: String = n.trim().chars().take(16).collect();
-                        if let Some(key) = Self::normalize_user_key(&candidate) {
-                            if self.find_live_user_conflict(Some(cid), &key).is_some() {
-                                self.send_server_msg(
-                                    cid,
-                                    &RoomServerMsg::Error {
-                                        message: format!(
-                                            "Account '{candidate}' is already active in another session"
-                                        ),
-                                    },
-                                );
-                            } else {
-                                rename_to = Some((candidate, key));
-                            }
-                        }
-                    }
-                }
-                if let Some((ref _new_name, ref new_key)) = rename_to {
-                    if let Some(c) = self.clients.get_mut(&cid) {
-                        c.user_key = Some(new_key.clone());
-                    }
-                }
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    if let Some(m) = room.find_member_mut(slot) {
-                        if let Some((new_name, _)) = rename_to {
-                            m.name = new_name;
-                        }
-                        if let Some(kid) = kart_id {
-                            m.kart_id = kid;
-                        }
-                        if let Some(kf) = kart_folder.as_deref() {
-                            if !kf.trim().is_empty() {
-                                m.kart_folder = kf.trim().to_string();
-                            }
-                        }
-                        if let Some(ch) = char_name.as_deref() {
-                            if !ch.trim().is_empty() {
-                                m.char_name = ch.trim().to_string();
-                            }
-                        }
-                        if let Some(r) = ready {
-                            m.ready = if m.is_owner { true } else { r };
-                        }
-                        if let Some(t) = team {
-                            m.team = t.min(1);
-                        }
-                    }
-                    room.notice = None;
-                }
-                self.broadcast_room(&code);
-            }
-            RoomCmd::UpdateSettings(mut settings) => {
-                let Some(code) = self.require_owner(cid) else {
-                    return;
-                };
-                settings.speed_type = canonical_speed_type(settings.speed_type.min(5));
-                settings.ai_count = settings.ai_count.min(7);
-                if settings.track_id.trim().is_empty() {
-                    settings.track_id = "village_R01".into();
-                }
-                if settings.mode.trim().is_empty() {
-                    settings.mode = "speedindi".into();
-                }
-                // Enforce Driver License gating for BOTH the room owner and all current guests.
-                let (owner_lic, owner_unlock_all) = self
-                    .clients
-                    .get(&cid)
-                    .map(|c| (c.auth_license_level, c.auth_unlock_all))
-                    .unwrap_or((0, false));
-                if !can_enter_speed_channel(owner_lic, owner_unlock_all, settings.speed_type) {
-                    let msg = speed_channel_license_error(settings.speed_type);
-                    self.send_server_msg(cid, &RoomServerMsg::Error { message: msg });
-                    return;
-                }
-                let blocked_members: Vec<String> = self
-                    .rooms
-                    .get(&code)
-                    .map(|room| {
-                        room.members
-                            .iter()
-                            .filter_map(|(mcid, m)| {
-                                let (mlic, munlock) = self
-                                    .clients
-                                    .get(mcid)
-                                    .map(|c| (c.auth_license_level, c.auth_unlock_all))
-                                    .unwrap_or((m.license_level, false));
-                                (!can_enter_speed_channel(mlic, munlock, settings.speed_type))
-                                    .then(|| m.name.clone())
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !blocked_members.is_empty() {
-                    let req = required_license_name_en(settings.speed_type);
-                    let ch = speed_channel_name_en(settings.speed_type);
-                    self.send_server_msg(
-                        cid,
-                        &RoomServerMsg::Error {
-                            message: format!(
-                                "Cannot switch to {ch} channel: {} require {req} license",
-                                blocked_members.join(", ")
-                            ),
-                        },
-                    );
-                    return;
-                }
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    let map_or_mode_changed = !room
-                        .settings
-                        .track_id
-                        .eq_ignore_ascii_case(&settings.track_id)
-                        || !room.settings.mode.eq_ignore_ascii_case(&settings.mode)
-                        || room.settings.speed_type != settings.speed_type;
-                    room.settings = settings;
-                    if map_or_mode_changed && room.phase == RoomPhase::Lobby {
-                        let mut cleared_any = false;
-                        for (_, m) in &mut room.members {
-                            if !m.is_owner && m.ready {
-                                m.ready = false;
-                                cleared_any = true;
-                            }
-                        }
-                        room.notice = Some(if cleared_any {
-                            "Room owner changed track/mode/channel — press READY to confirm".into()
-                        } else {
-                            "Room owner updated race settings".into()
-                        });
-                    } else {
-                        room.notice = Some("Room owner updated race settings".into());
-                    }
-                }
-                self.broadcast_room(&code);
-            }
-            RoomCmd::TransferOwner { target_slot } => {
-                let Some(code) = self.require_owner(cid) else {
-                    return;
-                };
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    if room.find_member_mut(target_slot).is_none() {
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: format!("Slot {target_slot} not in room"),
-                            },
-                        );
-                        return;
-                    }
-                    let mut new_host_name = String::new();
-                    for (_, m) in &mut room.members {
-                        m.is_owner = m.slot == target_slot;
-                        if m.is_owner {
-                            m.ready = true;
-                            new_host_name = m.name.clone();
-                        }
-                    }
-                    room.owner_slot = target_slot;
-                    room.notice = Some(format!("Room host transferred to {new_host_name}"));
-                }
-                self.broadcast_room(&code);
-            }
-            RoomCmd::KickMember { target_slot } => {
-                let Some(code) = self.require_owner(cid) else {
-                    return;
-                };
-                let mut kicked_cid = None;
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    if target_slot == room.owner_slot {
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: "Room owner cannot kick themselves".into(),
-                            },
-                        );
-                        return;
-                    }
-                    if let Some(pos) = room.members.iter().position(|(_, m)| m.slot == target_slot) {
-                        let (tcid, tm) = room.members.remove(pos);
-                        kicked_cid = Some(tcid);
-                        room.notice = Some(format!("{} was removed by room owner", tm.name));
-                    }
-                    if room.phase == RoomPhase::Loading && room.all_members_loaded() {
-                        let now_us = self.start.elapsed().as_micros().min(i64::MAX as u128) as u64;
-                        room.phase = RoomPhase::Racing;
-                        room.race_start_server_us = now_us.saturating_add(SYNC_COUNTDOWN_LEAD_US);
-                        room.notice = Some(format!(
-                            "All {} remaining racer(s) loaded — 3-2-1 GO!",
-                            room.members.len()
-                        ));
-                    }
-                }
-                if let Some(tcid) = kicked_cid {
-                    if let Some(tc) = self.clients.get_mut(&tcid) {
-                        tc.room_code = None;
-                    }
-                    self.send_server_msg(
-                        tcid,
-                        &RoomServerMsg::Kicked {
-                            reason: "Removed by room owner".into(),
-                        },
-                    );
-                    self.broadcast_room(&code);
-                }
-            }
-            RoomCmd::StartRace => {
-                let Some(code) = self.require_owner(cid) else {
-                    return;
-                };
-                if let Some(room) = self.rooms.get(&code) {
-                    if room.phase == RoomPhase::Loading
-                        || (room.phase == RoomPhase::Racing && room.members.len() > 1)
-                    {
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: "A race is already in progress in this room".into(),
-                            },
-                        );
-                        return;
-                    }
-                    let member_keys: Vec<String> = room
-                        .members
-                        .iter()
-                        .filter_map(|(_, m)| Self::normalize_user_key(&m.name))
-                        .collect();
-                    let conflict = self.rooms.iter().any(|(other_code, other_room)| {
-                        other_code != &code
-                            && other_room.members.iter().any(|(_, m)| {
-                                Self::normalize_user_key(&m.name)
-                                    .is_some_and(|k| member_keys.iter().any(|mk| mk == &k))
-                            })
-                    });
-                    if conflict {
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: "A rider in this room is already active in another room"
-                                    .into(),
-                            },
-                        );
-                        return;
-                    }
-                    let unlicensed: Vec<String> = room
-                        .members
-                        .iter()
-                        .filter_map(|(mcid, m)| {
-                            let (mlic, munlock) = self
-                                .clients
-                                .get(mcid)
-                                .map(|c| (c.auth_license_level, c.auth_unlock_all))
-                                .unwrap_or((m.license_level, false));
-                            (!can_enter_speed_channel(mlic, munlock, room.settings.speed_type))
-                                .then(|| m.name.clone())
-                        })
-                        .collect();
-                    if !unlicensed.is_empty() {
-                        let req = required_license_name_en(room.settings.speed_type);
-                        let ch = speed_channel_name_en(room.settings.speed_type);
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: format!(
-                                    "Cannot start {ch} race: {} require {req} license",
-                                    unlicensed.join(", ")
-                                ),
-                            },
-                        );
-                        return;
-                    }
-                    let unready: Vec<String> = room
-                        .members
-                        .iter()
-                        .filter(|(_, m)| m.slot != room.owner_slot && !m.ready)
-                        .map(|(_, m)| m.name.clone())
-                        .collect();
-                    if !unready.is_empty() {
-                        let total_guests = room.members.len().saturating_sub(1);
-                        let ready_guests = total_guests.saturating_sub(unready.len());
-                        self.send_server_msg(
-                            cid,
-                            &RoomServerMsg::Error {
-                                message: format!(
-                                    "All players must press READY before starting ({ready_guests}/{total_guests} ready; waiting on {})",
-                                    unready.join(", ")
-                                ),
-                            },
-                        );
-                        return;
-                    }
-                }
-                let now_ms = self.now_ms();
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    room.phase = RoomPhase::Loading;
-                    room.race_id = room.race_id.saturating_add(1);
-                    room.loading_started_ms = now_ms;
-                    room.race_start_server_us = 0;
-                    room.finish_countdown_end_us = 0;
-                    room.all_finished_return_us = None;
-                    room.winner_slot = None;
-                    for (_, m) in &mut room.members {
-                        m.loaded = false;
-                        m.finished = false;
-                        m.finish_time_ms = None;
-                    }
-                    let total = room.members.len();
-                    room.notice = Some(if total <= 1 {
-                        "Loading track & audio...".into()
-                    } else {
-                        format!("Loading track & audio (0/{total} ready)...")
-                    });
-                }
-                self.broadcast_room(&code);
-            }
-            RoomCmd::ReportLoaded { race_id } => {
-                let Some((code, slot)) = self
-                    .clients
-                    .get(&cid)
-                    .and_then(|c| c.room_code.clone().map(|r| (r, c.slot)))
-                else {
-                    return;
-                };
-                let now_us = self.now_us();
-                let mut changed = false;
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    if room.phase == RoomPhase::Loading && room.race_id == race_id {
-                        if let Some(m) = room.find_member_mut(slot) {
-                            if !m.loaded {
-                                m.loaded = true;
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            let loaded = room.loaded_count();
-                            let total = room.members.len();
-                            if room.all_members_loaded() {
-                                room.phase = RoomPhase::Racing;
-                                room.race_start_server_us =
-                                    now_us.saturating_add(SYNC_COUNTDOWN_LEAD_US);
-                                room.notice = Some(if total <= 1 {
-                                    "Race starting!".into()
-                                } else {
-                                    format!("All {total} racers loaded — 3-2-1 GO!")
-                                });
-                            } else {
-                                room.notice = Some(format!(
-                                    "Waiting for all racers to finish loading ({loaded}/{total})..."
-                                ));
-                            }
-                        }
-                    }
-                }
-                if changed {
-                    self.broadcast_room(&code);
-                }
-            }
-            RoomCmd::ReportFinished {
-                race_id,
-                finish_time_ms,
-            } => {
-                let Some((code, slot)) = self
-                    .clients
-                    .get(&cid)
-                    .and_then(|c| c.room_code.clone().map(|r| (r, c.slot)))
-                else {
-                    return;
-                };
-                let now_us = self.now_us();
-                let mut changed = false;
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    if room.phase == RoomPhase::Racing && room.race_id == race_id {
-                        let mut finisher_name = String::new();
-                        if let Some(m) = room.find_member_mut(slot) {
-                            if !m.finished {
-                                m.finished = true;
-                                m.finish_time_ms = Some(finish_time_ms);
-                                finisher_name = m.name.clone();
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            if room.finish_countdown_end_us == 0 {
-                                room.finish_countdown_end_us =
-                                    now_us.saturating_add(FINISH_RETURN_WAIT_US);
-                            }
-                            let did_finish = finish_time_ms < u32::MAX;
-                            if room.all_members_finished() {
-                                room.all_finished_return_us = Some(
-                                    now_us
-                                        .saturating_add(FINISH_ALL_SETTLE_US)
-                                        .min(room.finish_countdown_end_us),
-                                );
-                                let all_crossed = room
-                                    .members
-                                    .iter()
-                                    .all(|(_, m)| m.finish_time_ms.is_some_and(|t| t < u32::MAX));
-                                room.notice = Some(if all_crossed {
-                                    format!(
-                                        "All {} racer(s) finished! Returning to room...",
-                                        room.members.len()
-                                    )
-                                } else {
-                                    "Race over! Returning to room...".into()
-                                });
-                            } else if did_finish {
-                                room.notice = Some(format!(
-                                    "{finisher_name} finished! Waiting 10s for remaining racers..."
-                                ));
-                            } else {
-                                room.notice = Some(format!(
-                                    "{finisher_name} retired! Waiting for remaining racers..."
-                                ));
-                            }
-                        }
-                    }
-                }
-                if changed {
-                    self.broadcast_room(&code);
-                }
-            }
-            RoomCmd::ReturnToLobby => {
-                let Some(code) = self.require_owner(cid) else {
-                    return;
-                };
-                if let Some(room) = self.rooms.get_mut(&code) {
-                    room.phase = RoomPhase::Lobby;
-                    room.loading_started_ms = 0;
-                    room.race_start_server_us = 0;
-                    room.finish_countdown_end_us = 0;
-                    room.all_finished_return_us = None;
-                    for (_, m) in &mut room.members {
-                        m.ready = m.is_owner;
-                        m.loaded = false;
-                        m.finished = false;
-                        m.finish_time_ms = None;
-                    }
-                    room.notice = Some("Returned to room lobby".into());
-                }
-                self.broadcast_room(&code);
-            }
-            RoomCmd::Chat { text } => {
-                let clean: String = text
-                    .trim()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(64)
-                    .collect();
-                if clean.is_empty() {
-                    return;
-                }
-                let Some((code, slot)) = self
-                    .clients
-                    .get(&cid)
-                    .and_then(|c| c.room_code.clone().map(|r| (r, c.slot)))
-                else {
-                    return;
-                };
-                let (targets, sender_name) = if let Some(room) = self.rooms.get(&code) {
-                    let name = room
-                        .members
-                        .iter()
-                        .find(|(mcid, _)| *mcid == cid)
-                        .map(|(_, m)| m.name.clone())
-                        .unwrap_or_else(|| "Racer".to_string());
-                    let cids: Vec<u64> = room.members.iter().map(|(mcid, _)| *mcid).collect();
-                    (cids, name)
-                } else {
-                    return;
-                };
-                let msg = RoomServerMsg::Chat {
-                    slot,
-                    name: sender_name,
-                    text: clean,
-                };
-                let json = msg.to_json();
-                for tcid in targets {
-                    if let Some(tc) = self.clients.get_mut(&tcid) {
-                        let _ = tc.conn.send_text(&json);
-                        let _ = tc.conn.flush_tx();
-                    }
-                }
-            }
-        }
-    }
-
-    fn handle_binary(&mut self, cid: u64, data: &[u8]) {
-        if let Some(pkt) = NetPacket::decode_datagram(data) {
-            match pkt {
-                NetPacket::TimeSyncUsReq(req) => {
-                    let resp = UdpTimeSyncUsResp {
-                        client_send_us: req.client_send_us,
-                        server_time_us: self.now_us(),
-                    }
-                    .encode();
-                    let frame = pack_relay_frame(SERVER_SENDER_SLOT, &resp);
-                    if let Some(c) = self.clients.get_mut(&cid) {
-                        let _ = c.conn.send_binary(&frame);
-                    }
-                    return;
-                }
-                NetPacket::TimeSyncReq(req) => {
-                    let resp = UdpTimeSyncResp {
-                        client_send_ms: req.client_send_ms,
-                        server_time_ms: self.now_ms(),
-                    }
-                    .encode();
-                    let frame = pack_relay_frame(SERVER_SENDER_SLOT, &resp);
-                    if let Some(c) = self.clients.get_mut(&cid) {
-                        let _ = c.conn.send_binary(&frame);
-                    }
-                    return;
-                }
-                _ => {}
-            }
-        }
-
-        let Some((code, sender_slot)) = self
-            .clients
-            .get(&cid)
-            .and_then(|c| c.room_code.clone().map(|r| (r, c.slot)))
-        else {
-            return;
-        };
-        let Some(room) = self.rooms.get(&code) else {
-            return;
-        };
-        let peer_cids: Vec<u64> = room
-            .members
-            .iter()
-            .filter_map(|&(mcid, _)| (mcid != cid).then_some(mcid))
-            .collect();
-        let frame = pack_relay_frame(sender_slot, data);
-        for peer_cid in peer_cids {
-            if let Some(peer) = self.clients.get_mut(&peer_cid) {
-                let _ = peer.conn.send_binary(&frame);
-            }
-        }
-    }
-
-    fn step(&mut self, new_rx: &Receiver<HubEvent>) -> bool {
-        let mut active = false;
-        let now = Instant::now();
-
-        // 1) Poll all existing WebSocket clients FIRST and reap any closed/timed-out sockets so
-        //    a fast browser page reload immediately frees the user's single active session slot!
-        let client_ids: Vec<u64> = self.clients.keys().copied().collect();
-        let mut inbox = Vec::new();
-        let mut cmds: Vec<(u64, RoomCmd)> = Vec::new();
-        let mut bins: Vec<(u64, Vec<u8>)> = Vec::new();
-        let mut dead: Vec<u64> = Vec::new();
-
-        for &cid in &client_ids {
-            let Some(c) = self.clients.get_mut(&cid) else {
-                continue;
-            };
-            inbox.clear();
-            match c.conn.try_read_messages(&mut inbox) {
-                Ok(closed) => {
-                    if !inbox.is_empty() {
-                        c.last_activity = now;
-                        active = true;
-                    }
-                    for msg in inbox.drain(..) {
-                        match msg {
-                            WsMessage::Text(txt) => match RoomCmd::from_json(&txt) {
-                                Some(cmd) => cmds.push((cid, cmd)),
-                                None => {
-                                    let _ = c.conn.send_text(
-                                        &RoomServerMsg::Error {
-                                            message: "Invalid room command JSON".into(),
-                                        }
-                                        .to_json(),
-                                    );
-                                }
-                            },
-                            WsMessage::Binary(bin) => bins.push((cid, bin)),
-                            WsMessage::Ping(p) => {
-                                let _ = c.conn.send_pong(&p);
-                            }
-                            WsMessage::Pong(_) => {}
-                            WsMessage::Close => {
-                                dead.push(cid);
-                                break;
-                            }
-                        }
-                    }
-                    if closed && !dead.contains(&cid) {
-                        dead.push(cid);
-                    }
-                    if !dead.contains(&cid) {
-                        if let Err(err) = c.conn.flush_tx() {
-                            if !is_benign_disconnect(&err) {
-                                dead.push(cid);
-                            }
-                        }
-                    }
-                }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                    if let Err(werr) = c.conn.flush_tx() {
-                        if !is_benign_disconnect(&werr) {
-                            dead.push(cid);
-                        }
-                    }
-                }
-                Err(_) => dead.push(cid),
-            }
-            if !dead.contains(&cid) {
-                let idle = now.duration_since(c.last_activity);
-                if idle >= Duration::from_secs(WS_DEAD_TIMEOUT_SECS) {
-                    dead.push(cid);
-                } else if idle >= Duration::from_secs(WS_IDLE_PING_SECS)
-                    && now.duration_since(c.last_ping_sent) >= Duration::from_secs(WS_IDLE_PING_SECS)
-                {
-                    c.last_ping_sent = now;
-                    if let Err(perr) = c.conn.send_ping(b"kr") {
-                        if !is_benign_disconnect(&perr) {
-                            dead.push(cid);
-                        }
-                    }
-                }
-            }
-        }
-
-        for (cid, cmd) in cmds {
-            if !dead.contains(&cid) && self.clients.contains_key(&cid) {
-                self.handle_cmd(cid, cmd);
-            }
-        }
-        for (cid, bin) in bins {
-            if !dead.contains(&cid) && self.clients.contains_key(&cid) {
-                self.handle_binary(cid, &bin);
-            }
-        }
-        for cid in dead {
-            self.remove_client_from_room(cid);
-            self.clients.remove(&cid);
-            active = true;
-        }
-        // Reap expired loading-page leases so a crashed/killed loading tab never leaves a ghost lock.
-        let before_leases = self.loading_leases.len();
-        self.loading_leases.retain(|_, lease| now < lease.expires_at);
-        if self.loading_leases.len() != before_leases {
-            active = true;
-        }
-
-        // 2) Drain hub control events (`ReleaseSession`, `UpdateUserRp`), login/loading session
-        //    claims (`AcquireSession`), and newly upgraded WS sessions (`Incoming`).
-        //    Process `ReleaseSession` & `UpdateUserRp` first so a rapid tab reload (`sendBeacon`
-        //    `/api/ws/bye?claim=...`) frees the old tab's lease/WS cleanly before the reloaded tab
-        //    acquires its fresh claim!
-        enum PendingSessionOp {
-            Acquire {
-                user_key: String,
-                display_name: String,
-                claim_id: Option<String>,
-                reply: Sender<Result<(), String>>,
-            },
-            Incoming(IncomingWs),
-        }
-        let mut pending_ops: Vec<PendingSessionOp> = Vec::new();
-        while let Ok(ev) = new_rx.try_recv() {
-            match ev {
-                HubEvent::Incoming(inc) => pending_ops.push(PendingSessionOp::Incoming(inc)),
-                HubEvent::AcquireSession {
-                    user_key,
-                    display_name,
-                    claim_id,
-                    reply,
-                } => pending_ops.push(PendingSessionOp::Acquire {
-                    user_key,
-                    display_name,
-                    claim_id,
-                    reply,
-                }),
-                HubEvent::ReleaseSession { user_key, claim_id } => {
-                    // Release matching loading lease (or all leases for user on explicit Sign Out).
-                    let should_drop_lease = self.loading_leases.get(&user_key).is_some_and(|l| {
-                        claim_id.is_none() || claim_id.as_deref() == Some(l.claim_id.as_str())
-                    });
-                    if should_drop_lease {
-                        self.loading_leases.remove(&user_key);
-                        active = true;
-                    }
-                    // Release matching live WebSocket (only matching `claim_id` when specified,
-                    // so closing a blocked 2nd tab NEVER disconnects a live 1st tab!).
-                    let matching: Vec<u64> = self
-                        .clients
-                        .iter()
-                        .filter_map(|(&cid, c)| {
-                            let same_user = c.user_key.as_deref() == Some(user_key.as_str());
-                            let claim_ok = match claim_id.as_deref() {
-                                None => true,
-                                Some(req_cid) => c.claim_id.as_deref() == Some(req_cid),
-                            };
-                            (same_user && claim_ok).then_some(cid)
-                        })
-                        .collect();
-                    for cid in matching {
-                        self.evict_ws_client(cid);
-                        active = true;
-                    }
-                }
-                HubEvent::UpdateUserProgress {
-                    user_key,
-                    rp,
-                    license_level,
-                    unlock_all,
-                } => {
-                    let mut touched_rooms: Vec<String> = Vec::new();
-                    for c in self.clients.values_mut() {
-                        if c.user_key.as_deref() == Some(user_key.as_str()) {
-                            c.auth_rp = rp;
-                            if let Some(lvl) = license_level {
-                                c.auth_license_level = lvl;
-                            }
-                            if let Some(ua) = unlock_all {
-                                c.auth_unlock_all = ua;
-                            }
-                            if let Some(ref code) = c.room_code {
-                                if let Some(room) = self.rooms.get_mut(code) {
-                                    if let Some(m) = room.find_member_mut(c.slot) {
-                                        let mut changed = false;
-                                        if m.rp != rp {
-                                            m.rp = rp;
-                                            changed = true;
-                                        }
-                                        if let Some(lvl) = license_level {
-                                            if m.license_level != lvl {
-                                                m.license_level = lvl;
-                                                changed = true;
-                                            }
-                                        }
-                                        if changed && !touched_rooms.iter().any(|x| x == code) {
-                                            touched_rooms.push(code.clone());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    for code in touched_rooms {
-                        self.broadcast_room(&code);
-                        active = true;
-                    }
-                }
-            }
-        }
-
-        // 3) Serialize all `AcquireSession` (login / loading-page claims) and `Incoming` WS
-        //    upgrades atomically in exact FIFO arrival order!
-        for op in pending_ops {
-            match op {
-                PendingSessionOp::Acquire {
-                    user_key,
-                    display_name,
-                    claim_id,
-                    reply,
-                } => {
-                    let mut blocked: Option<String> = None;
-                    if let Some(existing_cid) = self.find_live_user_conflict(None, &user_key) {
-                        let same_claim = claim_id.is_some()
-                            && self
-                                .clients
-                                .get(&existing_cid)
-                                .and_then(|c| c.claim_id.as_deref())
-                                == claim_id.as_deref();
-                        if !same_claim {
-                            if self.probe_existing_ws_dead(existing_cid, now) {
-                                self.evict_ws_client(existing_cid);
-                            } else {
-                                blocked = Some(Self::active_conflict_reason(&display_name));
-                            }
-                        }
-                    }
-                    if blocked.is_none() {
-                        if let Some(lease) = self.loading_leases.get(&user_key) {
-                            if now < lease.expires_at
-                                && claim_id.as_deref() != Some(lease.claim_id.as_str())
-                            {
-                                blocked = Some(Self::active_conflict_reason(&display_name));
-                            }
-                        }
-                    }
-                    if let Some(reason) = blocked {
-                        let _ = reply.send(Err(reason));
-                    } else {
-                        if let Some(cid) = claim_id {
-                            self.loading_leases.insert(
-                                user_key,
-                                LoadingLease {
-                                    claim_id: cid,
-                                    expires_at: now + Duration::from_secs(LOADING_LEASE_TTL_SECS),
-                                },
-                            );
-                        }
-                        let _ = reply.send(Ok(()));
-                    }
-                    active = true;
-                }
-                PendingSessionOp::Incoming(mut incoming) => {
-                    let user_key = incoming
-                        .auth_username
-                        .as_deref()
-                        .and_then(Self::normalize_user_key);
-                    if let (Some(uname), Some(key)) =
-                        (incoming.auth_username.as_deref(), user_key.as_deref())
-                    {
-                        if let Some(existing_cid) = self.find_live_user_conflict(None, key) {
-                            let same_claim = incoming.claim_id.is_some()
-                                && self
-                                    .clients
-                                    .get(&existing_cid)
-                                    .and_then(|c| c.claim_id.as_deref())
-                                    == incoming.claim_id.as_deref();
-                            if same_claim || self.probe_existing_ws_dead(existing_cid, now) {
-                                self.evict_ws_client(existing_cid);
-                            } else {
-                                Self::reject_duplicate_ws(&mut incoming.conn, uname);
-                                active = true;
-                                continue;
-                            }
-                        }
-                        if let Some(lease) = self.loading_leases.get(key) {
-                            if now < lease.expires_at
-                                && incoming.claim_id.as_deref() != Some(lease.claim_id.as_str())
-                            {
-                                Self::reject_duplicate_ws(&mut incoming.conn, uname);
-                                active = true;
-                                continue;
-                            }
-                        }
-                        // Seamlessly promote any matching loading lease into this live WS session!
-                        self.loading_leases.remove(key);
-                    }
-                    let id = self.next_client_id;
-                    self.next_client_id += 1;
-                    self.clients.insert(
-                        id,
-                        HubClient {
-                            conn: incoming.conn,
-                            auth_username: incoming.auth_username,
-                            auth_rp: incoming.auth_rp,
-                            auth_license_level: incoming.auth_license_level,
-                            auth_unlock_all: incoming.auth_unlock_all,
-                            claim_id: incoming.claim_id,
-                            user_key,
-                            room_code: None,
-                            slot: 0,
-                            last_activity: now,
-                            last_ping_sent: now,
-                        },
-                    );
-                    active = true;
-                }
-            }
-        }
-
-        // Enforce load-barrier timeout AND closed-loop 10-second post-finish return-to-room timer!
-        let now_us = self.now_us();
-        let now_ms = (now_us / 1000).min(u32::MAX as u64) as u32;
-        let mut broadcast_rooms: Vec<String> = Vec::new();
-        for (code, room) in &mut self.rooms {
-            if room.phase == RoomPhase::Loading
-                && now_ms.saturating_sub(room.loading_started_ms) >= LOAD_BARRIER_TIMEOUT_MS
-            {
-                room.phase = RoomPhase::Racing;
-                room.race_start_server_us = now_us.saturating_add(SYNC_COUNTDOWN_LEAD_US);
-                room.notice = Some("Load sync timeout — starting race!".into());
-                broadcast_rooms.push(code.clone());
-            } else if room.phase == RoomPhase::Racing
-                && room.finish_countdown_end_us > 0
-                && (now_us >= room.finish_countdown_end_us
-                    || room.all_finished_return_us.is_some_and(|t| now_us >= t))
-            {
-                room.finalize_race_to_lobby();
-                broadcast_rooms.push(code.clone());
-            }
-        }
-        for code in broadcast_rooms {
-            self.broadcast_room(&code);
-            active = true;
-        }
-
-        active
-    }
-
-    fn needs_high_precision_poll(&self) -> bool {
-        let now_us = self.now_us();
-        self.rooms.values().any(|r| {
-            r.phase == RoomPhase::Loading
-                || (r.phase == RoomPhase::Racing
-                    && r.race_start_server_us > 0
-                    && now_us <= r.race_start_server_us.saturating_add(2_000_000))
-        })
-    }
-}
-
-/// Starts the dedicated single-threaded WebSocket room & packet relay coordinator.
-fn spawn_room_hub() -> Sender<HubEvent> {
-    let (tx, rx) = mpsc::channel::<HubEvent>();
-    std::thread::Builder::new()
-        .name("kr-room-hub".into())
-        .spawn(move || {
-            let mut hub = RoomHub::new();
-            loop {
-                if !hub.step(&rx) {
-                    let sleep_us = if hub.needs_high_precision_poll() {
-                        80
-                    } else {
-                        250
-                    };
-                    std::thread::sleep(Duration::from_micros(sleep_us));
-                }
-            }
-        })
-        .expect("spawn kr-room-hub");
-    tx
-}
-
 #[cfg(test)]
 mod tests {
+    use kr_net::packets::NetPacket;
+    use kr_net::room::{
+        RoomCmd, RoomPhase, RoomServerMsg, RoomSettings, RoomSnapshot, SERVER_SENDER_SLOT,
+        SPEED_CHANNEL_L2,
+    };
+    use kr_net::ws::WsMessage;
     use super::*;
+    use kr_net::ws::WsConn;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn make_temp_roots() -> (PathBuf, PathBuf, PathBuf) {
@@ -3574,12 +2283,24 @@ mod tests {
     }
 
     fn recv_snapshot(conn: &mut WsConn) -> RoomSnapshot {
+        let start = Instant::now();
+        let mut out = Vec::new();
         loop {
-            if let WsMessage::Text(txt) = recv_next_ws(conn, Duration::from_secs(3)) {
-                if let Some(RoomServerMsg::Snapshot(snap)) = RoomServerMsg::from_json(&txt) {
-                    return snap;
+            out.clear();
+            let closed = conn.try_read_messages(&mut out).unwrap();
+            for msg in out.drain(..) {
+                if let WsMessage::Text(txt) = msg {
+                    if let Some(RoomServerMsg::Snapshot(snap)) = RoomServerMsg::from_json(&txt) {
+                        return snap;
+                    }
                 }
             }
+            assert!(!closed, "WS closed before Snapshot arrived");
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "timed out waiting for Snapshot"
+            );
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -5241,6 +3962,442 @@ mod tests {
             }
         }
         assert!(got_zh_chat, "expected Chinese UTF-8 Chat broadcast");
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn slow_lagging_client_drops_stale_relay_packets_without_blocking_other_racers() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let (base, web, data) = make_temp_roots();
+        let cfg = WebServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: Some(web),
+            data_dir: data,
+            db_path: None,
+            unlock_all: false,
+            extra_ports: Vec::new(),
+        };
+        let (listener, addr, web_root, data_root) = bind_server(&cfg).unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        std::thread::spawn(move || serve_listener_with_workers(listener, roots, store, 4));
+
+        let ws_url = format!("ws://{addr}/ws");
+        let mut host = WsConn::connect(&ws_url).unwrap();
+        let mut fast = WsConn::connect(&ws_url).unwrap();
+        let mut lagging = WsConn::connect(&ws_url).unwrap();
+
+        host.send_text(
+            &RoomCmd::CreateOrJoin {
+                room_code: Some("LAG01".into()),
+                name: "HostRacer".into(),
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+            }
+            .to_json(),
+        )
+        .unwrap();
+        let h_init = recv_snapshot(&mut host);
+        assert_eq!(h_init.you_slot, 0);
+
+        for (conn, name) in [(&mut fast, "FastRacer"), (&mut lagging, "LagRacer")] {
+            conn.send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("LAG01".into()),
+                    name: name.into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        }
+        // Drain initial join snapshots until all 3 players are seated in LAG01.
+        let wait_3 = |conn: &mut WsConn| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut buf = Vec::new();
+            while Instant::now() < deadline {
+                buf.clear();
+                let _ = conn.try_read_messages(&mut buf).unwrap();
+                for msg in buf.drain(..) {
+                    if let WsMessage::Text(txt) = msg {
+                        if let Some(RoomServerMsg::Snapshot(snap)) = RoomServerMsg::from_json(&txt) {
+                            if snap.members.len() == 3 {
+                                return;
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("timed out waiting for 3 players in room LAG01");
+        };
+        wait_3(&mut host);
+        wait_3(&mut fast);
+        wait_3(&mut lagging);
+
+        // `fast` drains continuously on its own thread; `lagging` intentionally stops reading
+        // completely so its TCP receive/send buffers and per-client bounded relay queue saturate.
+        const TOTAL_FRAMES: usize = 240;
+        const PAYLOAD_BYTES: usize = 16 * 1024; // ~3.9 MiB total -> guaranteed TCP backpressure
+        let fast_rx_count = Arc::new(AtomicUsize::new(0));
+        let fast_got_chat = Arc::new(AtomicBool::new(false));
+        let fast_rx_clone = Arc::clone(&fast_rx_count);
+        let fast_chat_clone = Arc::clone(&fast_got_chat);
+
+        let fast_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut expected_seq = 0u32;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                buf.clear();
+                let closed = fast.try_read_messages(&mut buf).unwrap();
+                assert!(!closed, "fast client disconnected unexpectedly");
+                for msg in buf.drain(..) {
+                    match msg {
+                        WsMessage::Binary(raw) => {
+                            if let Some((slot, payload)) = kr_net::room::unpack_relay_frame(&raw) {
+                                assert_eq!(slot, 0);
+                                assert_eq!(payload.len(), PAYLOAD_BYTES);
+                                let seq = u32::from_le_bytes(payload[..4].try_into().unwrap());
+                                assert_eq!(seq, expected_seq, "fast racer missed/reordered frame");
+                                expected_seq += 1;
+                                fast_rx_clone.store(expected_seq as usize, Ordering::Release);
+                            }
+                        }
+                        WsMessage::Text(txt) => {
+                            if let Some(RoomServerMsg::Chat { text, .. }) =
+                                RoomServerMsg::from_json(&txt)
+                            {
+                                if text == "no-hol-block" {
+                                    fast_chat_clone.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if fast_rx_clone.load(Ordering::Acquire) >= TOTAL_FRAMES
+                    && fast_chat_clone.load(Ordering::Acquire)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(250));
+            }
+        });
+
+        let burst_start = Instant::now();
+        let mut payload = vec![0xA5u8; PAYLOAD_BYTES];
+        for seq in 0..TOTAL_FRAMES {
+            payload[..4].copy_from_slice(&(seq as u32).to_le_bytes());
+            host.send_binary(&payload).unwrap();
+            // Pace gently to `fast`'s drain rate so `fast` never overflows its own 32-frame queue,
+            // while `lagging` reads nothing and hits full kernel + channel backpressure.
+            let pace_deadline = Instant::now() + Duration::from_secs(5);
+            while seq + 1 > fast_rx_count.load(Ordering::Acquire) + 12 {
+                assert!(
+                    Instant::now() < pace_deadline,
+                    "fast racer stalled at {}/{TOTAL_FRAMES} (lagging client blocked room!)",
+                    fast_rx_count.load(Ordering::Acquire)
+                );
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        }
+
+        // Send a reliable Chat control message immediately after the relay burst.
+        host.send_text(
+            &RoomCmd::Chat {
+                text: "no-hol-block".into(),
+            }
+            .to_json(),
+        )
+        .unwrap();
+
+        fast_thread.join().unwrap();
+        let burst_elapsed = burst_start.elapsed();
+        assert_eq!(
+            fast_rx_count.load(Ordering::Acquire),
+            TOTAL_FRAMES,
+            "fast racer must receive all {TOTAL_FRAMES} relay packets"
+        );
+        assert!(
+            fast_got_chat.load(Ordering::Acquire),
+            "fast racer must receive post-burst reliable Chat without HOL blocking"
+        );
+        assert!(
+            burst_elapsed < Duration::from_secs(5),
+            "burst took too long ({burst_elapsed:?}), lagging peer may have stalled room"
+        );
+
+        // Now let `lagging` finally drain its socket: it MUST have dropped stale relay packets
+        // rather than stalling the server, AND still receive the prioritized reliable Chat!
+        let mut lag_binary_count = 0usize;
+        let mut lag_got_chat = false;
+        let mut last_activity = Instant::now();
+        let drain_deadline = Instant::now() + Duration::from_secs(4);
+        let mut buf = Vec::new();
+        while Instant::now() < drain_deadline {
+            buf.clear();
+            let closed = lagging.try_read_messages(&mut buf).unwrap();
+            if !buf.is_empty() {
+                last_activity = Instant::now();
+                for msg in buf.drain(..) {
+                    match msg {
+                        WsMessage::Binary(raw) => {
+                            if kr_net::room::unpack_relay_frame(&raw).is_some() {
+                                lag_binary_count += 1;
+                            }
+                        }
+                        WsMessage::Text(txt) => {
+                            if let Some(RoomServerMsg::Chat { text, .. }) =
+                                RoomServerMsg::from_json(&txt)
+                            {
+                                if text == "no-hol-block" {
+                                    lag_got_chat = true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if closed || (lag_got_chat && last_activity.elapsed() > Duration::from_millis(150)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert!(
+            lag_binary_count < TOTAL_FRAMES,
+            "expected lagging client to drop stale relay packets under backpressure, but it received {lag_binary_count}/{TOTAL_FRAMES}"
+        );
+        assert!(
+            lag_got_chat,
+            "lagging client must still receive prioritized reliable Chat control frame once drained"
+        );
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn independent_rooms_run_concurrently_across_tokio_workers() {
+        let (base, web, data) = make_temp_roots();
+        let cfg = WebServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: Some(web),
+            data_dir: data,
+            db_path: None,
+            unlock_all: false,
+            extra_ports: Vec::new(),
+        };
+        let (listener, addr, web_root, data_root) = bind_server(&cfg).unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        // Explicitly exercise a 16-worker Tokio runtime matching 16-core multi-room scheduling.
+        std::thread::spawn(move || serve_listener_with_workers(listener, roots, store, 16));
+
+        const NUM_ROOMS: usize = 16;
+        const FRAMES_PER_DIR: u32 = 40;
+        let start = Instant::now();
+        let mut handles = Vec::with_capacity(NUM_ROOMS);
+
+        for room_idx in 0..NUM_ROOMS {
+            let ws_url = format!("ws://{addr}/ws");
+            handles.push(std::thread::spawn(move || {
+                let code = format!("CORE{room_idx:02}");
+                let mut host = WsConn::connect(&ws_url).unwrap();
+                let mut guest = WsConn::connect(&ws_url).unwrap();
+
+                host.send_text(
+                    &RoomCmd::CreateOrJoin {
+                        room_code: Some(code.clone()),
+                        name: format!("Host{room_idx}"),
+                        kart_id: 114,
+                        kart_folder: "cotton7".into(),
+                        char_name: "dao".into(),
+                    }
+                    .to_json(),
+                )
+                .unwrap();
+                let h0 = recv_snapshot(&mut host);
+                assert_eq!(h0.room_code, code);
+                assert_eq!(h0.you_slot, 0);
+
+                guest
+                    .send_text(
+                        &RoomCmd::CreateOrJoin {
+                            room_code: Some(code.clone()),
+                            name: format!("Guest{room_idx}"),
+                            kart_id: 114,
+                            kart_folder: "cotton7".into(),
+                            char_name: "bazzi".into(),
+                        }
+                        .to_json(),
+                    )
+                    .unwrap();
+                let g1 = recv_snapshot(&mut guest);
+                assert_eq!(g1.room_code, code);
+                assert_eq!(g1.you_slot, 1);
+                assert_eq!(g1.members.len(), 2);
+                let _ = recv_snapshot(&mut host);
+
+                // Bidirectional telemetry relay + room-scoped chat isolated to this room actor.
+                let mut host_got = 0u32;
+                let mut guest_got = 0u32;
+                let mut host_chat = false;
+                let mut guest_chat = false;
+                let expected_chat = format!("hello-from-room-{room_idx}");
+                let mut h_buf = Vec::new();
+                let mut g_buf = Vec::new();
+
+                for seq in 0..FRAMES_PER_DIR {
+                    let mut hp = [0u8; 32];
+                    hp[0] = room_idx as u8;
+                    hp[1] = 0;
+                    hp[4..8].copy_from_slice(&seq.to_le_bytes());
+                    host.send_binary(&hp).unwrap();
+
+                    let mut gp = [0u8; 32];
+                    gp[0] = room_idx as u8;
+                    gp[1] = 1;
+                    gp[4..8].copy_from_slice(&seq.to_le_bytes());
+                    guest.send_binary(&gp).unwrap();
+
+                    // Drain as we send so neither peer overflows its 32-frame bounded queue.
+                    let step_deadline = Instant::now() + Duration::from_secs(3);
+                    while (guest_got <= seq || host_got <= seq) && Instant::now() < step_deadline {
+                        g_buf.clear();
+                        let _ = guest.try_read_messages(&mut g_buf).unwrap();
+                        for m in g_buf.drain(..) {
+                            if let WsMessage::Binary(raw) = m {
+                                if let Some((slot, body)) = kr_net::room::unpack_relay_frame(&raw) {
+                                    assert_eq!(slot, 0, "room {code} wrong sender slot");
+                                    assert_eq!(
+                                        body[0], room_idx as u8,
+                                        "cross-room packet leak into {code}!"
+                                    );
+                                    guest_got += 1;
+                                }
+                            }
+                        }
+                        h_buf.clear();
+                        let _ = host.try_read_messages(&mut h_buf).unwrap();
+                        for m in h_buf.drain(..) {
+                            if let WsMessage::Binary(raw) = m {
+                                if let Some((slot, body)) = kr_net::room::unpack_relay_frame(&raw) {
+                                    assert_eq!(slot, 1, "room {code} wrong sender slot");
+                                    assert_eq!(
+                                        body[0], room_idx as u8,
+                                        "cross-room packet leak into {code}!"
+                                    );
+                                    host_got += 1;
+                                }
+                            }
+                        }
+                        if guest_got <= seq || host_got <= seq {
+                            std::thread::sleep(Duration::from_micros(250));
+                        }
+                    }
+                }
+                assert_eq!(guest_got, FRAMES_PER_DIR, "room {code} guest missing frames");
+                assert_eq!(host_got, FRAMES_PER_DIR, "room {code} host missing frames");
+
+                host.send_text(
+                    &RoomCmd::Chat {
+                        text: expected_chat.clone(),
+                    }
+                    .to_json(),
+                )
+                .unwrap();
+                let chat_deadline = Instant::now() + Duration::from_secs(3);
+                while (!host_chat || !guest_chat) && Instant::now() < chat_deadline {
+                    h_buf.clear();
+                    let _ = host.try_read_messages(&mut h_buf).unwrap();
+                    for m in h_buf.drain(..) {
+                        if let WsMessage::Text(txt) = m {
+                            if let Some(RoomServerMsg::Chat { text, .. }) =
+                                RoomServerMsg::from_json(&txt)
+                            {
+                                assert_eq!(text, expected_chat, "cross-room chat leak!");
+                                host_chat = true;
+                            }
+                        }
+                    }
+                    g_buf.clear();
+                    let _ = guest.try_read_messages(&mut g_buf).unwrap();
+                    for m in g_buf.drain(..) {
+                        if let WsMessage::Text(txt) = m {
+                            if let Some(RoomServerMsg::Chat { text, .. }) =
+                                RoomServerMsg::from_json(&txt)
+                            {
+                                assert_eq!(text, expected_chat, "cross-room chat leak!");
+                                guest_chat = true;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(host_chat && guest_chat, "room {code} missed isolated chat");
+
+                host.send_text(&RoomCmd::LeaveRoom.to_json()).unwrap();
+                guest.send_text(&RoomCmd::LeaveRoom.to_json()).unwrap();
+            }));
+        }
+
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "16 concurrent rooms took too long: {:?}",
+            start.elapsed()
+        );
+
+        // Verify all 16 independent room actors cleaned up and deregistered from ServerRegistry.
+        let mut obs = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        let cleanup_deadline = Instant::now() + Duration::from_secs(3);
+        let mut empty_verified = false;
+        let mut obs_buf = Vec::new();
+        while Instant::now() < cleanup_deadline {
+            obs.send_text(&RoomCmd::ListRooms.to_json()).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            obs_buf.clear();
+            let _ = obs.try_read_messages(&mut obs_buf).unwrap();
+            for msg in obs_buf.drain(..) {
+                if let WsMessage::Text(txt) = msg {
+                    if let Some(RoomServerMsg::RoomList { rooms }) = RoomServerMsg::from_json(&txt)
+                    {
+                        if rooms.is_empty() {
+                            empty_verified = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if empty_verified {
+                break;
+            }
+        }
+        assert!(
+            empty_verified,
+            "expected all 16 room actors to exit and deregister cleanly"
+        );
 
         let _ = fs::remove_dir_all(base);
     }
