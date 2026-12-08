@@ -310,6 +310,9 @@ mod tests {
             "expected >100 playable karts from itemTable.xml, got {}",
             kcat.playable().len()
         );
+        let p0 = kcat.by_id(0).expect("practice0 (kart_id=0) in catalog");
+        assert_eq!(p0.folder, "practice0");
+        assert_eq!(kcat.find("practice0").unwrap().kart_id, 0);
         let c7 = kcat.find("cotton7").expect("cotton7 in catalog");
         assert_eq!(c7.kart_id, 114);
         assert_eq!(kcat.find("114").unwrap().folder, "cotton7");

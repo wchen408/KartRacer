@@ -2132,7 +2132,7 @@ impl RaceWorld {
                     .config
                     .kart_folder
                     .clone()
-                    .unwrap_or_else(|| "cotton7".to_string());
+                    .unwrap_or_else(|| "practice0".to_string());
                 self.pending_finished_ghost = Some(kr_store::GhostTrack {
                     track_id: self.config.track_id.clone(),
                     speed_type: self.config.speed_type,

@@ -26,11 +26,12 @@ pub use ghost::{
 pub use i18n::{LocaleMeta, LocaleTable};
 pub use json::{JsonValue, load_content_json, load_content_text};
 pub use models::{
-    GloveRank, LicenseCompleteResp, LicenseProgressRow, PlayerProfile, PlayerTrackBest,
-    RaceRunRecord, STARTER_CHARS, STARTER_KART_IDS, STARTER_LUCCI, StoryCompleteResp,
-    StoryProgressRow, SubmitRunReq, SubmitRunResp, TrackLeaderboard, TrackLeaderboardEntry,
-    char_shop_price, compute_race_rewards, escape_json, glove_rank_for_rp, json_bool, json_i64,
-    json_str, json_u32_array, kart_shop_price,
+    COTTON_SRX9_KART_ID, COTTON_SRX9_PRICE, DEFAULT_KART_FOLDER, DEFAULT_KART_ID, GloveRank,
+    LicenseCompleteResp, LicenseProgressRow, PlayerProfile, PlayerTrackBest, RaceRunRecord,
+    STARTER_CHARS, STARTER_KART_IDS, STARTER_LUCCI, StoryCompleteResp, StoryProgressRow,
+    SubmitRunReq, SubmitRunResp, TrackLeaderboard, TrackLeaderboardEntry, char_shop_price,
+    compute_race_rewards, escape_json, glove_rank_for_rp, json_bool, json_i64, json_str,
+    json_u32_array, kart_shop_price,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -112,6 +112,27 @@ impl KartCatalog {
             }
         }
 
+        // Always include the classic Practice Kart (`板车` / `practice0`, `kart_id = 0`) whenever
+        // `practice0/model.1s` is present in VFS (or during unmounted web bootstrap), because
+        // original `itemTable.xml` omits built-in `kart_id = 0` from the shop item table.
+        if !seen_ids.contains(&0)
+            && (vfs_folders.contains_key("practice0") || unmounted_kart_pack)
+        {
+            let folder = vfs_folders
+                .get("practice0")
+                .cloned()
+                .unwrap_or_else(|| "practice0".to_string());
+            seen_ids.insert(0);
+            seen_folders.insert("practice0".to_string());
+            parsed.push(KartEntry {
+                kart_id: 0,
+                folder,
+                grade: 0,
+                sub_cat: 0,
+                org_color_id: 0,
+            });
+        }
+
         // 3) Order karts by engine generation (`1=C1, 2=E2, 3=G3, 4=R4, 5=PRO, 6=SR, 7=Z7, 8+=HT...`,
         //    unclassified `0` last), placing iconic flagship models first within each generation,
         //    then remaining models by ascending `kart_id`.
@@ -129,11 +150,11 @@ impl KartCatalog {
         // Fallback if VFS had no `itemTable.xml`
         if entries.is_empty() {
             entries.push(KartEntry {
-                kart_id: 114,
-                folder: "cotton7".to_string(),
-                grade: 6,
-                sub_cat: 3,
-                org_color_id: 4,
+                kart_id: 0,
+                folder: "practice0".to_string(),
+                grade: 0,
+                sub_cat: 0,
+                org_color_id: 0,
             });
         }
 

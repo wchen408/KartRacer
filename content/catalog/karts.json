@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "starterFolders": [
+    "practice0",
     "cotton7",
     "saber7",
     "cotton6",
@@ -20,6 +21,7 @@
     "burst"
   ],
   "preferredFolders": [
+    "practice0",
     "cotton7",
     "saber7",
     "cotton6",

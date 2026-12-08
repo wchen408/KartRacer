@@ -1746,11 +1746,11 @@ mod wasm_app {
         if let Some(e) = catalog.find(query) {
             return (e.kart_id, e.folder.clone());
         }
-        let fallback_id = query.parse::<i16>().unwrap_or(114).clamp(0, 1000);
+        let fallback_id = query.parse::<i16>().unwrap_or(0).clamp(0, 1000);
         let fallback_folder = catalog
             .by_id(fallback_id)
             .map(|e| e.folder.clone())
-            .unwrap_or_else(|| "cotton7".to_string());
+            .unwrap_or_else(|| "practice0".to_string());
         (fallback_id, fallback_folder)
     }
 
@@ -1935,7 +1935,7 @@ mod wasm_app {
             player_name.trim().to_string()
         };
         let clean_folder = if kart_folder.trim().is_empty() {
-            "cotton7".to_string()
+            "practice0".to_string()
         } else {
             kart_folder.trim().to_string()
         };
@@ -3643,7 +3643,7 @@ mod wasm_app {
                     .config
                     .kart_folder
                     .as_deref()
-                    .unwrap_or("cotton7");
+                    .unwrap_or("practice0");
                 let info = format!(
                     "{{\"backend\":{},\"track\":{},\"kart\":{},\"mode\":{},\"speedType\":{},\"aiCount\":{},\"localSlot\":{},\"remoteCount\":{}}}",
                     json_escape(self.backend_name),

@@ -146,9 +146,16 @@ pub fn glove_rank_for_rp(rp: u32) -> GloveRank {
     }
 }
 
-/// Starter karts granted automatically to every new account (`cotton7`, `saber7`, `cotton6`,
-/// `burst1`, `solid1`, plus 摇篮车 `couple2` SR & `couple1` PRO).
-pub const STARTER_KART_IDS: &[i16] = &[114, 221, 82, 1, 17, 264, 263];
+/// Default starting kart (`板车` / Novice Practice Kart, `kart_id = 0`, `practice0`).
+pub const DEFAULT_KART_ID: i16 = 0;
+pub const DEFAULT_KART_FOLDER: &str = "practice0";
+
+/// Ultra-rare flagship Cotton SRX-9 (`cotton7`, `kart_id = 114`) shop ID & collector price.
+pub const COTTON_SRX9_KART_ID: i16 = 114;
+pub const COTTON_SRX9_PRICE: u32 = 50_000;
+
+/// Starter karts granted automatically to every new account (`practice0` / 板车 only).
+pub const STARTER_KART_IDS: &[i16] = &[DEFAULT_KART_ID];
 
 /// Starter characters granted automatically to every new account.
 pub const STARTER_CHARS: &[&str] = &["dao", "bazzi", "dizni"];
@@ -167,12 +174,15 @@ pub fn char_shop_price(char_name: &str) -> u32 {
     }
 }
 
-/// Price in Lucci to buy a kart in My Garage Shop based on era/tier.
+/// Price in Lucci to buy a kart in My Garage Shop based on rarity/era/tier.
 pub fn kart_shop_price(kart_id: i16, kart_folder: &str) -> u32 {
     if STARTER_KART_IDS.contains(&kart_id) {
         return 0;
     }
     let f = kart_folder.to_ascii_lowercase();
+    if kart_id == COTTON_SRX9_KART_ID || f == "cotton7" {
+        return COTTON_SRX9_PRICE;
+    }
     if f.contains("z7") || f.contains("7") || kart_id >= 250 {
         5_000
     } else if f.contains("6") || f.contains("sr") || f.contains("pro") || kart_id >= 80 {
@@ -332,9 +342,10 @@ impl PlayerProfile {
         let license_level = json_i64(json, "licenseLevel").unwrap_or(0).clamp(0, 6) as u8;
         let license_exams_cleared = json_i64(json, "licenseExamsCleared").unwrap_or(0).max(0) as u32;
         let story_steps_cleared = json_i64(json, "storyStepsCleared").unwrap_or(0).max(0) as u32;
-        let equipped_kart_id = json_i64(json, "equippedKartId").unwrap_or(114) as i16;
-        let equipped_kart_folder =
-            json_str(json, "equippedKartFolder").unwrap_or_else(|| "cotton7".to_string());
+        let equipped_kart_id =
+            json_i64(json, "equippedKartId").unwrap_or(DEFAULT_KART_ID as i64) as i16;
+        let equipped_kart_folder = json_str(json, "equippedKartFolder")
+            .unwrap_or_else(|| DEFAULT_KART_FOLDER.to_string());
         let equipped_char = json_str(json, "equippedChar").unwrap_or_else(|| "dao".to_string());
         let unlock_all = json_bool(json, "unlockAll").unwrap_or(false);
         let owned_karts = json_array_slice(json, "ownedKarts")
@@ -357,9 +368,9 @@ impl PlayerProfile {
                         track_id,
                         speed_type: json_i64(obj, "speedType").unwrap_or(3) as u8,
                         best_time_ms: best_time_ms.max(0) as u32,
-                        kart_id: json_i64(obj, "kartId").unwrap_or(114) as i16,
+                        kart_id: json_i64(obj, "kartId").unwrap_or(DEFAULT_KART_ID as i64) as i16,
                         kart_folder: json_str(obj, "kartFolder")
-                            .unwrap_or_else(|| "cotton7".to_string()),
+                            .unwrap_or_else(|| DEFAULT_KART_FOLDER.to_string()),
                         char_name: json_str(obj, "charName").unwrap_or_else(|| "dao".to_string()),
                         run_id: json_i64(obj, "runId").unwrap_or(0),
                         has_ghost: json_bool(obj, "hasGhost").unwrap_or(false),
@@ -607,8 +618,9 @@ impl TrackLeaderboard {
                 track_id: json_str(obj, "trackId").unwrap_or_else(|| track_id.clone()),
                 speed_type: json_i64(obj, "speedType").unwrap_or(speed_type as i64) as u8,
                 best_time_ms: json_i64(obj, "bestTimeMs")?.max(0) as u32,
-                kart_id: json_i64(obj, "kartId").unwrap_or(114) as i16,
-                kart_folder: json_str(obj, "kartFolder").unwrap_or_else(|| "cotton7".to_string()),
+                kart_id: json_i64(obj, "kartId").unwrap_or(DEFAULT_KART_ID as i64) as i16,
+                kart_folder: json_str(obj, "kartFolder")
+                    .unwrap_or_else(|| DEFAULT_KART_FOLDER.to_string()),
                 char_name: json_str(obj, "charName").unwrap_or_else(|| "dao".to_string()),
                 run_id: json_i64(obj, "runId").unwrap_or(0),
                 has_ghost: json_bool(obj, "hasGhost").unwrap_or(false),
@@ -624,9 +636,9 @@ impl TrackLeaderboard {
                         rank: json_i64(obj, "rank").unwrap_or((top_records.len() + 1) as i64) as u32,
                         username,
                         best_time_ms: best_time_ms.max(0) as u32,
-                        kart_id: json_i64(obj, "kartId").unwrap_or(114) as i16,
+                        kart_id: json_i64(obj, "kartId").unwrap_or(DEFAULT_KART_ID as i64) as i16,
                         kart_folder: json_str(obj, "kartFolder")
-                            .unwrap_or_else(|| "cotton7".to_string()),
+                            .unwrap_or_else(|| DEFAULT_KART_FOLDER.to_string()),
                         char_name: json_str(obj, "charName").unwrap_or_else(|| "dao".to_string()),
                         run_id: json_i64(obj, "runId").unwrap_or(0),
                         has_ghost: json_bool(obj, "hasGhost").unwrap_or(false),
