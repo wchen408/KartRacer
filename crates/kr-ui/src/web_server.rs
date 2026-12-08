@@ -2352,6 +2352,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -2370,6 +2372,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -2819,6 +2823,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -2835,6 +2841,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -2981,6 +2989,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -3016,6 +3026,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -3055,6 +3067,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -3183,6 +3197,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -3245,6 +3261,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -3260,6 +3278,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -3808,6 +3828,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -3878,6 +3900,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -3909,6 +3933,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -3940,6 +3966,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4065,6 +4093,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -4080,6 +4110,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4294,6 +4326,8 @@ mod tests {
                         kart_id: 114,
                         kart_folder: "cotton7".into(),
                         char_name: "dao".into(),
+                        room_name: None,
+                        password: None,
                     }
                     .to_json(),
                 )
@@ -4310,6 +4344,8 @@ mod tests {
                             kart_id: 114,
                             kart_folder: "cotton7".into(),
                             char_name: "bazzi".into(),
+                            room_name: None,
+                            password: None,
                         }
                         .to_json(),
                     )
@@ -4495,6 +4531,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -4511,6 +4549,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4607,6 +4647,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -4623,6 +4665,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4666,6 +4710,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dizni".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4707,6 +4753,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "marid".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4894,6 +4942,8 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: None,
+                password: None,
             }
             .to_json(),
         )
@@ -4915,6 +4965,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4948,6 +5000,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4967,6 +5021,8 @@ mod tests {
                     kart_id: 114,
                     kart_folder: "cotton7".into(),
                     char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
                 }
                 .to_json(),
             )
@@ -4992,6 +5048,228 @@ mod tests {
             err_msg.as_deref().is_some_and(|e| e.contains("full")),
             "9th player should be rejected as full, got: {err_msg:?}"
         );
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn room_custom_name_and_password_enforcement_and_owner_updates() {
+        let base = std::env::temp_dir().join(format!(
+            "kr_room_pw_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let web_root = base.join("web");
+        let data_root = base.join("data");
+        fs::create_dir_all(&web_root).unwrap();
+        fs::create_dir_all(&data_root).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        let recv_error = |conn: &mut WsConn| -> String {
+            let dl = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < dl {
+                let mut msgs = Vec::new();
+                let _ = conn.try_read_messages(&mut msgs);
+                for m in msgs {
+                    if let WsMessage::Text(t) = m {
+                        if let Some(RoomServerMsg::Error { message }) = RoomServerMsg::from_json(&t)
+                        {
+                            return message;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for RoomServerMsg::Error");
+        };
+
+        let recv_room_list = |conn: &mut WsConn,
+                              want_code: &str|
+         -> (Vec<kr_net::room::RoomListing>, String) {
+            let dl = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < dl {
+                let mut msgs = Vec::new();
+                let _ = conn.try_read_messages(&mut msgs);
+                for m in msgs {
+                    if let WsMessage::Text(t) = m {
+                        if let Some(RoomServerMsg::RoomList { rooms }) =
+                            RoomServerMsg::from_json(&t)
+                        {
+                            if rooms.iter().any(|r| r.room_code == want_code) {
+                                return (rooms, t);
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for RoomList containing {want_code}");
+        };
+
+        // 1) Host creates a password-protected room with a custom bilingual room name.
+        let mut host = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        let mut lobby = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        host.send_text(
+            &RoomCmd::CreateOrJoin {
+                room_code: Some("LOCK77".into()),
+                name: "HostDao".into(),
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+                room_name: Some("城镇高速 VIP".into()),
+                password: Some("kart99".into()),
+            }
+            .to_json(),
+        )
+        .unwrap();
+        let h_snap = recv_snapshot(&mut host);
+        assert_eq!(h_snap.room_code, "LOCK77");
+        assert_eq!(h_snap.room_name, "城镇高速 VIP");
+        assert!(h_snap.has_password);
+        assert!(
+            !h_snap.to_json().contains("kart99"),
+            "RoomSnapshot JSON must NEVER expose plaintext password"
+        );
+
+        // Lobby client sees custom room_name & has_password=true, with zero plaintext password leak!
+        lobby.send_text(&RoomCmd::ListRooms.to_json()).unwrap();
+        let (rooms, raw_list_json) = recv_room_list(&mut lobby, "LOCK77");
+        let entry = rooms.iter().find(|r| r.room_code == "LOCK77").unwrap();
+        assert_eq!(entry.room_name, "城镇高速 VIP");
+        assert!(entry.has_password);
+        assert!(
+            !raw_list_json.contains("kart99"),
+            "RoomList JSON must NEVER expose plaintext password"
+        );
+
+        // 2) Guest trying to join WITHOUT password -> rejected ("Room password required").
+        let mut guest = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        guest
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("LOCK77".into()),
+                    name: "GuestBazzi".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                    room_name: None,
+                    password: None,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let err_missing = recv_error(&mut guest);
+        assert!(
+            err_missing.to_ascii_lowercase().contains("password required"),
+            "expected password required error, got: {err_missing}"
+        );
+
+        // 3) Guest trying to join with WRONG password -> rejected ("Incorrect room password").
+        guest
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("LOCK77".into()),
+                    name: "GuestBazzi".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                    room_name: None,
+                    password: Some("wrongpass".into()),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let err_wrong = recv_error(&mut guest);
+        assert!(
+            err_wrong.to_ascii_lowercase().contains("incorrect room password"),
+            "expected incorrect room password error, got: {err_wrong}"
+        );
+
+        // 4) Guest joining with CORRECT password -> succeeds!
+        guest
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("LOCK77".into()),
+                    name: "GuestBazzi".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                    room_name: None,
+                    password: Some("kart99".into()),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let g_snap = recv_snapshot(&mut guest);
+        assert_eq!(g_snap.room_code, "LOCK77");
+        assert_eq!(g_snap.room_name, "城镇高速 VIP");
+        assert!(g_snap.has_password);
+        assert_eq!(g_snap.members.len(), 2);
+        // Drain host's member-join snapshot before sending UpdateRoomMeta.
+        let h_join_snap = recv_snapshot(&mut host);
+        assert_eq!(h_join_snap.members.len(), 2);
+
+        // 5) Non-owner trying to rename or unlock the room -> rejected!
+        guest
+            .send_text(
+                &RoomCmd::UpdateRoomMeta {
+                    room_name: Some("Hacked".into()),
+                    password: Some(String::new()),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let err_non_owner = recv_error(&mut guest);
+        assert!(
+            err_non_owner.to_ascii_lowercase().contains("only the room owner"),
+            "expected owner-only error, got: {err_non_owner}"
+        );
+
+        // 6) Owner renames room & removes password -> both members + lobby see updated public room!
+        host.send_text(
+            &RoomCmd::UpdateRoomMeta {
+                room_name: Some("Open Drift Party".into()),
+                password: Some(String::new()),
+            }
+            .to_json(),
+        )
+        .unwrap();
+        let h_snap2 = recv_snapshot(&mut host);
+        assert_eq!(h_snap2.room_name, "Open Drift Party");
+        assert!(!h_snap2.has_password);
+
+        // 7) Third player can now join WITHOUT a password!
+        let mut third = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        third
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("LOCK77".into()),
+                    name: "ThirdDizni".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dizni".into(),
+                    room_name: None,
+                    password: None,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let t_snap = recv_snapshot(&mut third);
+        assert_eq!(t_snap.room_name, "Open Drift Party");
+        assert!(!t_snap.has_password);
+        assert_eq!(t_snap.members.len(), 3);
 
         let _ = fs::remove_dir_all(base);
     }

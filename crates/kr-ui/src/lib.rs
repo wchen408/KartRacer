@@ -574,6 +574,8 @@ mod tests {
             vec![
                 RoomListing {
                     room_code: "KR4F92".into(),
+                    room_name: "城镇漂移交流房".into(),
+                    has_password: true,
                     owner_name: "DAO_HOST".into(),
                     track_id: "village_R01".into(),
                     mode: "speed".into(),
@@ -584,6 +586,8 @@ mod tests {
                 },
                 RoomListing {
                     room_code: "KR8B10".into(),
+                    room_name: String::new(),
+                    has_password: false,
                     owner_name: "BAZZI_PRO".into(),
                     track_id: "northeu_R01".into(),
                     mode: "item".into(),
@@ -599,9 +603,29 @@ mod tests {
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &lobby_out);
         assert!(lobby_out.exists());
 
+        // 1b) Create Room modal & Locked Room Password Entry modal
+        session.menu.open_create_room_modal();
+        session.menu.room_modal_name = "城镇漂移交流房".into();
+        session.menu.room_modal_password = "kart88".into();
+        let create_modal_out = save_dir.join("kr_ui_modal_create_room_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &create_modal_out);
+        assert!(create_modal_out.exists());
+
+        session.menu.open_enter_password_modal("KR4F92".into());
+        session.menu.room_modal_password = "1234".into();
+        session.menu.room_modal_error = Some(
+            crate::ui_i18n::t(&session.menu.lang, "menu.err_wrong_room_password").into(),
+        );
+        let pw_modal_out = save_dir.join("kr_ui_modal_enter_pw_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &pw_modal_out);
+        assert!(pw_modal_out.exists());
+        session.menu.modal = RoomModal::None;
+
         // 2) Waiting Room screen (`stage_gameReady` layout) with host + peer + 1 AI bot
         session.menu.apply_room_snapshot(RoomSnapshot {
             room_code: "KR4F92".into(),
+            room_name: "城镇漂移交流房".into(),
+            has_password: true,
             you_slot: 0,
             owner_slot: 0,
             phase: NetRoomPhase::Lobby,
@@ -658,6 +682,13 @@ mod tests {
         let room_out = save_dir.join("kr_ui_room_1080p.png");
         session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &room_out);
         assert!(room_out.exists());
+
+        // 2a) Owner Room Settings modal (`EditRoom`) over Waiting Room
+        session.menu.open_edit_room_modal();
+        let edit_modal_out = save_dir.join("kr_ui_modal_edit_room_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &edit_modal_out);
+        assert!(edit_modal_out.exists());
+        session.menu.modal = RoomModal::None;
 
         // 2b) Waiting Room with live speech bubbles + authentic f21.1s hand-wave animation!
         session.menu.chat_focused = true;

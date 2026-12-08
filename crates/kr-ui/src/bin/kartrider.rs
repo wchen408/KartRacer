@@ -560,6 +560,8 @@ impl NativeWsClient {
             kart_id,
             kart_folder: kart_folder.clone(),
             char_name: "dao".to_string(),
+            room_name: None,
+            password: None,
         };
         conn.send_text(&join.to_json())
             .map_err(|e| format!("send CreateOrJoin: {e}"))?;
@@ -664,12 +666,14 @@ impl NativeWsClient {
                 && self.calibrating_race_id == snap.race_id
                 && self.reported_loaded_race_id != snap.race_id;
             if is_calibrating {
-                ping_gap_ms = 22;
+                ping_gap_ms = self.clock.calibration_probe_gap_ms();
                 let cal_elapsed = self
                     .calibrating_started_at
                     .map(|t| t.elapsed().as_millis())
                     .unwrap_or(0);
-                if self.clock.is_calibrated() || cal_elapsed >= 650 {
+                let solo_ready = snap.active_racer_count() <= 1
+                    && (self.clock.samples >= 2 || cal_elapsed >= 500);
+                if self.clock.is_calibrated() || solo_ready || cal_elapsed >= 2_200 {
                     let rid = snap.race_id;
                     self.reported_loaded_race_id = rid;
                     let _ = self
@@ -677,7 +681,7 @@ impl NativeWsClient {
                         .send_text(&RoomCmd::ReportLoaded { race_id: rid }.to_json());
                 }
             } else if snap.local_in_active_race() && snap.phase == NetRoomPhase::Loading {
-                ping_gap_ms = 75;
+                ping_gap_ms = 90;
             }
         }
         if self.last_ping_at.elapsed() >= Duration::from_millis(ping_gap_ms) {
@@ -865,7 +869,7 @@ impl NativeWsClient {
                     }
                 }
                 let now_us = self.local_now_us();
-                let server_now_us = if self.clock.samples > 0 {
+                let server_now_us = if self.clock.has_offset() {
                     self.clock.local_to_server_us(now_us)
                 } else {
                     snap.server_now_us
@@ -928,19 +932,12 @@ impl NativeWsClient {
             let rid = snap.race_id;
             self.calibrating_race_id = rid;
             self.calibrating_started_at = Some(Instant::now());
-            if snap.active_racer_count() <= 1 {
-                self.reported_loaded_race_id = rid;
-                let _ = self
-                    .conn
-                    .send_text(&RoomCmd::ReportLoaded { race_id: rid }.to_json());
-            } else {
-                self.clock.reset_for_calibration();
-                let req = UdpTimeSyncUsReq {
-                    client_send_us: self.local_now_us(),
-                }
-                .encode();
-                let _ = self.conn.send_binary(&req);
+            self.clock.reset_for_calibration();
+            let req = UdpTimeSyncUsReq {
+                client_send_us: self.local_now_us(),
             }
+            .encode();
+            let _ = self.conn.send_binary(&req);
             let _ = self.conn.flush_tx();
         }
     }
@@ -1369,7 +1366,10 @@ impl App {
             return;
         };
         match action {
-            MenuAction::CreateRoom => {
+            MenuAction::CreateRoom {
+                room_name,
+                password,
+            } => {
                 if let Some(ws) = self.ws_client.as_mut() {
                     ws.send_cmd(&RoomCmd::CreateOrJoin {
                         room_code: None,
@@ -1377,19 +1377,26 @@ impl App {
                         kart_id: sess.menu.current_kart_id(),
                         kart_folder: sess.menu.current_kart_dir().to_string(),
                         char_name: sess.menu.current_char_name().to_string(),
+                        room_name,
+                        password,
                     });
                 } else {
                     sess.menu.screen = MenuScreen::Room;
                 }
             }
-            MenuAction::JoinRoom(code) => {
+            MenuAction::JoinRoom {
+                room_code,
+                password,
+            } => {
                 if let Some(ws) = self.ws_client.as_mut() {
                     ws.send_cmd(&RoomCmd::CreateOrJoin {
-                        room_code: Some(code),
+                        room_code: Some(room_code),
                         name: sess.menu.rider_name.clone(),
                         kart_id: sess.menu.current_kart_id(),
                         kart_folder: sess.menu.current_kart_dir().to_string(),
                         char_name: sess.menu.current_char_name().to_string(),
+                        room_name: None,
+                        password,
                     });
                 } else {
                     sess.menu.status_error = Some(
@@ -1443,6 +1450,17 @@ impl App {
                 sess.ensure_menu_preview(gpu);
                 if let Some(ws) = self.ws_client.as_mut() {
                     ws.send_cmd(&RoomCmd::UpdateSettings(settings));
+                }
+            }
+            MenuAction::UpdateRoomMeta {
+                room_name,
+                password,
+            } => {
+                if let Some(ws) = self.ws_client.as_mut() {
+                    ws.send_cmd(&RoomCmd::UpdateRoomMeta {
+                        room_name,
+                        password,
+                    });
                 }
             }
             MenuAction::UpdateMember {
@@ -2240,6 +2258,8 @@ impl ApplicationHandler for App {
                                 sess.menu.server_connected = true;
                                 if let Some(snap) = ws.pending_snap_for_ui.take() {
                                     let is_lobby = snap.phase == NetRoomPhase::Lobby;
+                                    let is_racing_active =
+                                        snap.phase == NetRoomPhase::Racing && snap.local_in_active_race();
                                     let is_waiting = snap.is_waiting_for_match();
                                     let was_racing =
                                         !sess.menu.open && !sess.is_award_podium_open();
@@ -2252,9 +2272,14 @@ impl ApplicationHandler for App {
                                         )
                                         || sess.world.elapsed_race_ms() > 0;
                                     let keep_podium = sess.is_award_podium_open();
+                                    let was_in_room_menu =
+                                        sess.menu.open && sess.menu.screen == MenuScreen::Room;
                                     sess.menu.apply_room_snapshot(snap);
                                     if is_waiting && sess.menu.open {
                                         sess.menu.race_loaded = false;
+                                    }
+                                    if is_racing_active && !sess.menu.open && sess.bgm_suppressed {
+                                        sess.set_bgm_suppressed(false);
                                     }
                                     if is_lobby {
                                         if keep_podium {
@@ -2268,9 +2293,11 @@ impl ApplicationHandler for App {
                                             sess.menu.open = true;
                                             sess.menu.race_pause_open = false;
                                             sess.menu.screen = MenuScreen::Room;
-                                            sess.menu.modal = RoomModal::None;
+                                            if !was_in_room_menu {
+                                                sess.menu.modal = RoomModal::None;
+                                            }
                                             sess.menu.race_loaded = false;
-                                            sess.sync_bgm_for_stage();
+                                            sess.set_bgm_suppressed(false);
                                         }
                                     }
                                     if sess.menu.open {
@@ -2284,7 +2311,7 @@ impl ApplicationHandler for App {
                                     sess.menu.push_chat_bubble(slot, text);
                                 }
                                 if let Some(err) = ws.pending_error_for_ui.take() {
-                                    sess.menu.status_error = Some(err);
+                                    sess.menu.apply_room_error(err);
                                 }
                                 if let Some(_reason) = ws.kicked_reason.take() {
                                     ws.snapshot = None;
@@ -2296,16 +2323,26 @@ impl ApplicationHandler for App {
                                 }
                             }
                             if let Some(new_cfg) = ws_reload {
+                                // Silence lobby/track BGM while loading into a multiplayer race;
+                                // race music resumes once the room transitions to `Racing`.
+                                sess.set_bgm_suppressed(true);
                                 if let Err(err) = sess.reload_race(gpu, new_cfg, CLASSIC_ASPECT) {
                                     eprintln!("[ws] reload_race error: {err}");
                                     sess.menu.status_error = Some(err);
+                                    sess.set_bgm_suppressed(false);
                                 } else {
                                     self.race_seq = self.race_seq.wrapping_add(1);
                                     sess.menu.open = false;
                                     sess.menu.race_loaded = true;
-                                    sess.sync_bgm_for_stage();
                                     sess.world.hold_for_network_sync();
                                     if let Some(ref mut ws) = self.ws_client {
+                                        let already_racing = ws
+                                            .snapshot
+                                            .as_ref()
+                                            .is_some_and(|s| s.phase == NetRoomPhase::Racing);
+                                        if already_racing {
+                                            sess.set_bgm_suppressed(false);
+                                        }
                                         ws.report_loaded();
                                     }
                                 }

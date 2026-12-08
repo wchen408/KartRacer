@@ -46,7 +46,25 @@ export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261207-obf62";
+  const buildVer = bridge.buildVersion || "20261207-obf64";
+
+  // Bounded LRU cache of pre-decoded Retina Story/License images so backgrounds & cutscenes paint
+  // instantaneously without decode stutter.
+  const preloadedImgs = new Map();
+  function preloadCampaignImage(url) {
+    if (!url || preloadedImgs.has(url)) return;
+    const img = new Image();
+    img.decoding = "async";
+    img.src = url;
+    if (typeof img.decode === "function") {
+      img.decode().catch(() => {});
+    }
+    preloadedImgs.set(url, img);
+    if (preloadedImgs.size > 28) {
+      const oldest = preloadedImgs.keys().next().value;
+      if (oldest) preloadedImgs.delete(oldest);
+    }
+  }
 
   const ICON = {
     story: `./assets/ui/emblem-story.png?v=${buildVer}`,
@@ -548,6 +566,7 @@ export function initCampaignUi(bridge) {
 
     let detailHtml = "";
     if (selected) {
+      bridge.preloadTrackArt?.(selected.trackId);
       const lex = locExam(selected);
       const trackNice = formatTrackName(selected.trackId);
       const minimapUrl = selected.minimapFile
@@ -937,7 +956,10 @@ export function initCampaignUi(bridge) {
     showRoot();
     const lch = locChapter(ch);
     const step = ch.steps.find((s) => s.stepId === state.selectedStepId) || ch.steps[0];
-    if (step) state.selectedStepId = step.stepId;
+    if (step) {
+      state.selectedStepId = step.stepId;
+      bridge.preloadTrackArt?.(step.trackId);
+    }
     const lstep = step ? locStep(ch, step) : null;
 
     playBgm(
@@ -1253,6 +1275,21 @@ export function initCampaignUi(bridge) {
     }
 
     const bgUrl = fr.bg ? `/api/campaign_asset/scene_bg/${encodeURIComponent(fr.bg)}?v=${buildVer}` : null;
+    // Quietly pre-decode the next 2 cutscene frames' Retina backgrounds & character portraits!
+    for (let look = 1; look <= 2; look++) {
+      const nextFr = cs.frames[idx + look];
+      if (!nextFr) break;
+      if (nextFr.bg) {
+        preloadCampaignImage(`/api/campaign_asset/scene_bg/${encodeURIComponent(nextFr.bg)}?v=${buildVer}`);
+      }
+      for (const nc of nextFr.chars || []) {
+        if (nc && nc.portrait) {
+          preloadCampaignImage(
+            `/api/campaign_asset/scene_char/${encodeURIComponent(nc.portrait)}?v=${buildVer}`,
+          );
+        }
+      }
+    }
     const charsHtml = (fr.chars || [])
       .filter((c) => c.portrait)
       .map((c) => {

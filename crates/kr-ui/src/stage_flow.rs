@@ -1237,9 +1237,27 @@ impl KartRiderSession {
         Ok(mounted)
     }
 
-    /// Returns manifest `.rho`/`.krp` filenames needed for `track_id` that are not yet mounted in `vfs`.
+    /// Returns manifest `.rho`/`.krp` filenames needed for `track_id` (3D track + theme geometry
+    /// & textures only — excluding music packs so 3D streaming gets 100% of loading bandwidth).
     pub fn missing_packs_for_track(&self, track_id: &str) -> Vec<String> {
         missing_packs_for_track_in_vfs(&self.vfs, &self.catalog, track_id)
+    }
+
+    /// Returns manifest BGM `.rho`/`.krp` packs needed for `cfg` that are not yet mounted in `vfs`,
+    /// intended to stream asynchronously AFTER critical 3D track/rider packs finish loading.
+    pub fn missing_bgm_packs_for_race(&self, cfg: &RaceConfig) -> Vec<String> {
+        let mut needed = missing_bgm_packs_for_track_in_vfs(&self.vfs, &self.catalog, &cfg.track_id);
+        if cfg.mission.is_some() {
+            for arch in &self.vfs.manifest().archives {
+                if arch.file_name.eq_ignore_ascii_case("sound_bgm_single.rho")
+                    && !self.vfs.has_pack(&arch.file_name)
+                    && !needed.iter().any(|x| x.eq_ignore_ascii_case(&arch.file_name))
+                {
+                    needed.push(arch.file_name.clone());
+                }
+            }
+        }
+        needed
     }
 
     /// Returns manifest `.rho` filenames needed for `cfg` (track, theme, BGM, and all seated
@@ -1349,7 +1367,6 @@ impl KartRiderSession {
                 }
             }
             for extra_pack in [
-                "sound_bgm_single.rho",
                 "stage_challengeItem.rho",
                 "stage_challengeFlag.rho",
             ] {
@@ -1904,15 +1921,18 @@ impl KartRiderSession {
         self.ui_tex
             .ensure_track_assets(&gpu.device, &gpu.queue, &mut self.overlay, &self.vfs, &folder);
 
-        // Pre-decode core SFX (drift, boost, start boost, countdown, finish) + lobby & track BGM
-        // during load so stage transitions in WASM/native have zero decode stalls.
+        // Pre-decode core SFX (drift, boost, start boost, countdown, finish) during load so racing
+        // has zero SFX decode stalls. Skip BGM decoding/playback while loading is suppressed so
+        // music never starts prematurely during the race loading phase!
         self.world.prewarm_audio_bank(&self.vfs, &mut self.bank);
-        let _ = self.bank.load(&self.vfs, "sound/bgm/main/multi");
-        if let Some(track_bgm) = self.resolve_track_bgm_path(&self.world.config.track_id) {
-            let _ = self.bank.load(&self.vfs, &track_bgm);
-        }
         self.reset_bgm_state();
-        self.sync_bgm_for_stage();
+        if !self.bgm_suppressed {
+            let _ = self.bank.load(&self.vfs, "sound/bgm/main/multi");
+            if let Some(track_bgm) = self.resolve_track_bgm_path(&self.world.config.track_id) {
+                let _ = self.bank.load(&self.vfs, &track_bgm);
+            }
+            self.sync_bgm_for_stage();
+        }
 
         let track_obj = ["track.1s", "track_cn.1s"]
             .iter()
@@ -7242,10 +7262,13 @@ pub fn infer_theme(track_folder: &str) -> String {
 /// Shared pack resolver for both native `KartRiderSession` and progressive WebAssembly (`KrWebVfs`):
 /// returns every unmounted `.rho` / `.krp` pack required to render & score `track_id`, including:
 /// - `track_<folder>.rho` / `.krp`
+/// Returns all manifest `.rho`/`.krp` 3D track & theme packs required for `track_id` that are not
+/// yet mounted in `vfs` (intentionally excludes `sound_bgm_*` packs so 3D track loading gets full
+/// bandwidth and music streams non-blockingly after the 3D scene is ready):
+/// - `track_<folder>.rho` / `track_<folder>.krp`
 /// - primary `theme_<theme>.rho` / `.krp` + delta `theme_<theme>_p3587.krp`
 /// - every cross-referenced `texTheme` pack (`theme_<extra>.rho` / `.krp` / `_p3587.krp`)
 /// - `theme_common_p3587.krp` when loading a P3587 expansion track
-/// - `sound_bgm_<theme>.rho` / `.krp` (honoring `bgmTheme` when specified in `track.xml`)
 pub fn missing_packs_for_track_in_vfs(
     vfs: &Vfs,
     catalog: &TrackCatalog,
@@ -7263,21 +7286,6 @@ pub fn missing_packs_for_track_in_vfs(
             if !themes.iter().any(|t| t == &tl) {
                 themes.push(tl);
             }
-        }
-    }
-
-    let mut bgm_themes = vec![primary_theme.clone()];
-    if let Some(bt) = meta.and_then(|m| m.bgm_theme.as_deref()) {
-        let base = bt
-            .trim_end_matches("_2")
-            .trim_end_matches('2')
-            .to_ascii_lowercase();
-        if !base.is_empty() && !bgm_themes.iter().any(|t| t == &base) {
-            bgm_themes.push(base);
-        }
-        let exact = bt.to_ascii_lowercase();
-        if !bgm_themes.iter().any(|t| t == &exact) {
-            bgm_themes.push(exact);
         }
     }
 
@@ -7299,11 +7307,50 @@ pub fn missing_packs_for_track_in_vfs(
                 || f.eq_ignore_ascii_case(&format!("theme_{th}.krp"))
                 || (is_p3587_track && f.eq_ignore_ascii_case(&format!("theme_{th}_p3587.krp")))
         }) || (is_p3587_track && f.eq_ignore_ascii_case("theme_common_p3587.krp"));
+        if (matches_track || matches_theme)
+            && !vfs.has_pack(f)
+            && !needed.iter().any(|x: &String| x.eq_ignore_ascii_case(f))
+        {
+            needed.push(f.clone());
+        }
+    }
+    needed
+}
+
+/// Returns unmounted `sound_bgm_<theme>.rho`/`.krp` packs for `track_id` (honoring `bgmTheme`
+/// when specified in `track.xml`) so BGM can be fetched lazily without competing with 3D packs.
+pub fn missing_bgm_packs_for_track_in_vfs(
+    vfs: &Vfs,
+    catalog: &TrackCatalog,
+    track_id: &str,
+) -> Vec<String> {
+    let meta = catalog.get(track_id);
+    let folder = meta.map(|m| m.folder.as_str()).unwrap_or(track_id);
+    let primary_theme = infer_theme(folder);
+
+    let mut bgm_themes = vec![primary_theme];
+    if let Some(bt) = meta.and_then(|m| m.bgm_theme.as_deref()) {
+        let base = bt
+            .trim_end_matches("_2")
+            .trim_end_matches('2')
+            .to_ascii_lowercase();
+        if !base.is_empty() && !bgm_themes.iter().any(|t| t == &base) {
+            bgm_themes.push(base);
+        }
+        let exact = bt.to_ascii_lowercase();
+        if !bgm_themes.iter().any(|t| t == &exact) {
+            bgm_themes.push(exact);
+        }
+    }
+
+    let mut needed = Vec::new();
+    for arch in &vfs.manifest().archives {
+        let f = &arch.file_name;
         let matches_bgm = bgm_themes.iter().any(|bt| {
             f.eq_ignore_ascii_case(&format!("sound_bgm_{bt}.rho"))
                 || f.eq_ignore_ascii_case(&format!("sound_bgm_{bt}.krp"))
         });
-        if (matches_track || matches_theme || matches_bgm)
+        if matches_bgm
             && !vfs.has_pack(f)
             && !needed.iter().any(|x: &String| x.eq_ignore_ascii_case(f))
         {

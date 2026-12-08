@@ -1068,7 +1068,7 @@ mod wasm_app {
         }
 
         fn estimated_server_now_us(&self, now_us: u64, snap: &RoomSnapshot) -> i64 {
-            if self.clock.samples > 0 {
+            if self.clock.has_offset() {
                 self.clock.local_to_server_us(now_us)
             } else {
                 snap.server_now_us
@@ -1207,7 +1207,7 @@ mod wasm_app {
                 // Pre-schedule all 4 countdown SFX (`3`, `2`, `1`, `GO!`) at exact local
                 // microseconds so every client plays on the identical hardware audio sample
                 // (`±0.02 ms` at 48 kHz), completely free of 16.7 ms VSync frame jitter!
-                let local_go_us = if rc.clock.samples > 0 {
+                let local_go_us = if rc.clock.has_offset() {
                     rc.clock.server_to_local_us(snap_server_race_start_us)
                 } else {
                     now_us as i64 + remaining_us
@@ -1247,7 +1247,7 @@ mod wasm_app {
                 } else if rc.scheduled_audio_race_id == snap_race_id && remaining_us > 0 {
                     // Gently keep pending scheduled tones aligned if clock offset refines further.
                     let delta_us = local_go_us - rc.scheduled_go_local_us;
-                    if delta_us.abs() >= 100 && delta_us.abs() <= 50_000 {
+                    if delta_us.abs() >= 100 && delta_us.abs() <= 250_000 {
                         sess.mixer
                             .nudge_pending_tagged_sfx(COUNTDOWN_SFX_TAG, delta_us);
                         rc.scheduled_go_local_us = local_go_us;
@@ -1286,12 +1286,14 @@ mod wasm_app {
                         .calibrating_started_at
                         .map(|t| t.elapsed().as_millis())
                         .unwrap_or(0);
-                    if rc.clock.is_calibrated() || cal_elapsed_ms >= 650 {
+                    let solo_ready = snap.active_racer_count() <= 1
+                        && (rc.clock.samples >= 2 || cal_elapsed_ms >= 500);
+                    if rc.clock.is_calibrated() || solo_ready || cal_elapsed_ms >= 2_200 {
                         report_race_id = Some(snap.race_id);
                     }
-                    22
+                    rc.clock.calibration_probe_gap_ms() as u128
                 } else if snap.local_in_active_race() && snap.phase == NetRoomPhase::Loading {
-                    75
+                    90
                 } else if snap.local_in_active_race()
                     && snap.phase == NetRoomPhase::Racing
                     && snap.server_race_start_us > 0
@@ -1700,6 +1702,7 @@ mod wasm_app {
                 race_transition: None,
                 transition_counter: 0,
                 warm_frames_remaining: 0,
+                initial_boot_ready_pending: false,
                 cursor_pos: (0.0, 0.0),
                 left_mouse_down: false,
                 campaign_overlay_open: false,
@@ -1944,6 +1947,8 @@ mod wasm_app {
                 kart_id,
                 kart_folder: clean_folder.clone(),
                 char_name: clean_char.clone(),
+                room_name: None,
+                password: None,
             })
         };
 
@@ -2086,10 +2091,12 @@ mod wasm_app {
                                         now_us,
                                     );
                                     if let Some(ref snap) = rc.snap {
+                                        let solo_ready = snap.active_racer_count() <= 1
+                                            && rc.clock.samples >= 2;
                                         if snap.race_id > 0
                                             && rc.calibrating_race_id == snap.race_id
                                             && rc.reported_loaded_race_id != snap.race_id
-                                            && rc.clock.is_calibrated()
+                                            && (rc.clock.is_calibrated() || solo_ready)
                                         {
                                             let rid = snap.race_id;
                                             rc.reported_loaded_race_id = rid;
@@ -2207,9 +2214,9 @@ mod wasm_app {
                     && rc.calibrating_race_id == snap.race_id
                     && rc.reported_loaded_race_id != snap.race_id;
                 if is_calibrating {
-                    20
+                    rc.clock.calibration_probe_gap_ms() as u128
                 } else if snap.phase == NetRoomPhase::Loading {
-                    75
+                    90
                 } else {
                     400
                 }
@@ -2258,20 +2265,13 @@ mod wasm_app {
                 && rc.calibrating_race_id != snap.race_id
             {
                 let rid = snap.race_id;
-                let is_solo = snap.active_racer_count() <= 1;
                 rc.calibrating_race_id = rid;
                 rc.calibrating_started_at = Some(Instant::now());
-                if is_solo {
-                    // Solo rooms don't need to wait for a multi-probe burst; report loaded at once.
-                    rc.reported_loaded_race_id = rid;
-                    let _ = rc.send_cmd(&RoomCmd::ReportLoaded { race_id: rid });
-                    rc.send_time_sync_probe();
-                } else {
-                    // Discard noisy RTT samples captured during HTTP pack downloads and fire a
-                    // fresh microsecond probe burst while the network & main thread are idle!
-                    rc.clock.reset_for_calibration();
-                    rc.send_time_sync_probe();
-                }
+                // Discard noisy RTT samples captured during HTTP pack downloads (while preserving
+                // the clean pre-download Waiting Room baseline offset inside `ClockSync`) and run
+                // a clean microsecond probe burst while the network & worker thread are idle!
+                rc.clock.reset_for_calibration();
+                rc.send_time_sync_probe();
             }
         });
     }
@@ -2616,6 +2616,10 @@ mod wasm_app {
             cfg: RaceConfig,
             packs: Vec<(String, Vec<u8>)>,
         },
+        BgmPacksReady {
+            launch_gen: u64,
+            packs: Vec<(String, Vec<u8>)>,
+        },
         CharPacksReady(Vec<(String, Vec<u8>)>),
         TrackPreviewsReady(Vec<(String, Vec<u8>)>),
         PacksFailed {
@@ -2707,6 +2711,9 @@ mod wasm_app {
         race_transition: Option<RaceTransitionState>,
         transition_counter: u8,
         warm_frames_remaining: u8,
+        /// True on initial boot until the first Lobby frames have rendered & presented to GPU
+        /// so `#login-gate` never vanishes onto a black unrendered canvas.
+        initial_boot_ready_pending: bool,
         cursor_pos: (f64, f64),
         left_mouse_down: bool,
         campaign_overlay_open: bool,
@@ -2921,8 +2928,8 @@ mod wasm_app {
             if let Some(ref blocked) = self.session_blocked_reason {
                 let is_blocked_action = matches!(
                     action,
-                    MenuAction::CreateRoom
-                        | MenuAction::JoinRoom(_)
+                    MenuAction::CreateRoom { .. }
+                        | MenuAction::JoinRoom { .. }
                         | MenuAction::RefreshRooms
                         | MenuAction::QuickSolo
                         | MenuAction::StartRace
@@ -2954,7 +2961,10 @@ mod wasm_app {
 
             if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                 match action {
-                    MenuAction::CreateRoom => {
+                    MenuAction::CreateRoom {
+                        room_name,
+                        password,
+                    } => {
                         let name = sess.menu.rider_name.clone();
                         let kart_id = sess.menu.current_kart_id();
                         let kart_folder = sess.menu.current_kart_dir().to_string();
@@ -2972,6 +2982,8 @@ mod wasm_app {
                                     kart_id,
                                     kart_folder,
                                     char_name,
+                                    room_name,
+                                    password,
                                 })
                                 .is_ok()
                             } else {
@@ -2982,7 +2994,10 @@ mod wasm_app {
                             sess.menu.screen = MenuScreen::Room;
                         }
                     }
-                    MenuAction::JoinRoom(code) => {
+                    MenuAction::JoinRoom {
+                        room_code,
+                        password,
+                    } => {
                         let name = sess.menu.rider_name.clone();
                         let kart_id = sess.menu.current_kart_id();
                         let kart_folder = sess.menu.current_kart_dir().to_string();
@@ -2995,11 +3010,13 @@ mod wasm_app {
                                 rc.local_kart_folder = kart_folder.clone();
                                 rc.local_char_name = char_name.clone();
                                 let _ = rc.send_cmd(&RoomCmd::CreateOrJoin {
-                                    room_code: Some(code),
+                                    room_code: Some(room_code),
                                     name,
                                     kart_id,
                                     kart_folder,
                                     char_name,
+                                    room_name: None,
+                                    password,
                                 });
                             }
                         });
@@ -3037,6 +3054,11 @@ mod wasm_app {
                             sess.menu.local_unlock_all(),
                         );
                         sess.menu.screen = MenuScreen::Room;
+                        track_sel_json = Some(format!(
+                            "{{\"trackId\":{},\"speedType\":{}}}",
+                            json_escape(sess.menu.current_track_id()),
+                            sess.menu.speed_type
+                        ));
                     }
                     MenuAction::OpenStoryMode => {
                         sess.set_bgm_suppressed(true);
@@ -3055,6 +3077,19 @@ mod wasm_app {
                         ROOM_CLIENT.with(|c| {
                             if let Some(rc) = c.borrow().as_ref() {
                                 let _ = rc.send_cmd(&RoomCmd::UpdateSettings(settings));
+                            }
+                        });
+                    }
+                    MenuAction::UpdateRoomMeta {
+                        room_name,
+                        password,
+                    } => {
+                        ROOM_CLIENT.with(|c| {
+                            if let Some(rc) = c.borrow().as_ref() {
+                                let _ = rc.send_cmd(&RoomCmd::UpdateRoomMeta {
+                                    room_name,
+                                    password,
+                                });
                             }
                         });
                     }
@@ -3481,22 +3516,8 @@ mod wasm_app {
             });
         }
 
-        fn notify_ready(&mut self) {
-            // Render 2 warm-up GPU frames before starting post-load clock calibration and
-            // signaling `ReportLoaded` so WebGPU/WebGL2 shader pipeline compilation & texture
-            // uploads never stall after the room countdown begins!
-            self.warm_frames_remaining = 2;
-            if let Some(sess) = &mut self.session {
-                sess.mixer.cancel_tagged_sfx(COUNTDOWN_SFX_TAG);
-                let in_room = ROOM_CLIENT.with(|c| {
-                    c.borrow()
-                        .as_ref()
-                        .and_then(|rc| rc.snap.as_ref())
-                        .is_some_and(|s| matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing))
-                });
-                if in_room {
-                    sess.world.hold_for_network_sync();
-                }
+        fn emit_ready_status(&self) {
+            if let Some(sess) = &self.session {
                 let kart_dir = sess
                     .world
                     .config
@@ -3515,6 +3536,62 @@ mod wasm_app {
                     sess.world.remote_karts.len(),
                 );
                 emit_status(&self.on_status, "ready", &info);
+            }
+        }
+
+        fn notify_ready(&mut self) {
+            // Render 2 warm-up GPU frames before starting post-load clock calibration and
+            // signaling `ReportLoaded` so WebGPU/WebGL2 shader pipeline compilation & texture
+            // uploads never stall after the room countdown begins!
+            self.warm_frames_remaining = 2;
+            if let Some(sess) = &mut self.session {
+                sess.mixer.cancel_tagged_sfx(COUNTDOWN_SFX_TAG);
+                let in_room = ROOM_CLIENT.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .and_then(|rc| rc.snap.as_ref())
+                        .is_some_and(|s| matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing))
+                });
+                if in_room {
+                    sess.world.hold_for_network_sync();
+                }
+            }
+            if !self.initial_boot_ready_pending {
+                self.emit_ready_status();
+            }
+        }
+
+        /// Streams missing track/mission BGM packs asynchronously AFTER critical 3D track & rider
+        /// packs have finished downloading, keeping loading bandwidth 100% dedicated to 3D assets.
+        fn spawn_lazy_bgm_packs(&self, cfg: &RaceConfig) {
+            let Some(sess) = &self.session else {
+                return;
+            };
+            let bgm_missing = sess.missing_bgm_packs_for_race(cfg);
+            if bgm_missing.is_empty() {
+                return;
+            }
+            let my_gen = self.launch_gen;
+            spawn_local(async move {
+                if let Ok(packs) = js_fetch_packs(bgm_missing).await {
+                    send_web_event(WebEvent::BgmPacksReady {
+                        launch_gen: my_gen,
+                        packs,
+                    });
+                }
+            });
+        }
+
+        fn race_transition_art_for_track(track_id: &str, fallback: u8) -> u8 {
+            let low = track_id.trim().to_ascii_lowercase();
+            let prefix = low.split('_').next().unwrap_or("");
+            match prefix {
+                "desert" | "mine" | "factory" | "northeu" | "china" | "gold" | "moonhill"
+                | "tomb" | "pirate" | "castle" | "camelot" | "jurassic" | "wkc" | "olympus"
+                | "abyss" | "sword" => 1,
+                "village" | "forest" | "ice" | "fairy" | "beach" | "nemo" | "mabi" | "maple"
+                | "world" | "korea" | "brodi" | "mechanic" => 0,
+                _ => fallback % 2,
             }
         }
 
@@ -3577,8 +3654,9 @@ mod wasm_app {
 
             // Deferred 3D scene compilation (runs 1 frame after the transition art has painted!)
             let mut need_notify_ready = false;
+            let mut lazy_bgm_cfg: Option<RaceConfig> = None;
             let mut compile_err: Option<String> = None;
-            if elapsed_ms >= 70 && self.pending_compile_cfg.is_some() {
+            if elapsed_ms >= 50 && self.pending_compile_cfg.is_some() {
                 if let (Some(gpu), Some(sess), Some(tr)) = (
                     &self.gpu,
                     &mut self.session,
@@ -3596,19 +3674,21 @@ mod wasm_app {
                             "Compiling 3D circuit geometry, road colliders & textures...",
                         );
                         let aspect = sess.camera.aspect;
+                        let bgm_cfg = cfg.clone();
                         match sess.reload_race(gpu, cfg, aspect) {
                             Ok(()) => {
                                 sess.menu.open = false;
                                 sess.menu.race_loaded = true;
                                 sess.menu.status_error = None;
                                 sess.world.hold_for_network_sync();
-                                sess.bgm_suppressed = false;
-                                sess.sync_bgm_for_stage();
+                                // Keep BGM strictly silenced while the loading overlay is active!
+                                sess.set_bgm_suppressed(true);
                                 if let Some(scfg) = &self.surface_cfg {
                                     gpu.ensure_blur_target(scfg.width, scfg.height);
                                 }
                                 tr.scene_compiled = true;
                                 need_notify_ready = true;
+                                lazy_bgm_cfg = Some(bgm_cfg);
                             }
                             Err(err) => {
                                 sess.world.mission = None;
@@ -3632,12 +3712,15 @@ mod wasm_app {
             if need_notify_ready {
                 self.notify_ready();
             }
+            if let Some(ref bcfg) = lazy_bgm_cfg {
+                self.spawn_lazy_bgm_packs(bcfg);
+            }
 
             let Some(ref mut tr) = self.race_transition else {
                 return;
             };
             if tr.scene_compiled {
-                if elapsed_ms >= 760 && tr.last_emitted_stage < 2 {
+                if elapsed_ms >= 420 && tr.last_emitted_stage < 2 {
                     tr.last_emitted_stage = 2;
                     Self::emit_race_transition_msg(
                         &self.on_status,
@@ -3648,7 +3731,7 @@ mod wasm_app {
                         tr.mode_label,
                         "Assembling karts, 24-bone character rigs & audio banks...",
                     );
-                } else if elapsed_ms >= 1_500 && tr.last_emitted_stage < 3 {
+                } else if elapsed_ms >= 820 && tr.last_emitted_stage < 3 {
                     tr.last_emitted_stage = 3;
                     Self::emit_race_transition_msg(
                         &self.on_status,
@@ -3662,8 +3745,11 @@ mod wasm_app {
                 }
             }
 
-            if tr.scene_compiled && self.warm_frames_remaining == 0 && elapsed_ms >= tr.min_hold_ms {
+            if tr.scene_compiled && self.warm_frames_remaining == 0 {
                 if tr.net_race_id > 0 {
+                    // Start clean post-load clock calibration IMMEDIATELY once GPU warm-up finishes
+                    // (never blocked by `min_hold_ms`!), and dismiss the loading overlay the instant
+                    // the server switches to `Racing` so high-latency players never miss `3-2-1-GO!`.
                     if !tr.calibration_started {
                         tr.calibration_started = true;
                         begin_post_load_clock_calibration();
@@ -3703,6 +3789,9 @@ mod wasm_app {
                             let track = tr.track_id.clone();
                             let mode = tr.mode_label;
                             self.race_transition = None;
+                            if let Some(sess) = &mut self.session {
+                                sess.set_bgm_suppressed(false);
+                            }
                             Self::emit_race_transition_msg(
                                 &self.on_status,
                                 false,
@@ -3714,9 +3803,10 @@ mod wasm_app {
                             );
                         }
                     }
-                } else {
+                } else if elapsed_ms >= tr.min_hold_ms {
                     if let Some(sess) = &mut self.session {
                         sess.world.release_solo_countdown_from_transition();
+                        sess.set_bgm_suppressed(false);
                     }
                     let art = tr.art_index;
                     let track = tr.track_id.clone();
@@ -3775,14 +3865,20 @@ mod wasm_app {
                     .map(|s| s.race_id)
                     .unwrap_or(0)
             });
-            let art_index = self.transition_counter % 2;
+            let art_index =
+                Self::race_transition_art_for_track(&cfg.track_id, self.transition_counter);
             self.transition_counter = self.transition_counter.wrapping_add(1);
             let track_upper = cfg.track_id.to_ascii_uppercase();
             let missing = sess.missing_packs_for_race(&cfg);
-            let min_hold_ms = if cfg.mission.is_some() {
-                if missing.is_empty() { 750 } else { 1_200 }
+            let min_hold_ms = if net_race_id > 0 {
+                // Multiplayer transition dismisses immediately once the server enters `Racing`!
+                0
+            } else if cfg.mission.is_some() {
+                if missing.is_empty() { 450 } else { 750 }
+            } else if missing.is_empty() {
+                550
             } else {
-                2_400
+                900
             };
             self.race_transition = Some(RaceTransitionState {
                 track_id: track_upper.clone(),
@@ -3799,7 +3895,8 @@ mod wasm_app {
             sess.menu.open = false;
             sess.menu.status_error = None;
             sess.world.mission = None;
-            sess.mixer.stop_bgm();
+            // Silence lobby/room BGM immediately during loading so no music plays until countdown!
+            sess.set_bgm_suppressed(true);
             sess.reset_bgm_state();
             sess.world.hold_for_network_sync();
 
@@ -4100,6 +4197,7 @@ mod wasm_app {
             if sim_dt_ms > 0 {
                 self.input.clear_events();
             }
+            let mut emit_boot_ready = false;
             if let (
                 Some(gpu),
                 Some(sess),
@@ -4241,8 +4339,17 @@ mod wasm_app {
                         self.max_pres_us = self.max_pres_us.max(pres_us);
                         if self.warm_frames_remaining > 0 {
                             self.warm_frames_remaining -= 1;
-                            if self.warm_frames_remaining == 0 && self.race_transition.is_none() {
-                                begin_post_load_clock_calibration();
+                            if self.warm_frames_remaining == 0 {
+                                if self.initial_boot_ready_pending {
+                                    self.initial_boot_ready_pending = false;
+                                    if !self.campaign_overlay_open && self.race_transition.is_none() {
+                                        sess.set_bgm_suppressed(false);
+                                    }
+                                    emit_boot_ready = true;
+                                }
+                                if self.race_transition.is_none() {
+                                    begin_post_load_clock_calibration();
+                                }
                             }
                         }
 
@@ -4274,7 +4381,16 @@ mod wasm_app {
                         self.timeout_count = self.timeout_count.saturating_add(1);
                         if self.warm_frames_remaining > 0 {
                             self.warm_frames_remaining = 0;
-                            begin_post_load_clock_calibration();
+                            if self.initial_boot_ready_pending {
+                                self.initial_boot_ready_pending = false;
+                                if !self.campaign_overlay_open && self.race_transition.is_none() {
+                                    sess.set_bgm_suppressed(false);
+                                }
+                                emit_boot_ready = true;
+                            }
+                            if self.race_transition.is_none() {
+                                begin_post_load_clock_calibration();
+                            }
                         }
                     }
                     other => {
@@ -4309,6 +4425,9 @@ mod wasm_app {
                     t.outdated = self.outdated_count;
                     t.timeouts = self.timeout_count;
                 });
+            }
+            if emit_boot_ready {
+                self.emit_ready_status();
             }
             self.sync_room_chat_ui();
         }
@@ -4372,7 +4491,9 @@ mod wasm_app {
                         ready.session.menu.status_error = Some(blocked.to_ascii_uppercase());
                         emit_status(&self.on_status, "session_blocked", &blocked);
                     }
-                    ready.session.sync_bgm_for_stage();
+                    // Keep BGM muted until the first rendered Lobby frames have presented to GPU
+                    // so the login overlay never reveals a blank canvas or premature lobby audio.
+                    ready.session.set_bgm_suppressed(true);
                     ready.session.ensure_menu_preview(&ready.gpu);
 
                     self.gpu = Some(ready.gpu);
@@ -4389,9 +4510,11 @@ mod wasm_app {
                     self.fps_window_frames = 0;
                     self.accum_us = 0;
                     self.pacer.reset();
+                    // Defer emitting `"ready"` until 2 rendered frames have presented to GPU!
+                    self.initial_boot_ready_pending = true;
                     self.notify_ready();
                     self.ensure_menu_char_packs();
-            self.ensure_menu_track_previews();
+                    self.ensure_menu_track_previews();
                     self.ensure_raf();
                 }
                 WebEvent::SessionReady(Err(err)) => {
@@ -4467,6 +4590,8 @@ mod wasm_app {
                         );
                     }
                     let aspect = sess.camera.aspect;
+                    let bgm_cfg = cfg.clone();
+                    let mut start_lazy_bgm = false;
                     match sess.reload_race(gpu, cfg, aspect) {
                         Ok(()) => {
                             sess.menu.open = false;
@@ -4474,9 +4599,11 @@ mod wasm_app {
                             sess.menu.status_error = None;
                             if self.race_transition.is_some() {
                                 sess.world.hold_for_network_sync();
+                                // Keep BGM silenced until the loading overlay dismisses!
+                                sess.set_bgm_suppressed(true);
+                            } else {
+                                sess.set_bgm_suppressed(false);
                             }
-                            sess.bgm_suppressed = false;
-                            sess.sync_bgm_for_stage();
                             if let Some(scfg) = &self.surface_cfg {
                                 gpu.ensure_blur_target(scfg.width, scfg.height);
                             }
@@ -4484,6 +4611,7 @@ mod wasm_app {
                                 tr.scene_compiled = true;
                             }
                             self.notify_ready();
+                            start_lazy_bgm = true;
                         }
                         Err(err) => {
                             sess.world.mission = None;
@@ -4499,6 +4627,19 @@ mod wasm_app {
                             );
                             emit_status(&self.on_status, "mission_hud", "{\"active\":false}");
                             emit_status(&self.on_status, "error", &err);
+                        }
+                    }
+                    if start_lazy_bgm {
+                        self.spawn_lazy_bgm_packs(&bgm_cfg);
+                    }
+                }
+                WebEvent::BgmPacksReady { launch_gen, packs } => {
+                    if let Some(sess) = &mut self.session {
+                        for (name, bytes) in packs {
+                            let _ = sess.mount_pack_bytes(&name, bytes);
+                        }
+                        if launch_gen == self.launch_gen && !sess.menu.open && !sess.bgm_suppressed {
+                            sess.sync_bgm_for_stage();
                         }
                     }
                 }
@@ -4587,6 +4728,8 @@ mod wasm_app {
                             )
                             || sess.world.elapsed_race_ms() > 0;
                         let keep_podium = sess.is_award_podium_open();
+                        let was_in_room_menu =
+                            sess.menu.open && sess.menu.screen == MenuScreen::Room;
                         sess.menu.apply_room_snapshot(snap);
                         if is_waiting && sess.menu.open {
                             sess.menu.race_loaded = false;
@@ -4603,9 +4746,13 @@ mod wasm_app {
                                 sess.menu.open = true;
                                 sess.menu.race_pause_open = false;
                                 sess.menu.screen = MenuScreen::Room;
-                                sess.menu.modal = RoomModal::None;
+                                if !was_in_room_menu {
+                                    sess.menu.modal = RoomModal::None;
+                                }
                                 sess.menu.race_loaded = false;
-                                sess.sync_bgm_for_stage();
+                                if !self.campaign_overlay_open {
+                                    sess.set_bgm_suppressed(false);
+                                }
                             }
                         }
                         if sess.menu.open {
@@ -4631,7 +4778,7 @@ mod wasm_app {
                         .as_ref()
                         .is_some_and(|s| s.menu.room_snapshot.is_none());
                     if let Some(sess) = &mut self.session {
-                        sess.menu.status_error = Some(msg);
+                        sess.menu.apply_room_error(msg);
                     }
                     if not_in_room {
                         emit_status(&self.on_status, "room_left", "");
@@ -4651,7 +4798,9 @@ mod wasm_app {
                         sess.menu.room_snapshot = None;
                         sess.menu.race_loaded = false;
                         sess.menu.status_error = Some(reason.to_ascii_uppercase());
-                        sess.sync_bgm_for_stage();
+                        if !self.campaign_overlay_open {
+                            sess.set_bgm_suppressed(false);
+                        }
                         sess.ensure_menu_preview(gpu);
                     }
                     emit_status(&self.on_status, "room_left", "");
@@ -5011,6 +5160,9 @@ mod wasm_app {
                     }
                     if menu_open && down {
                         if let Some(sess) = &mut self.session {
+                            if code == KeyCode::Tab && sess.menu.handle_key_tab() {
+                                return;
+                            }
                             if code == KeyCode::Backspace && sess.menu.handle_key_backspace() {
                                 return;
                             }
