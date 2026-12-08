@@ -676,7 +676,7 @@ impl NativeWsClient {
                         .conn
                         .send_text(&RoomCmd::ReportLoaded { race_id: rid }.to_json());
                 }
-            } else if snap.phase == NetRoomPhase::Loading {
+            } else if snap.local_in_active_race() && snap.phase == NetRoomPhase::Loading {
                 ping_gap_ms = 75;
             }
         }
@@ -730,9 +730,7 @@ impl NativeWsClient {
                             self.sent_start_race_for = snap.race_id;
                             let _ = self.conn.send_text(&RoomCmd::StartRace.to_json());
                         }
-                        if matches!(snap.phase, NetRoomPhase::Loading | NetRoomPhase::Racing)
-                            && snap.race_id != self.launched_race_id
-                        {
+                        if snap.local_in_active_race() && snap.race_id != self.launched_race_id {
                             self.launched_race_id = snap.race_id;
                             launch_cfg = Some(race_config_from_snapshot(
                                 &snap,
@@ -740,7 +738,7 @@ impl NativeWsClient {
                                 self.kart_id,
                                 &self.kart_folder,
                             ));
-                        } else if snap.phase == NetRoomPhase::Lobby {
+                        } else if !snap.local_in_active_race() {
                             self.launched_race_id = 0;
                             self.calibrating_race_id = 0;
                             self.calibrating_started_at = None;
@@ -858,56 +856,59 @@ impl NativeWsClient {
             w.local_disconnected = self.disconnected;
         }
         if let (Some(snap), Some(w)) = (&self.snapshot, world) {
-            if snap.phase == NetRoomPhase::Racing {
-                for r in &mut w.remote_karts {
-                    if !snap.members.iter().any(|m| m.slot == r.slot) {
-                        r.disconnected = true;
+            if snap.local_in_active_race() && self.launched_race_id == snap.race_id {
+                if snap.phase == NetRoomPhase::Racing {
+                    for r in &mut w.remote_karts {
+                        if !snap.members.iter().any(|m| m.slot == r.slot && m.in_race) {
+                            r.disconnected = true;
+                        }
                     }
                 }
-            }
-            let now_us = self.local_now_us();
-            let server_now_us = if self.clock.samples > 0 {
-                self.clock.local_to_server_us(now_us)
-            } else {
-                snap.server_now_us
-                    .saturating_add(now_us.saturating_sub(self.snap_local_us)) as i64
-            };
-            if snap.phase == NetRoomPhase::Loading {
-                w.hold_for_network_sync();
-                w.server_finish_countdown_ms = None;
-            } else if snap.phase == NetRoomPhase::Racing && snap.server_race_start_us > 0 {
-                let rem_us = snap.server_race_start_us as i64 - server_now_us;
-                w.sync_countdown_to_server_remaining_us(rem_us);
-                w.server_finish_countdown_ms = if snap.finish_countdown_end_us > 0 {
-                    let rem_fin_us = snap.finish_countdown_end_us as i64 - server_now_us;
-                    Some((rem_fin_us.max(0) / 1000) as u32)
+                let now_us = self.local_now_us();
+                let server_now_us = if self.clock.samples > 0 {
+                    self.clock.local_to_server_us(now_us)
                 } else {
-                    None
+                    snap.server_now_us
+                        .saturating_add(now_us.saturating_sub(self.snap_local_us))
+                        as i64
                 };
-            }
-            let done_local = w.player_finished || w.phase == RacePhase::Finished;
-            if snap.phase == NetRoomPhase::Racing
-                && done_local
-                && snap.race_id > 0
-                && self.reported_finished_race_id != snap.race_id
-            {
-                let finish_time_ms = if w.player_finished {
-                    w.player_finish_ms.unwrap_or_else(|| w.elapsed_race_ms())
-                } else {
-                    u32::MAX
-                };
-                if self
-                    .conn
-                    .send_text(
-                        &RoomCmd::ReportFinished {
-                            race_id: snap.race_id,
-                            finish_time_ms,
-                        }
-                        .to_json(),
-                    )
-                    .is_ok()
+                if snap.phase == NetRoomPhase::Loading {
+                    w.hold_for_network_sync();
+                    w.server_finish_countdown_ms = None;
+                } else if snap.phase == NetRoomPhase::Racing && snap.server_race_start_us > 0 {
+                    let rem_us = snap.server_race_start_us as i64 - server_now_us;
+                    w.sync_countdown_to_server_remaining_us(rem_us);
+                    w.server_finish_countdown_ms = if snap.finish_countdown_end_us > 0 {
+                        let rem_fin_us = snap.finish_countdown_end_us as i64 - server_now_us;
+                        Some((rem_fin_us.max(0) / 1000) as u32)
+                    } else {
+                        None
+                    };
+                }
+                let done_local = w.player_finished || w.phase == RacePhase::Finished;
+                if snap.phase == NetRoomPhase::Racing
+                    && done_local
+                    && snap.race_id > 0
+                    && self.reported_finished_race_id != snap.race_id
                 {
-                    self.reported_finished_race_id = snap.race_id;
+                    let finish_time_ms = if w.player_finished {
+                        w.player_finish_ms.unwrap_or_else(|| w.elapsed_race_ms())
+                    } else {
+                        u32::MAX
+                    };
+                    if self
+                        .conn
+                        .send_text(
+                            &RoomCmd::ReportFinished {
+                                race_id: snap.race_id,
+                                finish_time_ms,
+                            }
+                            .to_json(),
+                        )
+                        .is_ok()
+                    {
+                        self.reported_finished_race_id = snap.race_id;
+                    }
                 }
             }
         }
@@ -927,7 +928,7 @@ impl NativeWsClient {
             let rid = snap.race_id;
             self.calibrating_race_id = rid;
             self.calibrating_started_at = Some(Instant::now());
-            if snap.members.len() <= 1 {
+            if snap.active_racer_count() <= 1 {
                 self.reported_loaded_race_id = rid;
                 let _ = self
                     .conn
@@ -1001,7 +1002,7 @@ fn race_config_from_snapshot(
             my_kart_id = m.kart_id;
             my_kart_folder = m.kart_folder.clone();
             my_char_name = m.char_name.clone();
-        } else {
+        } else if m.in_race || snap.phase == NetRoomPhase::Lobby {
             remote_racers.push(RemoteKartConfig {
                 slot: m.slot,
                 name: m.name.clone(),
@@ -1019,7 +1020,10 @@ fn race_config_from_snapshot(
         kart_id: my_kart_id,
         kart_folder: Some(my_kart_folder),
         kart_override: None,
-        ai_count: snap.settings.ai_count.min(7),
+        ai_count: snap
+            .settings
+            .ai_count
+            .min(7usize.saturating_sub(remote_racers.len())),
         ai_difficulty_pt: 75,
         laps_override: None,
         skip_countdown: false,
@@ -2231,6 +2235,7 @@ impl ApplicationHandler for App {
                                 sess.menu.server_connected = true;
                                 if let Some(snap) = ws.pending_snap_for_ui.take() {
                                     let is_lobby = snap.phase == NetRoomPhase::Lobby;
+                                    let is_waiting = snap.is_waiting_for_match();
                                     let was_racing =
                                         !sess.menu.open && !sess.is_award_podium_open();
                                     let race_had_started = sess.world.player_finished
@@ -2243,6 +2248,9 @@ impl ApplicationHandler for App {
                                         || sess.world.elapsed_race_ms() > 0;
                                     let keep_podium = sess.is_award_podium_open();
                                     sess.menu.apply_room_snapshot(snap);
+                                    if is_waiting && sess.menu.open {
+                                        sess.menu.race_loaded = false;
+                                    }
                                     if is_lobby {
                                         if keep_podium {
                                             // Keep showing 3D Award Podium while room updates silently!
@@ -2337,7 +2345,10 @@ impl ApplicationHandler for App {
                                 let waiting_on_server = self.ws_client.as_ref().is_some_and(|ws| {
                                     ws.snapshot
                                         .as_ref()
-                                        .is_some_and(|s| s.phase == NetRoomPhase::Racing)
+                                        .is_some_and(|s| {
+                                            s.phase == NetRoomPhase::Racing
+                                                && s.local_in_active_race()
+                                        })
                                 });
                                 let timed_out_waiting = sess.finish_cam_elapsed_ms >= 13_500.0;
                                 let retire_hold_done = sess.world.player_finished

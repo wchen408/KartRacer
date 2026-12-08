@@ -1095,7 +1095,7 @@ mod wasm_app {
                 kart_id = m.kart_id;
                 kart_folder = m.kart_folder.clone();
                 char_name = m.char_name.clone();
-            } else {
+            } else if m.in_race || snap.phase == NetRoomPhase::Lobby {
                 remote_racers.push(RemoteKartConfig {
                     slot: m.slot,
                     name: m.name.clone(),
@@ -1113,7 +1113,10 @@ mod wasm_app {
             kart_id,
             kart_folder: Some(kart_folder),
             kart_override: None,
-            ai_count: snap.settings.ai_count.min(7),
+            ai_count: snap
+                .settings
+                .ai_count
+                .min(7usize.saturating_sub(remote_racers.len())),
             ai_difficulty_pt: 75,
             laps_override: None,
             skip_countdown: false,
@@ -1155,7 +1158,7 @@ mod wasm_app {
                 sess.world.apply_remote_control_packet(slot, &cp);
             }
             let in_net_race = rc.snap.as_ref().is_some_and(|s| {
-                matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing)
+                s.local_in_active_race() && rc.launched_race_id == s.race_id
             });
             if !in_net_race {
                 // Solo Race / Time Attack owns its local 3-2-1-GO countdown — keep held ONLY
@@ -1177,7 +1180,7 @@ mod wasm_app {
             };
             if snap.phase == NetRoomPhase::Racing {
                 for r in &mut sess.world.remote_karts {
-                    if !snap.members.iter().any(|m| m.slot == r.slot) {
+                    if !snap.members.iter().any(|m| m.slot == r.slot && m.in_race) {
                         r.disconnected = true;
                     }
                 }
@@ -1285,9 +1288,12 @@ mod wasm_app {
                         report_race_id = Some(snap.race_id);
                     }
                     22
-                } else if snap.phase == NetRoomPhase::Loading {
+                } else if snap.local_in_active_race() && snap.phase == NetRoomPhase::Loading {
                     75
-                } else if snap.phase == NetRoomPhase::Racing && snap.server_race_start_us > 0 {
+                } else if snap.local_in_active_race()
+                    && snap.phase == NetRoomPhase::Racing
+                    && snap.server_race_start_us > 0
+                {
                     let now_us = rc.local_now_us();
                     let server_now_us = rc.estimated_server_now_us(now_us, snap);
                     if server_now_us < snap.server_race_start_us as i64 {
@@ -1308,7 +1314,9 @@ mod wasm_app {
             }
             if let Some(ref snap) = rc.snap {
                 let done_local = world.player_finished || world.phase == RacePhase::Finished;
-                if snap.phase == NetRoomPhase::Racing
+                if snap.local_in_active_race()
+                    && snap.phase == NetRoomPhase::Racing
+                    && rc.launched_race_id == snap.race_id
                     && done_local
                     && snap.race_id > 0
                     && rc.reported_finished_race_id != snap.race_id
@@ -1334,10 +1342,11 @@ mod wasm_app {
                 rc.send_time_sync_probe();
             }
 
-            let has_peers = rc
-                .snap
-                .as_ref()
-                .is_some_and(|s| s.phase == NetRoomPhase::Racing && s.members.len() > 1);
+            let has_peers = rc.snap.as_ref().is_some_and(|s| {
+                s.local_in_active_race()
+                    && s.phase == NetRoomPhase::Racing
+                    && s.active_racer_count() > 1
+            });
             if !has_peers || rc.launched_race_id == 0 {
                 world.pending_remote_bumps.clear();
                 world.pending_remote_controls.clear();
@@ -1622,7 +1631,7 @@ mod wasm_app {
                 let mut borrow = cell.borrow_mut();
                 if let Some(rc) = borrow.as_mut() {
                     if let Some(ref snap) = rc.snap {
-                        if matches!(snap.phase, NetRoomPhase::Loading | NetRoomPhase::Racing) {
+                        if snap.local_in_active_race() {
                             cfg = race_config_from_room_snap(
                                 snap,
                                 &rc.local_name,
@@ -1983,10 +1992,8 @@ mod wasm_app {
                         Some(RoomServerMsg::Snapshot(snap)) => {
                             let now_us = rc.local_now_us();
                             rc.snap_local_us = now_us;
-                            let should_auto_launch = matches!(
-                                snap.phase,
-                                NetRoomPhase::Loading | NetRoomPhase::Racing
-                            ) && snap.race_id != rc.launched_race_id;
+                            let should_auto_launch = snap.local_in_active_race()
+                                && snap.race_id != rc.launched_race_id;
                             if should_auto_launch {
                                 let has_proxy = has_web_engine();
                                 if has_proxy {
@@ -2003,7 +2010,7 @@ mod wasm_app {
                                         &rc.local_kart_folder,
                                     ));
                                 }
-                            } else if snap.phase == NetRoomPhase::Lobby {
+                            } else if !snap.local_in_active_race() {
                                 rc.launched_race_id = 0;
                                 rc.calibrating_race_id = 0;
                                 rc.calibrating_started_at = None;
@@ -2249,7 +2256,7 @@ mod wasm_app {
                 && rc.calibrating_race_id != snap.race_id
             {
                 let rid = snap.race_id;
-                let is_solo = snap.members.len() <= 1;
+                let is_solo = snap.active_racer_count() <= 1;
                 rc.calibrating_race_id = rid;
                 rc.calibrating_started_at = Some(Instant::now());
                 if is_solo {
@@ -3655,8 +3662,12 @@ mod wasm_app {
                         let b = cell.borrow();
                         let rc = b.as_ref()?;
                         let snap = rc.snap.as_ref()?;
-                        let loaded = snap.members.iter().filter(|m| m.loaded).count();
-                        let total = snap.members.len();
+                        let loaded = snap
+                            .members
+                            .iter()
+                            .filter(|m| m.in_race && m.loaded)
+                            .count();
+                        let total = snap.active_racer_count();
                         Some((snap.phase, snap.race_id, loaded, total))
                     });
                     match room_state {
@@ -3750,7 +3761,7 @@ mod wasm_app {
                 cell.borrow()
                     .as_ref()
                     .and_then(|rc| rc.snap.as_ref())
-                    .filter(|s| matches!(s.phase, NetRoomPhase::Loading | NetRoomPhase::Racing))
+                    .filter(|s| s.local_in_active_race())
                     .map(|s| s.race_id)
                     .unwrap_or(0)
             });
@@ -4170,10 +4181,9 @@ mod wasm_app {
                     let waiting_on_server_room = ROOM_CLIENT.with(|c| {
                         c.borrow().as_ref().is_some_and(|rc| {
                             rc.ws.ready_state() == WebSocket::OPEN
-                                && rc
-                                    .snap
-                                    .as_ref()
-                                    .is_some_and(|s| s.phase == NetRoomPhase::Racing)
+                                && rc.snap.as_ref().is_some_and(|s| {
+                                    s.phase == NetRoomPhase::Racing && s.local_in_active_race()
+                                })
                         })
                     });
                     let timed_out_waiting = sess.finish_cam_elapsed_ms >= 13_500.0;
@@ -4311,10 +4321,7 @@ mod wasm_app {
                                 ready.session.menu.apply_room_list(rc.rooms.clone());
                             }
                             if let Some(ref snap) = rc.snap {
-                                let in_race = matches!(
-                                    snap.phase,
-                                    NetRoomPhase::Loading | NetRoomPhase::Racing
-                                );
+                                let in_race = snap.local_in_active_race();
                                 ready.session.menu.apply_room_snapshot(snap.clone());
                                 ready.session.menu.open = !in_race;
                                 ready.session.menu.race_loaded = in_race;
@@ -4557,6 +4564,7 @@ mod wasm_app {
                 }
                 WebEvent::RoomSnapshot(snap) => {
                     let back_to_room = snap.phase == NetRoomPhase::Lobby;
+                    let is_waiting = snap.is_waiting_for_match();
                     if back_to_room {
                         self.input = InputState::default();
                     }
@@ -4570,6 +4578,9 @@ mod wasm_app {
                             || sess.world.elapsed_race_ms() > 0;
                         let keep_podium = sess.is_award_podium_open();
                         sess.menu.apply_room_snapshot(snap);
+                        if is_waiting && sess.menu.open {
+                            sess.menu.race_loaded = false;
+                        }
                         if back_to_room {
                             if keep_podium {
                                 // Stay on the 3D Award Podium while room snapshot updates silently!

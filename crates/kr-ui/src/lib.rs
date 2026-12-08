@@ -632,6 +632,7 @@ mod tests {
                     is_owner: true,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
                 RoomMember {
                     slot: 1,
@@ -647,6 +648,7 @@ mod tests {
                     is_owner: false,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
             ],
             notice: None,
@@ -1269,7 +1271,7 @@ mod tests {
             BoosterStyle::HeartSpray
         );
         assert_eq!(booster_style_for("cotton6", &[]), BoosterStyle::Standard);
-        assert_eq!(booster_style_for("zero5", &[]), BoosterStyle::Standard);
+        assert_eq!(booster_style_for("zero5", &[]), BoosterStyle::ZeroZ7);
 
         let data_dir = kr_rho::default_data_dir();
         if !data_dir.join("aaa.pk").exists() {
@@ -1374,6 +1376,151 @@ mod tests {
             session.step_frame(16, gas, &gpu);
         }
         assert_eq!(session.active_heart_particle_count(), 0);
+    }
+
+    #[test]
+    fn renders_all_five_hd_speedometers_and_z7_zero5_booster_1080p() {
+        use super::overlay_builder::TachometerKind;
+        use super::stage_flow::{BoosterStyle, booster_style_for};
+
+        assert_eq!(TachometerKind::from_bml_name(""), TachometerKind::Classic);
+        assert_eq!(TachometerKind::from_bml_name("cotton"), TachometerKind::Cotton);
+        assert_eq!(TachometerKind::from_bml_name("bike"), TachometerKind::Bike);
+        assert_eq!(TachometerKind::from_bml_name("pylon"), TachometerKind::Pylon);
+        assert_eq!(TachometerKind::from_bml_name("angel"), TachometerKind::Angel);
+        assert_eq!(booster_style_for("zero5", &[]), BoosterStyle::ZeroZ7);
+
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let save_dir = kr_rho::default_test_output_dir();
+        let _ = std::fs::create_dir_all(&save_dir);
+
+        let gas = InputState {
+            throttle: true,
+            ..Default::default()
+        };
+
+        // 1) Classic EN (`cotton7`, `LAPS/TIME/BEST` + `LUCCI` + `km/h`)
+        super::ui_i18n::set_hud_lang_zh(false);
+        let mut cfg = RaceConfig {
+            track_id: "village_R01".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 2,
+            kart_id: 114,
+            kart_folder: Some("cotton7".into()),
+            ai_count: 0,
+            skip_countdown: true,
+            char_name: "dao".into(),
+            ..Default::default()
+        };
+        let mut session =
+            KartRiderSession::boot(&gpu, vfs.clone(), data_dir.parent(), cfg.clone(), CLASSIC_ASPECT, false)
+                .expect("classic EN session");
+        session.menu.open = false;
+        session.menu.lucci = 128_500;
+        assert_eq!(session.player_tachometer_kind(), TachometerKind::Classic);
+        assert_eq!(session.player_booster_style(), Some(BoosterStyle::Standard));
+        for _ in 0..75 {
+            session.step_frame(16, gas, &gpu);
+        }
+        let classic_en = save_dir.join("kr_tacho_classic_en_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &classic_en);
+        assert!(classic_en.exists());
+
+        // 2) Classic CN (`cotton7`, `圈数/时间/最佳` + `金币` + `km/h`, boosting)
+        super::ui_i18n::set_hud_lang_zh(true);
+        session.world.player.trigger_boost(3000, kr_physics::BoostKind::Normal);
+        for _ in 0..25 {
+            session.step_frame(16, gas, &gpu);
+        }
+        let classic_cn = save_dir.join("kr_tacho_classic_cn_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &classic_cn);
+        assert!(classic_cn.exists());
+
+        // 3) `Cotton` (`cotton6_b` Cotton SR Aurora — emerald cowl + neon green speed + blazing N2O C-arc)
+        cfg.kart_folder = Some("cotton6_b".into());
+        session.reload_race(&gpu, cfg.clone(), CLASSIC_ASPECT).expect("reload cotton6_b");
+        assert_eq!(session.player_tachometer_kind(), TachometerKind::Cotton);
+        for _ in 0..55 {
+            session.step_frame(16, gas, &gpu);
+        }
+        session.world.player.trigger_boost(3000, kr_physics::BoostKind::Normal);
+        for _ in 0..24 {
+            session.step_frame(16, gas, &gpu);
+        }
+        let cotton_png = save_dir.join("kr_tacho_cotton_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &cotton_png);
+        assert!(cotton_png.exists());
+
+        // 4) `Bike` (`bike1` — bolted black motorcycle cluster + electric cyan digits + 65% N2O C-arc)
+        super::ui_i18n::set_hud_lang_zh(false);
+        cfg.kart_folder = Some("bike1".into());
+        session.reload_race(&gpu, cfg.clone(), CLASSIC_ASPECT).expect("reload bike1");
+        assert_eq!(session.player_tachometer_kind(), TachometerKind::Bike);
+        for _ in 0..70 {
+            session.step_frame(16, gas, &gpu);
+        }
+        session.world.player.drift_gauge = 0.68;
+        session.step_frame(16, gas, &gpu);
+        let bike_png = save_dir.join("kr_tacho_bike_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &bike_png);
+        assert!(bike_png.exists());
+
+        // 5) `Pylon` + Z7 `zero5` Normal N2O (`lodi6_Z7ventus` — chrome flame cluster + Z7 supersonic plasma jets!)
+        super::ui_i18n::set_hud_lang_zh(true);
+        cfg.kart_folder = Some("lodi6_Z7ventus".into());
+        session.reload_race(&gpu, cfg.clone(), CLASSIC_ASPECT).expect("reload lodi6_Z7ventus");
+        assert_eq!(session.player_tachometer_kind(), TachometerKind::Pylon);
+        assert_eq!(session.player_booster_style(), Some(BoosterStyle::ZeroZ7));
+        for _ in 0..50 {
+            session.step_frame(16, gas, &gpu);
+        }
+        session.world.player.trigger_boost(3000, kr_physics::BoostKind::Normal);
+        for _ in 0..22 {
+            session.step_frame(16, gas, &gpu);
+        }
+        let pylon_z7_png = save_dir.join("kr_tacho_pylon_z7_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &pylon_z7_png);
+        assert!(pylon_z7_png.exists());
+
+        // 6) `Angel` (`whiteAngel` — rose-gold checkered cluster + hot-pink digits with heart-0 + heart spray!)
+        cfg.kart_folder = Some("whiteAngel".into());
+        session.reload_race(&gpu, cfg.clone(), CLASSIC_ASPECT).expect("reload whiteAngel");
+        assert_eq!(session.player_tachometer_kind(), TachometerKind::Angel);
+        assert_eq!(session.player_booster_style(), Some(BoosterStyle::HeartSpray));
+        for _ in 0..50 {
+            session.step_frame(16, gas, &gpu);
+        }
+        session.world.player.trigger_boost(3000, kr_physics::BoostKind::Normal);
+        for _ in 0..22 {
+            session.step_frame(16, gas, &gpu);
+        }
+        let angel_png = save_dir.join("kr_tacho_angel_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &angel_png);
+        assert!(angel_png.exists());
+
+        // 7) Z7 `zero5` Team N2O (`Brutus_Z7` — electric cyan-blue supersonic plasma lances + blue nova ring!)
+        cfg.kart_folder = Some("Brutus_Z7".into());
+        session.reload_race(&gpu, cfg, CLASSIC_ASPECT).expect("reload Brutus_Z7");
+        assert_eq!(session.player_tachometer_kind(), TachometerKind::Classic);
+        assert_eq!(session.player_booster_style(), Some(BoosterStyle::ZeroZ7));
+        for _ in 0..50 {
+            session.step_frame(16, gas, &gpu);
+        }
+        session.world.player.trigger_boost(3500, kr_physics::BoostKind::Team);
+        for _ in 0..22 {
+            session.step_frame(16, gas, &gpu);
+        }
+        let z7_team_png = save_dir.join("kr_z7_zero5_team_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &z7_team_png);
+        assert!(z7_team_png.exists());
+
+        // Restore default CN HUD language
+        super::ui_i18n::set_hud_lang_zh(true);
     }
 
     #[test]

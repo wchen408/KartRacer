@@ -138,6 +138,10 @@ pub struct RoomMember {
     pub is_owner: bool,
     pub finished: bool,
     pub finish_time_ms: Option<u32>,
+    /// True iff this member is actively participating in the current `Loading` / `Racing` match.
+    /// False in `Lobby`, or when this member entered the room while a match was already in progress
+    /// and is waiting in the room for the next round.
+    pub in_race: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +160,32 @@ pub struct RoomSnapshot {
     pub settings: RoomSettings,
     pub members: Vec<RoomMember>,
     pub notice: Option<String>,
+}
+
+impl RoomSnapshot {
+    /// Returns the local player's `RoomMember` entry (`slot == you_slot`), if present.
+    pub fn local_member(&self) -> Option<&RoomMember> {
+        self.members.iter().find(|m| m.slot == self.you_slot)
+    }
+
+    /// Number of human members actively participating in the current match (`in_race == true`).
+    pub fn active_racer_count(&self) -> usize {
+        self.members.iter().filter(|m| m.in_race).count()
+    }
+
+    /// True iff a race is in `Loading`/`Racing` AND the local player is an active participant
+    /// (as opposed to a late-joiner waiting in the room for the next round).
+    pub fn local_in_active_race(&self) -> bool {
+        matches!(self.phase, RoomPhase::Loading | RoomPhase::Racing)
+            && self.local_member().is_some_and(|m| m.in_race)
+    }
+
+    /// True iff a race is in `Loading`/`Racing` while the local player is waiting in the room
+    /// lobby for the current match to finish.
+    pub fn is_waiting_for_match(&self) -> bool {
+        matches!(self.phase, RoomPhase::Loading | RoomPhase::Racing)
+            && self.local_member().is_some_and(|m| !m.in_race)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +364,8 @@ impl RoomSnapshot {
             s.push_str(if m.is_owner { "true" } else { "false" });
             s.push_str(",\"finished\":");
             s.push_str(if m.finished { "true" } else { "false" });
+            s.push_str(",\"inRace\":");
+            s.push_str(if m.in_race { "true" } else { "false" });
             if let Some(ft) = m.finish_time_ms {
                 s.push_str(",\"finishTimeMs\":");
                 s.push_str(&ft.to_string());
@@ -408,6 +440,7 @@ impl RoomServerMsg {
                     speed_type: settings_obj.get_i64("speedType")?.clamp(0, 5) as u8,
                     ai_count: settings_obj.get_i64("aiCount")?.clamp(0, 7) as usize,
                 };
+                let phase = RoomPhase::parse(obj.get_str("phase")?);
                 let members_arr = obj.get("members")?.as_array()?;
                 let mut members = Vec::with_capacity(members_arr.len());
                 for mv in members_arr {
@@ -429,6 +462,7 @@ impl RoomServerMsg {
                         is_owner: mv.get_bool("isOwner")?,
                         finished: mv.get_bool("finished").unwrap_or(false),
                         finish_time_ms: mv.get_i64("finishTimeMs").map(|v| v.max(0) as u32),
+                        in_race: mv.get_bool("inRace").unwrap_or(phase != RoomPhase::Lobby),
                     });
                 }
                 let server_now_ms = obj.get_i64("serverNowMs")?.max(0) as u32;
@@ -450,7 +484,7 @@ impl RoomServerMsg {
                     room_code: obj.get_str("roomCode")?.to_string(),
                     you_slot: obj.get_i64("youSlot")?.clamp(0, 7) as u8,
                     owner_slot: obj.get_i64("ownerSlot")?.clamp(0, 7) as u8,
-                    phase: RoomPhase::parse(obj.get_str("phase")?),
+                    phase,
                     race_id: obj.get_i64("raceId")?.max(0) as u32,
                     server_now_ms,
                     server_race_start_ms,
@@ -955,6 +989,7 @@ mod tests {
                     is_owner: true,
                     finished: true,
                     finish_time_ms: Some(41_250),
+                    in_race: true,
                 },
                 RoomMember {
                     slot: 1,
@@ -970,10 +1005,14 @@ mod tests {
                     is_owner: false,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
             ],
             notice: Some("Waiting for racers (1/2)...".into()),
         };
+        assert_eq!(snap.active_racer_count(), 1);
+        assert!(!snap.local_in_active_race());
+        assert!(snap.is_waiting_for_match());
         let msg = RoomServerMsg::Snapshot(snap.clone());
         assert_eq!(RoomServerMsg::from_json(&msg.to_json()), Some(msg));
 

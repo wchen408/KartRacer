@@ -4526,4 +4526,427 @@ mod tests {
 
         let _ = fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn late_joiner_can_enter_in_progress_room_wait_and_join_next_round() {
+        let base = std::env::temp_dir().join(format!(
+            "kr_web_late_join_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let web_root = base.join("web");
+        let data_root = base.join("data");
+        fs::create_dir_all(&web_root).unwrap();
+        fs::create_dir_all(&data_root).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        let mut host = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        host.send_text(
+            &RoomCmd::CreateOrJoin {
+                room_code: Some("LATE01".into()),
+                name: "HostA".into(),
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+            }
+            .to_json(),
+        )
+        .unwrap();
+        let snap0 = recv_snapshot(&mut host);
+        let code = snap0.room_code.clone();
+
+        let mut guest = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        guest
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some(code.clone()),
+                    name: "GuestB".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut host);
+
+        guest
+            .send_text(
+                &RoomCmd::UpdateMember {
+                    name: None,
+                    kart_id: None,
+                    kart_folder: None,
+                    char_name: None,
+                    ready: Some(true),
+                    team: None,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+
+        // Start Round 1 (`Loading` with HostA & GuestB).
+        host.send_text(&RoomCmd::StartRace.to_json()).unwrap();
+        let load_h = recv_snapshot(&mut host);
+        let load_g = recv_snapshot(&mut guest);
+        assert_eq!(load_h.phase, RoomPhase::Loading);
+        assert_eq!(load_h.active_racer_count(), 2);
+        assert!(load_h.local_in_active_race());
+        assert!(load_g.local_in_active_race());
+        let rid1 = load_h.race_id;
+
+        // 1) WaiterC joins while the room is in `Loading`!
+        let mut waiter_c = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        waiter_c
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some(code.clone()),
+                    name: "WaiterC".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dizni".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let snap_wc = recv_snapshot(&mut waiter_c);
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+        assert_eq!(snap_wc.phase, RoomPhase::Loading);
+        assert_eq!(snap_wc.members.len(), 3);
+        assert_eq!(snap_wc.active_racer_count(), 2);
+        assert!(!snap_wc.local_in_active_race());
+        assert!(snap_wc.is_waiting_for_match());
+
+        // 2) HostA + GuestB report loaded -> transitions to Racing WITHOUT waiting on WaiterC!
+        host.send_text(&RoomCmd::ReportLoaded { race_id: rid1 }.to_json())
+            .unwrap();
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut waiter_c);
+        guest
+            .send_text(&RoomCmd::ReportLoaded { race_id: rid1 }.to_json())
+            .unwrap();
+        let race_h = recv_snapshot(&mut host);
+        let race_g = recv_snapshot(&mut guest);
+        let race_wc = recv_snapshot(&mut waiter_c);
+        assert_eq!(race_h.phase, RoomPhase::Racing);
+        assert_eq!(race_g.phase, RoomPhase::Racing);
+        assert_eq!(race_wc.phase, RoomPhase::Racing);
+        assert!(race_h.local_in_active_race());
+        assert!(race_wc.is_waiting_for_match());
+
+        // 3) WaiterD joins mid-race (`Racing`) and pre-toggles READY for the next round!
+        let mut waiter_d = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        waiter_d
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some(code.clone()),
+                    name: "WaiterD".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "marid".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let snap_wd = recv_snapshot(&mut waiter_d);
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut waiter_c);
+        assert_eq!(snap_wd.phase, RoomPhase::Racing);
+        assert_eq!(snap_wd.members.len(), 4);
+        assert_eq!(snap_wd.active_racer_count(), 2);
+        assert!(snap_wd.is_waiting_for_match());
+
+        waiter_d
+            .send_text(
+                &RoomCmd::UpdateMember {
+                    name: None,
+                    kart_id: None,
+                    kart_folder: None,
+                    char_name: None,
+                    ready: Some(true),
+                    team: None,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut waiter_c);
+        let snap_wd_ready = recv_snapshot(&mut waiter_d);
+        assert!(snap_wd_ready.local_member().unwrap().ready);
+
+        // 4) Active racer binary relay goes to active peers ONLY (not waiting players),
+        //    and binary frames from a waiting player are ignored!
+        host.send_binary(b"RACE_PKT_1").unwrap();
+        waiter_d.send_binary(b"SPOOF_WAIT").unwrap();
+        let mut guest_got_race = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !guest_got_race {
+            let mut msgs = Vec::new();
+            let _ = guest.try_read_messages(&mut msgs);
+            for m in msgs {
+                if let WsMessage::Binary(frame) = m {
+                    let (sender_slot, payload) = kr_net::room::unpack_relay_frame(&frame).unwrap();
+                    assert_ne!(payload, b"SPOOF_WAIT", "waiting player binary must not relay");
+                    if sender_slot == race_h.you_slot && payload == b"RACE_PKT_1" {
+                        guest_got_race = true;
+                    }
+                }
+            }
+            if !guest_got_race {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(guest_got_race, "active peer must receive relay frame");
+        std::thread::sleep(Duration::from_millis(60));
+        let mut wd_msgs = Vec::new();
+        let _ = waiter_d.try_read_messages(&mut wd_msgs);
+        assert!(
+            !wd_msgs.iter().any(|m| matches!(m, WsMessage::Binary(_))),
+            "waiting player must not receive live race binary frames"
+        );
+
+        // 5) HostA + GuestB finish Round 1 -> room returns to Lobby WITHOUT waiting on WaiterC/D,
+        //    GuestB (faster) becomes owner, and WaiterD keeps pre-selected READY = true!
+        guest
+            .send_text(
+                &RoomCmd::ReportFinished {
+                    race_id: rid1,
+                    finish_time_ms: 48_000,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut waiter_c);
+        let _ = recv_snapshot(&mut waiter_d);
+
+        host.send_text(
+            &RoomCmd::ReportFinished {
+                race_id: rid1,
+                finish_time_ms: 51_000,
+            }
+            .to_json(),
+        )
+        .unwrap();
+        // Wait until room settles back to Lobby (~2.5s settle delay).
+        let wait_lobby = |conn: &mut WsConn| -> RoomSnapshot {
+            let dl = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < dl {
+                let mut msgs = Vec::new();
+                let _ = conn.try_read_messages(&mut msgs);
+                for m in msgs {
+                    if let WsMessage::Text(t) = m {
+                        if let Some(RoomServerMsg::Snapshot(s)) = RoomServerMsg::from_json(&t) {
+                            if s.phase == RoomPhase::Lobby {
+                                return s;
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("timed out waiting for Lobby snapshot after active racers finished");
+        };
+        let lobby_g = wait_lobby(&mut guest);
+        let lobby_h = wait_lobby(&mut host);
+        let lobby_wc = wait_lobby(&mut waiter_c);
+        let lobby_wd = wait_lobby(&mut waiter_d);
+        assert_eq!(lobby_g.owner_slot, lobby_g.you_slot);
+        assert!(lobby_wd.local_member().unwrap().ready, "WaiterD pre-READY must persist");
+        assert!(!lobby_wc.local_member().unwrap().ready);
+        assert!(!lobby_h.local_member().unwrap().ready);
+
+        // 6) Remaining guests press READY -> Round 2 starts with ALL 4 players `in_race == true`!
+        let ready_json = RoomCmd::UpdateMember {
+            name: None,
+            kart_id: None,
+            kart_folder: None,
+            char_name: None,
+            ready: Some(true),
+            team: None,
+        }
+        .to_json();
+        host.send_text(&ready_json).unwrap();
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut waiter_c);
+        let _ = recv_snapshot(&mut waiter_d);
+
+        waiter_c.send_text(&ready_json).unwrap();
+        let _ = recv_snapshot(&mut host);
+        let _ = recv_snapshot(&mut guest);
+        let _ = recv_snapshot(&mut waiter_c);
+        let _ = recv_snapshot(&mut waiter_d);
+        guest.send_text(&RoomCmd::StartRace.to_json()).unwrap();
+        let r2_h = recv_snapshot(&mut host);
+        let r2_g = recv_snapshot(&mut guest);
+        let r2_wc = recv_snapshot(&mut waiter_c);
+        let r2_wd = recv_snapshot(&mut waiter_d);
+        assert_eq!(r2_g.phase, RoomPhase::Loading);
+        assert_eq!(r2_g.race_id, rid1 + 1);
+        assert_eq!(r2_g.active_racer_count(), 4);
+        assert!(r2_h.local_in_active_race());
+        assert!(r2_g.local_in_active_race());
+        assert!(r2_wc.local_in_active_race());
+        assert!(r2_wd.local_in_active_race());
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn late_joiner_recovers_if_all_racers_leave_and_full_in_progress_room_rejects() {
+        let base = std::env::temp_dir().join(format!(
+            "kr_web_late_leave_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let web_root = base.join("web");
+        let data_root = base.join("data");
+        fs::create_dir_all(&web_root).unwrap();
+        fs::create_dir_all(&data_root).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        // Part A: Solo host starts race, waiter joins, host leaves -> room aborts cleanly to Lobby!
+        let mut host = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        host.send_text(
+            &RoomCmd::CreateOrJoin {
+                room_code: Some("SOLO01".into()),
+                name: "SoloHost".into(),
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+            }
+            .to_json(),
+        )
+        .unwrap();
+        let _ = recv_snapshot(&mut host);
+        host.send_text(&RoomCmd::StartRace.to_json()).unwrap();
+        let load_h = recv_snapshot(&mut host);
+        host.send_text(&RoomCmd::ReportLoaded { race_id: load_h.race_id }.to_json())
+            .unwrap();
+        let race_h = recv_snapshot(&mut host);
+        assert_eq!(race_h.phase, RoomPhase::Racing);
+
+        let mut waiter = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        waiter
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("SOLO01".into()),
+                    name: "SoloWaiter".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let w_snap = recv_snapshot(&mut waiter);
+        let _ = recv_snapshot(&mut host);
+        assert!(w_snap.is_waiting_for_match());
+
+        host.send_text(&RoomCmd::LeaveRoom.to_json()).unwrap();
+        let w_after = recv_snapshot(&mut waiter);
+        assert_eq!(w_after.phase, RoomPhase::Lobby);
+        assert_eq!(w_after.owner_slot, w_after.you_slot);
+        assert!(w_after.local_member().unwrap().is_owner);
+        assert!(w_after.local_member().unwrap().ready);
+
+        // Part B: Fill all 8 slots while Racing; 9th player MUST be rejected as full!
+        waiter.send_text(&RoomCmd::StartRace.to_json()).unwrap();
+        let load_w = recv_snapshot(&mut waiter);
+        waiter
+            .send_text(&RoomCmd::ReportLoaded { race_id: load_w.race_id }.to_json())
+            .unwrap();
+        let _ = recv_snapshot(&mut waiter);
+
+        let mut extras = Vec::new();
+        for i in 1..8usize {
+            let mut c = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+            c.send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("SOLO01".into()),
+                    name: format!("Extra{i}"),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+            let s = recv_snapshot(&mut c);
+            assert!(s.is_waiting_for_match());
+            assert_eq!(s.members.len(), i + 1);
+            extras.push(c);
+        }
+
+        let mut ninth = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        ninth
+            .send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("SOLO01".into()),
+                    name: "Ninth".into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                }
+                .to_json(),
+            )
+            .unwrap();
+        let dl = Instant::now() + Duration::from_secs(3);
+        let mut err_msg = None;
+        while Instant::now() < dl && err_msg.is_none() {
+            let mut msgs = Vec::new();
+            let _ = ninth.try_read_messages(&mut msgs);
+            for m in msgs {
+                if let WsMessage::Text(t) = m {
+                    if let Some(RoomServerMsg::Error { message }) = RoomServerMsg::from_json(&t) {
+                        err_msg = Some(message);
+                        break;
+                    }
+                }
+            }
+            if err_msg.is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(
+            err_msg.as_deref().is_some_and(|e| e.contains("full")),
+            "9th player should be rejected as full, got: {err_msg:?}"
+        );
+
+        let _ = fs::remove_dir_all(base);
+    }
 }
