@@ -1411,7 +1411,7 @@ pub fn build_race_hud_quads_with_summaries(
                 ));
             }
 
-            // Slanted 7-segment LCD digital speed (`stage_window.bml`: `kmh`, `aw_02` 29x38)
+            // 4x Retina Classic outlined LCD digital speed (`stage_window.bml`: `kmh`, `tacho_fx` Row 4 `56x74`)
             let mut kmh_rect = project_rect(
                 VirtualRect { x0: 707.0, y0: 514.0, x1: 794.0, y1: 552.0 },
                 AnchorEdge::Right,
@@ -1424,7 +1424,25 @@ pub fn build_race_hud_quads_with_summaries(
             } else {
                 white
             };
-            draw_atlas_digits(q, t2, kmh_rect, [29.0, 38.0], [0.0, 0.0], scale, kmh_s.as_str(), true, spd_tint);
+            {
+                let text = kmh_s.as_str();
+                let count = text.len().max(1) as f32;
+                let digit_w = 29.0 * scale;
+                let digit_h = 38.0 * scale;
+                let step = digit_w.min(kmh_rect[2] / count);
+                let total_w = step * count;
+                let mut x = kmh_rect[0] + kmh_rect[2] - total_w;
+                let y = kmh_rect[1] + (kmh_rect[3] - digit_h) * 0.5;
+                for ch in text.bytes() {
+                    if ch.is_ascii_digit() {
+                        let slot = (ch - b'0') as f32;
+                        let px0 = slot * 56.0;
+                        let uv = fx.uv_px(px0, 384.0, px0 + 56.0, 458.0);
+                        q.push(UiQuad::sprite(fx.id, x, y, step, digit_h, uv, spd_tint));
+                    }
+                    x += step;
+                }
+            }
 
             // Classic 10-slot Lucci readout (`stage_window.bml`: `LucciNum`, `aw_02` 10x15 at 345,0)
             let mut lucci_rect = project_rect(

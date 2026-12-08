@@ -3800,7 +3800,7 @@ pub fn draw_nine_slice(
 // ---------------------------------------------------------------------------
 
 pub const TACHO_FX_W: u32 = 560;
-pub const TACHO_FX_H: u32 = 384;
+pub const TACHO_FX_H: u32 = 464;
 
 fn rasterize_tacho_fx_atlas() -> Vec<u8> {
     let w = TACHO_FX_W;
@@ -4072,6 +4072,69 @@ fn rasterize_tacho_fx_atlas() -> Vec<u8> {
                 if r2 < 1.0 {
                     let g = (-4.2 * r2).exp() * (1.0 - r2);
                     write_px(&mut buf, w, ox + lx, oy + ly, [1.0, 1.0, 1.0, g]);
+                }
+            }
+        }
+    }
+
+    // Row 4 (`y = 384..458`, 10 cells of `56x74`): 4x Retina Classic KartRider outlined LCD digits `0..9`
+    // Matching iconic `aw_02` 29x38 silhouettes (slashed `0`, serif+foot `1`, slanted `7`, rounded-bar `2..9`)
+    // with razor-sharp anti-aliased black outline & tintable pure-white interior.
+    for d in 0..10u32 {
+        let mask = SEG7[d as usize];
+        let ox = d * 56;
+        let oy = 384u32;
+        let fill_r = 4.2f32;
+        let out_r = 7.4f32;
+        for ly in 0..74u32 {
+            for lx in 0..56u32 {
+                let x = lx as f32 + 0.5;
+                let y = ly as f32 + 0.5;
+                let mut md = f32::MAX;
+                if d == 1 {
+                    // Iconic `aw_02` bold digital `1` (top-left flag + split vertical stem + horizontal base)
+                    md = md.min(dist_segment(x, y, 17.5, 11.5, 28.5, 11.5));
+                    md = md.min(dist_segment(x, y, 28.5, 15.0, 28.5, 32.0));
+                    md = md.min(dist_segment(x, y, 28.5, 41.5, 28.5, 58.0));
+                    md = md.min(dist_segment(x, y, 14.5, 62.5, 41.5, 62.5));
+                } else if d == 7 {
+                    // Iconic `aw_02` slanted digital `7` (top bar + angled diagonal stem)
+                    md = md.min(dist_segment(x, y, 13.5, 11.5, 42.5, 11.5));
+                    md = md.min(dist_segment(x, y, 42.5, 16.0, 34.5, 32.5));
+                    md = md.min(dist_segment(x, y, 30.5, 41.5, 21.5, 62.0));
+                } else {
+                    if (mask & (1 << 0)) != 0 {
+                        md = md.min(dist_segment(x, y, 17.5, 11.5, 38.5, 11.5)); // A
+                    }
+                    if (mask & (1 << 1)) != 0 {
+                        md = md.min(dist_segment(x, y, 44.0, 17.0, 44.0, 31.5)); // B
+                    }
+                    if (mask & (1 << 2)) != 0 {
+                        md = md.min(dist_segment(x, y, 44.0, 42.5, 44.0, 57.0)); // C
+                    }
+                    if (mask & (1 << 3)) != 0 {
+                        md = md.min(dist_segment(x, y, 17.5, 62.5, 38.5, 62.5)); // D
+                    }
+                    if (mask & (1 << 4)) != 0 {
+                        md = md.min(dist_segment(x, y, 12.0, 42.5, 12.0, 57.0)); // E
+                    }
+                    if (mask & (1 << 5)) != 0 {
+                        md = md.min(dist_segment(x, y, 12.0, 17.0, 12.0, 31.5)); // F
+                    }
+                    if (mask & (1 << 6)) != 0 {
+                        md = md.min(dist_segment(x, y, 17.5, 37.0, 38.5, 37.0)); // G
+                    }
+                    if d == 0 {
+                        // Signature diagonal slash inside Classic `0`
+                        let slash_d = dist_segment(x, y, 19.0, 51.0, 37.0, 23.0) + 0.9;
+                        md = md.min(slash_d);
+                    }
+                }
+                let a = 1.0 - smoothstep(out_r - 0.85, out_r + 0.85, md);
+                if a > 0.002 {
+                    let fill = 1.0 - smoothstep(fill_r - 0.75, fill_r + 0.75, md);
+                    let lum = lerp(0.05, 1.0, fill);
+                    write_px(&mut buf, w, ox + lx, oy + ly, [lum, lum, lum, a]);
                 }
             }
         }
