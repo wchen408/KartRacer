@@ -2478,3 +2478,89 @@ body {
     transform: translate(-50%, calc(-100% - 12px)) scale(0.98);
   }
 }
+
+/* Native IME-enabled Create/Edit Room & Password modal inputs + arbitrary-Unicode room labels,
+   aligned 1:1 with the 800x600 classic 4:3 `#canvas-frame` coordinate system. */
+.room-name-labels {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.room-name-labels.hidden,
+.room-modal-input.hidden {
+  display: none;
+}
+
+.room-name-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family:
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji",
+    -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: calc(min(100vh, 75vw) * var(--kr-fs, 12.2) / 600);
+  line-height: 1.15;
+  user-select: none;
+}
+
+.room-name-label > span {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.room-name-label.lobby-card,
+.room-name-label.room-header {
+  color: #ffffff;
+  font-weight: 700;
+  text-shadow:
+    0 1px 0 rgba(7, 25, 68, 0.92),
+    0 -1px 0 rgba(7, 25, 68, 0.55),
+    1px 0 0 rgba(7, 25, 68, 0.65),
+    -1px 0 0 rgba(7, 25, 68, 0.65),
+    0 2px 4px rgba(5, 16, 46, 0.45);
+}
+
+.room-name-label.modal-banner {
+  z-index: 8;
+  color: #14294d;
+  font-weight: 700;
+  text-align: center;
+}
+
+.room-modal-input {
+  position: absolute;
+  z-index: 9;
+  box-sizing: border-box;
+  padding: 0 1.25%;
+  margin: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  font-family:
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji",
+    -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: calc(min(100vh, 75vw) * 13.5 / 600);
+  font-weight: 600;
+  line-height: 1;
+  color: #0d1c3d;
+  caret-color: #1a70e6;
+}
+
+.room-modal-input::placeholder {
+  color: rgba(138, 153, 174, 0.95);
+  font-weight: 500;
+  font-size: calc(min(100vh, 75vw) * 12.2 / 600);
+}

@@ -293,12 +293,13 @@ pub fn normalize_room_code(raw: &str) -> String {
         .collect()
 }
 
-/// Normalizes a custom room title (trimmed, no control chars, <= 24 Unicode chars).
+/// Normalizes a custom room title (trimmed, no control chars, <= 32 Unicode scalar values).
+/// Supports arbitrary UTF-8 (Chinese, Japanese, Korean, emoji, punctuation, symbols, etc.).
 pub fn normalize_room_name(raw: &str) -> String {
     raw.trim()
         .chars()
         .filter(|c| !c.is_control())
-        .take(24)
+        .take(32)
         .collect()
 }
 
@@ -1272,5 +1273,24 @@ mod tests {
             RoomServerMsg::Snapshot(s) => assert_eq!(s.sync_hz, crate::sync::SYNC_MIN_CLOSE_HZ),
             _ => panic!("expected Snapshot"),
         }
+
+        // Arbitrary Unicode room names: uncommon Chinese, Japanese, Korean, emoji, quotes, symbols!
+        let exotic = "饕餮飙车🔥日本語한국어★\"\\/🏁";
+        assert_eq!(normalize_room_name(&format!("  {exotic}\n\t ")), exotic);
+        let cmd = RoomCmd::CreateOrJoin {
+            room_code: None,
+            name: "Dao".into(),
+            kart_id: 114,
+            kart_folder: "cotton7".into(),
+            char_name: "dao".into(),
+            room_name: Some(exotic.into()),
+            password: Some("密🔒123".into()),
+        };
+        assert_eq!(RoomCmd::from_json(&cmd.to_json()), Some(cmd));
+        let meta = RoomCmd::UpdateRoomMeta {
+            room_name: Some(exotic.into()),
+            password: None,
+        };
+        assert_eq!(RoomCmd::from_json(&meta.to_json()), Some(meta));
     }
 }

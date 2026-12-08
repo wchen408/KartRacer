@@ -3552,18 +3552,23 @@ pub fn measure_hd_text(height_px: f32, text: &str) -> f32 {
     w
 }
 
+/// Measures width in screen pixels of `text` using the KartRider UI font + CJK/Unicode metrics.
+pub fn measure_ui_font_text(height_px: f32, text: &str) -> f32 {
+    text.chars()
+        .map(|ch| {
+            if ch as u32 > 0x7E {
+                cjk_slot(ch).map(|(_, adv)| adv).unwrap_or(0.96) * height_px
+            } else {
+                kart_ui_advance_ratio(ch) * height_px
+            }
+        })
+        .sum()
+}
+
 /// Measures width in screen pixels of `text` for a specific font atlas (`ui_font`, `ui_font_clean`, or racing `font`).
 pub fn measure_hd_text_for(font: UiTexMeta, height_px: f32, text: &str) -> f32 {
     if is_kart_ui_font(font) {
-        text.chars()
-            .map(|ch| {
-                if ch as u32 > 0x7E {
-                    cjk_slot(ch).map(|(_, adv)| adv).unwrap_or(0.86) * height_px
-                } else {
-                    kart_ui_advance_ratio(ch) * height_px
-                }
-            })
-            .sum()
+        measure_ui_font_text(height_px, text)
     } else {
         measure_hd_text(height_px, text)
     }

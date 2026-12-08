@@ -20,7 +20,7 @@ use kr_rho::Vfs;
 
 use crate::hd_hud::{
     draw_hd_text, draw_hd_text_center, draw_hd_text_right, draw_nine_slice, measure_hd_text,
-    measure_hd_text_for,
+    measure_hd_text_for, measure_ui_font_text,
 };
 use crate::kart_names::{
     kart_engine_gen, kart_engine_gen_badge_color, kart_engine_gen_label, kart_engine_gen_sort_key,
@@ -257,6 +257,227 @@ pub struct RoomChatBubble {
     pub anim_idx: u8,
 }
 
+/// Screen-space (`800x600` virtual coords) anchor for a full-Unicode DOM text label on web
+/// (Lobby custom room names, Waiting Room header custom room name, EnterPassword room banner).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomUnicodeLabel {
+    pub id: String,
+    pub style: &'static str,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub font_px: f32,
+    pub text: String,
+}
+
+/// Screen-space (`800x600` virtual coords) state for native IME-capable DOM inputs overlaid on
+/// `CreateRoom`, `EditRoom`, and `EnterPassword` modals in browser builds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomModalDomState {
+    pub kind: &'static str,
+    pub open_seq: u32,
+    pub pass_clear_seq: u32,
+    pub name_rect: Option<[f32; 4]>,
+    pub pass_rect: [f32; 4],
+    pub name_val: String,
+    pub pass_val: String,
+    pub name_placeholder: String,
+    pub pass_placeholder: String,
+    pub focus_password: bool,
+    pub show_password: bool,
+}
+
+const LOBBY_SLOT_W: f32 = 253.0;
+const LOBBY_SLOT_H: f32 = 78.0;
+const LOBBY_GAP_X: f32 = 10.0;
+const LOBBY_GAP_Y: f32 = 10.0;
+
+#[derive(Debug, Clone, Copy)]
+struct RoomMetaModalLayout {
+    mx: f32,
+    my: f32,
+    mw: f32,
+    mh: f32,
+    fx: f32,
+    fw: f32,
+    name_lbl_y: f32,
+    name_box_y: f32,
+    pass_lbl_y: f32,
+    pass_box_y: f32,
+    show_btn_w: f32,
+    pass_w: f32,
+}
+
+fn room_meta_modal_layout(currently_locked: bool) -> RoomMetaModalLayout {
+    let mw = 448.0;
+    let mh = if currently_locked { 306.0 } else { 274.0 };
+    let mx = (800.0 - mw) * 0.5;
+    let my = (600.0 - mh) * 0.5 - 6.0;
+    let fx = mx + 32.0;
+    let fw = mw - 64.0;
+    let name_lbl_y = my + 56.0;
+    let name_box_y = name_lbl_y + 19.0;
+    let pass_lbl_y = name_box_y + 49.0;
+    let pass_box_y = pass_lbl_y + 19.0;
+    let show_btn_w = 56.0;
+    let pass_w = fw - show_btn_w - 8.0;
+    RoomMetaModalLayout {
+        mx,
+        my,
+        mw,
+        mh,
+        fx,
+        fw,
+        name_lbl_y,
+        name_box_y,
+        pass_lbl_y,
+        pass_box_y,
+        show_btn_w,
+        pass_w,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EnterPasswordModalLayout {
+    mx: f32,
+    my: f32,
+    mw: f32,
+    mh: f32,
+    fx: f32,
+    show_btn_w: f32,
+    pass_w: f32,
+    pass_box_y: f32,
+}
+
+fn enter_password_modal_layout(has_error: bool) -> EnterPasswordModalLayout {
+    let mw = 440.0;
+    let mh = if has_error { 236.0 } else { 216.0 };
+    let mx = (800.0 - mw) * 0.5;
+    let my = (600.0 - mh) * 0.5 - 6.0;
+    let fx = mx + 32.0;
+    let fw = mw - 64.0;
+    let show_btn_w = 56.0;
+    let pass_w = fw - show_btn_w - 8.0;
+    let pass_box_y = my + 98.0;
+    EnterPasswordModalLayout {
+        mx,
+        my,
+        mw,
+        mh,
+        fx,
+        show_btn_w,
+        pass_w,
+        pass_box_y,
+    }
+}
+
+struct RoomHeaderLayout {
+    has_custom_name: bool,
+    has_password: bool,
+    can_edit_room: bool,
+    raw_code_title: String,
+    code_title: String,
+    code_fh: f32,
+    tag_fh: f32,
+    lock_w: f32,
+    code_w: f32,
+    max_title_w: f32,
+    mode_txt: &'static str,
+    speed_txt: &'static str,
+    edit_txt: &'static str,
+    mode_w: f32,
+    speed_w: f32,
+    edit_w: f32,
+    cluster_x: f32,
+}
+
+fn trunc_str_ui_font_to_width(height_px: f32, s: &str, max_w: f32) -> String {
+    if measure_ui_font_text(height_px, s) <= max_w {
+        return s.to_string();
+    }
+    let dots = "..";
+    let dots_w = measure_ui_font_text(height_px, dots);
+    let mut out = String::new();
+    for ch in s.chars() {
+        let mut next = out.clone();
+        next.push(ch);
+        if measure_ui_font_text(height_px, &next) + dots_w > max_w {
+            break;
+        }
+        out = next;
+    }
+    out.push_str(dots);
+    out
+}
+
+fn room_header_layout(menu: &MenuState) -> RoomHeaderLayout {
+    let lang = menu.lang.as_str();
+    let is_owner = menu.is_room_owner();
+    let has_password = menu
+        .room_snapshot
+        .as_ref()
+        .is_some_and(|s| s.has_password);
+    let can_edit_room = is_owner && menu.room_snapshot.is_some();
+    let has_custom_name = menu
+        .room_snapshot
+        .as_ref()
+        .is_some_and(|s| !s.room_name.trim().is_empty());
+    let raw_code_title = if let Some(ref snap) = menu.room_snapshot {
+        if !snap.room_name.trim().is_empty() {
+            format!("[{}] {}", snap.room_code, snap.room_name.trim())
+        } else {
+            format!("{} [{}]", t(lang, "menu.room"), snap.room_code)
+        }
+    } else {
+        t(lang, "menu.solo_room").to_string()
+    };
+    let mode_txt = mode_label(menu.current_mode_str(), lang);
+    let speed_txt = speed_label(menu.speed_type, lang);
+    let edit_txt = t(lang, "menu.edit_room");
+    let code_fh = 13.0;
+    let tag_fh = 9.5;
+    let mode_w = (measure_ui_font_text(tag_fh, mode_txt) + if is_owner { 26.0 } else { 18.0 })
+        .max(if is_owner { 74.0 } else { 66.0 });
+    let speed_w = (measure_ui_font_text(tag_fh, speed_txt) + if is_owner { 26.0 } else { 16.0 })
+        .max(if is_owner { 64.0 } else { 52.0 });
+    let edit_w = if can_edit_room {
+        (measure_ui_font_text(tag_fh, edit_txt) + 18.0).max(46.0)
+    } else {
+        0.0
+    };
+    let edit_w_total = if can_edit_room { edit_w + 6.0 } else { 0.0 };
+    let lock_w = if has_password { 19.0 } else { 0.0 };
+    let max_right = 564.0;
+    let max_title_w = (max_right - 52.0 - lock_w - 10.0 - mode_w - 6.0 - speed_w - edit_w_total)
+        .max(84.0);
+    let code_title = trunc_str_ui_font_to_width(code_fh, &raw_code_title, max_title_w);
+    let code_w = measure_ui_font_text(code_fh, &code_title);
+    let cluster_w = lock_w + code_w + 10.0 + mode_w + 6.0 + speed_w + edit_w_total;
+    let cluster_x = (360.0 - cluster_w * 0.5)
+        .min(max_right - cluster_w)
+        .max(52.0);
+    RoomHeaderLayout {
+        has_custom_name,
+        has_password,
+        can_edit_room,
+        raw_code_title,
+        code_title,
+        code_fh,
+        tag_fh,
+        lock_w,
+        code_w,
+        max_title_w,
+        mode_txt,
+        speed_txt,
+        edit_txt,
+        mode_w,
+        speed_w,
+        edit_w,
+        cluster_x,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MenuState {
     pub open: bool,
@@ -335,6 +556,8 @@ pub struct MenuState {
     pub room_modal_clear_password: bool,
     pub room_modal_error: Option<String>,
     pub pending_join_room_code: Option<String>,
+    room_modal_open_seq: u32,
+    room_modal_pass_clear_seq: u32,
 
     // Native desktop Login screen state (`MenuScreen::Login`)
     pub login_username: String,
@@ -466,6 +689,8 @@ impl MenuState {
             room_modal_clear_password: false,
             room_modal_error: None,
             pending_join_room_code: None,
+            room_modal_open_seq: 0,
+            room_modal_pass_clear_seq: 0,
             login_username: String::new(),
             login_password: String::new(),
             login_focus_password: false,
@@ -881,6 +1106,8 @@ impl MenuState {
             self.room_modal_password.clear();
             self.room_modal_focus_password = true;
             self.room_modal_show_password = false;
+            self.room_modal_open_seq = self.room_modal_open_seq.wrapping_add(1);
+            self.room_modal_pass_clear_seq = self.room_modal_pass_clear_seq.wrapping_add(1);
             self.room_modal_error = Some(
                 t(
                     &self.lang,
@@ -908,6 +1135,7 @@ impl MenuState {
         self.audio_popup_open = false;
         self.chat_focused = false;
         self.chat_caret_s = 0.0;
+        self.room_modal_open_seq = self.room_modal_open_seq.wrapping_add(1);
         self.modal = RoomModal::CreateRoom;
     }
 
@@ -928,6 +1156,7 @@ impl MenuState {
         self.audio_popup_open = false;
         self.chat_focused = false;
         self.chat_caret_s = 0.0;
+        self.room_modal_open_seq = self.room_modal_open_seq.wrapping_add(1);
         self.modal = RoomModal::EditRoom;
     }
 
@@ -940,7 +1169,200 @@ impl MenuState {
         self.audio_popup_open = false;
         self.chat_focused = false;
         self.chat_caret_s = 0.0;
+        self.room_modal_open_seq = self.room_modal_open_seq.wrapping_add(1);
         self.modal = RoomModal::EnterPassword;
+    }
+
+    /// Synchronizes arbitrary UTF-8 / IME text entered via web DOM modal `<input>` fields directly
+    /// into `MenuState`, preserving spaces while typing (final trimming happens on submit).
+    pub fn set_room_modal_fields(
+        &mut self,
+        name: Option<String>,
+        password: Option<String>,
+        focus_password: Option<bool>,
+    ) {
+        if matches!(self.modal, RoomModal::CreateRoom | RoomModal::EditRoom) {
+            if let Some(n) = name {
+                self.room_modal_name = n.chars().filter(|c| !c.is_control()).take(32).collect();
+                self.room_modal_error = None;
+                self.chat_caret_s = 0.0;
+            }
+            if let Some(fp) = focus_password {
+                self.room_modal_focus_password = fp;
+            }
+        }
+        if matches!(
+            self.modal,
+            RoomModal::CreateRoom | RoomModal::EditRoom | RoomModal::EnterPassword
+        ) {
+            if let Some(p) = password {
+                let clean: String = p.chars().filter(|c| !c.is_control()).take(24).collect();
+                if !clean.is_empty() {
+                    self.room_modal_clear_password = false;
+                }
+                self.room_modal_password = clean;
+                self.room_modal_error = None;
+                self.chat_caret_s = 0.0;
+            }
+        }
+    }
+
+    /// True whenever an interactive text input field (room name, password, chat, login) is active,
+    /// allowing native `winit` windows to toggle OS IME composition (`set_ime_allowed`).
+    pub fn is_text_input_focused(&self) -> bool {
+        self.open
+            && (self.chat_focused
+                || (self.screen == MenuScreen::Login && self.modal == RoomModal::None)
+                || matches!(
+                    self.modal,
+                    RoomModal::CreateRoom
+                        | RoomModal::EditRoom
+                        | RoomModal::EnterPassword
+                        | RoomModal::JoinCode
+                        | RoomModal::EditName
+                ))
+    }
+
+    /// Returns exact `800x600` virtual DOM input geometry and metadata when `CreateRoom`,
+    /// `EditRoom`, or `EnterPassword` is open so web builds overlay native IME-capable `<input>`s.
+    pub fn room_modal_dom_state(&self) -> Option<RoomModalDomState> {
+        if !self.open {
+            return None;
+        }
+        let lang = self.lang.as_str();
+        match self.modal {
+            RoomModal::CreateRoom | RoomModal::EditRoom => {
+                let is_edit = self.modal == RoomModal::EditRoom;
+                let currently_locked = is_edit
+                    && self
+                        .room_snapshot
+                        .as_ref()
+                        .is_some_and(|s| s.has_password);
+                let lay = room_meta_modal_layout(currently_locked);
+                let pass_ph = if currently_locked && !self.room_modal_clear_password {
+                    t(lang, "menu.room_password_keep_hint")
+                } else {
+                    t(lang, "menu.room_password_public_hint")
+                };
+                Some(RoomModalDomState {
+                    kind: if is_edit { "edit" } else { "create" },
+                    open_seq: self.room_modal_open_seq,
+                    pass_clear_seq: self.room_modal_pass_clear_seq,
+                    name_rect: Some([lay.fx + 2.0, lay.name_box_y + 2.0, lay.fw - 4.0, 31.0]),
+                    pass_rect: [lay.fx + 2.0, lay.pass_box_y + 2.0, lay.pass_w - 4.0, 31.0],
+                    name_val: self.room_modal_name.clone(),
+                    pass_val: self.room_modal_password.clone(),
+                    name_placeholder: t(lang, "menu.room_name_placeholder").to_string(),
+                    pass_placeholder: pass_ph.to_string(),
+                    focus_password: self.room_modal_focus_password,
+                    show_password: self.room_modal_show_password,
+                })
+            }
+            RoomModal::EnterPassword => {
+                let lay = enter_password_modal_layout(self.room_modal_error.is_some());
+                Some(RoomModalDomState {
+                    kind: "enter_password",
+                    open_seq: self.room_modal_open_seq,
+                    pass_clear_seq: self.room_modal_pass_clear_seq,
+                    name_rect: None,
+                    pass_rect: [lay.fx + 2.0, lay.pass_box_y + 2.0, lay.pass_w - 4.0, 32.0],
+                    name_val: String::new(),
+                    pass_val: self.room_modal_password.clone(),
+                    name_placeholder: String::new(),
+                    pass_placeholder: t(lang, "menu.enter_room_password").to_string(),
+                    focus_password: true,
+                    show_password: self.room_modal_show_password,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns pixel-aligned `800x600` virtual anchors for custom room names that should render
+    /// through the browser DOM Unicode text layer (supporting arbitrary Chinese, Japanese, Korean,
+    /// emoji, and symbols without static bitmap-atlas limits).
+    pub fn active_room_unicode_labels(&self) -> Vec<RoomUnicodeLabel> {
+        let mut out = Vec::new();
+        if !self.open {
+            return out;
+        }
+        match self.modal {
+            RoomModal::None => match self.screen {
+                MenuScreen::Lobby => {
+                    if self.server_connected || !self.lobby_rooms.is_empty() {
+                        for (i, room) in self.lobby_rooms.iter().take(8).enumerate() {
+                            let rn = room.room_name.trim();
+                            if rn.is_empty() {
+                                continue;
+                            }
+                            let col = i % 2;
+                            let row = i / 2;
+                            let sx = 25.0 + col as f32 * (LOBBY_SLOT_W + LOBBY_GAP_X);
+                            let sy = 132.0 + row as f32 * (LOBBY_SLOT_H + LOBBY_GAP_Y);
+                            let header_title_max_w = LOBBY_SLOT_W
+                                - 14.0
+                                - if room.has_password { 76.0 } else { 56.0 };
+                            out.push(RoomUnicodeLabel {
+                                id: format!("lobby:{i}:{}", room.room_code),
+                                style: "lobby_card",
+                                x: sx + 14.0,
+                                y: sy + 11.5,
+                                w: header_title_max_w,
+                                h: 19.0,
+                                font_px: 12.2,
+                                text: format!("[{}] {}", room.room_code, rn),
+                            });
+                        }
+                    }
+                }
+                MenuScreen::Room => {
+                    let hdr = room_header_layout(self);
+                    if hdr.has_custom_name {
+                        let code = self
+                            .room_snapshot
+                            .as_ref()
+                            .map(|s| s.room_code.as_str())
+                            .unwrap_or("ROOM");
+                        out.push(RoomUnicodeLabel {
+                            id: format!("room_hdr:{code}"),
+                            style: "room_header",
+                            x: hdr.cluster_x + hdr.lock_w,
+                            y: 16.0,
+                            w: (hdr.code_w + 6.0).min(hdr.max_title_w),
+                            h: 22.0,
+                            font_px: hdr.code_fh,
+                            text: hdr.raw_code_title,
+                        });
+                    }
+                }
+                MenuScreen::Login => {}
+            },
+            RoomModal::EnterPassword => {
+                let target_code = self.pending_join_room_code.as_deref().unwrap_or("");
+                if let Some(room) = self
+                    .lobby_rooms
+                    .iter()
+                    .find(|r| r.room_code.eq_ignore_ascii_case(target_code))
+                {
+                    let rn = room.room_name.trim();
+                    if !rn.is_empty() {
+                        let lay = enter_password_modal_layout(self.room_modal_error.is_some());
+                        out.push(RoomUnicodeLabel {
+                            id: format!("pw_banner:{}", room.room_code),
+                            style: "modal_banner",
+                            x: lay.mx + 24.0,
+                            y: lay.my + 51.0,
+                            w: lay.mw - 48.0,
+                            h: 22.0,
+                            font_px: 12.5,
+                            text: format!("[{}] {}", room.room_code, rn),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
     }
 
     /// Synchronizes the Lobby directory from a server `RoomList` message.
@@ -1670,7 +2092,7 @@ impl MenuState {
                     self.chat_caret_s = 0.0;
                     return true;
                 }
-            } else if self.room_modal_name.chars().count() < 24 {
+            } else if self.room_modal_name.chars().count() < 32 {
                 self.room_modal_name.push(ch);
                 self.room_modal_error = None;
                 self.chat_caret_s = 0.0;
@@ -2497,6 +2919,7 @@ impl MenuState {
                 self.room_modal_clear_password = !self.room_modal_clear_password;
                 if self.room_modal_clear_password {
                     self.room_modal_password.clear();
+                    self.room_modal_pass_clear_seq = self.room_modal_pass_clear_seq.wrapping_add(1);
                 }
                 self.room_modal_error = None;
                 None
@@ -4237,10 +4660,10 @@ fn build_lobby_screen(
     );
 
     // 2x4 grid of elevated snow-white room cards & pale periwinkle empty slots (`x=25..541, y=132..496`)
-    let slot_w = 253.0;
-    let slot_h = 78.0;
-    let gap_x = 10.0;
-    let gap_y = 10.0;
+    let slot_w = LOBBY_SLOT_W;
+    let slot_h = LOBBY_SLOT_H;
+    let gap_x = LOBBY_GAP_X;
+    let gap_y = LOBBY_GAP_Y;
     if !menu.server_connected && menu.lobby_rooms.is_empty() {
         for i in 0..8usize {
             let col = i % 2;
@@ -4451,22 +4874,30 @@ fn build_lobby_screen(
                 let has_custom_name = !room.room_name.trim().is_empty();
                 let header_title_max_w =
                     slot_w - 14.0 - if room.has_password { 76.0 } else { 56.0 };
-                let top_raw = if has_custom_name {
-                    format!("[{}] {}", room.room_code, room.room_name.trim())
-                } else {
-                    format!("[{}] {}", room.room_code, track_lbl)
-                };
-                let top_line =
-                    trunc_str_to_width(tex.hd.ui_font, 12.2, &top_raw, header_title_max_w);
-                draw_hd_text(
-                    q,
-                    tex.hd.ui_font,
-                    vp.x(sx + 14.0),
-                    vp.y(sy + 14.5),
-                    vp.l(12.2),
-                    &top_line,
-                    [1.0, 1.0, 1.0, 1.0],
-                );
+                let dom_draws_title =
+                    menu.web_dom_chat && has_custom_name && menu.modal == RoomModal::None;
+                if !dom_draws_title {
+                    let top_raw = if has_custom_name {
+                        if menu.web_dom_chat {
+                            format!("[{}]", room.room_code)
+                        } else {
+                            format!("[{}] {}", room.room_code, room.room_name.trim())
+                        }
+                    } else {
+                        format!("[{}] {}", room.room_code, track_lbl)
+                    };
+                    let top_line =
+                        trunc_str_to_width(tex.hd.ui_font, 12.2, &top_raw, header_title_max_w);
+                    draw_hd_text(
+                        q,
+                        tex.hd.ui_font,
+                        vp.x(sx + 14.0),
+                        vp.y(sy + 14.5),
+                        vp.l(12.2),
+                        &top_line,
+                        [1.0, 1.0, 1.0, 1.0],
+                    );
+                }
                 if room.has_password {
                     q.push(UiQuad::sprite(
                         tex.hd.kart_lock_badge.id,
@@ -4990,50 +5421,23 @@ fn build_room_screen(
         MenuHitAction::LeaveToLobby,
     );
 
-    let has_room_password = menu
-        .room_snapshot
-        .as_ref()
-        .is_some_and(|s| s.has_password);
-    let can_edit_room = is_owner && menu.room_snapshot.is_some();
-    let raw_code_title = if let Some(ref snap) = menu.room_snapshot {
-        if !snap.room_name.trim().is_empty() {
-            format!("[{}] {}", snap.room_code, snap.room_name.trim())
-        } else {
-            format!("{} [{}]", t(lang, "menu.room"), snap.room_code)
-        }
-    } else {
-        t(lang, "menu.solo_room").to_string()
-    };
     // Always display live `menu.current_mode_str()` and `menu.speed_type` (synced automatically on
     // every incoming `apply_room_snapshot` and updated immediately on frame 0 when the owner clicks
     // `CycleMode` / `PickSpeedChannel`, preventing any stale pill label desync!).
-    let mode_txt = mode_label(menu.current_mode_str(), lang);
-    let speed_txt = speed_label(menu.speed_type, lang);
-    let edit_txt = t(lang, "menu.edit_room");
-    let code_fh = 13.0;
-    let tag_fh = 9.5;
-    let mode_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, mode_txt)
-        + if is_owner { 26.0 } else { 18.0 })
-        .max(if is_owner { 74.0 } else { 66.0 });
-    let speed_w = (measure_hd_text_for(tex.hd.ui_font, tag_fh, speed_txt)
-        + if is_owner { 26.0 } else { 16.0 })
-        .max(if is_owner { 64.0 } else { 52.0 });
-    let edit_w = if can_edit_room {
-        (measure_hd_text_for(tex.hd.ui_font, tag_fh, edit_txt) + 18.0).max(46.0)
-    } else {
-        0.0
-    };
-    let edit_w_total = if can_edit_room { edit_w + 6.0 } else { 0.0 };
-    let lock_w = if has_room_password { 19.0 } else { 0.0 };
-    let max_right = 564.0;
-    let max_title_w = (max_right - 52.0 - lock_w - 10.0 - mode_w - 6.0 - speed_w - edit_w_total)
-        .max(84.0);
-    let code_title = trunc_str_to_width(tex.hd.ui_font, code_fh, &raw_code_title, max_title_w);
-    let code_w = measure_hd_text_for(tex.hd.ui_font, code_fh, &code_title);
-    let cluster_w = lock_w + code_w + 10.0 + mode_w + 6.0 + speed_w + edit_w_total;
-    let cluster_x = (360.0 - cluster_w * 0.5)
-        .min(max_right - cluster_w)
-        .max(52.0);
+    let hdr = room_header_layout(menu);
+    let has_room_password = hdr.has_password;
+    let can_edit_room = hdr.can_edit_room;
+    let mode_txt = hdr.mode_txt;
+    let speed_txt = hdr.speed_txt;
+    let edit_txt = hdr.edit_txt;
+    let code_fh = hdr.code_fh;
+    let tag_fh = hdr.tag_fh;
+    let mode_w = hdr.mode_w;
+    let speed_w = hdr.speed_w;
+    let edit_w = hdr.edit_w;
+    let lock_w = hdr.lock_w;
+    let code_w = hdr.code_w;
+    let cluster_x = hdr.cluster_x;
 
     let edit_hovered = can_edit_room
         && menu.modal == RoomModal::None
@@ -5049,19 +5453,33 @@ fn build_room_screen(
             [1.0, 1.0, 1.0, 1.0],
         ));
     }
-    draw_hd_text(
-        q,
-        tex.hd.ui_font,
-        vp.x(cluster_x + lock_w),
-        vp.y(19.8),
-        vp.l(code_fh),
-        &code_title,
-        if edit_hovered {
-            [1.0, 0.96, 0.72, 1.0]
+    let dom_draws_hdr = menu.web_dom_chat && hdr.has_custom_name && menu.modal == RoomModal::None;
+    if !dom_draws_hdr {
+        let fallback_title;
+        let shown_title = if menu.web_dom_chat && hdr.has_custom_name {
+            fallback_title = menu
+                .room_snapshot
+                .as_ref()
+                .map(|s| format!("[{}]", s.room_code))
+                .unwrap_or_default();
+            fallback_title.as_str()
         } else {
-            [1.0, 1.0, 1.0, 1.0]
-        },
-    );
+            hdr.code_title.as_str()
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font,
+            vp.x(cluster_x + lock_w),
+            vp.y(19.8),
+            vp.l(code_fh),
+            shown_title,
+            if edit_hovered {
+                [1.0, 0.96, 0.72, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            },
+        );
+    }
     if can_edit_room {
         hits.push(UiHitBox {
             rect: vp.rect(cluster_x - 2.0, 15.0, lock_w + code_w + 6.0, 24.0),
@@ -8213,10 +8631,11 @@ fn build_room_meta_modal(
             .as_ref()
             .is_some_and(|s| s.has_password);
 
-    let mw = 448.0;
-    let mh = if currently_locked { 306.0 } else { 274.0 };
-    let mx = (800.0 - mw) * 0.5;
-    let my = (600.0 - mh) * 0.5 - 6.0;
+    let lay = room_meta_modal_layout(currently_locked);
+    let mw = lay.mw;
+    let mh = lay.mh;
+    let mx = lay.mx;
+    let my = lay.my;
     hits.push(UiHitBox {
         rect: vp.rect(mx, my, mw, mh),
         action: MenuHitAction::ConsumeModal,
@@ -8268,11 +8687,11 @@ fn build_room_meta_modal(
     );
 
     let blink_on = ((menu.chat_caret_s * 2.0) as u32) % 2 == 0;
-    let fx = mx + 32.0;
-    let fw = mw - 64.0;
+    let fx = lay.fx;
+    let fw = lay.fw;
 
     // 1) Custom Room Name field
-    let name_lbl_y = my + 56.0;
+    let name_lbl_y = lay.name_lbl_y;
     draw_hd_text(
         q,
         tex.hd.ui_font_clean,
@@ -8286,7 +8705,7 @@ fn build_room_meta_modal(
         },
         [0.08, 0.16, 0.30, 1.0],
     );
-    let name_box_y = name_lbl_y + 19.0;
+    let name_box_y = lay.name_box_y;
     let name_rect = vp.rect(fx, name_box_y, fw, 35.0);
     let name_focused = !menu.room_modal_focus_password;
     q.push(UiQuad::rect(
@@ -8307,38 +8726,40 @@ fn build_room_meta_modal(
         vp.l(31.0),
         [1.0, 1.0, 1.0, 1.0],
     ));
-    if menu.room_modal_name.is_empty() {
-        let ph = if name_focused && blink_on {
-            format!("| {}", t(lang, "menu.room_name_placeholder"))
+    if !menu.web_dom_chat {
+        if menu.room_modal_name.is_empty() {
+            let ph = if name_focused && blink_on {
+                format!("| {}", t(lang, "menu.room_name_placeholder"))
+            } else {
+                t(lang, "menu.room_name_placeholder").to_string()
+            };
+            let ph_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.5, &ph, fw - 20.0);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(fx + 10.0),
+                vp.y(name_box_y + 10.2),
+                vp.l(12.5),
+                &ph_fit,
+                [0.54, 0.60, 0.68, 1.0],
+            );
         } else {
-            t(lang, "menu.room_name_placeholder").to_string()
-        };
-        let ph_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.5, &ph, fw - 20.0);
-        draw_hd_text(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(fx + 10.0),
-            vp.y(name_box_y + 10.2),
-            vp.l(12.5),
-            &ph_fit,
-            [0.54, 0.60, 0.68, 1.0],
-        );
-    } else {
-        let shown = if name_focused && blink_on {
-            format!("{}|", menu.room_modal_name)
-        } else {
-            menu.room_modal_name.clone()
-        };
-        let shown_fit = trunc_str_to_width(tex.hd.ui_font_clean, 13.5, &shown, fw - 20.0);
-        draw_hd_text(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(fx + 10.0),
-            vp.y(name_box_y + 9.5),
-            vp.l(13.5),
-            &shown_fit,
-            [0.05, 0.11, 0.24, 1.0],
-        );
+            let shown = if name_focused && blink_on {
+                format!("{}|", menu.room_modal_name)
+            } else {
+                menu.room_modal_name.clone()
+            };
+            let shown_fit = trunc_str_to_width(tex.hd.ui_font_clean, 13.5, &shown, fw - 20.0);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(fx + 10.0),
+                vp.y(name_box_y + 9.5),
+                vp.l(13.5),
+                &shown_fit,
+                [0.05, 0.11, 0.24, 1.0],
+            );
+        }
     }
     hits.push(UiHitBox {
         rect: name_rect,
@@ -8346,7 +8767,7 @@ fn build_room_meta_modal(
     });
 
     // 2) Optional Room Password field + SHOW/HIDE toggle
-    let pass_lbl_y = name_box_y + 49.0;
+    let pass_lbl_y = lay.pass_lbl_y;
     draw_hd_text(
         q,
         tex.hd.ui_font_clean,
@@ -8398,9 +8819,9 @@ fn build_room_meta_modal(
         );
     }
 
-    let pass_box_y = pass_lbl_y + 19.0;
-    let show_btn_w = 56.0;
-    let pass_w = fw - show_btn_w - 8.0;
+    let pass_box_y = lay.pass_box_y;
+    let show_btn_w = lay.show_btn_w;
+    let pass_w = lay.pass_w;
     let pass_rect = vp.rect(fx, pass_box_y, pass_w, 35.0);
     let pass_focused = menu.room_modal_focus_password;
     q.push(UiQuad::rect(
@@ -8421,50 +8842,52 @@ fn build_room_meta_modal(
         vp.l(31.0),
         [1.0, 1.0, 1.0, 1.0],
     ));
-    if menu.room_modal_password.is_empty() {
-        let base_ph = if currently_locked && !menu.room_modal_clear_password {
-            t(lang, "menu.room_password_keep_hint")
+    if !menu.web_dom_chat {
+        if menu.room_modal_password.is_empty() {
+            let base_ph = if currently_locked && !menu.room_modal_clear_password {
+                t(lang, "menu.room_password_keep_hint")
+            } else {
+                t(lang, "menu.room_password_public_hint")
+            };
+            let ph = if pass_focused && blink_on {
+                format!("| {base_ph}")
+            } else {
+                base_ph.to_string()
+            };
+            let ph_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.2, &ph, pass_w - 18.0);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(fx + 10.0),
+                vp.y(pass_box_y + 10.4),
+                vp.l(12.2),
+                &ph_fit,
+                [0.54, 0.60, 0.68, 1.0],
+            );
         } else {
-            t(lang, "menu.room_password_public_hint")
-        };
-        let ph = if pass_focused && blink_on {
-            format!("| {base_ph}")
-        } else {
-            base_ph.to_string()
-        };
-        let ph_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.2, &ph, pass_w - 18.0);
-        draw_hd_text(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(fx + 10.0),
-            vp.y(pass_box_y + 10.4),
-            vp.l(12.2),
-            &ph_fit,
-            [0.54, 0.60, 0.68, 1.0],
-        );
-    } else {
-        let masked = if menu.room_modal_show_password {
-            menu.room_modal_password.clone()
-        } else {
-            std::iter::repeat('•')
-                .take(menu.room_modal_password.chars().count().min(24))
-                .collect()
-        };
-        let shown = if pass_focused && blink_on {
-            format!("{masked}|")
-        } else {
-            masked
-        };
-        let shown_fit = trunc_str_to_width(tex.hd.ui_font_clean, 13.5, &shown, pass_w - 18.0);
-        draw_hd_text(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(fx + 10.0),
-            vp.y(pass_box_y + 9.5),
-            vp.l(13.5),
-            &shown_fit,
-            [0.05, 0.11, 0.24, 1.0],
-        );
+            let masked = if menu.room_modal_show_password {
+                menu.room_modal_password.clone()
+            } else {
+                std::iter::repeat('•')
+                    .take(menu.room_modal_password.chars().count().min(24))
+                    .collect()
+            };
+            let shown = if pass_focused && blink_on {
+                format!("{masked}|")
+            } else {
+                masked
+            };
+            let shown_fit = trunc_str_to_width(tex.hd.ui_font_clean, 13.5, &shown, pass_w - 18.0);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(fx + 10.0),
+                vp.y(pass_box_y + 9.5),
+                vp.l(13.5),
+                &shown_fit,
+                [0.05, 0.11, 0.24, 1.0],
+            );
+        }
     }
     hits.push(UiHitBox {
         rect: pass_rect,
@@ -8590,14 +9013,11 @@ fn build_enter_password_modal(
     vp: &Vp,
 ) {
     let lang = menu.lang.as_str();
-    let mw = 440.0;
-    let mh = if menu.room_modal_error.is_some() {
-        236.0
-    } else {
-        216.0
-    };
-    let mx = (800.0 - mw) * 0.5;
-    let my = (600.0 - mh) * 0.5 - 6.0;
+    let lay = enter_password_modal_layout(menu.room_modal_error.is_some());
+    let mw = lay.mw;
+    let mh = lay.mh;
+    let mx = lay.mx;
+    let my = lay.my;
     hits.push(UiHitBox {
         rect: vp.rect(mx, my, mw, mh),
         action: MenuHitAction::ConsumeModal,
@@ -8657,11 +9077,12 @@ fn build_enter_password_modal(
 
     // Target room banner (`[KR1001] Room Name`)
     let target_code = menu.pending_join_room_code.as_deref().unwrap_or("");
-    let target_label = if let Some(room) = menu
+    let matched_room = menu
         .lobby_rooms
         .iter()
-        .find(|r| r.room_code.eq_ignore_ascii_case(target_code))
-    {
+        .find(|r| r.room_code.eq_ignore_ascii_case(target_code));
+    let target_has_custom_name = matched_room.is_some_and(|r| !r.room_name.trim().is_empty());
+    let target_label = if let Some(room) = matched_room {
         if !room.room_name.trim().is_empty() {
             format!("[{}] {}", room.room_code, room.room_name.trim())
         } else {
@@ -8672,16 +9093,18 @@ fn build_enter_password_modal(
     } else {
         t(lang, "menu.enter_room_password").to_string()
     };
-    let target_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.5, &target_label, mw - 64.0);
-    draw_hd_text_center(
-        q,
-        tex.hd.ui_font_clean,
-        vp.x(mx + mw * 0.5),
-        vp.y(my + 55.0),
-        vp.l(12.5),
-        &target_fit,
-        [0.08, 0.16, 0.30, 1.0],
-    );
+    if !(menu.web_dom_chat && target_has_custom_name) {
+        let target_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.5, &target_label, mw - 64.0);
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(mx + mw * 0.5),
+            vp.y(my + 55.0),
+            vp.l(12.5),
+            &target_fit,
+            [0.08, 0.16, 0.30, 1.0],
+        );
+    }
     draw_hd_text_center(
         q,
         tex.hd.ui_font_clean,
@@ -8693,11 +9116,10 @@ fn build_enter_password_modal(
     );
 
     let blink_on = ((menu.chat_caret_s * 2.0) as u32) % 2 == 0;
-    let fx = mx + 32.0;
-    let fw = mw - 64.0;
-    let show_btn_w = 56.0;
-    let pass_w = fw - show_btn_w - 8.0;
-    let pass_box_y = my + 98.0;
+    let fx = lay.fx;
+    let show_btn_w = lay.show_btn_w;
+    let pass_w = lay.pass_w;
+    let pass_box_y = lay.pass_box_y;
     let pass_rect = vp.rect(fx, pass_box_y, pass_w, 36.0);
     q.push(UiQuad::rect(
         pass_rect[0],
@@ -8713,45 +9135,47 @@ fn build_enter_password_modal(
         vp.l(32.0),
         [1.0, 1.0, 1.0, 1.0],
     ));
-    if menu.room_modal_password.is_empty() {
-        let ph = if blink_on {
-            format!("| {}", t(lang, "menu.enter_room_password"))
+    if !menu.web_dom_chat {
+        if menu.room_modal_password.is_empty() {
+            let ph = if blink_on {
+                format!("| {}", t(lang, "menu.enter_room_password"))
+            } else {
+                t(lang, "menu.enter_room_password").to_string()
+            };
+            let ph_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.5, &ph, pass_w - 18.0);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(fx + 10.0),
+                vp.y(pass_box_y + 10.5),
+                vp.l(12.5),
+                &ph_fit,
+                [0.54, 0.60, 0.68, 1.0],
+            );
         } else {
-            t(lang, "menu.enter_room_password").to_string()
-        };
-        let ph_fit = trunc_str_to_width(tex.hd.ui_font_clean, 12.5, &ph, pass_w - 18.0);
-        draw_hd_text(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(fx + 10.0),
-            vp.y(pass_box_y + 10.5),
-            vp.l(12.5),
-            &ph_fit,
-            [0.54, 0.60, 0.68, 1.0],
-        );
-    } else {
-        let masked = if menu.room_modal_show_password {
-            menu.room_modal_password.clone()
-        } else {
-            std::iter::repeat('•')
-                .take(menu.room_modal_password.chars().count().min(24))
-                .collect()
-        };
-        let shown = if blink_on {
-            format!("{masked}|")
-        } else {
-            masked
-        };
-        let shown_fit = trunc_str_to_width(tex.hd.ui_font_clean, 14.0, &shown, pass_w - 18.0);
-        draw_hd_text(
-            q,
-            tex.hd.ui_font_clean,
-            vp.x(fx + 10.0),
-            vp.y(pass_box_y + 9.5),
-            vp.l(14.0),
-            &shown_fit,
-            [0.05, 0.11, 0.24, 1.0],
-        );
+            let masked = if menu.room_modal_show_password {
+                menu.room_modal_password.clone()
+            } else {
+                std::iter::repeat('•')
+                    .take(menu.room_modal_password.chars().count().min(24))
+                    .collect()
+            };
+            let shown = if blink_on {
+                format!("{masked}|")
+            } else {
+                masked
+            };
+            let shown_fit = trunc_str_to_width(tex.hd.ui_font_clean, 14.0, &shown, pass_w - 18.0);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(fx + 10.0),
+                vp.y(pass_box_y + 9.5),
+                vp.l(14.0),
+                &shown_fit,
+                [0.05, 0.11, 0.24, 1.0],
+            );
+        }
     }
     hits.push(UiHitBox {
         rect: pass_rect,
@@ -9962,5 +10386,138 @@ mod tests {
         menu.screen = MenuScreen::Room;
         menu.open_edit_room_modal();
         assert!(!build_menu_quads(&menu, &catalog, &tex, 1280.0, 720.0).is_empty());
+    }
+
+    #[test]
+    fn arbitrary_unicode_room_names_and_dom_modal_anchors_work_end_to_end() {
+        let mut menu = test_menu();
+        menu.open = true;
+        menu.web_dom_chat = true;
+        menu.screen = MenuScreen::Lobby;
+        menu.server_connected = true;
+
+        let exotic_name = "饕餮飙车局🔥日本語한국어★";
+
+        // 1) Open CreateRoom modal -> exposes DOM input rects & open_seq; IME text with spaces & exotic Unicode preserved.
+        menu.open_create_room_modal();
+        assert!(menu.is_text_input_focused());
+        let st1 = menu.room_modal_dom_state().expect("create modal DOM state");
+        assert_eq!(st1.kind, "create");
+        assert!(st1.name_rect.is_some());
+        assert!(!st1.focus_password);
+
+        menu.set_room_modal_fields(
+            Some(format!(" {exotic_name} ")),
+            Some("密🔒99".into()),
+            Some(true),
+        );
+        let st2 = menu.room_modal_dom_state().expect("updated modal DOM state");
+        assert_eq!(st2.open_seq, st1.open_seq);
+        assert_eq!(st2.name_val, format!(" {exotic_name} "));
+        assert_eq!(st2.pass_val, "密🔒99");
+        assert!(st2.focus_password);
+
+        assert_eq!(
+            menu.handle_key_enter(),
+            Some(MenuAction::CreateRoom {
+                room_name: Some(exotic_name.into()),
+                password: Some("密🔒99".into()),
+            })
+        );
+        assert_eq!(menu.room_modal_dom_state(), None);
+
+        // 2) Lobby card emits DOM Unicode label for custom room name, and omits it while a modal covers Lobby.
+        menu.apply_room_list(vec![
+            RoomListing {
+                room_code: "UNI01".into(),
+                room_name: exotic_name.into(),
+                has_password: true,
+                owner_name: "Dao".into(),
+                track_id: "village_R01".into(),
+                mode: "speed".into(),
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                player_count: 1,
+                max_players: 8,
+                phase: NetRoomPhase::Lobby,
+            },
+            RoomListing {
+                room_code: "DEF02".into(),
+                room_name: String::new(),
+                has_password: false,
+                owner_name: "Bazzi".into(),
+                track_id: "ice_R01".into(),
+                mode: "speed".into(),
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                player_count: 2,
+                max_players: 8,
+                phase: NetRoomPhase::Lobby,
+            },
+        ]);
+        let lobby_labels = menu.active_room_unicode_labels();
+        assert_eq!(lobby_labels.len(), 1);
+        assert_eq!(lobby_labels[0].style, "lobby_card");
+        assert_eq!(lobby_labels[0].text, format!("[UNI01] {exotic_name}"));
+        assert!(lobby_labels[0].w > 100.0);
+
+        // 3) Opening EnterPassword modal hides Lobby card labels and emits centered modal_banner + password DOM input.
+        menu.open_enter_password_modal("UNI01".into());
+        let pw_dom = menu.room_modal_dom_state().expect("enter_password DOM state");
+        assert_eq!(pw_dom.kind, "enter_password");
+        assert!(pw_dom.name_rect.is_none());
+        assert!(pw_dom.open_seq > st1.open_seq);
+        let pw_labels = menu.active_room_unicode_labels();
+        assert_eq!(pw_labels.len(), 1);
+        assert_eq!(pw_labels[0].style, "modal_banner");
+        assert_eq!(pw_labels[0].text, format!("[UNI01] {exotic_name}"));
+
+        // 4) Entering Waiting Room emits room_header Unicode label; opening EditRoom increments open_seq & Remove Password increments pass_clear_seq.
+        menu.apply_room_snapshot(RoomSnapshot {
+            room_code: "UNI01".into(),
+            room_name: exotic_name.into(),
+            has_password: true,
+            you_slot: 0,
+            owner_slot: 0,
+            phase: NetRoomPhase::Lobby,
+            race_id: 0,
+            server_now_ms: 0,
+            server_race_start_ms: 0,
+            server_now_us: 0,
+            server_race_start_us: 0,
+            finish_countdown_end_us: 0,
+            sync_hz: 60,
+            winner_slot: None,
+            settings: RoomSettings::default(),
+            members: vec![kr_net::room::RoomMember {
+                slot: 0,
+                name: "Dao".into(),
+                rp: 0,
+                license_level: 0,
+                team: 0,
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+                ready: true,
+                loaded: false,
+                is_owner: true,
+                finished: false,
+                finish_time_ms: None,
+                in_race: false,
+            }],
+            notice: None,
+        });
+        let hdr_labels = menu.active_room_unicode_labels();
+        assert_eq!(hdr_labels.len(), 1);
+        assert_eq!(hdr_labels[0].style, "room_header");
+        assert_eq!(hdr_labels[0].text, format!("[UNI01] {exotic_name}"));
+
+        menu.open_edit_room_modal();
+        assert!(menu.active_room_unicode_labels().is_empty());
+        let edit_dom = menu.room_modal_dom_state().expect("edit DOM state");
+        assert_eq!(edit_dom.kind, "edit");
+        assert_eq!(edit_dom.name_val, exotic_name);
+        let clear_before = edit_dom.pass_clear_seq;
+        let _ = menu.dispatch_hit(MenuHitAction::RoomModalToggleClearPassword);
+        let edit_dom2 = menu.room_modal_dom_state().expect("edit DOM state after clear");
+        assert_eq!(edit_dom2.pass_clear_seq, clear_before.wrapping_add(1));
     }
 }

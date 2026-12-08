@@ -27,13 +27,16 @@ import init, {
   kr_web_set_diag_raf_hook,
   kr_web_set_lang,
   kr_web_set_msaa,
+  kr_web_set_room_modal_fields,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261207-obf65";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf65";
-import { i18n } from "./i18n.js?v=20261207-obf65";
+  kr_web_submit_room_modal,
+  kr_web_cancel_room_modal,
+} from "./pkg/kr_web.js?v=20261207-obf66";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf66";
+import { i18n } from "./i18n.js?v=20261207-obf66";
 
-const BUILD_VERSION = "20261207-obf65";
+const BUILD_VERSION = "20261207-obf66";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -348,6 +351,9 @@ const CORE_PACKS = [
 const ui = {
   canvasFrame: document.getElementById("canvas-frame"),
   canvas: document.getElementById("kartrider-canvas"),
+  roomNameLabels: document.getElementById("room-name-labels"),
+  roomModalName: document.getElementById("room-modal-name"),
+  roomModalPass: document.getElementById("room-modal-pass"),
   roomChatInput: document.getElementById("room-chat-input"),
   roomChatBubbles: document.getElementById("room-chat-bubbles"),
   loginGate: document.getElementById("login-gate"),
@@ -640,6 +646,33 @@ function engSendChat(text) {
 function engSetChatFocused(focused) {
   if (workerActive) postWorkerMsg({ type: "set_chat_focused", focused: Boolean(focused) });
   else if (wasmReady) kr_web_set_chat_focused(Boolean(focused));
+}
+
+function engSetRoomModalFields(name, password, focusPassword) {
+  if (workerActive) {
+    postWorkerMsg({
+      type: "room_modal_fields",
+      name: typeof name === "string" ? name : undefined,
+      password: typeof password === "string" ? password : undefined,
+      focusPassword: typeof focusPassword === "boolean" ? focusPassword : undefined,
+    });
+  } else if (wasmReady) {
+    kr_web_set_room_modal_fields(
+      typeof name === "string" ? name : undefined,
+      typeof password === "string" ? password : undefined,
+      typeof focusPassword === "boolean" ? focusPassword : undefined,
+    );
+  }
+}
+
+function engSubmitRoomModal() {
+  if (workerActive) postWorkerMsg({ type: "room_modal_submit" });
+  else if (wasmReady) kr_web_submit_room_modal();
+}
+
+function engCancelRoomModal() {
+  if (workerActive) postWorkerMsg({ type: "room_modal_cancel" });
+  else if (wasmReady) kr_web_cancel_room_modal();
 }
 
 function engRoomDisconnect() {
@@ -1255,6 +1288,8 @@ function stopLoadingLeaseHeartbeat() {
 }
 
 function showLoginBlocked(reason, usernameHint = "") {
+  applyRoomChatUiState({ visible: false });
+  applyRoomUnicodeUiState(null);
   const msg = String(
     reason || "Account is already active in another tab or device. Close the other session first.",
   );
@@ -2181,6 +2216,10 @@ function handleRustStatus(kind, payload) {
     try {
       applyRoomChatUiState(JSON.parse(payload));
     } catch (_) {}
+  } else if (kind === "room_unicode_ui") {
+    try {
+      applyRoomUnicodeUiState(JSON.parse(payload));
+    } catch (_) {}
   } else if (kind === "room_chat_submit") {
     submitRoomChatInput();
   } else if (kind === "reconnect_ws") {
@@ -2191,6 +2230,8 @@ function handleRustStatus(kind, payload) {
     showToast(i18n.t("web.reconnecting"));
     connectRoomWebSocket("");
   } else if (kind === "sign_out") {
+    applyRoomChatUiState({ visible: false });
+    applyRoomUnicodeUiState(null);
     performSignOut();
   } else if (kind === "open_campaign") {
     try {
@@ -2296,6 +2337,14 @@ function bindCanvasPointerListeners(canvas) {
   });
   canvas.addEventListener("pointerdown", (e) => {
     unlockWebAudioFromGesture();
+    if (
+      (ui.roomModalName && !ui.roomModalName.classList.contains("hidden")) ||
+      (ui.roomModalPass && !ui.roomModalPass.classList.contains("hidden"))
+    ) {
+      syncDomRoomModalFieldsToEngine();
+      if (document.activeElement === ui.roomModalName) ui.roomModalName.blur();
+      if (document.activeElement === ui.roomModalPass) ui.roomModalPass.blur();
+    }
     if (ui.roomChatInput && document.activeElement === ui.roomChatInput) {
       ui.roomChatInput.blur();
     }
@@ -2959,6 +3008,243 @@ if (ui.roomChatInput) {
       e.preventDefault();
       inp.blur();
       focusCanvas();
+    }
+  });
+  for (const evt of ["keyup", "keypress"]) {
+    inp.addEventListener(evt, (e) => {
+      e.stopPropagation();
+    });
+  }
+}
+
+let roomModalComposing = false;
+let roomModalCompEndMs = 0;
+let roomModalOpenSeq = -1;
+let roomModalPassClearSeq = -1;
+let lastRoomModalFocusPass = false;
+const renderedRoomLabels = new Map();
+
+function clampUnicodeChars(str, maxChars) {
+  const chars = Array.from(String(str || ""));
+  return chars.length > maxChars ? chars.slice(0, maxChars).join("") : chars.join("");
+}
+
+function positionVirtualBox(el, rect) {
+  if (!el || !Array.isArray(rect) || rect.length < 4) return;
+  el.style.left = `${((Number(rect[0]) / 800) * 100).toFixed(4)}%`;
+  el.style.top = `${((Number(rect[1]) / 600) * 100).toFixed(4)}%`;
+  el.style.width = `${((Number(rect[2]) / 800) * 100).toFixed(4)}%`;
+  el.style.height = `${((Number(rect[3]) / 600) * 100).toFixed(4)}%`;
+}
+
+function syncDomRoomModalFieldsToEngine(focusOverride = undefined) {
+  const nameInp = ui.roomModalName;
+  const passInp = ui.roomModalPass;
+  const nameVisible = nameInp && !nameInp.classList.contains("hidden");
+  const passVisible = passInp && !passInp.classList.contains("hidden");
+  if (!nameVisible && !passVisible) return;
+  const nameVal = nameVisible ? clampUnicodeChars(nameInp.value, 32) : undefined;
+  const passVal = passVisible ? clampUnicodeChars(passInp.value, 24) : undefined;
+  try {
+    engSetRoomModalFields(nameVal, passVal, focusOverride);
+  } catch (_) {}
+}
+
+function applyRoomUnicodeUiState(state) {
+  const labelLayer = ui.roomNameLabels;
+  const nameInp = ui.roomModalName;
+  const passInp = ui.roomModalPass;
+
+  // 1) Sync full-Unicode room name labels (Lobby cards, Room header, EnterPassword banner)
+  if (labelLayer) {
+    const labels = Array.isArray(state && state.labels) ? state.labels : [];
+    if (labels.length === 0) {
+      labelLayer.classList.add("hidden");
+      if (renderedRoomLabels.size > 0) {
+        labelLayer.innerHTML = "";
+        renderedRoomLabels.clear();
+      }
+    } else {
+      labelLayer.classList.remove("hidden");
+      const keep = new Set();
+      for (const lbl of labels) {
+        const id = String(lbl.id || "");
+        keep.add(id);
+        let entry = renderedRoomLabels.get(id);
+        if (!entry) {
+          const el = document.createElement("div");
+          const span = document.createElement("span");
+          el.appendChild(span);
+          labelLayer.appendChild(el);
+          entry = { el, span };
+          renderedRoomLabels.set(id, entry);
+        }
+        const styleClass =
+          lbl.style === "room_header"
+            ? "room-header"
+            : lbl.style === "modal_banner"
+              ? "modal-banner"
+              : "lobby-card";
+        entry.el.className = `room-name-label ${styleClass}`;
+        positionVirtualBox(entry.el, [lbl.x, lbl.y, lbl.w, lbl.h]);
+        entry.el.style.setProperty("--kr-fs", String(Number(lbl.fs) || 12.2));
+        const txt = String(lbl.text || "");
+        if (entry.span.textContent !== txt) {
+          entry.span.textContent = txt;
+        }
+      }
+      for (const [id, entry] of renderedRoomLabels.entries()) {
+        if (!keep.has(id)) {
+          entry.el.remove();
+          renderedRoomLabels.delete(id);
+        }
+      }
+    }
+  }
+
+  // 2) Sync native IME-capable modal inputs (CreateRoom / EditRoom / EnterPassword)
+  const m = state && state.modal ? state.modal : null;
+  if (!m) {
+    const hadFocus =
+      (nameInp && document.activeElement === nameInp) ||
+      (passInp && document.activeElement === passInp);
+    if (nameInp) nameInp.classList.add("hidden");
+    if (passInp) passInp.classList.add("hidden");
+    if (hadFocus) {
+      if (document.activeElement && typeof document.activeElement.blur === "function") {
+        document.activeElement.blur();
+      }
+      focusCanvas();
+    }
+    roomModalComposing = false;
+    roomModalOpenSeq = -1;
+    roomModalPassClearSeq = -1;
+    return;
+  }
+
+  const hasName = Array.isArray(m.nameRect);
+  const isNewOpen = m.openSeq !== roomModalOpenSeq;
+  const passCleared = m.passClearSeq !== roomModalPassClearSeq;
+
+  if (nameInp) {
+    if (hasName) {
+      positionVirtualBox(nameInp, m.nameRect);
+      nameInp.placeholder = String(m.namePh || "");
+      nameInp.classList.remove("hidden");
+    } else {
+      nameInp.classList.add("hidden");
+    }
+  }
+  if (passInp) {
+    positionVirtualBox(passInp, m.passRect);
+    passInp.placeholder = String(m.passPh || "");
+    const wantType = m.showPass ? "text" : "password";
+    if (passInp.type !== wantType) {
+      passInp.type = wantType;
+    }
+    passInp.classList.remove("hidden");
+  }
+
+  if (isNewOpen) {
+    roomModalOpenSeq = m.openSeq;
+    roomModalPassClearSeq = m.passClearSeq;
+    roomModalComposing = false;
+    if (nameInp && hasName) {
+      nameInp.value = String(m.nameVal || "");
+    }
+    if (passInp) {
+      passInp.value = String(m.passVal || "");
+    }
+    const target = m.focusPass || !hasName ? passInp : nameInp;
+    if (target) {
+      target.focus({ preventScroll: true });
+      if (target.type === "text") {
+        const len = target.value.length;
+        try {
+          target.setSelectionRange(len, len);
+        } catch (_) {}
+      }
+    }
+  } else {
+    if (passCleared) {
+      roomModalPassClearSeq = m.passClearSeq;
+      if (passInp) passInp.value = "";
+    }
+    if (Boolean(m.focusPass) !== lastRoomModalFocusPass) {
+      const target = m.focusPass || !hasName ? passInp : nameInp;
+      if (target && document.activeElement !== target) {
+        target.focus({ preventScroll: true });
+      }
+    }
+  }
+  lastRoomModalFocusPass = Boolean(m.focusPass);
+}
+
+for (const [inp, isPass, maxChars] of [
+  [ui.roomModalName, false, 32],
+  [ui.roomModalPass, true, 24],
+]) {
+  if (!inp) continue;
+  for (const evt of ["pointerdown", "mousedown", "click"]) {
+    inp.addEventListener(evt, (e) => {
+      e.stopPropagation();
+    });
+  }
+  inp.addEventListener("compositionstart", () => {
+    roomModalComposing = true;
+  });
+  inp.addEventListener("compositionend", () => {
+    roomModalComposing = false;
+    roomModalCompEndMs = performance.now();
+    const clamped = clampUnicodeChars(inp.value, maxChars);
+    if (clamped !== inp.value) inp.value = clamped;
+    syncDomRoomModalFieldsToEngine();
+  });
+  inp.addEventListener("input", () => {
+    if (!roomModalComposing) {
+      const clamped = clampUnicodeChars(inp.value, maxChars);
+      if (clamped !== inp.value) inp.value = clamped;
+    }
+    syncDomRoomModalFieldsToEngine();
+  });
+  inp.addEventListener("focus", () => {
+    lastRoomModalFocusPass = isPass;
+    syncDomRoomModalFieldsToEngine(isPass);
+  });
+  inp.addEventListener("blur", () => {
+    roomModalComposing = false;
+    syncDomRoomModalFieldsToEngine();
+  });
+  inp.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (
+      roomModalComposing ||
+      e.isComposing ||
+      e.keyCode === 229 ||
+      performance.now() - roomModalCompEndMs < 40
+    ) {
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      syncDomRoomModalFieldsToEngine();
+      engSubmitRoomModal();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      inp.blur();
+      focusCanvas();
+      engCancelRoomModal();
+    } else if (e.key === "Tab") {
+      const nameVisible = ui.roomModalName && !ui.roomModalName.classList.contains("hidden");
+      const passVisible = ui.roomModalPass && !ui.roomModalPass.classList.contains("hidden");
+      if (nameVisible && passVisible) {
+        e.preventDefault();
+        const nextIsPass = !isPass;
+        const nextInp = nextIsPass ? ui.roomModalPass : ui.roomModalName;
+        lastRoomModalFocusPass = nextIsPass;
+        syncDomRoomModalFieldsToEngine(nextIsPass);
+        nextInp.focus({ preventScroll: true });
+      }
     }
   });
   for (const evt of ["keyup", "keypress"]) {

@@ -1718,6 +1718,7 @@ mod wasm_app {
                 mission_hud_last_emit_ms: 0,
                 mission_result_emitted: false,
                 last_room_chat_json: String::new(),
+                last_room_unicode_json: String::new(),
             };
 
             install_persistent_raf_loop();
@@ -2466,6 +2467,29 @@ mod wasm_app {
         send_web_event(WebEvent::SetChatFocused(focused));
     }
 
+    #[wasm_bindgen]
+    pub fn kr_web_set_room_modal_fields(
+        name: Option<String>,
+        password: Option<String>,
+        focus_password: Option<bool>,
+    ) {
+        send_web_event(WebEvent::SetRoomModalFields {
+            name,
+            password,
+            focus_password,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_submit_room_modal() {
+        send_web_event(WebEvent::SubmitRoomModal);
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_cancel_room_modal() {
+        send_web_event(WebEvent::CancelRoomModal);
+    }
+
     /// STRICTLY DEV-ONLY (`dev_debug_hooks` feature, OFF by default & blocked by `build_web.sh`
     /// in production builds!) — teleports the local kart to `(x, y, z)` facing `(fx, fy)` for
     /// rapid mid-track verification without driving full laps.
@@ -2660,6 +2684,13 @@ mod wasm_app {
         SetLang(String),
         SendDomChat(String),
         SetChatFocused(bool),
+        SetRoomModalFields {
+            name: Option<String>,
+            password: Option<String>,
+            focus_password: Option<bool>,
+        },
+        SubmitRoomModal,
+        CancelRoomModal,
     }
 
     struct RaceTransitionState {
@@ -2729,6 +2760,7 @@ mod wasm_app {
         mission_hud_last_emit_ms: u32,
         mission_result_emitted: bool,
         last_room_chat_json: String,
+        last_room_unicode_json: String,
     }
 
     async fn create_web_gpu_and_session(
@@ -3401,7 +3433,87 @@ mod wasm_app {
             }
         }
 
+        fn sync_room_unicode_ui(&mut self) {
+            let menu_active = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.menu.open && !s.is_award_podium_open())
+                && !self.campaign_overlay_open
+                && self.race_transition.is_none();
+
+            if !menu_active {
+                const EMPTY_JSON: &str = "{\"modal\":null,\"labels\":[]}";
+                if self.last_room_unicode_json != EMPTY_JSON {
+                    self.last_room_unicode_json.clear();
+                    self.last_room_unicode_json.push_str(EMPTY_JSON);
+                    emit_status(&self.on_status, "room_unicode_ui", EMPTY_JSON);
+                }
+                return;
+            }
+            let Some(sess) = &self.session else {
+                return;
+            };
+            let modal = sess.menu.room_modal_dom_state();
+            let labels = sess.menu.active_room_unicode_labels();
+            let mut json = String::with_capacity(256 + labels.len() * 112);
+            json.push_str("{\"modal\":");
+            if let Some(m) = modal {
+                json.push_str("{\"kind\":");
+                json.push_str(&json_escape(m.kind));
+                json.push_str(&format!(
+                    ",\"openSeq\":{},\"passClearSeq\":{},\"nameRect\":",
+                    m.open_seq, m.pass_clear_seq
+                ));
+                if let Some(r) = m.name_rect {
+                    json.push_str(&format!("[{:.1},{:.1},{:.1},{:.1}]", r[0], r[1], r[2], r[3]));
+                } else {
+                    json.push_str("null");
+                }
+                let pr = m.pass_rect;
+                json.push_str(&format!(
+                    ",\"passRect\":[{:.1},{:.1},{:.1},{:.1}],\"nameVal\":",
+                    pr[0], pr[1], pr[2], pr[3]
+                ));
+                json.push_str(&json_escape(&m.name_val));
+                json.push_str(",\"passVal\":");
+                json.push_str(&json_escape(&m.pass_val));
+                json.push_str(",\"namePh\":");
+                json.push_str(&json_escape(&m.name_placeholder));
+                json.push_str(",\"passPh\":");
+                json.push_str(&json_escape(&m.pass_placeholder));
+                json.push_str(&format!(
+                    ",\"focusPass\":{},\"showPass\":{}}}",
+                    if m.focus_password { "true" } else { "false" },
+                    if m.show_password { "true" } else { "false" }
+                ));
+            } else {
+                json.push_str("null");
+            }
+            json.push_str(",\"labels\":[");
+            for (i, lbl) in labels.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                json.push_str("{\"id\":");
+                json.push_str(&json_escape(&lbl.id));
+                json.push_str(",\"style\":");
+                json.push_str(&json_escape(lbl.style));
+                json.push_str(&format!(
+                    ",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"fs\":{:.1},\"text\":",
+                    lbl.x, lbl.y, lbl.w, lbl.h, lbl.font_px
+                ));
+                json.push_str(&json_escape(&lbl.text));
+                json.push('}');
+            }
+            json.push_str("]}");
+            if json != self.last_room_unicode_json {
+                emit_status(&self.on_status, "room_unicode_ui", &json);
+                self.last_room_unicode_json = json;
+            }
+        }
+
         fn sync_room_chat_ui(&mut self) {
+            self.sync_room_unicode_ui();
             let visible = self.session.as_ref().is_some_and(|s| {
                 s.menu.open
                     && s.menu.screen == MenuScreen::Room
@@ -4957,6 +5069,38 @@ mod wasm_app {
                             sess.menu.chat_caret_s = 0.0;
                             self.input = InputState::default();
                         }
+                    }
+                }
+                WebEvent::SetRoomModalFields {
+                    name,
+                    password,
+                    focus_password,
+                } => {
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.set_room_modal_fields(name, password, focus_password);
+                    }
+                    self.sync_room_unicode_ui();
+                }
+                WebEvent::SubmitRoomModal => {
+                    let act = self
+                        .session
+                        .as_mut()
+                        .and_then(|sess| sess.menu.handle_key_enter());
+                    if let Some(a) = act {
+                        self.execute_menu_action(a);
+                    } else {
+                        self.sync_room_unicode_ui();
+                    }
+                }
+                WebEvent::CancelRoomModal => {
+                    let act = self
+                        .session
+                        .as_mut()
+                        .and_then(|sess| sess.menu.handle_key_escape());
+                    if let Some(a) = act {
+                        self.execute_menu_action(a);
+                    } else {
+                        self.sync_room_unicode_ui();
                     }
                 }
             }
