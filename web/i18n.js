@@ -132,6 +132,10 @@ const BOOT_STRINGS = {
     "web.step.syncing": "正在同步发车格与倒计时信号灯...",
     "web.step.waiting_racers": "等待所有车手加载完成 ({progress})...",
     "web.toast.error": "提示: {msg}",
+    "web.perf_hint.webgl": "当前浏览器正使用 WebGL 兼容模式，建议换用最新版 Chrome 或支持 WebGPU 的浏览器以获得更流畅的画面。",
+    "web.perf_hint.gpu_jitter": "检测到图形渲染耗时超过刷新周期，可能引起画面抖动。建议切换到最新版 Chrome 或支持 WebGPU 的浏览器体验。",
+    "web.perf_hint.gpu_jitter_chrome": "检测到图形渲染耗时超过刷新周期，可能引起画面抖动。请确认已开启浏览器硬件加速，或换用支持 WebGPU 的独立显卡。",
+    "web.perf_hint.dismiss": "知道了",
     "web.unable_to_start_game_please_refresh_and_tr": "启动失败，请刷新页面重试。",
     "web.username_must_be_at_least_2_characters": "车手昵称至少需要 2 个字符。"
   },
@@ -259,6 +263,10 @@ const BOOT_STRINGS = {
     "web.step.syncing": "Synchronizing starting grid & countdown lights...",
     "web.step.waiting_racers": "Waiting for all racers ({progress})...",
     "web.toast.error": "Error: {msg}",
+    "web.perf_hint.webgl": "Running in WebGL compatibility mode. For smoother graphics, try the latest Chrome or a browser with WebGPU support.",
+    "web.perf_hint.gpu_jitter": "Graphics rendering is taking longer than your display's VSync budget, which may cause stutter. Try switching to Chrome or a browser with WebGPU support.",
+    "web.perf_hint.gpu_jitter_chrome": "Graphics rendering is exceeding your display's VSync budget, which may cause stutter. Make sure browser hardware acceleration is enabled for WebGPU.",
+    "web.perf_hint.dismiss": "Got it",
     "web.unable_to_start_game_please_refresh_and_tr": "Unable to start game. Please refresh and try again.",
     "web.username_must_be_at_least_2_characters": "Username must be at least 2 characters."
   }

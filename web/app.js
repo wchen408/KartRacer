@@ -32,11 +32,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf66";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf66";
-import { i18n } from "./i18n.js?v=20261207-obf66";
+} from "./pkg/kr_web.js?v=20261207-obf67";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf67";
+import { i18n } from "./i18n.js?v=20261207-obf67";
 
-const BUILD_VERSION = "20261207-obf66";
+const BUILD_VERSION = "20261207-obf67";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -377,8 +377,26 @@ const ui = {
   raceTransitionPct: document.getElementById("race-transition-pct"),
   raceTransitionFill: document.getElementById("race-transition-fill"),
   raceTransitionStep: document.getElementById("race-transition-step"),
+  perfBanner: document.getElementById("perf-banner"),
+  perfBannerText: document.getElementById("perf-banner-text"),
+  perfBannerClose: document.getElementById("perf-banner-close"),
   toast: document.getElementById("toast"),
 };
+
+const PERF_HINT_STORAGE_KEY = "kr_perf_hint_dismissed";
+let perfHintDismissed = false;
+try {
+  perfHintDismissed = sessionStorage.getItem(PERF_HINT_STORAGE_KEY) === "1";
+} catch (_) {}
+let perfHintShownReason = null;
+let perfHintAutoHideTimer = null;
+let perfHintWebglTimer = null;
+let perfReadyAtMs = 0;
+let perfConsecutiveSlowWindows = 0;
+let mtGpuHealthStopped = perfHintDismissed;
+let mtGpuProbeInFlight = false;
+let mtGpuHealthSamples = [];
+let mtGpuHealthTimer = null;
 
 function applyLanguageToDom() {
   const code = i18n.getLang();
@@ -405,6 +423,7 @@ function applyLanguageToDom() {
   if (ui.raceTransitionStep && ui.raceTransition?.classList.contains("hidden")) {
     ui.raceTransitionStep.textContent = i18n.t("web.step.preparing");
   }
+  refreshPerfBannerLocale();
 }
 
 async function setLanguage(lang, syncEngine = true) {
@@ -948,49 +967,229 @@ function recordDiagRafSample(ts, t0, work) {
   diagState.workMs.push(work);
 }
 
-if (diagEnabled) {
-  if (navigator.gpu) {
-    const origReq = navigator.gpu.requestAdapter.bind(navigator.gpu);
-    navigator.gpu.requestAdapter = async (opts) => {
-      const ad = await origReq(opts);
-      if (ad) {
-        try {
-          const info = ad.info || {};
-          diagState.gpuInfo = {
-            vendor: info.vendor || "",
-            arch: info.architecture || "",
-            device: info.device || "",
-            desc: info.description || "",
-            fallback: Boolean(ad.isFallbackAdapter),
-          };
-        } catch (_) {}
-        const origDev = ad.requestDevice.bind(ad);
-        ad.requestDevice = async (d) => {
-          const dev = await origDev(d);
-          const origSub = dev.queue.submit.bind(dev.queue);
+function summarizeSamples(arr) {
+  if (!arr.length) return null;
+  const s = arr.slice().sort((a, b) => a - b);
+  const p = (q) => s[Math.min(s.length - 1, Math.floor(s.length * q))];
+  return {
+    n: s.length,
+    p50: +p(0.5).toFixed(2),
+    p95: +p(0.95).toFixed(2),
+    max: +s[s.length - 1].toFixed(2),
+    gt20: s.filter((x) => x > 20).length,
+    gt30: s.filter((x) => x > 30).length,
+  };
+}
+
+function isLikelyChromeOrEdge() {
+  const ua = navigator.userAgent || "";
+  return (
+    (/\bChrom(?:e|ium)\/\d+/i.test(ua) || /\bEdg\/\d+/i.test(ua)) &&
+    !/\bFirefox\//i.test(ua)
+  );
+}
+
+function stopGpuHealthMonitor() {
+  mtGpuHealthStopped = true;
+  mtGpuHealthSamples = [];
+  if (mtGpuHealthTimer !== null) {
+    clearInterval(mtGpuHealthTimer);
+    mtGpuHealthTimer = null;
+  }
+  if (workerActive) {
+    postWorkerMsg({ type: "stop_gpu_health" });
+  }
+}
+
+function perfBannerKeyForReason(reason) {
+  if (reason === "webgl") return "web.perf_hint.webgl";
+  if (reason === "gpu_jitter_chrome") return "web.perf_hint.gpu_jitter_chrome";
+  return "web.perf_hint.gpu_jitter";
+}
+
+function refreshPerfBannerLocale() {
+  if (ui.perfBannerClose) {
+    ui.perfBannerClose.textContent = i18n.t("web.perf_hint.dismiss");
+  }
+  if (perfHintShownReason && ui.perfBannerText) {
+    ui.perfBannerText.textContent = i18n.t(perfBannerKeyForReason(perfHintShownReason));
+  }
+}
+
+function dismissPerfBanner(persistSession = true) {
+  clearTimeout(perfHintAutoHideTimer);
+  clearTimeout(perfHintWebglTimer);
+  if (persistSession) {
+    perfHintDismissed = true;
+    try {
+      sessionStorage.setItem(PERF_HINT_STORAGE_KEY, "1");
+    } catch (_) {}
+  }
+  stopGpuHealthMonitor();
+  if (!ui.perfBanner || ui.perfBanner.classList.contains("hidden")) return;
+  ui.perfBanner.classList.add("fading");
+  setTimeout(() => {
+    if (ui.perfBanner) {
+      ui.perfBanner.classList.add("hidden");
+      ui.perfBanner.classList.remove("fading");
+    }
+  }, 260);
+}
+
+function showPerfBanner(reason) {
+  if (perfHintDismissed || perfHintShownReason || !ui.perfBanner || !ui.perfBannerText) return;
+  perfHintShownReason = reason;
+  stopGpuHealthMonitor();
+  refreshPerfBannerLocale();
+  ui.perfBanner.classList.remove("hidden", "fading");
+  clearTimeout(perfHintAutoHideTimer);
+  // Gently auto-dismiss after 16 s so it never permanently lingers over gameplay.
+  perfHintAutoHideTimer = setTimeout(() => dismissPerfBanner(true), 16000);
+}
+
+function evaluateGpuHealthReport(report) {
+  if (perfHintDismissed || perfHintShownReason || !gameRunning || !report) return;
+  if (document.hidden) {
+    perfConsecutiveSlowWindows = 0;
+    return;
+  }
+  const inTransition =
+    (ui.raceTransition && !ui.raceTransition.classList.contains("hidden")) ||
+    (ui.loginGate && !ui.loginGate.classList.contains("hidden"));
+  if (inTransition || !perfReadyAtMs || performance.now() - perfReadyAtMs < 5000) {
+    perfConsecutiveSlowWindows = 0;
+    return;
+  }
+
+  if (String(report.backend || "") === "WebGL2") {
+    showPerfBanner("webgl");
+    return;
+  }
+
+  const gd = report.gpuDoneMs;
+  if (!gd || gd.n < 3) return;
+  const pacerHz = Math.max(30, Math.min(240, Number(report.pacerHz) || 60));
+  const budgetMs = 1000 / pacerHz;
+  const fps = Number(report.fps) || 0;
+
+  const medianOverBudget = gd.p50 > budgetMs * 1.15;
+  const tailOverBudget = gd.p95 > budgetMs * 1.35 && gd.p50 > budgetMs * 0.95;
+  const hardOver60Hz = gd.p50 > 18.5;
+  const fpsImpacted = fps > 0 && fps < pacerHz * 0.9;
+  const isSlowWindow =
+    Boolean(report.fallback) ||
+    hardOver60Hz ||
+    ((medianOverBudget || tailOverBudget) && fpsImpacted);
+
+  if (isSlowWindow) {
+    perfConsecutiveSlowWindows += 1;
+    if (perfConsecutiveSlowWindows >= 2) {
+      showPerfBanner(isLikelyChromeOrEdge() ? "gpu_jitter_chrome" : "gpu_jitter");
+    }
+  } else {
+    perfConsecutiveSlowWindows = 0;
+  }
+}
+
+if (ui.perfBanner) {
+  for (const evt of ["pointerdown", "mousedown", "click"]) {
+    ui.perfBanner.addEventListener(evt, (e) => {
+      e.stopPropagation();
+    });
+  }
+}
+if (ui.perfBannerClose) {
+  ui.perfBannerClose.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismissPerfBanner(true);
+    focusCanvas();
+  });
+}
+
+// Install lightweight WebGPU adapter/queue submit probe on main thread when needed for either
+// `?diag=1` or production GPU VSync-budget health monitoring (samples 1-in-30 submits and stops
+// immediately once handled or dismissed, adding near-zero overhead).
+if (navigator.gpu && (diagEnabled || !perfHintDismissed)) {
+  const origReq = navigator.gpu.requestAdapter.bind(navigator.gpu);
+  navigator.gpu.requestAdapter = async (opts) => {
+    const ad = await origReq(opts);
+    if (ad) {
+      try {
+        const info = ad.info || {};
+        diagState.gpuInfo = {
+          vendor: info.vendor || "",
+          arch: info.architecture || "",
+          device: info.device || "",
+          desc: info.description || "",
+          fallback: Boolean(ad.isFallbackAdapter),
+        };
+      } catch (_) {}
+      const origDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (d) => {
+        const dev = await origDev(d);
+        const origSub = dev.queue.submit.bind(dev.queue);
+        let submitSeq = 0;
+        if (diagEnabled) {
           const origWb = dev.queue.writeBuffer.bind(dev.queue);
-          let submitSeq = 0;
           dev.queue.writeBuffer = (...args) => {
             diagState.wbCalls += 1;
             return origWb(...args);
           };
-          dev.queue.submit = (cbs) => {
-            diagState.subCalls += 1;
-            const sampleGpu = (submitSeq++ & 3) === 0;
-            const t0 = sampleGpu ? performance.now() : 0;
-            origSub(cbs);
-            if (sampleGpu) {
-              dev.queue.onSubmittedWorkDone().then(() => {
-                diagState.gpuDoneMs.push(performance.now() - t0);
+        }
+        dev.queue.submit = (cbs) => {
+          if (diagEnabled) diagState.subCalls += 1;
+          submitSeq += 1;
+          const sampleDiag = diagEnabled && (submitSeq & 3) === 0;
+          const sampleHealth =
+            !diagEnabled && !mtGpuHealthStopped && !mtGpuProbeInFlight && submitSeq % 30 === 0;
+          const t0 = sampleDiag || sampleHealth ? performance.now() : 0;
+          origSub(cbs);
+          if (sampleDiag || sampleHealth) {
+            if (sampleHealth) mtGpuProbeInFlight = true;
+            dev.queue
+              .onSubmittedWorkDone()
+              .then(() => {
+                const dt = performance.now() - t0;
+                if (sampleDiag) diagState.gpuDoneMs.push(dt);
+                if (sampleHealth && !mtGpuHealthStopped) mtGpuHealthSamples.push(dt);
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (sampleHealth) mtGpuProbeInFlight = false;
               });
-            }
-          };
-          return dev;
+          }
         };
-      }
-      return ad;
-    };
-  }
+        return dev;
+      };
+    }
+    return ad;
+  };
+}
+
+if (!diagEnabled && !perfHintDismissed) {
+  mtGpuHealthTimer = setInterval(() => {
+    if (mtGpuHealthStopped || workerActive || !wasmReady || !gameRunning) return;
+    const samples = mtGpuHealthSamples;
+    mtGpuHealthSamples = [];
+    if (samples.length < 3) return;
+    let rust = null;
+    try {
+      const raw = kr_web_perf_snapshot();
+      if (raw) rust = JSON.parse(raw);
+    } catch (_) {}
+    if (!rust) return;
+    evaluateGpuHealthReport({
+      backend: rust.backend,
+      fps: rust.fps,
+      pacerHz: rust.pacerHz,
+      menuOpen: rust.menuOpen,
+      fallback: Boolean(diagState.gpuInfo && diagState.gpuInfo.fallback),
+      gpuDoneMs: summarizeSamples(samples),
+    });
+  }, 3000);
+}
+
+if (diagEnabled) {
   try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
@@ -1026,19 +1225,7 @@ if (diagEnabled) {
     });
   } catch (_) {}
 
-  const summarize = (arr) => {
-    if (!arr.length) return null;
-    const s = arr.slice().sort((a, b) => a - b);
-    const p = (q) => s[Math.min(s.length - 1, Math.floor(s.length * q))];
-    return {
-      n: s.length,
-      p50: +p(0.5).toFixed(2),
-      p95: +p(0.95).toFixed(2),
-      max: +s[s.length - 1].toFixed(2),
-      gt20: s.filter((x) => x > 20).length,
-      gt30: s.filter((x) => x > 30).length,
-    };
-  };
+  const summarize = summarizeSamples;
 
   const sampleAudioAnalyser = () => {
     if (audioRingCtrl) {
@@ -1076,6 +1263,16 @@ if (diagEnabled) {
         `[${tag}] ${rust.backend} MSAA=${rust.msaa} ${rust.w}x${rust.h} dpr=${payload.dpr} | ${rust.fps} FPS (lock ${rust.pacerHz || "?"}Hz rafTs=${rust.rafTs ? 1 : 0}) | wb=${payload.wbPerFrame}/f sub=${payload.subPerFrame}/f dom=${payload.domMut}\n` +
         `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30}) | wallMax=${payload.wallDt?.max}ms | work p50=${payload.workMs?.p50} max=${payload.workMs?.max}ms\n` +
         `${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | aud=${payload.audio.mode}/${payload.audio.state} v=${payload.audio.voices} ur=${payload.audio.underruns}`;
+    }
+    if (rust) {
+      evaluateGpuHealthReport({
+        backend: rust.backend,
+        fps: rust.fps,
+        pacerHz: rust.pacerHz,
+        menuOpen: rust.menuOpen,
+        fallback: Boolean(payload.gpu && payload.gpu.fallback),
+        gpuDoneMs: payload.gpuDoneMs,
+      });
     }
     fetch("/api/diag", {
       method: "POST",
@@ -2119,10 +2316,21 @@ function handleRustStatus(kind, payload) {
       clearTimeout(showToast._timer);
       ui.toast.classList.add("hidden");
     }
+    if (!perfReadyAtMs) {
+      perfReadyAtMs = performance.now();
+    }
     try {
       const info = JSON.parse(payload || "{}");
       if (info && info.track) {
         preloadRaceArtForTrack(info.track);
+      }
+      if (info && info.backend === "WebGL2" && !perfHintDismissed && !perfHintShownReason) {
+        clearTimeout(perfHintWebglTimer);
+        perfHintWebglTimer = setTimeout(() => {
+          if (gameRunning && !sessionBlocked) {
+            showPerfBanner("webgl");
+          }
+        }, 1200);
       }
     } catch (_) {}
     warmAllRaceTransitionArtsIdle();
@@ -2582,6 +2790,11 @@ async function bootGameWithProfile(profile) {
               window.__krOnWorkerDiag(m.workerDiag);
             }
             break;
+          case "gpu_health":
+            if (m.report) {
+              evaluateGpuHealthReport(m.report);
+            }
+            break;
           case "worker_failed":
             fallbackFromWorker(m.reason || "Worker GPU init failed");
             break;
@@ -2597,6 +2810,7 @@ async function bootGameWithProfile(profile) {
           origin: window.location.origin,
           sessionToken,
           diagEnabled,
+          perfHintDismissed,
           lang: currentLang,
           profile,
           wsUrl: buildRoomWsUrl(),
