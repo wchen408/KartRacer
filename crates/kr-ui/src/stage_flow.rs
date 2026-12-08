@@ -2426,13 +2426,19 @@ impl KartRiderSession {
                     if let Some((sc, _, _, _)) = owned_scenes.get_mut(grp) {
                         sc.toon_outlines.clear();
                         for b in &mut sc.batches {
-                            let was_opaque = !b.material.alpha_blend && !b.material.alpha_test;
+                            // All 420 KartRider karts & bikes carry `alpha_test = true, alpha_ref = 127`
+                            // (for `#FF00FF` floor/spoke cutouts) while their solid body texture alpha
+                            // stores gloss/specular masks (`128..255`). Keep `alpha_test` active so
+                            // cutouts stay discarded (tested pre-tint in `shader.wgsl`), and set
+                            // `ignore_tex_alpha = true` for all non-alpha-blended solid/cutout meshes
+                            // so every passing pixel renders at clean uniform holographic opacity!
+                            let was_non_blended = !b.material.alpha_blend;
                             b.material.alpha_blend = true;
                             b.material.src_blend = 5; // D3DBLEND_SRCALPHA
                             b.material.dst_blend = 6; // D3DBLEND_INVSRCALPHA
                             b.material.z_write = false;
                             b.material.depth_prepass = true;
-                            if was_opaque && !b.material.paint_blend {
+                            if was_non_blended && !b.material.paint_blend {
                                 b.material.ignore_tex_alpha = true;
                             }
                         }
