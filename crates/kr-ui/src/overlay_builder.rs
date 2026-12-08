@@ -116,26 +116,32 @@ pub struct UiTextures {
     pub hud_labels_en: Option<UiTexMeta>,
     /// Nano Banana HD remastered Simplified Chinese HUD labels (`km/h`, `圈数`, `时间`, `最佳`).
     pub hud_labels_cn: Option<UiTexMeta>,
-    /// 4× edge-sharpened original `stage/common/aw_02.png` (7-seg speed digits, Lucci digits, 1st..8th, gold lap/time digits).
+    /// 4× Retina vector remastered `1st..8th` rank badges (`1008×392`, 4 cols × 2 rows of `252×196`).
+    pub hud_ranks_hd: Option<UiTexMeta>,
+    /// 4× Retina vector remastered gold race telemetry numerals (`912×92`, 12 cells of `76×92`: `0..9 / :`).
+    pub hud_gold_digits_hd: Option<UiTexMeta>,
+    /// 4× Retina vector remastered Lucci mechanical odometer drums (`400×60`, 10 cells of `40×60`: `0..9`).
+    pub hud_lucci_digits_hd: Option<UiTexMeta>,
+    /// 4× edge-sharpened original `stage/common/aw_02.png` (fallback sprites).
     pub aw_02: Option<UiTexMeta>,
     /// 4× edge-sharpened original `stage/common/aw_05@zz.png` (Award Results headers `ID`/`TIME`/`SCORE`/`RP`/`LUCCI`,
     /// `1..8`/`-`/`R`/`B` rank squares, and `WIN`/`LOSE` team badges).
     pub aw_05: Option<UiTexMeta>,
-    /// 4× edge-sharpened original `stage/common/action/부스터 게이지_1.png` (white-rimmed Nitro bar + red N2O label).
+    /// 4× Retina remastered Nitro accumulator frame + glossy red `N₂O` label (`1024×256`).
     pub nitro_frame: Option<UiTexMeta>,
-    /// 4× edge-sharpened original `stage/common/action/부스터 게이지_2.png` (yellow -> orange -> red Nitro fill bar).
+    /// 4× Retina remastered yellow→amber→red glossy Nitro fill bar (`736×48`).
     pub nitro_fill: Option<UiTexMeta>,
-    /// 4× edge-sharpened original `stage/common/action/부스터아이콘.png` (4-state square N2O icon).
+    /// 4× Retina remastered 2×4 N2O endcap sheet (`512×1024`: col 0 gray/off/red, col 1 blue Team N2O).
     pub nitro_icon: Option<UiTexMeta>,
-    /// 4× edge-sharpened original `stage/common/action/팀부스터아이콘.png` (2×4 grid: col 0 red/gray, col 1 blue Team N2O).
+    /// 4× Retina remastered 2×4 N2O endcap sheet (`512×1024`: shared with `nitro_icon`).
     pub team_nitro_icon: Option<UiTexMeta>,
-    /// 4× edge-sharpened original `stage/common/action/팀부스터게이지2.png` (top yellow→red, bottom cyan→blue Team gauge fill).
+    /// 4× Retina remastered electric-cyan→sapphire glossy Team Nitro fill bar (`736×48`).
     pub team_nitro_fill: Option<UiTexMeta>,
     pub hd: HdHudAssets,
     pub item_icons: HashMap<ItemKind, UiTexMeta>,
-    /// 4× edge-sharpened original `item/slot/item14.png` (authentic Blue Team Booster N2O slot icon `0x0e`).
+    /// 4× Retina remastered Blue Team Booster N2O slot icon (`256×256`).
     pub team_booster_icon: Option<UiTexMeta>,
-    /// 4× edge-sharpened original `item/slot/item_s14.png` (mini Blue Team Booster icon for leaderboard).
+    /// 4× Retina remastered Blue Team Booster mini icon for leaderboard (`256×256`, mipmapped).
     pub team_booster_mini: Option<UiTexMeta>,
     /// Authentic KartRider 3-stage rotating Rocket/Magnet targeting crosshairs (`0x65d3c0`):
     /// `crosshaira.png` (green Aim), `crosshairb.png` (yellow InRange), `crosshairc.png` (red OnTarget / Alert).
@@ -179,36 +185,63 @@ impl UiTextures {
         let aw_05 = ov
             .load_vfs_texture_hd4x(dev, q, vfs, "KartRider/stage/common/aw_05@zz.png")
             .or_else(|| ov.load_vfs_texture_hd4x(dev, q, vfs, "KartRider/stage/common/aw_05@cn.png"));
-        let nitro_frame = ov.load_vfs_texture_hd4x(
+        let nitro_frame = ov
+            .register_image_bytes(
+                dev,
+                q,
+                "__hud_hd_nitro_frame__.png",
+                include_bytes!("../assets/hud_hd/hud_nitro_frame.png"),
+            )
+            .or_else(|| {
+                ov.load_vfs_texture_hd4x(
+                    dev,
+                    q,
+                    vfs,
+                    "KartRider/stage/common/action/부스터 게이지_1.png",
+                )
+            });
+        let nitro_fill = ov
+            .register_image_bytes(
+                dev,
+                q,
+                "__hud_hd_nitro_fill__.png",
+                include_bytes!("../assets/hud_hd/hud_nitro_fill.png"),
+            )
+            .or_else(|| {
+                ov.load_vfs_texture_hd4x(
+                    dev,
+                    q,
+                    vfs,
+                    "KartRider/stage/common/action/부스터 게이지_2.png",
+                )
+            });
+        let n2o_endcap_hd = ov.register_image_bytes(
             dev,
             q,
-            vfs,
-            "KartRider/stage/common/action/부스터 게이지_1.png",
+            "__hud_hd_n2o_endcap__.png",
+            include_bytes!("../assets/hud_hd/hud_n2o_endcap.png"),
         );
-        let nitro_fill = ov.load_vfs_texture_hd4x(
-            dev,
-            q,
-            vfs,
-            "KartRider/stage/common/action/부스터 게이지_2.png",
-        );
-        let nitro_icon = ov.load_vfs_texture_hd4x(
-            dev,
-            q,
-            vfs,
-            "KartRider/stage/common/action/부스터아이콘.png",
-        );
-        let team_nitro_icon = ov.load_vfs_texture_hd4x(
-            dev,
-            q,
-            vfs,
-            "KartRider/stage/common/action/팀부스터아이콘.png",
-        );
-        let team_nitro_fill = ov.load_vfs_texture_hd4x(
-            dev,
-            q,
-            vfs,
-            "KartRider/stage/common/action/팀부스터게이지2.png",
-        );
+        let nitro_icon = n2o_endcap_hd.or_else(|| {
+            ov.load_vfs_texture_hd4x(dev, q, vfs, "KartRider/stage/common/action/부스터아이콘.png")
+        });
+        let team_nitro_icon = n2o_endcap_hd.or_else(|| {
+            ov.load_vfs_texture_hd4x(dev, q, vfs, "KartRider/stage/common/action/팀부스터아이콘.png")
+        });
+        let team_nitro_fill = ov
+            .register_image_bytes(
+                dev,
+                q,
+                "__hud_hd_team_nitro_fill__.png",
+                include_bytes!("../assets/hud_hd/hud_team_nitro_fill.png"),
+            )
+            .or_else(|| {
+                ov.load_vfs_texture_hd4x(
+                    dev,
+                    q,
+                    vfs,
+                    "KartRider/stage/common/action/팀부스터게이지2.png",
+                )
+            });
         let hd = HdHudAssets::build(dev, q, ov);
 
         let kinds = [
@@ -228,6 +261,17 @@ impl UiTextures {
         ];
         let mut item_icons = HashMap::new();
         for (kind, idx) in kinds {
+            if kind == ItemKind::Booster {
+                if let Some(meta) = ov.register_image_bytes(
+                    dev,
+                    q,
+                    "__hud_hd_icon_n2o_red__.png",
+                    include_bytes!("../assets/hud_hd/hud_icon_n2o_red.png"),
+                ) {
+                    item_icons.insert(kind, meta);
+                    continue;
+                }
+            }
             if let Some(meta) = ov.load_vfs_texture_hd4x(
                 dev,
                 q,
@@ -237,19 +281,19 @@ impl UiTextures {
                 item_icons.insert(kind, meta);
             }
         }
-        // Authentic original KartRider Blue Team Booster (`0x0e` = `item14.png` & mini `item_s14.png`).
-        let team_booster_icon = ov.load_vfs_texture_hd4x(
+        // 4× Retina remastered Blue Team Booster N2O icon (used for both top-left slots & mipmapped leaderboard mini icons).
+        let team_booster_hd = ov.register_image_bytes(
             dev,
             q,
-            vfs,
-            "KartRider/item/slot/item14.png",
+            "__hud_hd_icon_n2o_blue__.png",
+            include_bytes!("../assets/hud_hd/hud_icon_n2o_blue.png"),
         );
-        let team_booster_mini = ov.load_vfs_texture_hd4x(
-            dev,
-            q,
-            vfs,
-            "KartRider/item/slot/item_s14.png",
-        );
+        let team_booster_icon = team_booster_hd.or_else(|| {
+            ov.load_vfs_texture_hd4x(dev, q, vfs, "KartRider/item/slot/item14.png")
+        });
+        let team_booster_mini = team_booster_hd.or_else(|| {
+            ov.load_vfs_texture_hd4x(dev, q, vfs, "KartRider/item/slot/item_s14.png")
+        });
         let crosshair_a = ov
             .load_vfs_texture_hd4x(dev, q, vfs, "KartRider/item/rocket/crosshaira.png")
             .or_else(|| ov.load_vfs_texture(dev, q, vfs, "item/rocket/crosshaira.png"));
@@ -354,6 +398,24 @@ impl UiTextures {
             "__hud_hd_labels_cn__.png",
             include_bytes!("../assets/hud_hd/hud_labels_cn.png"),
         );
+        let hud_ranks_hd = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_ranks__.png",
+            include_bytes!("../assets/hud_hd/hud_ranks_hd.png"),
+        );
+        let hud_gold_digits_hd = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_gold_digits__.png",
+            include_bytes!("../assets/hud_hd/hud_gold_digits_hd.png"),
+        );
+        let hud_lucci_digits_hd = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_lucci_digits__.png",
+            include_bytes!("../assets/hud_hd/hud_lucci_digits_hd.png"),
+        );
 
         Self {
             white: ov.white_tex(),
@@ -366,6 +428,9 @@ impl UiTextures {
             tacho_angel,
             hud_labels_en,
             hud_labels_cn,
+            hud_ranks_hd,
+            hud_gold_digits_hd,
+            hud_lucci_digits_hd,
             aw_02,
             aw_05,
             nitro_frame,
@@ -589,6 +654,75 @@ fn draw_atlas_digits(
             ));
         }
         x += gw;
+    }
+}
+
+/// Draw 4× Retina remastered gold race telemetry digits (`hud_gold_digits_hd.png`: 12 cells of `76×92`).
+#[allow(clippy::too_many_arguments)]
+fn draw_gold_digits_hd(
+    q: &mut Vec<UiQuad>,
+    gold_tex: UiTexMeta,
+    rect: [f32; 4],
+    scale: f32,
+    text: &str,
+    tint: [f32; 4],
+) {
+    let gw = 19.0 * scale;
+    let gh = 23.0 * scale;
+    let mut x = rect[0];
+    let y = rect[1];
+    for ch in text.bytes() {
+        if ch.is_ascii_digit() {
+            let idx = (ch - b'0') as f32;
+            let px0 = idx * 76.0;
+            q.push(UiQuad::sprite(
+                gold_tex.id,
+                x,
+                y,
+                gw,
+                gh,
+                gold_tex.uv_px(px0, 0.0, px0 + 76.0, 92.0),
+                tint,
+            ));
+        }
+        x += gw;
+    }
+}
+
+/// Draw 4× Retina remastered mechanical odometer Lucci digits (`hud_lucci_digits_hd.png`: 10 cells of `40×60`).
+#[allow(clippy::too_many_arguments)]
+fn draw_lucci_digits(
+    q: &mut Vec<UiQuad>,
+    tex: &UiTextures,
+    rect: [f32; 4],
+    scale: f32,
+    text: &str,
+    tint: [f32; 4],
+) {
+    if let Some(lucci_hd) = tex.hud_lucci_digits_hd {
+        let gw = 10.0 * scale;
+        let gh = 15.0 * scale;
+        let total_w = gw * text.len() as f32;
+        let mut x = rect[0] + rect[2] - total_w;
+        let y = rect[1];
+        for ch in text.bytes() {
+            if ch.is_ascii_digit() {
+                let idx = (ch - b'0') as f32;
+                let px0 = idx * 40.0;
+                q.push(UiQuad::sprite(
+                    lucci_hd.id,
+                    x,
+                    y,
+                    gw,
+                    gh,
+                    lucci_hd.uv_px(px0, 0.0, px0 + 40.0, 60.0),
+                    tint,
+                ));
+            }
+            x += gw;
+        }
+    } else if let Some(t2) = tex.aw_02 {
+        draw_atlas_digits(q, t2, rect, [10.0, 15.0], [345.0, 0.0], scale, text, true, tint);
     }
 }
 
@@ -865,13 +999,35 @@ pub fn build_race_hud_quads_with_summaries(
     let player_sum = &summaries[0];
 
     // 1) Top-right Lap / Time / Best telemetry — Nano Banana HD remastered EN (`LAPS`/`TIME`/`BEST`)
-    //    and Simplified Chinese (`圈数`/`时间`/`最佳`) chrome typography + 4× HD `aw_02` gold digits,
+    //    and Simplified Chinese (`圈数`/`时间`/`最佳`) chrome typography + 4× Retina HD gold digits,
     //    drawn directly over the live scene (zero semi-transparent backdrop box!).
-    if let Some(t2) = tex.aw_02 {
+    if tex.hud_gold_digits_hd.is_some() || tex.aw_02.is_some() {
         let white = [1.0, 1.0, 1.0, 1.0];
         let draw_panel = |q: &mut Vec<UiQuad>, t: UiTexMeta, r: VirtualRect, uv: [f32; 4]| {
             let [x, y, w, h] = project_rect(r, AnchorEdge::Right, vw, vh);
             q.push(UiQuad::sprite(t.id, x, y, w, h, uv, white));
+        };
+        let draw_tele_digits = |q: &mut Vec<UiQuad>, r: [f32; 4], s: &str| {
+            if let Some(ghd) = tex.hud_gold_digits_hd {
+                draw_gold_digits_hd(q, ghd, r, scale, s, white);
+            } else if let Some(t2) = tex.aw_02 {
+                draw_atlas_digits(q, t2, r, [19.0, 23.0], [0.0, 88.0], scale, s, false, white);
+            }
+        };
+        let (sep_tex, slash_uv, colon_uv) = if let Some(ghd) = tex.hud_gold_digits_hd {
+            (
+                ghd,
+                ghd.uv_px(10.0 * 76.0, 0.0, 11.0 * 76.0, 92.0),
+                // Sample central `56×92` of cell 11 (`:` -> drawn into `14×23` = exact 1:1 aspect!)
+                ghd.uv_px(11.0 * 76.0 + 10.0, 0.0, 11.0 * 76.0 + 66.0, 92.0),
+            )
+        } else {
+            let t2 = tex.aw_02.expect("aw_02 checked above");
+            (
+                t2,
+                t2.uv_px(190.0, 88.0, 209.0, 111.0),
+                t2.uv_px(209.0, 88.0, 223.0, 111.0),
+            )
         };
 
         // Batch all 3 top-right telemetry labels cleanly in 1 draw call using Nano Banana HD labels!
@@ -951,12 +1107,12 @@ pub fn build_race_hud_quads_with_summaries(
             vw,
             vh,
         );
-        draw_atlas_digits(q, t2, r_cur, [19.0, 23.0], [0.0, 88.0], scale, cur_s.as_str(), false, white);
+        draw_tele_digits(q, r_cur, cur_s.as_str());
         draw_panel(
             q,
-            t2,
+            sep_tex,
             VirtualRect { x0: 667.0, y0: 29.0, x1: 686.0, y1: 52.0 },
-            t2.uv_px(190.0, 88.0, 209.0, 111.0),
+            slash_uv,
         );
         let mut tot_s = StackStr::<4>::new();
         let _ = write!(tot_s, "{}", world.course.total_laps);
@@ -966,29 +1122,28 @@ pub fn build_race_hud_quads_with_summaries(
             vw,
             vh,
         );
-        draw_atlas_digits(q, t2, r_tot, [19.0, 23.0], [0.0, 88.0], scale, tot_s.as_str(), false, white);
+        draw_tele_digits(q, r_tot, tot_s.as_str());
 
         let (tm, ts, tc) = format_mm_ss_cc_stack(world.player_race_time_ms());
-        let colon_uv = t2.uv_px(209.0, 88.0, 223.0, 111.0);
         let r_tm = project_rect(VirtualRect { x0: 648.0, y0: 56.0, x1: 667.0, y1: 79.0 }, AnchorEdge::Right, vw, vh);
         let r_ts = project_rect(VirtualRect { x0: 686.0, y0: 56.0, x1: 724.0, y1: 79.0 }, AnchorEdge::Right, vw, vh);
         let r_tc = project_rect(VirtualRect { x0: 743.0, y0: 56.0, x1: 781.0, y1: 79.0 }, AnchorEdge::Right, vw, vh);
-        draw_atlas_digits(q, t2, r_tm, [19.0, 23.0], [0.0, 88.0], scale, tm.as_str(), false, white);
-        draw_panel(q, t2, VirtualRect { x0: 667.0, y0: 56.0, x1: 681.0, y1: 79.0 }, colon_uv);
-        draw_atlas_digits(q, t2, r_ts, [19.0, 23.0], [0.0, 88.0], scale, ts.as_str(), false, white);
-        draw_panel(q, t2, VirtualRect { x0: 724.0, y0: 56.0, x1: 738.0, y1: 79.0 }, colon_uv);
-        draw_atlas_digits(q, t2, r_tc, [19.0, 23.0], [0.0, 88.0], scale, tc.as_str(), false, white);
+        draw_tele_digits(q, r_tm, tm.as_str());
+        draw_panel(q, sep_tex, VirtualRect { x0: 667.0, y0: 56.0, x1: 681.0, y1: 79.0 }, colon_uv);
+        draw_tele_digits(q, r_ts, ts.as_str());
+        draw_panel(q, sep_tex, VirtualRect { x0: 724.0, y0: 56.0, x1: 738.0, y1: 79.0 }, colon_uv);
+        draw_tele_digits(q, r_tc, tc.as_str());
 
         let best_ms = world.best_display_ms();
         let (bm, bs, bc) = format_mm_ss_cc_stack(best_ms);
         let r_bm = project_rect(VirtualRect { x0: 648.0, y0: 83.0, x1: 667.0, y1: 106.0 }, AnchorEdge::Right, vw, vh);
         let r_bs = project_rect(VirtualRect { x0: 686.0, y0: 83.0, x1: 724.0, y1: 106.0 }, AnchorEdge::Right, vw, vh);
         let r_bc = project_rect(VirtualRect { x0: 743.0, y0: 83.0, x1: 781.0, y1: 106.0 }, AnchorEdge::Right, vw, vh);
-        draw_atlas_digits(q, t2, r_bm, [19.0, 23.0], [0.0, 88.0], scale, bm.as_str(), false, white);
-        draw_panel(q, t2, VirtualRect { x0: 667.0, y0: 83.0, x1: 681.0, y1: 106.0 }, colon_uv);
-        draw_atlas_digits(q, t2, r_bs, [19.0, 23.0], [0.0, 88.0], scale, bs.as_str(), false, white);
-        draw_panel(q, t2, VirtualRect { x0: 724.0, y0: 83.0, x1: 738.0, y1: 106.0 }, colon_uv);
-        draw_atlas_digits(q, t2, r_bc, [19.0, 23.0], [0.0, 88.0], scale, bc.as_str(), false, white);
+        draw_tele_digits(q, r_bm, bm.as_str());
+        draw_panel(q, sep_tex, VirtualRect { x0: 667.0, y0: 83.0, x1: 681.0, y1: 106.0 }, colon_uv);
+        draw_tele_digits(q, r_bs, bs.as_str());
+        draw_panel(q, sep_tex, VirtualRect { x0: 724.0, y0: 83.0, x1: 738.0, y1: 106.0 }, colon_uv);
+        draw_tele_digits(q, r_bc, bc.as_str());
 
         // Optional Time Attack Shadow indicator right below BEST when racing a ghost!
         if let Some(ref gt) = world.active_ghost {
@@ -1184,7 +1339,7 @@ pub fn build_race_hud_quads_with_summaries(
 
     // 3) Bottom-right Speedometer — authentic per-kart engine cluster (`Classic` EN/CN, `Cotton`,
     //    `Bike`, `Pylon`, `Angel`), all Nano Banana HD remastered + 4x Retina SDF needles/digits/N2O arcs!
-    if let Some(t2) = tex.aw_02 {
+    if tex.hud_lucci_digits_hd.is_some() || tex.aw_02.is_some() || tex.tacho_classic_en.is_some() {
         let bar_s = (vh / 1080.0).clamp(0.72, 1.15);
         let bar_h = 34.0 * bar_s;
         let white = [1.0, 1.0, 1.0, 1.0];
@@ -1323,14 +1478,14 @@ pub fn build_race_hud_quads_with_summaries(
                 spec.kmh_core,
             );
 
-            // 5) 10-slot Lucci readout aligned cleanly inside each cluster's trough
+            // 5) 4× Retina 10-slot Lucci odometer aligned cleanly inside each cluster's trough
             let lucci_rect = [
                 dx + spec.lucci_box[0] * scale,
                 dy + spec.lucci_box[1] * scale,
                 (spec.lucci_box[2] - spec.lucci_box[0]) * scale,
                 (spec.lucci_box[3] - spec.lucci_box[1]) * scale,
             ];
-            draw_atlas_digits(q, t2, lucci_rect, [10.0, 15.0], [345.0, 0.0], scale, lucci_s.as_str(), true, white);
+            draw_lucci_digits(q, tex, lucci_rect, scale, lucci_s.as_str(), white);
         } else {
             // Classic speedometer (`aw_01`): Nano Banana HD remastered EN (`LUCCI`) or CN (`金币`)
             let dash_r = hud
@@ -1448,7 +1603,7 @@ pub fn build_race_hud_quads_with_summaries(
                 }
             }
 
-            // Classic 10-slot Lucci readout (`stage_window.bml`: `LucciNum`, `aw_02` 10x15 at 345,0)
+            // Classic 4× Retina 10-slot Lucci odometer (`stage_window.bml`: `LucciNum`)
             let mut lucci_rect = project_rect(
                 VirtualRect { x0: 705.0, y0: 562.0, x1: 794.0, y1: 577.0 },
                 AnchorEdge::Right,
@@ -1456,7 +1611,7 @@ pub fn build_race_hud_quads_with_summaries(
                 vh,
             );
             lucci_rect[1] -= lift;
-            draw_atlas_digits(q, t2, lucci_rect, [10.0, 15.0], [345.0, 0.0], scale, lucci_s.as_str(), true, white);
+            draw_lucci_digits(q, tex, lucci_rect, scale, lucci_s.as_str(), white);
         }
     }
 
@@ -1569,7 +1724,7 @@ pub fn build_race_hud_quads_with_summaries(
                     tex.item_icons.get(&ItemKind::Booster).copied()
                 };
                 if let Some(icon) = icon_opt {
-                    let pad = 6.0 * scale;
+                    let pad = 4.5 * scale;
                     q.push(UiQuad::sprite(
                         icon.id,
                         sx + pad,
@@ -1583,9 +1738,8 @@ pub fn build_race_hud_quads_with_summaries(
             }
         }
 
-        // Classic KartRider Bottom-Center Nitro Gauge — uses the 4× edge-sharpened original
-        // `부스터 게이지_1.png` (white-rimmed bar + red N2O label), `부스터 게이지_2.png`
-        // (yellow -> orange -> red flame fill), and `부스터아이콘.png` (right N2O endcap).
+        // Classic KartRider Bottom-Center Nitro Gauge — 4× Retina remastered beveled chrome-white
+        // accumulator + glossy red `N₂O` emblem, fiery flame fill, electric-blue Team gauge, and 2×4 `N‾₂O` endcap.
         // ALWAYS displays real committed + pending drift progress (never hidden during boost!).
         let bar_s = (vh / 1080.0).clamp(0.72, 1.15);
         let hint_bar_h = 34.0 * bar_s;
@@ -1603,32 +1757,24 @@ pub fn build_race_hud_quads_with_summaries(
         };
         let pend = raw_pend.clamp(0.0, (1.0 - fill).max(0.0));
 
-        // Original `부스터 게이지_1.png` is `256×64` (visible bar `38..226, 16..32`, `N2O` `20..66, 36..55`).
+        // 4× Retina `hud_nitro_frame.png` (`1024×256` -> 1× virtual `256×64`, inner cavity `40..224, 18..30`, `N₂O` `20..66, 36..55`).
         // Scale to `1.15 * scale` (~294 virtual px wide) centered horizontally just above hint bar.
         let gs = 1.15 * scale;
         let frame_w = 256.0 * gs;
         let frame_h = 64.0 * gs;
-        let icon_sz = 38.0 * gs;
-        // Total visible span: `x = 20..226` (206 px) + right icon (`38 px`) -> center around screen midpoint.
-        let total_vis_w = (226.0 - 20.0) * gs + icon_sz * 0.85;
+        let icon_sz = 40.0 * gs;
+        // Total visible span: `x = 20..227` (207 px) + right icon (`40 px`) -> center around screen midpoint.
+        let total_vis_w = (228.0 - 20.0) * gs + icon_sz * 0.90;
         let origin_x = (vw - total_vis_w) * 0.5 - 20.0 * gs;
         let origin_y = (vh - hint_bar_h - 62.0 * gs).min(vh - hint_bar_h - frame_h * 0.92);
 
-        // Inner fill cavity inside `부스터 게이지_1.png`: `x = 40..224`, `y = 18..30`
+        // Inner fill cavity inside `hud_nitro_frame.png`: `x = 40..224`, `y = 18..30`
         let cav_x = origin_x + 40.0 * gs;
         let cav_y = origin_y + 18.0 * gs;
         let cav_w = 184.0 * gs;
         let cav_h = 12.0 * gs;
 
-        // 1) High-contrast translucent cavity backing + original white-rimmed frame & red `N2O` emblem
-        //    so the bar stays crisp even over bright snow/sand/sky tracks on both WebGPU and WebGL2.
-        q.push(UiQuad::rect(
-            cav_x - 1.0,
-            cav_y - 1.0,
-            cav_w + 2.0,
-            cav_h + 2.0,
-            [0.05, 0.09, 0.16, 0.56],
-        ));
+        // 1) 4× Retina beveled chrome-white Nitro accumulator housing (built-in dark glass trough & tick notches) + red `N₂O` emblem
         if let Some(nf) = tex.nitro_frame {
             q.push(UiQuad::sprite(
                 nf.id,
@@ -1644,7 +1790,7 @@ pub fn build_race_hud_quads_with_summaries(
             q.push(UiQuad::rect(cav_x, cav_y, cav_w, cav_h, [0.18, 0.22, 0.28, 0.78]));
         }
 
-        // 2) Committed N2O fill using original `부스터 게이지_2.png` (yellow -> orange -> red)
+        // 2) Committed N2O fill using 4× Retina glossy flame gradient (`hud_nitro_fill.png`: `736×48`)
         if fill > 0.002 {
             let bw = cav_w * fill;
             if let Some(nfill) = tex.nitro_fill {
@@ -1654,7 +1800,7 @@ pub fn build_race_hud_quads_with_summaries(
                     cav_y,
                     bw,
                     cav_h,
-                    [0.0, 0.0, fill, 12.0 / 16.0],
+                    [0.0, 0.0, fill, 1.0],
                     [1.0, 1.0, 1.0, 1.0],
                 ));
             } else {
@@ -1672,15 +1818,15 @@ pub fn build_race_hud_quads_with_summaries(
                     cav_y,
                     pw,
                     cav_h,
-                    [fill, 0.0, (fill + pend).min(1.0), 12.0 / 16.0],
-                    [1.0, 0.95, 0.65, 0.92],
+                    [fill, 0.0, (fill + pend).min(1.0), 1.0],
+                    [1.0, 0.96, 0.72, 0.94],
                 ));
             } else {
                 q.push(UiQuad::rect(px, cav_y, pw, cav_h, [1.0, 0.86, 0.28, 0.95]));
             }
         }
 
-        // 4) Original square N2O icon endcap (`팀부스터아이콘.png` in SpeedTeam / `부스터아이콘.png` in SpeedSolo)
+        // 4) 4× Retina `N‾₂O` square icon endcap (`hud_n2o_endcap.png`, 2 cols × 4 rows of `256×256` tiles)
         let is_team_speed = world.config.mode == GameMode::SpeedTeam;
         let has_team_n2o = (0..player_sum.n2o_charges as usize)
             .any(|i| player_sum.n2o_slots.get(i).copied() == Some(N2oSlotKind::Team));
@@ -1690,21 +1836,19 @@ pub fn build_race_hud_quads_with_summaries(
             && world.team_booster_flash_ms[world.config.player_team.index()] > 0;
         let show_blue_endcap =
             is_team_speed && (is_team_boost_active || has_team_n2o || team_flash_active);
-        let ix = origin_x + 224.0 * gs;
+        let ix = origin_x + 229.0 * gs;
         let iy = cav_y + (cav_h - icon_sz) * 0.5;
-        if let Some(tni) = tex.team_nitro_icon.filter(|_| is_team_speed) {
-            // `팀부스터아이콘.png` (`128×256`): 2 cols × 4 rows of `64×64` tiles
-            // Col 0 (`0..64`): row 0 gray, row 1 dark off, row 2 bright red, row 3 normal red
-            // Col 1 (`64..128`): row 2 bright blue Team N2O, row 3 normal blue Team N2O
-            let (px0, py0) = if show_blue_endcap {
-                let row = if is_team_boost_active || team_flash_active {
+        if let Some(endcap) = tex.team_nitro_icon.or(tex.nitro_icon) {
+            let is_2col = endcap.width >= endcap.height / 2;
+            let (col, row): (f32, f32) = if show_blue_endcap && is_2col {
+                let r = if is_team_boost_active || team_flash_active {
                     if (world.now_ms / 120) % 2 == 0 { 2 } else { 3 }
                 } else {
                     3
                 };
-                (64.0, (row * 64) as f32)
+                (1.0, r as f32)
             } else {
-                let row = if player_sum.is_boosting {
+                let r = if player_sum.is_boosting {
                     if (world.now_ms / 120) % 2 == 0 { 2 } else { 3 }
                 } else if player_sum.n2o_charges > 0 {
                     3
@@ -1713,35 +1857,19 @@ pub fn build_race_hud_quads_with_summaries(
                 } else {
                     1
                 };
-                (0.0, (row * 64) as f32)
+                (0.0, r as f32)
             };
+            let u0 = if is_2col { col * 0.5 } else { 0.0 };
+            let u1 = if is_2col { (col + 1.0) * 0.5 } else { 1.0 };
+            let v0 = row * 0.25;
+            let v1 = (row + 1.0) * 0.25;
             q.push(UiQuad::sprite(
-                tni.id,
+                endcap.id,
                 ix,
                 iy,
                 icon_sz,
                 icon_sz,
-                tni.uv_px(px0, py0, px0 + 64.0, py0 + 64.0),
-                [1.0, 1.0, 1.0, 1.0],
-            ));
-        } else if let Some(ni) = tex.nitro_icon {
-            let icon_row = if player_sum.is_boosting {
-                if (world.now_ms / 120) % 2 == 0 { 2 } else { 3 }
-            } else if player_sum.n2o_charges > 0 {
-                3
-            } else if fill + pend > 0.01 {
-                0
-            } else {
-                1
-            };
-            let py0 = (icon_row * 64) as f32;
-            q.push(UiQuad::sprite(
-                ni.id,
-                ix,
-                iy,
-                icon_sz,
-                icon_sz,
-                ni.uv_px(0.0, py0, 64.0, py0 + 64.0),
+                [u0, v0, u1, v1],
                 [1.0, 1.0, 1.0, 1.0],
             ));
         }
@@ -1791,7 +1919,7 @@ pub fn build_race_hud_quads_with_summaries(
                         tb_y,
                         fw,
                         tb_h,
-                        [0.0, 0.54, vis_fill, 0.96],
+                        [0.0, 0.0, vis_fill, 1.0],
                         tint,
                     ));
                 } else {
@@ -1854,23 +1982,37 @@ pub fn build_race_hud_quads_with_summaries(
         }
     }
 
-    // Top-left Rank Badge — 100% original KartRider `aw_02` `1st..8th` cartoon sprite upscaled 4×!
-    if let Some(t2) = tex.aw_02 {
+    // Top-left Rank Badge — 4× Retina vector remastered KartRider `1st..8th` badge (4×2 grid of `252×196`)!
+    {
         let slots_right_x = slot_x0 + slot_count as f32 * (slot_sz + slot_gap) + 6.0 * scale;
-        let rank_idx = (player_sum.rank.clamp(1, 8) - 1) as f32;
+        let rank_idx = (player_sum.rank.clamp(1, 8) - 1) as usize;
         let rw = 63.0 * scale;
         let rh = 49.0 * scale;
-        let px0 = rank_idx * 63.0;
-        let py0 = 38.0;
-        q.push(UiQuad::sprite(
-            t2.id,
-            slots_right_x,
-            slot_y + 2.0 * scale,
-            rw,
-            rh,
-            t2.uv_px(px0, py0, px0 + 63.0, py0 + 49.0),
-            [1.0, 1.0, 1.0, 1.0],
-        ));
+        if let Some(rhd) = tex.hud_ranks_hd {
+            let col = (rank_idx % 4) as f32;
+            let row = (rank_idx / 4) as f32;
+            q.push(UiQuad::sprite(
+                rhd.id,
+                slots_right_x,
+                slot_y + 2.0 * scale,
+                rw,
+                rh,
+                [col * 0.25, row * 0.5, (col + 1.0) * 0.25, (row + 1.0) * 0.5],
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        } else if let Some(t2) = tex.aw_02 {
+            let px0 = rank_idx as f32 * 63.0;
+            let py0 = 38.0;
+            q.push(UiQuad::sprite(
+                t2.id,
+                slots_right_x,
+                slot_y + 2.0 * scale,
+                rw,
+                rh,
+                t2.uv_px(px0, py0, px0 + 63.0, py0 + 49.0),
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        }
     }
 
     // 5) Left Leaderboard Panel: Rank + Name + Mini N2O Slots + KartRider Latency Bars / Disconnect X
@@ -1956,22 +2098,30 @@ pub fn build_race_hud_quads_with_summaries(
             3.0 * scale,
             [1.0, 0.90, 0.30, 1.0],
         ));
-        let mut red_txt = StackStr::<24>::new();
-        let mut blue_txt = StackStr::<24>::new();
+        let mut red_txt = StackStr::<32>::new();
+        let mut blue_txt = StackStr::<32>::new();
         if world.config.mode == GameMode::SpeedTeam {
-            let _ = write!(red_txt, "RED  {} PT", scores[0]);
-            let _ = write!(blue_txt, "BLUE  {} PT", scores[1]);
+            let r_pts = scores[0].to_string();
+            let b_pts = scores[1].to_string();
+            let r_s = crate::ui_i18n::t_fmt(lang, "hud.team_red_pts", &[("pts", &r_pts)]);
+            let b_s = crate::ui_i18n::t_fmt(lang, "hud.team_blue_pts", &[("pts", &b_pts)]);
+            let _ = red_txt.write_str(&r_s);
+            let _ = blue_txt.write_str(&b_s);
         } else {
             let lead = world.winning_team();
+            let r_lbl = crate::ui_i18n::t(lang, "hud.team_red");
+            let b_lbl = crate::ui_i18n::t(lang, "hud.team_blue");
             let _ = write!(
                 red_txt,
-                "{}RED",
-                if lead == TeamId::Red { "* " } else { "" }
+                "{}{}",
+                if lead == TeamId::Red { "* " } else { "" },
+                r_lbl
             );
             let _ = write!(
                 blue_txt,
-                "{}BLUE",
-                if lead == TeamId::Blue { "* " } else { "" }
+                "{}{}",
+                if lead == TeamId::Blue { "* " } else { "" },
+                b_lbl
             );
         }
         let fsz = 14.5 * scale;
@@ -2312,14 +2462,14 @@ pub fn build_race_hud_quads_with_summaries(
                 let (title_text, title_col, pill_rim, pill_bg, sub_col) = if player_sum.finished {
                     let t_ms = world.player_race_time_ms();
                     let (fm, fs, fc) = format_mm_ss_cc_stack(t_ms);
-                    let _ = write!(
-                        banner,
-                        "RANK #{}   TIME {}:{}:{}",
-                        player_sum.rank,
-                        fm.as_str(),
-                        fs.as_str(),
-                        fc.as_str()
+                    let rank_s = player_sum.rank.to_string();
+                    let time_s = format!("{}:{}:{}", fm.as_str(), fs.as_str(), fc.as_str());
+                    let fin_txt = crate::ui_i18n::t_fmt(
+                        lang,
+                        "hud.finish_rank_time",
+                        &[("rank", &rank_s), ("time", &time_s)],
                     );
+                    let _ = banner.write_str(&fin_txt);
                     let col = if player_sum.rank == 1 {
                         [1.0, 0.88, 0.24, 1.0]
                     } else {

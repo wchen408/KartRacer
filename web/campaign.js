@@ -46,7 +46,7 @@ export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261207-obf56";
+  const buildVer = bridge.buildVersion || "20261207-obf57";
 
   const ICON = {
     story: `./assets/ui/emblem-story.png?v=${buildVer}`,
@@ -1178,9 +1178,12 @@ export function initCampaignUi(bridge) {
       </div>`;
     }
     try {
-      const detail = await apiGet(
-        `/api/story/episode?chapter=${encodeURIComponent(chapter.name)}&step=${step.stepId}&lang=${encodeURIComponent(currentLangCode())}`,
-      );
+      const [detail] = await Promise.all([
+        apiGet(
+          `/api/story/episode?chapter=${encodeURIComponent(chapter.name)}&step=${step.stepId}&lang=${encodeURIComponent(currentLangCode())}`,
+        ),
+        ensureThemeMap(),
+      ]);
       if (mySeq !== episodeLoadSeq) return;
       state.episodeDetail = detail;
       state.selectedChapterName = chapter.name;
