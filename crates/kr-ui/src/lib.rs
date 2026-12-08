@@ -8,6 +8,7 @@ pub mod stage_flow;
 pub mod ui_i18n;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod campaign_api;
+pub mod campaign_hd_map;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_online;
 #[cfg(not(target_arch = "wasm32"))]
