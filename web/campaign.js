@@ -46,7 +46,7 @@ export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261207-obf65";
+  const buildVer = bridge.buildVersion || "20261207-obf66";
 
   // Bounded LRU cache of pre-decoded Retina Story/License images so backgrounds & cutscenes paint
   // instantaneously without decode stutter.

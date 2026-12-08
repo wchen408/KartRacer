@@ -5238,19 +5238,21 @@ mod tests {
         );
 
         // 6) Owner renames room & removes password -> both members + lobby see updated public room!
+        // Include uncommon Chinese, Japanese, Korean, emoji, and special symbols to verify full UTF-8 preservation!
+        let exotic_title = "饕餮飙车🔥日本語한국어★\"\\/";
         host.send_text(
             &RoomCmd::UpdateRoomMeta {
-                room_name: Some("Open Drift Party".into()),
+                room_name: Some(exotic_title.into()),
                 password: Some(String::new()),
             }
             .to_json(),
         )
         .unwrap();
         let h_snap2 = recv_snapshot(&mut host);
-        assert_eq!(h_snap2.room_name, "Open Drift Party");
+        assert_eq!(h_snap2.room_name, exotic_title);
         assert!(!h_snap2.has_password);
 
-        // 7) Third player can now join WITHOUT a password!
+        // 7) Third player can now join WITHOUT a password and receives the exact arbitrary Unicode room name!
         let mut third = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
         third
             .send_text(
@@ -5267,7 +5269,7 @@ mod tests {
             )
             .unwrap();
         let t_snap = recv_snapshot(&mut third);
-        assert_eq!(t_snap.room_name, "Open Drift Party");
+        assert_eq!(t_snap.room_name, exotic_title);
         assert!(!t_snap.has_password);
         assert_eq!(t_snap.members.len(), 3);
 

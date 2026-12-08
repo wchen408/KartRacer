@@ -488,6 +488,7 @@ struct App {
     cursor_pos: (f64, f64),
     left_mouse_down: bool,
     start_in_room_ui: bool,
+    ime_allowed: bool,
 }
 
 fn parse_mode_str(s: &str) -> GameMode {
@@ -2224,6 +2225,13 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if let (Some(win), Some(sess)) = (&self.window, &self.session) {
+                    let wants_ime = sess.menu.is_text_input_focused();
+                    if wants_ime != self.ime_allowed {
+                        self.ime_allowed = wants_ime;
+                        win.set_ime_allowed(wants_ime);
+                    }
+                }
                 self.poll_online_events();
                 self.maybe_refresh_leaderboard();
                 self.maybe_submit_finished_run();
@@ -2878,6 +2886,7 @@ fn main() {
         cursor_pos: (0.0, 0.0),
         left_mouse_down: false,
         start_in_room_ui,
+        ime_allowed: false,
     };
     event_loop.run_app(&mut app).expect("run app");
 }

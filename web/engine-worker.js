@@ -31,9 +31,12 @@ import init, {
   kr_web_set_input_sab,
   kr_web_set_lang,
   kr_web_set_msaa,
+  kr_web_set_room_modal_fields,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261207-obf65";
+  kr_web_submit_room_modal,
+  kr_web_cancel_room_modal,
+} from "./pkg/kr_web.js?v=20261207-obf66";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -750,6 +753,21 @@ self.onmessage = (ev) => {
       break;
     case "set_chat_focused":
       if (wasmReady) kr_web_set_chat_focused(Boolean(m.focused));
+      break;
+    case "room_modal_fields":
+      if (wasmReady) {
+        kr_web_set_room_modal_fields(
+          typeof m.name === "string" ? m.name : undefined,
+          typeof m.password === "string" ? m.password : undefined,
+          typeof m.focusPassword === "boolean" ? m.focusPassword : undefined,
+        );
+      }
+      break;
+    case "room_modal_submit":
+      if (wasmReady) kr_web_submit_room_modal();
+      break;
+    case "room_modal_cancel":
+      if (wasmReady) kr_web_cancel_room_modal();
       break;
     case "room_connect":
       if (wasmReady) {
