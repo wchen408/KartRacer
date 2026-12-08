@@ -263,30 +263,18 @@ impl LocaleTable {
         let mut merged: Vec<(&String, &String)> = Vec::new();
         let mut seen: HashMap<&str, usize> = HashMap::new();
 
+        // Layer in strict ascending priority: default -> locale fallback -> target locale (`canon`).
         let def = self.default_code();
-        if let Some(def_map) = self.bundles.get(def) {
-            for (k, v) in def_map {
-                seen.insert(k.as_str(), merged.len());
-                merged.push((k, v));
-            }
-        }
-        if let Some(meta) = self.locales.iter().find(|m| m.code == canon) {
-            if !meta.fallback.is_empty() && meta.fallback != def {
-                if let Some(fb_map) = self.bundles.get(&meta.fallback) {
-                    for (k, v) in fb_map {
-                        if let Some(&idx) = seen.get(k.as_str()) {
-                            merged[idx] = (k, v);
-                        } else {
-                            seen.insert(k.as_str(), merged.len());
-                            merged.push((k, v));
-                        }
-                    }
-                }
-            }
-        }
-        if canon != def {
-            if let Some(cur_map) = self.bundles.get(canon) {
-                for (k, v) in cur_map {
+        let fb = self
+            .locales
+            .iter()
+            .find(|m| m.code == canon)
+            .map(|m| m.fallback.as_str())
+            .filter(|f| !f.is_empty() && *f != def && *f != canon);
+
+        for code in [Some(def), fb, Some(canon)].into_iter().flatten() {
+            if let Some(map) = self.bundles.get(code) {
+                for (k, v) in map {
                     if let Some(&idx) = seen.get(k.as_str()) {
                         merged[idx] = (k, v);
                     } else {

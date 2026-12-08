@@ -100,6 +100,10 @@ if [[ ! -f "$ROOT_DIR/assets/packs/aaa.pk" ]]; then
   exit 1
 fi
 cp -R "$ROOT_DIR/assets" "$RESOURCES/assets"
+if [[ -d "$ROOT_DIR/web/assets/campaign_hd" ]]; then
+  mkdir -p "$RESOURCES/assets"
+  cp -R "$ROOT_DIR/web/assets/campaign_hd" "$RESOURCES/assets/campaign_hd"
+fi
 
 # Fail fast if any non-ASCII filename exists inside the bundle: HFS+ DMG creation decomposes
 # UTF-8 to NFD, which invalidates APFS NFC `_CodeSignature/CodeResources` sealed hashes.
