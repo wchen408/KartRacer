@@ -36,7 +36,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf68";
+} from "./pkg/kr_web.js?v=20261207-obf69";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -503,7 +503,7 @@ function handleEngineStatus(kind, payload) {
 
 async function bootWorker(msg) {
   try {
-    if (!self.navigator || !self.navigator.gpu) {
+    if ((!self.navigator || !self.navigator.gpu) && !msg.allowWebglWorker) {
       self.postMessage({ type: "worker_failed", reason: "navigator.gpu unavailable in Worker" });
       return;
     }

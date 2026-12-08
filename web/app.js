@@ -32,11 +32,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf68";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf68";
-import { i18n } from "./i18n.js?v=20261207-obf68";
+} from "./pkg/kr_web.js?v=20261207-obf69";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf69";
+import { i18n } from "./i18n.js?v=20261207-obf69";
 
-const BUILD_VERSION = "20261207-obf68";
+const BUILD_VERSION = "20261207-obf69";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -48,7 +48,7 @@ const canUseOffscreenWorker =
   typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
   typeof SharedArrayBuffer !== "undefined" &&
   Boolean(self.crossOriginIsolated) &&
-  Boolean(navigator.gpu);
+  (Boolean(navigator.gpu) || workerParam === "1");
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -2809,6 +2809,7 @@ async function bootGameWithProfile(profile) {
           type: "boot",
           origin: window.location.origin,
           sessionToken,
+          allowWebglWorker: workerParam === "1",
           diagEnabled,
           perfHintDismissed,
           lang: currentLang,

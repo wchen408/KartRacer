@@ -1,411 +1,11 @@
 //! WebAssembly + WebGPU / WebGL2 browser entry point for KartRider.
 //! Keeps native macOS Metal desktop builds untouched via `#[cfg(target_arch = "wasm32")]`.
 
+mod display_clock;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn crate_ready() -> bool {
     true
-}
-
-/// Virtual-clock whole-refresh-slot frame pacer.
-///
-/// On Apple Silicon ProMotion (`120 Hz`) displays, browser `requestAnimationFrame` display-link
-/// ticks can arrive in bursts (e.g. `20.0, 16.6, 3.3, 13.2, 0.7, 11.4 ms`) even while the panel
-/// presents frames at steady `8.33 ms` slots. Advancing a virtual display clock `v` strictly in
-/// whole refresh slots `max(1, round((ts - v) / P)) * P` eliminates half-slot / 0.7 ms micro-steps
-/// and bursty speed oscillation while self-correcting phase back toward real wall-clock time.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) struct FramePacer {
-    hist: [f64; 64],
-    hist_len: usize,
-    hist_pos: usize,
-    frames_since_recalc: u32,
-    period_ms: f64,
-    locked_hz: u32,
-    virtual_ts_ms: f64,
-    last_ts_ms: f64,
-    anchored: bool,
-    frac_us: f64,
-    // Native display `rAF` rate tracker & phase-locked high-refresh divider (`Cap60` / `Cap30`).
-    cap_raw_hist: [f64; 32],
-    cap_raw_len: usize,
-    cap_raw_pos: usize,
-    cap_raw_since_recalc: u32,
-    cap_last_raw_ts_ms: f64,
-    native_period_ms: f64,
-    next_cap_ts_ms: f64,
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-impl FramePacer {
-    pub(crate) fn new() -> Self {
-        Self {
-            hist: [0.0; 64],
-            hist_len: 0,
-            hist_pos: 0,
-            frames_since_recalc: 0,
-            period_ms: 0.0,
-            locked_hz: 0,
-            virtual_ts_ms: 0.0,
-            last_ts_ms: 0.0,
-            anchored: false,
-            frac_us: 0.0,
-            cap_raw_hist: [0.0; 32],
-            cap_raw_len: 0,
-            cap_raw_pos: 0,
-            cap_raw_since_recalc: 0,
-            cap_last_raw_ts_ms: 0.0,
-            native_period_ms: 0.0,
-            next_cap_ts_ms: 0.0,
-        }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.hist_len = 0;
-        self.hist_pos = 0;
-        self.frames_since_recalc = 0;
-        self.period_ms = 0.0;
-        self.locked_hz = 0;
-        self.virtual_ts_ms = 0.0;
-        self.last_ts_ms = 0.0;
-        self.anchored = false;
-        self.frac_us = 0.0;
-        self.cap_raw_len = 0;
-        self.cap_raw_pos = 0;
-        self.cap_raw_since_recalc = 0;
-        self.cap_last_raw_ts_ms = 0.0;
-        self.native_period_ms = 0.0;
-        self.next_cap_ts_ms = 0.0;
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn locked_hz(&self) -> u32 {
-        self.locked_hz
-    }
-
-    /// Phase-locked high-refresh frame divider (e.g. `120 Hz -> 60 FPS` on ProMotion / Firefox /
-    /// WebGL2). Tracks the raw `rAF` median independently so a native `60 Hz` panel (`<= ~70 Hz`)
-    /// NEVER drops a frame from slight crystal-oscillator drift (`60.06 Hz` vs `60.00 Hz`), while
-    /// `90/120/144/240 Hz` panels lock cleanly to exact whole-slot intervals.
-    pub(crate) fn should_render_capped(&mut self, ts_ms: f64, cap_ms: f64) -> bool {
-        if cap_ms <= 0.0 {
-            return true;
-        }
-        let raw_dt = if self.cap_last_raw_ts_ms > 0.0 && ts_ms >= self.cap_last_raw_ts_ms {
-            ts_ms - self.cap_last_raw_ts_ms
-        } else {
-            0.0
-        };
-        self.cap_last_raw_ts_ms = ts_ms;
-
-        if raw_dt > 0.1 && raw_dt <= 100.0 {
-            self.cap_raw_hist[self.cap_raw_pos] = raw_dt;
-            self.cap_raw_pos = (self.cap_raw_pos + 1) % self.cap_raw_hist.len();
-            if self.cap_raw_len < self.cap_raw_hist.len() {
-                self.cap_raw_len += 1;
-            }
-            self.cap_raw_since_recalc += 1;
-            let recalc = (self.native_period_ms <= 0.0 && self.cap_raw_len >= 4)
-                || (self.cap_raw_len >= 8 && self.cap_raw_since_recalc >= 8);
-            if recalc {
-                self.cap_raw_since_recalc = 0;
-                let mut sorted = [0.0f64; 32];
-                sorted[..self.cap_raw_len].copy_from_slice(&self.cap_raw_hist[..self.cap_raw_len]);
-                sorted[..self.cap_raw_len].sort_by(|a, b| a.total_cmp(b));
-                self.native_period_ms = sorted[self.cap_raw_len / 2];
-            }
-        }
-
-        // If the display is already refreshing at or below the cap rate (e.g., native 60 Hz panel
-        // with a 60 FPS cap), pass every VSync through untouched with zero risk of phase skips!
-        if self.native_period_ms > 0.0 && self.native_period_ms >= cap_ms * 0.85 {
-            self.next_cap_ts_ms = 0.0;
-            return true;
-        }
-
-        let tol_ms = (cap_ms * 0.18).min(3.0);
-        if self.next_cap_ts_ms <= 0.0 || (ts_ms - self.next_cap_ts_ms).abs() > 6.0 * cap_ms {
-            self.next_cap_ts_ms = ts_ms + cap_ms;
-            return true;
-        }
-        if ts_ms + tol_ms < self.next_cap_ts_ms {
-            return false;
-        }
-        let err = ts_ms - self.next_cap_ts_ms;
-        let advance_slots = if err < 0.80 * cap_ms {
-            1.0
-        } else {
-            (err / cap_ms).round().clamp(1.0, 6.0) + 1.0
-        };
-        self.next_cap_ts_ms += advance_slots * cap_ms;
-        // Gently track small display-oscillator mismatch (e.g., 119.88 Hz vs 120.00 Hz) so the
-        // virtual deadline stays phase-centered on the display ticks indefinitely.
-        if err.abs() < 0.5 * cap_ms {
-            self.next_cap_ts_ms += err * 0.04;
-        }
-        true
-    }
-
-    /// Returns `Some(cap_ms)` when the divider is actively dividing a higher-refresh display down
-    /// to `cap_ms`, or `None` when the native display is already at or below the cap rate (so
-    /// `pace_timestamp` locks to the display's real native rate, e.g. `50 Hz` or `60 Hz`).
-    pub(crate) fn effective_forced_period_ms(&self, cap_ms: f64) -> Option<f64> {
-        if self.native_period_ms > 0.0 && self.native_period_ms >= cap_ms * 0.85 {
-            None
-        } else {
-            Some(cap_ms)
-        }
-    }
-
-    /// Advance the virtual slot clock given the current monotonic timestamp `ts_ms`.
-    /// When `forced_period_ms` is `Some(p)` (e.g. `?fps=60` / `?fps=30`), locks strictly to `p`.
-    pub(crate) fn pace_timestamp(
-        &mut self,
-        ts_ms: f64,
-        forced_period_ms: Option<f64>,
-        unlocked: bool,
-    ) -> u64 {
-        let raw_dt_ms = if self.last_ts_ms > 0.0 && ts_ms >= self.last_ts_ms {
-            ts_ms - self.last_ts_ms
-        } else {
-            0.0
-        };
-        self.last_ts_ms = ts_ms;
-
-        if unlocked {
-            self.anchored = false;
-            self.frac_us = 0.0;
-            let clamped = if raw_dt_ms > 0.0 {
-                raw_dt_ms.clamp(0.5, 50.0)
-            } else {
-                1000.0 / 60.0
-            };
-            return (clamped * 1000.0).round() as u64;
-        }
-
-        if let Some(fp) = forced_period_ms {
-            if fp > 0.0 {
-                self.period_ms = fp;
-                self.locked_hz = (1000.0 / fp).round() as u32;
-            }
-        } else if raw_dt_ms > 0.1 && raw_dt_ms <= 100.0 {
-            self.hist[self.hist_pos] = raw_dt_ms;
-            self.hist_pos = (self.hist_pos + 1) % self.hist.len();
-            if self.hist_len < self.hist.len() {
-                self.hist_len += 1;
-            }
-            self.frames_since_recalc += 1;
-            let should_recalc = (self.period_ms <= 0.0 && self.hist_len >= 8)
-                || (self.hist_len >= 16 && self.frames_since_recalc >= 16);
-            if should_recalc {
-                self.frames_since_recalc = 0;
-                let mut sorted = [0.0f64; 64];
-                sorted[..self.hist_len].copy_from_slice(&self.hist[..self.hist_len]);
-                sorted[..self.hist_len].sort_by(|a, b| a.total_cmp(b));
-                let med_ms = sorted[self.hist_len / 2];
-                const STD_RATES: [u32; 9] = [240, 165, 144, 120, 90, 75, 60, 50, 30];
-                let mut best_hz = 60u32;
-                let mut best_diff = f64::INFINITY;
-                for &hz in &STD_RATES {
-                    let p = 1000.0 / hz as f64;
-                    let d = (p - med_ms).abs();
-                    if d < best_diff {
-                        best_diff = d;
-                        best_hz = hz;
-                    }
-                }
-                let best_p = 1000.0 / best_hz as f64;
-                if best_diff <= med_ms * 0.12 {
-                    self.period_ms = best_p;
-                    self.locked_hz = best_hz;
-                } else {
-                    self.period_ms = med_ms.clamp(1000.0 / 240.0, 1000.0 / 24.0);
-                    self.locked_hz = (1000.0 / self.period_ms).round() as u32;
-                }
-            }
-        }
-
-        if self.period_ms <= 0.0 {
-            // Warm-up (< 8 samples): anchor and step by clamped raw delta until median locks.
-            self.virtual_ts_ms = ts_ms;
-            self.anchored = true;
-            self.frac_us = 0.0;
-            let init_ms = if raw_dt_ms > 0.0 {
-                raw_dt_ms.clamp(2.0, 50.0)
-            } else {
-                1000.0 / 60.0
-            };
-            return (init_ms * 1000.0).round() as u64;
-        }
-
-        let err_ms = ts_ms - self.virtual_ts_ms;
-        // Guard against same-timestamp duplicate redraws (e.g., canvas resize mid-frame): never
-        // advance a whole display slot when zero wall time has elapsed!
-        if self.anchored && raw_dt_ms < 0.25 && err_ms < 0.25 * self.period_ms {
-            return 0;
-        }
-        if !self.anchored || err_ms.abs() > 6.0 * self.period_ms {
-            // Re-anchor cleanly after tab switches, track loads, or long OS stalls.
-            self.virtual_ts_ms = ts_ms;
-            self.anchored = true;
-            self.frac_us = 0.0;
-            return (self.period_ms * 1000.0).round().clamp(500.0, 50_000.0) as u64;
-        }
-
-        // Advance strictly in whole display-refresh slots (`>= 1`) with `1.80x` hysteresis so a
-        // transient `4-6 ms` wakeup delay at `120 Hz` never falsely jumps to 2 slots (`16.67 ms`)
-        // and pushes the virtual clock ahead of real time.
-        let slots = if err_ms < 1.80 * self.period_ms {
-            1.0
-        } else {
-            (err_ms / self.period_ms).round().clamp(1.0, 6.0)
-        };
-        let step_ms = slots * self.period_ms;
-        self.virtual_ts_ms += step_ms;
-        let exact_us = step_ms * 1000.0 + self.frac_us;
-        let step_us = exact_us.floor();
-        self.frac_us = exact_us - step_us;
-        (step_us as u64).clamp(500, 50_000)
-    }
-}
-
-#[cfg(test)]
-mod pacer_tests {
-    use super::FramePacer;
-
-    #[test]
-    fn virtual_clock_quantizes_promotion_120hz_bursts_to_whole_slots() {
-        let mut p = FramePacer::new();
-        let slot_ms = 1000.0 / 120.0;
-        let mut ts = 1000.0;
-        // Warm up on 24 normal 120 Hz frames so median locks cleanly to 120 Hz.
-        for _ in 0..24 {
-            ts += slot_ms;
-            let _ = p.pace_timestamp(ts, None, false);
-        }
-        assert_eq!(p.locked_hz(), 120);
-
-        // Replay the exact M1 Pro ProMotion Chromium trace burst sequence!
-        let burst_dts = [20.0, 16.6, 3.3, 13.2, 0.7, 11.4, 8.33, 8.34, 8.33];
-        let mut total_step_ms = 0.0;
-        let mut total_real_ms = 0.0;
-        for &dt in &burst_dts {
-            ts += dt;
-            total_real_ms += dt;
-            let step_us = p.pace_timestamp(ts, None, false);
-            let step_ms = step_us as f64 / 1000.0;
-            total_step_ms += step_ms;
-            // Every rendered frame MUST advance by >= 1 whole 120 Hz slot (never < half a slot!).
-            assert!(
-                step_ms >= slot_ms * 0.99,
-                "frame advanced under a full slot: {step_ms:.3}ms on raw dt={dt}ms"
-            );
-            // Every rendered frame MUST be an exact whole integer multiple of `slot_ms`!
-            let slots = (step_ms / slot_ms).round();
-            let frac_err = (step_ms - slots * slot_ms).abs() / slot_ms;
-            assert!(
-                frac_err < 0.01,
-                "step {step_ms:.3}ms is not a whole multiple of {slot_ms:.3}ms"
-            );
-        }
-        // Self-corrected virtual clock converges right back within 1 slot of real elapsed time.
-        assert!(
-            (total_step_ms - total_real_ms).abs() <= slot_ms,
-            "virtual clock drifted: virtual={total_step_ms:.2}ms vs real={total_real_ms:.2}ms"
-        );
-    }
-
-    #[test]
-    fn virtual_clock_reanchors_after_tab_switch_stall() {
-        let mut p = FramePacer::new();
-        let slot_ms = 1000.0 / 60.0;
-        let mut ts = 100.0;
-        for _ in 0..16 {
-            ts += slot_ms;
-            let _ = p.pace_timestamp(ts, None, false);
-        }
-        assert_eq!(p.locked_hz(), 60);
-        // Simulate a 2-second tab-background stall.
-        ts += 2000.0;
-        let step_us = p.pace_timestamp(ts, None, false);
-        assert!((step_us as f64 - 16_667.0).abs() <= 2.0);
-        // Subsequent normal frame stays locked to 16.667 ms.
-        ts += slot_ms;
-        let next_us = p.pace_timestamp(ts, None, false);
-        assert!((next_us as f64 - 16_667.0).abs() <= 2.0);
-    }
-
-    #[test]
-    fn firefox_1ms_quantized_120hz_cap60_divides_cleanly_without_jitter() {
-        let mut p = FramePacer::new();
-        let cap_ms = 1000.0 / 60.0;
-        let mut rendered = 0usize;
-        let mut steps_us = Vec::new();
-        // Simulate 240 Firefox ProMotion 120 Hz rAF ticks rounded to 1 ms integer buckets
-        // (matching Firefox `privacy.reduceTimerPrecision` + macOS CVDisplayLink cadence).
-        for i in 0..240 {
-            let ts = (1000.0 + i as f64 * (1000.0 / 120.0)).round();
-            if !p.should_render_capped(ts, cap_ms) {
-                continue;
-            }
-            rendered += 1;
-            let forced = p.effective_forced_period_ms(cap_ms);
-            let step_us = p.pace_timestamp(ts, forced, false);
-            steps_us.push(step_us);
-        }
-        assert_eq!(rendered, 120, "expected exact 2:1 division (120/240 ticks)");
-        assert_eq!(p.locked_hz(), 60);
-        for &us in &steps_us[2..] {
-            assert!(
-                (us as f64 - 16_666.67).abs() <= 2.0,
-                "expected exact 60 Hz step ~16667 us, got {us} us"
-            );
-        }
-    }
-
-    #[test]
-    fn native_60hz_with_clock_drift_never_skips_under_cap60() {
-        let mut p = FramePacer::new();
-        let cap_ms = 1000.0 / 60.0;
-        let mut rendered = 0usize;
-        // 60.15 Hz panel (16.625 ms per tick) for 300 frames (5 seconds): must NEVER drop a frame!
-        let mut ts = 500.0;
-        for _ in 0..300 {
-            ts += 1000.0 / 60.15;
-            assert!(
-                p.should_render_capped(ts, cap_ms),
-                "Cap60 spuriously skipped a frame on a native 60.15 Hz display at ts={ts:.2}"
-            );
-            let forced = p.effective_forced_period_ms(cap_ms);
-            let _ = p.pace_timestamp(ts, forced, false);
-            rendered += 1;
-        }
-        assert_eq!(rendered, 300);
-        assert_eq!(p.locked_hz(), 60);
-    }
-
-    #[test]
-    fn hysteresis_absorbs_5ms_120hz_wakeup_jitter_without_double_stepping() {
-        let mut p = FramePacer::new();
-        let slot_ms = 1000.0 / 120.0;
-        let mut ts = 1000.0;
-        for _ in 0..24 {
-            ts += slot_ms;
-            let _ = p.pace_timestamp(ts, None, false);
-        }
-        assert_eq!(p.locked_hz(), 120);
-
-        // Single 5 ms delayed wakeup followed by an early recovery tick (total = 2 exact slots).
-        // With 1.80x hysteresis, both frames must advance cleanly by 1 slot (8.33 ms) instead of
-        // jumping 2 slots + 1 slot and pushing the virtual clock ahead!
-        for &dt in &[slot_ms + 5.0, slot_ms - 5.0, slot_ms, slot_ms] {
-            ts += dt;
-            let us = p.pace_timestamp(ts, None, false);
-            assert!(
-                (us as f64 - 8_333.33).abs() <= 2.0,
-                "expected smooth 1-slot 8333 us step under 5 ms jitter, got {us} us (dt={dt:.2})"
-            );
-        }
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -524,9 +124,38 @@ mod wasm_app {
                 }
             }
         }
+
+        fn surface_target(&self) -> wgpu::SurfaceTarget<'static> {
+            match self {
+                Self::Html(c) => wgpu::SurfaceTarget::Canvas(c.clone()),
+                Self::Offscreen(c) => wgpu::SurfaceTarget::OffscreenCanvas(c.clone()),
+            }
+        }
+
+        /// Pre-creates the WebGL2 context with `powerPreference: "high-performance"` (and
+        /// `antialias: false`, matching `wgpu-hal`) before `wgpu` calls `getContext("webgl2")`,
+        /// because `wgpu-hal` omits `powerPreference` and the browser reuses the first created
+        /// context's attributes on subsequent `getContext("webgl2")` calls.
+        fn create_high_performance_webgl2_context(&self) {
+            let opts = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("antialias"), &JsValue::FALSE);
+            let _ = js_sys::Reflect::set(
+                &opts,
+                &JsValue::from_str("powerPreference"),
+                &JsValue::from_str("high-performance"),
+            );
+            match self {
+                Self::Html(c) => {
+                    let _ = c.get_context_with_context_options("webgl2", &opts);
+                }
+                Self::Offscreen(c) => {
+                    let _ = c.get_context_with_context_options("webgl2", &opts);
+                }
+            }
+        }
     }
 
-    use super::FramePacer;
+    use super::display_clock::{DisplayClock, FrameDivider};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FpsMode {
@@ -1689,7 +1318,8 @@ mod wasm_app {
                 boot_instant: Instant::now(),
                 last_tick: Instant::now(),
                 accum_us: 0,
-                pacer: FramePacer::new(),
+                display_clock: DisplayClock::new(),
+                frame_divider: FrameDivider::new(),
                 fps_window_start: Instant::now(),
                 fps_window_frames: 0,
                 ema_work_ms: 2.0,
@@ -2729,7 +2359,8 @@ mod wasm_app {
         boot_instant: Instant,
         last_tick: Instant,
         accum_us: u64,
-        pacer: FramePacer,
+        display_clock: DisplayClock,
+        frame_divider: FrameDivider,
         fps_window_start: Instant,
         fps_window_frames: u32,
         ema_work_ms: f32,
@@ -2763,6 +2394,52 @@ mod wasm_app {
         last_room_unicode_json: String,
     }
 
+    /// Requests a WebGPU adapter BEFORE creating a `GPUCanvasContext` surface on the canvas.
+    /// Calling `create_surface` first would permanently bind the canvas to `"webgpu"`, breaking
+    /// fallback to WebGL2 whenever `navigator.gpu` exists without a usable hardware adapter.
+    async fn webgpu_surface_and_adapter(
+        canvas_target: &CanvasSurfaceTarget,
+    ) -> Option<(wgpu::Surface<'static>, wgpu::Adapter)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                ..Default::default()
+            })
+            .await
+            .ok()?;
+        let surface = instance.create_surface(canvas_target.surface_target()).ok()?;
+        Some((surface, adapter))
+    }
+
+    /// Initializes WebGL2 with an explicit `powerPreference: "high-performance"` context before
+    /// handing the canvas to `wgpu-hal` (whose GL backend requires a surface to expose an adapter).
+    async fn webgl2_surface_and_adapter(
+        canvas_target: &CanvasSurfaceTarget,
+    ) -> Option<(wgpu::Surface<'static>, wgpu::Adapter)> {
+        canvas_target.create_high_performance_webgl2_context();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::GL,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let surface = instance.create_surface(canvas_target.surface_target()).ok()?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                ..Default::default()
+            })
+            .await
+            .ok()?;
+        Some((surface, adapter))
+    }
+
     async fn create_web_gpu_and_session(
         canvas_target: CanvasSurfaceTarget,
         vfs: Vfs,
@@ -2772,42 +2449,21 @@ mod wasm_app {
     ) -> Result<ReadyBundle, String> {
         let (w, h) = fallback_size;
 
-        let try_order: Vec<(wgpu::Backends, &'static str)> =
-            if matches!(gpu_pref.trim().to_ascii_lowercase().as_str(), "webgl" | "webgl2" | "gl") {
-                vec![(wgpu::Backends::GL, "WebGL2")]
-            } else {
-                vec![
-                    (wgpu::Backends::BROWSER_WEBGPU, "WebGPU"),
-                    (wgpu::Backends::GL, "WebGL2"),
-                ]
-            };
-
-        let mut picked = None;
-        for (backend, name) in try_order {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends: backend,
-                ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
-            let target = match &canvas_target {
-                CanvasSurfaceTarget::Html(c) => wgpu::SurfaceTarget::Canvas(c.clone()),
-                CanvasSurfaceTarget::Offscreen(c) => wgpu::SurfaceTarget::OffscreenCanvas(c.clone()),
-            };
-            let Ok(surface) = instance.create_surface(target) else {
-                continue;
-            };
-            if let Ok(adapter) = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    compatible_surface: Some(&surface),
-                    force_fallback_adapter: false,
-                    ..Default::default()
-                })
+        let force_webgl = matches!(
+            gpu_pref.trim().to_ascii_lowercase().as_str(),
+            "webgl" | "webgl2" | "gl"
+        );
+        let picked = if force_webgl {
+            webgl2_surface_and_adapter(&canvas_target)
                 .await
-            {
-                picked = Some((surface, adapter, name));
-                break;
-            }
-        }
+                .map(|(s, a)| (s, a, "WebGL2"))
+        } else if let Some((s, a)) = webgpu_surface_and_adapter(&canvas_target).await {
+            Some((s, a, "WebGPU"))
+        } else {
+            webgl2_surface_and_adapter(&canvas_target)
+                .await
+                .map(|(s, a)| (s, a, "WebGL2"))
+        };
 
         let (surface, adapter, backend_name) = picked.ok_or_else(|| {
             "Graphics acceleration is unavailable in this browser".to_string()
@@ -4289,27 +3945,28 @@ mod wasm_app {
                 (frame_start - self.boot_instant).as_secs_f64() * 1000.0
             };
 
-            let cap_period_ms = self.fps_mode.effective_cap_period_ms(self.backend_name);
-            let forced_period_ms = if let Some(cap_ms) = cap_period_ms {
-                if !self.pacer.should_render_capped(ts_ms, cap_ms) {
-                    return;
-                }
-                self.pacer.effective_forced_period_ms(cap_ms)
+            let mut refreshes_per_frame = 1u32;
+            let paced_us = if self.fps_mode == FpsMode::Unlocked {
+                let since_last_frame_ms = (frame_start - self.last_tick).as_secs_f64() * 1000.0;
+                self.last_tick = frame_start;
+                (since_last_frame_ms.clamp(0.5, 50.0) * 1000.0).round() as u64
             } else {
-                None
+                let tick = self.display_clock.tick(ts_ms);
+                if let Some(cap_ms) = self.fps_mode.effective_cap_period_ms(self.backend_name) {
+                    refreshes_per_frame = self.display_clock.refreshes_per_frame(cap_ms);
+                }
+                let Some(paced_us) = self.frame_divider.frame_due(tick, refreshes_per_frame) else {
+                    return;
+                };
+                self.last_tick = frame_start;
+                paced_us
             };
-            self.last_tick = frame_start;
-            let paced_us = self.pacer.pace_timestamp(
-                ts_ms,
-                forced_period_ms,
-                self.fps_mode == FpsMode::Unlocked,
-            );
             self.accum_us = self.accum_us.saturating_add(paced_us);
             let sim_steps = self.accum_us / 2_000;
             let sim_dt_ms = (sim_steps * 2).min(50) as u32;
             self.accum_us %= 2_000;
             let interp_alpha = (self.accum_us as f32 / 2_000.0).clamp(0.0, 1.0);
-            let render_dt_s = paced_us as f32 * 1e-6;
+            let render_dt_s = paced_us.min(50_000) as f32 * 1e-6;
 
             self.step_race_transition();
             let hold_transition = self.race_transition.is_some();
@@ -4533,7 +4190,11 @@ mod wasm_app {
                     t.h = cfg.height;
                     t.menu_open = sess.menu.open;
                     t.fps = sess.live_fps;
-                    t.pacer_hz = self.pacer.locked_hz();
+                    t.pacer_hz = if self.fps_mode == FpsMode::Unlocked {
+                        0
+                    } else {
+                        self.display_clock.target_hz(refreshes_per_frame)
+                    };
                     t.raf_ts_active = raf_ts_active;
                     t.work_ms = self.ema_work_ms;
                     t.max_step_us = t.max_step_us.max(step_us);
@@ -4629,7 +4290,8 @@ mod wasm_app {
                     self.fps_window_start = now;
                     self.fps_window_frames = 0;
                     self.accum_us = 0;
-                    self.pacer.reset();
+                    self.display_clock.reset();
+                    self.frame_divider.reset();
                     // Defer emitting `"ready"` until 2 rendered frames have presented to GPU!
                     self.initial_boot_ready_pending = true;
                     self.notify_ready();
@@ -4816,7 +4478,8 @@ mod wasm_app {
                 }
                 WebEvent::SetPerf { fps, scale } => {
                     self.fps_mode = fps;
-                    self.pacer.reset();
+                    self.display_clock.reset();
+                    self.frame_divider.reset();
                     if self.render_scale != scale {
                         self.render_scale = scale;
                         let (rw, rh) = self.raw_size;
