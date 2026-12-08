@@ -1366,7 +1366,13 @@ mod wasm_app {
             }
             let force = world.bumped_last_step;
             let elapsed_ms = rc.last_kart_tx_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
-            if let Some(is_half) = rc.tx_sched.poll(
+            let server_max_hz = rc
+                .snap
+                .as_ref()
+                .map(|s| s.sync_hz)
+                .unwrap_or(kr_net::SYNC_MAX_HZ);
+            let nearest_dist = world.nearest_remote_kart_distance_m();
+            if let Some(is_half) = rc.tx_sched.poll_adaptive(
                 elapsed_ms,
                 world.player.speed_kmh,
                 world.player.is_drifting,
@@ -1374,6 +1380,8 @@ mod wasm_app {
                 world.player_progress.lap.max(1) as u32,
                 world.player_finished,
                 force,
+                nearest_dist,
+                server_max_hz,
             ) {
                 rc.last_kart_tx_at = Instant::now();
                 let bytes = world.build_local_kart_packet(is_half).encode();

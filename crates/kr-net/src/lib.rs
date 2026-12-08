@@ -12,7 +12,8 @@ pub mod ws;
 
 pub use packets::{
     GameControlPacket, GameKartBumpPacket, GameKartPacket, ITEM_CONTROL_KIND, ItemControlMsg,
-    NetPacket, UdpTimeSyncReq, UdpTimeSyncResp, UdpTimeSyncUsReq, UdpTimeSyncUsResp,
+    KartRelayInfo, NetPacket, UdpTimeSyncReq, UdpTimeSyncResp, UdpTimeSyncUsReq,
+    UdpTimeSyncUsResp, peek_kart_relay_info,
 };
 pub use room::{
     MAX_ROOM_SLOTS, RoomCmd, RoomMember, RoomPhase, RoomServerMsg, RoomSettings, RoomSnapshot,
@@ -23,7 +24,9 @@ pub use room::{
 };
 pub use sync::{
     ClockSync, GoNetKart, NET_MAX_CATCHUP_MS, NET_STALE_TIMEOUT_MS, NET_SUBSTEP_MS,
-    NetSendScheduler,
+    NetSendScheduler, SYNC_MAX_HZ, SYNC_MIN_CLOSE_HZ, SYNC_MIN_FAR_HZ, SYNC_PROX_CLOSE_M,
+    SYNC_PROX_FAR_HZ, SYNC_PROX_MID_HZ, SYNC_PROX_MID_M, adaptive_sync_hz,
+    adaptive_sync_interval_ms, load_aware_sync_hz,
 };
 pub use transport::{UdpCommunicator, UdpPeerState};
 
@@ -454,5 +457,168 @@ mod tests {
 
         bad_pkt.kind = 0x1234_5678;
         assert_eq!(ItemControlMsg::from_packet(&bad_pkt), None);
+    }
+
+    #[test]
+    fn load_aware_and_proximity_adaptive_sync_respects_tiers_and_lower_bounds() {
+        // 1) Server load-aware ceiling smoothly steps 60 -> 45 -> 30 -> 20 Hz and NEVER drops below SYNC_MIN_CLOSE_HZ.
+        assert_eq!(load_aware_sync_hz(0, 0), 60);
+        assert_eq!(load_aware_sync_hz(5, 280), 60); // 5 full 8-player rooms = 280 streams
+        assert_eq!(load_aware_sync_hz(6, 336), 45);
+        assert_eq!(load_aware_sync_hz(17, 100), 45); // room count threshold > 16
+        assert_eq!(load_aware_sync_hz(13, 728), 30);
+        assert_eq!(load_aware_sync_hz(33, 200), 30); // room count threshold > 32
+        assert_eq!(load_aware_sync_hz(26, 1_456), SYNC_MIN_CLOSE_HZ);
+        assert_eq!(load_aware_sync_hz(100, 10_000), SYNC_MIN_CLOSE_HZ);
+        assert_eq!(SYNC_MIN_CLOSE_HZ, 20);
+        assert_eq!(SYNC_MIN_FAR_HZ, 10);
+
+        // 2) Proximity scaling under light (60 Hz) and peak (20 Hz) server load.
+        assert_eq!(adaptive_sync_hz(None, 60), 60);
+        assert_eq!(adaptive_sync_hz(Some(f32::NAN), 60), 60);
+        assert_eq!(adaptive_sync_hz(Some(10.0), 60), 60);
+        assert_eq!(adaptive_sync_hz(Some(45.0), 60), 60);
+        assert_eq!(adaptive_sync_hz(Some(80.0), 60), 30);
+        assert_eq!(adaptive_sync_hz(Some(200.0), 60), 15);
+
+        assert_eq!(adaptive_sync_hz(Some(10.0), 45), 45);
+        assert_eq!(adaptive_sync_hz(Some(80.0), 45), 30);
+        assert_eq!(adaptive_sync_hz(Some(200.0), 45), 15);
+
+        assert_eq!(adaptive_sync_hz(Some(10.0), 30), 30);
+        assert_eq!(adaptive_sync_hz(Some(80.0), 30), 20);
+        assert_eq!(adaptive_sync_hz(Some(200.0), 30), 10);
+
+        assert_eq!(adaptive_sync_hz(Some(10.0), 20), 20);
+        assert_eq!(adaptive_sync_hz(Some(80.0), 20), 15);
+        assert_eq!(adaptive_sync_hz(Some(200.0), 20), 10);
+
+        // Hard lower/upper bounds resist invalid server caps.
+        assert_eq!(adaptive_sync_hz(Some(5.0), 1), SYNC_MIN_CLOSE_HZ);
+        assert_eq!(adaptive_sync_hz(Some(500.0), 1), SYNC_MIN_FAR_HZ);
+        assert_eq!(adaptive_sync_hz(Some(5.0), 255), SYNC_MAX_HZ);
+
+        // VSync-aligned ms intervals for 60 / 30 / 20 / 15 / 10 Hz tiers.
+        assert_eq!(adaptive_sync_interval_ms(Some(10.0), 60), 15);
+        assert_eq!(adaptive_sync_interval_ms(Some(80.0), 60), 32);
+        assert_eq!(adaptive_sync_interval_ms(Some(200.0), 60), 65);
+        assert_eq!(adaptive_sync_interval_ms(Some(10.0), 20), 49);
+        assert_eq!(adaptive_sync_interval_ms(Some(200.0), 20), 99);
+
+        // 3) NetSendScheduler::poll_adaptive respects proximity & load cap while flushing edges immediately.
+        let mut sched = NetSendScheduler::default();
+        // First packet always flushes as full packet.
+        assert_eq!(
+            sched.poll_adaptive(0, 120.0, false, false, 1, false, false, Some(250.0), 60),
+            Some(false)
+        );
+        // Far peer (250 m, 60 Hz cap -> 15 Hz = 65 ms): suppressed at 16 ms & 50 ms, fires at 65 ms as half packet.
+        assert_eq!(
+            sched.poll_adaptive(16, 120.0, false, false, 1, false, false, Some(250.0), 60),
+            None
+        );
+        assert_eq!(
+            sched.poll_adaptive(50, 120.0, false, false, 1, false, false, Some(250.0), 60),
+            None
+        );
+        assert_eq!(
+            sched.poll_adaptive(65, 120.0, false, false, 1, false, false, Some(250.0), 60),
+            Some(true)
+        );
+        // Close peer (15 m, 60 Hz cap -> 60 Hz = 15 ms): fires right at 16 ms.
+        assert_eq!(
+            sched.poll_adaptive(16, 120.0, false, false, 1, false, false, Some(15.0), 60),
+            Some(true)
+        );
+        // Under heavy 20 Hz server cap: even a close peer suppresses at 30 ms and fires at 49 ms.
+        assert_eq!(
+            sched.poll_adaptive(30, 120.0, false, false, 1, false, false, Some(15.0), 20),
+            None
+        );
+        assert_eq!(
+            sched.poll_adaptive(49, 120.0, false, false, 1, false, false, Some(15.0), 20),
+            Some(true)
+        );
+        // Discrete boost edge / drift edge / lap edge / forced bump ALWAYS flushes immediately as full packet!
+        assert_eq!(
+            sched.poll_adaptive(1, 120.0, false, true, 1, false, false, Some(300.0), 20),
+            Some(false)
+        );
+        assert_eq!(
+            sched.poll_adaptive(1, 120.0, false, true, 2, false, false, Some(300.0), 20),
+            Some(false)
+        );
+        assert_eq!(
+            sched.poll_adaptive(1, 120.0, false, true, 2, false, true, Some(300.0), 20),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn peek_kart_relay_info_extracts_pos_flags_lap_and_ignores_events() {
+        let full = GameKartPacket {
+            is_half: false,
+            sim_time_ms: 99_000,
+            flags: [0b0011_1101, 0x02, 0x0f],
+            pos: Vec3::new(123.25, -45.5, 6.75),
+            quat: Quat::IDENTITY,
+            aux_quat: Some(Quat::from_rotation_z(0.5)),
+            aux_a: 0.5,
+            aux_b: 1200.0,
+            course_state: [2, 11, 420.0f32.to_bits(), 0x8000_0000 | 41_200],
+            ..Default::default()
+        };
+        let info_full = peek_kart_relay_info(&full.encode()).expect("peek full kart");
+        assert!(info_full.is_full);
+        assert_eq!(info_full.pos, full.pos);
+        assert_eq!(info_full.flags0 & 0x11, 0x11); // drifting + boosting
+        assert_eq!(info_full.lap, 2);
+        assert!(info_full.finished);
+
+        let half = GameKartPacket {
+            is_half: true,
+            sim_time_ms: 100_000,
+            flags: [0x01, 0x00, 0x0f],
+            pos: Vec3::new(-10.0, 20.0, 3.0),
+            course_state: [1, 4, 120.0f32.to_bits(), 0],
+            ..Default::default()
+        };
+        let info_half = peek_kart_relay_info(&half.encode()).expect("peek half kart");
+        assert!(!info_half.is_full);
+        assert_eq!(info_half.pos, half.pos);
+        assert_eq!(info_half.flags0, 0x01);
+        assert_eq!(info_half.lap, 1);
+        assert!(!info_half.finished);
+
+        // Non-kart discrete events & malformed frames MUST return None so they bypass throttling.
+        let bump = GameKartBumpPacket {
+            target_slot: 1,
+            sim_time_ms: 500,
+            dv: Vec3::new(2.0, 0.0, 0.0),
+            d_omega: Vec3::ZERO,
+            impact_speed: 6.0,
+        };
+        assert_eq!(peek_kart_relay_info(&bump.encode()), None);
+
+        let ctrl = ItemControlMsg::ItemCast {
+            item_idx: 7,
+            target_slot: Some(1),
+            pos: [0.0, 0.0, 0.0],
+            fwd: [0.0, 1.0, 0.0],
+        }
+        .to_packet(500, 0);
+        assert_eq!(peek_kart_relay_info(&ctrl.encode()), None);
+
+        let ts = UdpTimeSyncUsReq {
+            client_send_us: 12345,
+        };
+        assert_eq!(peek_kart_relay_info(&ts.encode()), None);
+        assert_eq!(peek_kart_relay_info(&[]), None);
+
+        let nan_kart = GameKartPacket {
+            pos: Vec3::new(f32::NAN, 0.0, 0.0),
+            ..Default::default()
+        };
+        assert_eq!(peek_kart_relay_info(&nan_kart.encode()), None);
     }
 }

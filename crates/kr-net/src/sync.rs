@@ -571,11 +571,83 @@ impl GoNetKart {
     }
 }
 
+/// Peak kart telemetry synchronization rate under light server load & close wheel-to-wheel racing.
+pub const SYNC_MAX_HZ: u8 = 60;
+/// Hard lower bound for close-range racing even under peak server load (20 Hz = 50 ms).
+pub const SYNC_MIN_CLOSE_HZ: u8 = 20;
+/// Hard lower bound for distant/minimap-only peers so remote karts never stall or time out (10 Hz = 100 ms).
+pub const SYNC_MIN_FAR_HZ: u8 = 10;
+/// Distance threshold (meters) for wheel-to-wheel close synchronization (full `server_max_hz`).
+pub const SYNC_PROX_CLOSE_M: f32 = 45.0;
+/// Distance threshold (meters) for mid-range visibility synchronization.
+pub const SYNC_PROX_MID_M: f32 = 120.0;
+/// Mid-range proximity target rate (Hz) under light/medium load.
+pub const SYNC_PROX_MID_HZ: u8 = 30;
+/// Far-range (minimap / out-of-view) target rate (Hz) under light/medium load.
+pub const SYNC_PROX_FAR_HZ: u8 = 15;
+
+/// Computes the server-wide synchronization ceiling (Hz) from active racing load,
+/// strictly bounded within `[SYNC_MIN_CLOSE_HZ, SYNC_MAX_HZ]`.
+///
+/// - `active_racing_rooms`: rooms currently in `RoomPhase::Racing` with `>= 2` active players.
+/// - `active_racing_streams`: total active relay fan-out streams (`sum of N * (N - 1)` across racing rooms).
+pub fn load_aware_sync_hz(active_racing_rooms: usize, active_racing_streams: usize) -> u8 {
+    if active_racing_streams <= 280 && active_racing_rooms <= 16 {
+        SYNC_MAX_HZ
+    } else if active_racing_streams <= 700 && active_racing_rooms <= 32 {
+        45
+    } else if active_racing_streams <= 1_400 && active_racing_rooms <= 64 {
+        30
+    } else {
+        SYNC_MIN_CLOSE_HZ
+    }
+}
+
+/// Computes the effective kart telemetry rate (Hz) for a peer at `peer_dist_m` under `server_max_hz`.
+///
+/// - `None` or non-finite or `<= SYNC_PROX_CLOSE_M` (45 m): full `server_max_hz` (floored at `SYNC_MIN_CLOSE_HZ = 20 Hz`).
+/// - `45..=120 m`: scales down to `30 / 20 / 15 Hz` depending on `server_max_hz`.
+/// - `> 120 m`: scales down to `15 / 10 Hz`, never dropping below `SYNC_MIN_FAR_HZ = 10 Hz`.
+pub fn adaptive_sync_hz(peer_dist_m: Option<f32>, server_max_hz: u8) -> u8 {
+    let cap = server_max_hz.clamp(SYNC_MIN_CLOSE_HZ, SYNC_MAX_HZ);
+    match peer_dist_m {
+        None => cap,
+        Some(d) if !d.is_finite() || d <= SYNC_PROX_CLOSE_M => cap,
+        Some(d) if d <= SYNC_PROX_MID_M => {
+            let mid = if cap >= 45 {
+                SYNC_PROX_MID_HZ
+            } else if cap >= 30 {
+                20
+            } else {
+                15
+            };
+            mid.min(cap).max(SYNC_MIN_FAR_HZ)
+        }
+        Some(_) => {
+            let far = if cap >= 45 {
+                SYNC_PROX_FAR_HZ
+            } else {
+                SYNC_MIN_FAR_HZ
+            };
+            far.min(cap).max(SYNC_MIN_FAR_HZ)
+        }
+    }
+}
+
+/// Minimum interval (milliseconds) between kart telemetry frames for a peer at `peer_dist_m`
+/// under `server_max_hz`. Subtracts 1 ms (floored at 15 ms) so 60 Hz display VSync (`16.67 ms`)
+/// aligns cleanly with `60 / 30 / 20 / 15 / 10 Hz` tiers without beat-frequency sawtooth jitter.
+pub fn adaptive_sync_interval_ms(peer_dist_m: Option<f32>, server_max_hz: u8) -> u32 {
+    let hz = adaptive_sync_hz(peer_dist_m, server_max_hz).max(SYNC_MIN_FAR_HZ) as u32;
+    (1000 / hz).saturating_sub(1).max(15)
+}
+
 /// Adaptive full/half kart packet cadence scheduler inspired by original `FUN_00837bc0`:
-/// - Active racing: ~60 Hz (`>= 15 ms`, matching 60 Hz display VSync without 33/50 ms sawtooth!),
-///   alternating 3 compact `GameKartHalfPacket` updates with 1 full `GameKartPacket`.
+/// - Active racing: dynamically adapts between `SYNC_MIN_FAR_HZ` (10 Hz) and `SYNC_MAX_HZ` (60 Hz)
+///   based on nearest peer proximity and the server's load-aware sync ceiling, alternating 3 compact
+///   `GameKartHalfPacket` updates with 1 full `GameKartPacket`.
 /// - Idle / countdown: 10 Hz (`100 ms`) heartbeat to avoid wasting bandwidth when stationary.
-/// - Discrete state edges (bump, boost/drift toggle, lap change): immediate full packet flush.
+/// - Discrete state edges (bump, boost/drift toggle, lap/finish change): immediate full packet flush.
 #[derive(Debug, Clone, Default)]
 pub struct NetSendScheduler {
     seq: u32,
@@ -583,7 +655,7 @@ pub struct NetSendScheduler {
 }
 
 impl NetSendScheduler {
-    /// Returns `Some(is_half)` when a kart packet should be transmitted right now.
+    /// Returns `Some(is_half)` when a kart packet should be transmitted right now at peak cadence.
     pub fn poll(
         &mut self,
         elapsed_ms: u32,
@@ -594,13 +666,40 @@ impl NetSendScheduler {
         finished: bool,
         force: bool,
     ) -> Option<bool> {
+        self.poll_adaptive(
+            elapsed_ms,
+            speed_kmh,
+            is_drifting,
+            is_boosting,
+            lap,
+            finished,
+            force,
+            None,
+            SYNC_MAX_HZ,
+        )
+    }
+
+    /// Proximity- and server-load-aware variant of [`Self::poll`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll_adaptive(
+        &mut self,
+        elapsed_ms: u32,
+        speed_kmh: f32,
+        is_drifting: bool,
+        is_boosting: bool,
+        lap: u32,
+        finished: bool,
+        force: bool,
+        nearest_peer_dist_m: Option<f32>,
+        server_max_hz: u8,
+    ) -> Option<bool> {
         let sig = (is_drifting as u32)
             | ((is_boosting as u32) << 1)
             | ((finished as u32) << 2)
             | ((lap & 0xff) << 8);
         let state_changed = self.seq == 0 || sig != self.last_state_sig;
         let min_interval_ms = if speed_kmh > 1.0 || is_boosting {
-            15 // ~60 Hz aligned cleanly to 16.67ms display cadence
+            adaptive_sync_interval_ms(nearest_peer_dist_m, server_max_hz)
         } else {
             100 // 10 Hz stationary heartbeat
         };

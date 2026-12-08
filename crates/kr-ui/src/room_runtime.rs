@@ -12,17 +12,18 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use glam::Vec3;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 use tokio::time::Instant as TokioInstant;
 
-use kr_net::packets::{NetPacket, UdpTimeSyncResp, UdpTimeSyncUsResp};
+use kr_net::packets::{NetPacket, UdpTimeSyncResp, UdpTimeSyncUsResp, peek_kart_relay_info};
 use kr_net::room::{
     MAX_ROOM_SLOTS, RoomCmd, RoomListing, RoomMember, RoomPhase, RoomServerMsg, RoomSettings,
     RoomSnapshot, SERVER_SENDER_SLOT, SPEED_CHANNEL_L2, SPEED_CHANNEL_ROOKIE,
@@ -30,6 +31,7 @@ use kr_net::room::{
     normalize_room_code, normalize_room_name, normalize_room_password, pack_relay_frame,
     required_license_for_speed_channel,
 };
+use kr_net::sync::{SYNC_MAX_HZ, SYNC_MIN_CLOSE_HZ, adaptive_sync_interval_ms, load_aware_sync_hz};
 use kr_net::ws::{WsMessage, decode_one_frame, encode_server_ws_frame};
 
 /// Reliable control-plane queue depth per WebSocket client (`Snapshot`, `RoomList`, `Chat`,
@@ -376,6 +378,50 @@ struct RoomActorMember {
     member: RoomMember,
 }
 
+/// Per-room, zero-allocation proximity & load-aware telemetry relay filter.
+/// Tracks each racer's latest world position and per-(sender, recipient) transmit cadence +
+/// discrete state signatures so:
+/// - Wheel-to-wheel peers (`<= 45 m`) receive up to `server_max_hz` (60 Hz peak under light load).
+/// - Mid-range (`45..=120 m`) and far (`> 120 m`) peers scale smoothly down to `30 / 15 / 10 Hz`
+///   with a hard lower bound of `10 Hz` (`SYNC_MIN_FAR_HZ`).
+/// - Discrete gameplay events (`GameKartBumpPacket`, `GameControlPacket`) and state edges
+///   (drift/boost toggles, lap advances, race finishes) ALWAYS pass through immediately.
+struct RoomRelayFilter {
+    slot_pos: [Option<Vec3>; MAX_ROOM_SLOTS],
+    pair_last_tx_us: [[u64; MAX_ROOM_SLOTS]; MAX_ROOM_SLOTS],
+    pair_last_sig: [[u16; MAX_ROOM_SLOTS]; MAX_ROOM_SLOTS],
+}
+
+impl Default for RoomRelayFilter {
+    fn default() -> Self {
+        Self {
+            slot_pos: [None; MAX_ROOM_SLOTS],
+            pair_last_tx_us: [[0; MAX_ROOM_SLOTS]; MAX_ROOM_SLOTS],
+            pair_last_sig: [[0; MAX_ROOM_SLOTS]; MAX_ROOM_SLOTS],
+        }
+    }
+}
+
+impl RoomRelayFilter {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn clear_slot(&mut self, slot: u8) {
+        let idx = slot as usize;
+        if idx >= MAX_ROOM_SLOTS {
+            return;
+        }
+        self.slot_pos[idx] = None;
+        for other in 0..MAX_ROOM_SLOTS {
+            self.pair_last_tx_us[idx][other] = 0;
+            self.pair_last_tx_us[other][idx] = 0;
+            self.pair_last_sig[idx][other] = 0;
+            self.pair_last_sig[other][idx] = 0;
+        }
+    }
+}
+
 struct RoomState {
     code: String,
     room_name: String,
@@ -388,6 +434,9 @@ struct RoomState {
     race_start_server_us: u64,
     finish_countdown_end_us: u64,
     all_finished_return_us: Option<u64>,
+    sync_hz: u8,
+    last_sync_hz_broadcast_us: u64,
+    relay_filter: RoomRelayFilter,
     winner_slot: Option<u8>,
     settings: RoomSettings,
     /// When the room owner picked `"random"` in Lobby, preserves `"random"` across Loading/Racing
@@ -453,6 +502,7 @@ impl RoomState {
         self.race_start_server_us = 0;
         self.finish_countdown_end_us = 0;
         self.all_finished_return_us = None;
+        self.relay_filter.reset();
         self.winner_slot = None;
         for entry in &mut self.members {
             let m = &mut entry.member;
@@ -503,6 +553,7 @@ impl RoomState {
         self.race_start_server_us = 0;
         self.finish_countdown_end_us = 0;
         self.all_finished_return_us = None;
+        self.relay_filter.reset();
         self.winner_slot = Some(winner_slot);
         for entry in &mut self.members {
             let m = &mut entry.member;
@@ -539,6 +590,7 @@ impl RoomState {
             server_now_us,
             server_race_start_us: self.race_start_server_us,
             finish_countdown_end_us: self.finish_countdown_end_us,
+            sync_hz: self.sync_hz,
             winner_slot: self.winner_slot,
             settings: self.settings.clone(),
             members: self.members.iter().map(|m| m.member.clone()).collect(),
@@ -609,10 +661,10 @@ async fn run_room_actor(
     registry: Arc<ServerRegistry>,
 ) {
     // Emit initial room snapshot to the room creator and update lobby clients immediately.
-    room.broadcast_snapshot(registry.now_us());
-    registry
+    room.sync_hz = registry
         .update_room_listing(&room.code, room.instance_id, room.listing())
         .await;
+    room.broadcast_snapshot(registry.now_us());
 
     loop {
         let deadline_opt = room.next_deadline(registry.start);
@@ -640,10 +692,12 @@ async fn run_room_actor(
                 let Some(msg) = relay_opt else {
                     break;
                 };
-                // Zero-copy fan-out: frame once into `Arc<Vec<u8>>` and non-blocking `try_send`
-                // to every other active racer in this room! While a match is in progress,
-                // late-joiners waiting for the next round neither inject nor receive live race
-                // telemetry frames.
+                // Zero-copy fan-out with per-recipient proximity + server-load decimation:
+                // - Lazily frame once into `Arc<Vec<u8>>` only if at least one peer receives it.
+                // - Non-kart discrete events (`GameKartBumpPacket`, `GameControlPacket`) and
+                //   kart state edges (drift/boost toggles, lap advance, finish) ALWAYS pass immediately.
+                // - While a match is in progress, late-joiners waiting for the next round neither
+                //   inject nor receive live race telemetry frames.
                 let filter_active = room.phase != RoomPhase::Lobby;
                 if filter_active
                     && !room
@@ -653,11 +707,65 @@ async fn run_room_actor(
                 {
                     continue;
                 }
-                let packed = pack_relay_frame(msg.sender_slot, &msg.payload);
-                let wire = Arc::new(encode_server_ws_frame(0x2, &packed));
+                let now_us = registry.now_us();
+                let server_max_hz = registry.target_sync_hz();
+                if room.phase == RoomPhase::Racing
+                    && room.sync_hz != server_max_hz
+                    && now_us.saturating_sub(room.last_sync_hz_broadcast_us) >= 2_000_000
+                {
+                    room.sync_hz = server_max_hz;
+                    room.last_sync_hz_broadcast_us = now_us;
+                    room.broadcast_snapshot(now_us);
+                }
+
+                let sender_idx = msg.sender_slot as usize;
+                let kart_info = if sender_idx < MAX_ROOM_SLOTS {
+                    peek_kart_relay_info(&msg.payload)
+                } else {
+                    None
+                };
+                if let Some(info) = kart_info {
+                    room.relay_filter.slot_pos[sender_idx] = Some(info.pos);
+                }
+
+                let mut wire: Option<Arc<Vec<u8>>> = None;
                 for peer in &room.members {
-                    if peer.cid != msg.sender_cid && (!filter_active || peer.member.in_race) {
-                        peer.sender.try_send_relay(Arc::clone(&wire));
+                    if peer.cid == msg.sender_cid || (filter_active && !peer.member.in_race) {
+                        continue;
+                    }
+                    let should_send = if let Some(info) = kart_info {
+                        let peer_idx = peer.member.slot as usize;
+                        if peer_idx < MAX_ROOM_SLOTS {
+                            let dist_m = room.relay_filter.slot_pos[peer_idx]
+                                .map(|p| p.distance(info.pos));
+                            let min_interval_us =
+                                adaptive_sync_interval_ms(dist_m, server_max_hz) as u64 * 1_000;
+                            let state_sig: u16 = ((info.flags0 & 0x01) as u16)
+                                | ((((info.flags0 >> 4) & 0x01) as u16) << 1)
+                                | ((info.finished as u16) << 2)
+                                | (((info.lap & 0xff) as u16) << 8);
+                            let last_tx = room.relay_filter.pair_last_tx_us[sender_idx][peer_idx];
+                            let last_sig = room.relay_filter.pair_last_sig[sender_idx][peer_idx];
+                            let state_edge = last_tx == 0 || state_sig != last_sig;
+                            if state_edge || now_us.saturating_sub(last_tx) >= min_interval_us {
+                                room.relay_filter.pair_last_tx_us[sender_idx][peer_idx] = now_us;
+                                room.relay_filter.pair_last_sig[sender_idx][peer_idx] = state_sig;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        }
+                    } else {
+                        true
+                    };
+                    if should_send {
+                        let frame = wire.get_or_insert_with(|| {
+                            let packed = pack_relay_frame(msg.sender_slot, &msg.payload);
+                            Arc::new(encode_server_ws_frame(0x2, &packed))
+                        });
+                        peer.sender.try_send_relay(Arc::clone(frame));
                     }
                 }
             }
@@ -681,10 +789,10 @@ async fn run_room_actor(
                     changed = true;
                 }
                 if changed {
-                    room.broadcast_snapshot(now_us);
-                    registry
+                    room.sync_hz = registry
                         .update_room_listing(&room.code, room.instance_id, room.listing())
                         .await;
+                    room.broadcast_snapshot(now_us);
                 }
             }
         }
@@ -789,7 +897,7 @@ async fn handle_room_cmd(
             } else {
                 format!("{name} entered room {} (waiting for next round)", room.code)
             });
-            registry
+            room.sync_hz = registry
                 .set_client_room_and_listing(cid, Some(active), &room.code, room.instance_id, room.listing())
                 .await;
             let _ = reply.send(JoinRoomResult::Joined);
@@ -802,6 +910,7 @@ async fn handle_room_cmd(
             let mut was_in_race = false;
             if let Some(idx) = room.members.iter().position(|m| m.cid == cid) {
                 let entry = room.members.remove(idx);
+                room.relay_filter.clear_slot(entry.member.slot);
                 if let Ok(mut guard) = entry.active_room.write() {
                     if guard.as_ref().is_some_and(|a| a.handle.instance_id == room.instance_id) {
                         *guard = None;
@@ -868,10 +977,10 @@ async fn handle_room_cmd(
                     "Race over! Returning to room...".into()
                 });
             }
-            room.broadcast_snapshot(now_us);
-            registry
+            room.sync_hz = registry
                 .update_room_listing(&room.code, room.instance_id, room.listing())
                 .await;
+            room.broadcast_snapshot(now_us);
             if let Some(tx) = reply {
                 let _ = tx.send(());
             }
@@ -1134,6 +1243,7 @@ async fn handle_room_cmd(
                 return true;
             };
             let kicked = room.members.remove(pos);
+            room.relay_filter.clear_slot(kicked.member.slot);
             let kicked_in_race = kicked.member.in_race;
             if let Ok(mut guard) = kicked.active_room.write() {
                 if guard.as_ref().is_some_and(|a| a.handle.instance_id == room.instance_id) {
@@ -1168,10 +1278,10 @@ async fn handle_room_cmd(
             kicked.sender.try_send_server_msg(&RoomServerMsg::Kicked {
                 reason: "Removed by room owner".into(),
             });
-            room.broadcast_snapshot(now_us);
-            registry
+            room.sync_hz = registry
                 .update_room_listing(&room.code, room.instance_id, room.listing())
                 .await;
+            room.broadcast_snapshot(now_us);
             true
         }
         RoomCmdMsg::StartRace { cid, slot } => {
@@ -1259,6 +1369,7 @@ async fn handle_room_cmd(
             room.race_start_server_us = 0;
             room.finish_countdown_end_us = 0;
             room.all_finished_return_us = None;
+            room.relay_filter.reset();
             room.winner_slot = None;
             for entry in &mut room.members {
                 entry.member.in_race = true;
@@ -1272,10 +1383,10 @@ async fn handle_room_cmd(
             } else {
                 format!("Loading track & audio (0/{total} ready)...")
             });
-            room.broadcast_snapshot(now_us);
-            registry
+            room.sync_hz = registry
                 .update_room_listing(&room.code, room.instance_id, room.listing())
                 .await;
+            room.broadcast_snapshot(now_us);
             true
         }
         RoomCmdMsg::ReportLoaded { cid, slot, race_id } => {
@@ -1306,10 +1417,10 @@ async fn handle_room_cmd(
                             "Waiting for all racers to finish loading ({loaded}/{total})..."
                         ));
                     }
-                    room.broadcast_snapshot(now_us);
-                    registry
+                    room.sync_hz = registry
                         .update_room_listing(&room.code, room.instance_id, room.listing())
                         .await;
+                    room.broadcast_snapshot(now_us);
                 }
             }
             true
@@ -1398,6 +1509,7 @@ async fn handle_room_cmd(
             room.race_start_server_us = 0;
             room.finish_countdown_end_us = 0;
             room.all_finished_return_us = None;
+            room.relay_filter.reset();
             for entry in &mut room.members {
                 let was_waiting = !entry.member.in_race;
                 entry.member.in_race = false;
@@ -1413,10 +1525,10 @@ async fn handle_room_cmd(
                 entry.member.finish_time_ms = None;
             }
             room.notice = Some("Returned to room lobby".into());
-            room.broadcast_snapshot(registry.now_us());
-            registry
+            room.sync_hz = registry
                 .update_room_listing(&room.code, room.instance_id, room.listing())
                 .await;
+            room.broadcast_snapshot(registry.now_us());
             true
         }
         RoomCmdMsg::Chat { cid, slot, text } => {
@@ -1557,13 +1669,16 @@ impl RegistryState {
 }
 
 /// Lightweight global coordinator for single-session account leases, WebSocket session directory,
-/// and room actor directory. Never touched on the 60 Hz race packet relay hot path.
+/// and room actor directory. Never touched on the 60 Hz race packet relay hot path (except for a
+/// lock-free `AtomicU8` read of `target_sync_hz`).
 pub(crate) struct ServerRegistry {
     start: TokioInstant,
     inner: AsyncMutex<RegistryState>,
     speed_tracks: Vec<String>,
     item_tracks: Vec<String>,
     random_seq: AtomicU64,
+    /// Load-aware server telemetry ceiling (Hz), updated whenever room phase/membership changes.
+    target_sync_hz: AtomicU8,
 }
 
 impl ServerRegistry {
@@ -1619,7 +1734,31 @@ impl ServerRegistry {
             speed_tracks,
             item_tracks,
             random_seq: AtomicU64::new(1),
+            target_sync_hz: AtomicU8::new(SYNC_MAX_HZ),
         }
+    }
+
+    /// Lock-free read of the current server-wide telemetry sync ceiling (Hz), always bounded in
+    /// `[SYNC_MIN_CLOSE_HZ, SYNC_MAX_HZ]`.
+    pub(crate) fn target_sync_hz(&self) -> u8 {
+        self.target_sync_hz
+            .load(Ordering::Relaxed)
+            .clamp(SYNC_MIN_CLOSE_HZ, SYNC_MAX_HZ)
+    }
+
+    fn refresh_target_sync_hz(&self, st: &RegistryState) -> u8 {
+        let mut active_racing_rooms = 0usize;
+        let mut active_racing_streams = 0usize;
+        for entry in st.rooms.values() {
+            if entry.listing.phase == RoomPhase::Racing && entry.listing.player_count > 1 {
+                active_racing_rooms += 1;
+                let n = entry.listing.player_count;
+                active_racing_streams += n.saturating_mul(n.saturating_sub(1));
+            }
+        }
+        let hz = load_aware_sync_hz(active_racing_rooms, active_racing_streams);
+        self.target_sync_hz.store(hz, Ordering::Relaxed);
+        self.target_sync_hz()
     }
 
     /// Authoritatively picks a fresh valid random track matching `mode` (`item`/`itemteam` vs speed),
@@ -2111,6 +2250,9 @@ impl ServerRegistry {
                         race_start_server_us: 0,
                         finish_countdown_end_us: 0,
                         all_finished_return_us: None,
+                        sync_hz: self.target_sync_hz(),
+                        last_sync_hz_broadcast_us: 0,
+                        relay_filter: RoomRelayFilter::default(),
                         winner_slot: None,
                         settings: initial_settings,
                         lobby_track_id: None,
@@ -2227,7 +2369,7 @@ impl ServerRegistry {
         code: &str,
         instance_id: u64,
         listing: RoomListing,
-    ) {
+    ) -> u8 {
         let mut st = self.inner.lock().await;
         if let Some(c) = st.clients.get_mut(&cid) {
             c.room = room;
@@ -2237,10 +2379,12 @@ impl ServerRegistry {
                 entry.listing = listing;
             }
         }
+        let hz = self.refresh_target_sync_hz(&st);
         st.broadcast_room_list_to_lobby();
+        hz
     }
 
-    async fn update_room_listing(&self, code: &str, instance_id: u64, listing: RoomListing) {
+    async fn update_room_listing(&self, code: &str, instance_id: u64, listing: RoomListing) -> u8 {
         let mut st = self.inner.lock().await;
         if let Some(entry) = st.rooms.get_mut(code) {
             if entry.handle.instance_id == instance_id {
@@ -2248,6 +2392,7 @@ impl ServerRegistry {
                 st.broadcast_room_list_to_lobby();
             }
         }
+        self.refresh_target_sync_hz(&st)
     }
 
     async fn clear_client_room_if(&self, cid: u64, code: &str, instance_id: u64) {
@@ -2270,6 +2415,7 @@ impl ServerRegistry {
             .is_some_and(|e| e.handle.instance_id == instance_id);
         if matches {
             st.rooms.remove(code);
+            self.refresh_target_sync_hz(&st);
             st.broadcast_room_list_to_lobby();
         }
     }
@@ -2706,5 +2852,88 @@ mod tests {
         // Once the lagging consumer drains one relay frame, fresh relay packets flow again.
         assert!(relay_rx.try_recv().is_ok());
         assert!(sender.try_send_relay(Arc::clone(&sample)));
+    }
+
+    #[tokio::test]
+    async fn server_registry_load_aware_sync_hz_tracks_active_racing_load() {
+        let reg = ServerRegistry::new();
+        assert_eq!(reg.target_sync_hz(), SYNC_MAX_HZ);
+
+        let make_entry = |id: u64, players: usize, phase: RoomPhase| {
+            let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+            let (relay_tx, _relay_rx) = mpsc::channel(4);
+            RoomDirEntry {
+                handle: RoomHandle {
+                    instance_id: id,
+                    cmd_tx,
+                    relay_tx,
+                },
+                listing: RoomListing {
+                    room_code: format!("R{id:03}"),
+                    room_name: String::new(),
+                    has_password: false,
+                    owner_name: "Host".into(),
+                    track_id: "village_R01".into(),
+                    mode: "speed".into(),
+                    speed_type: SPEED_CHANNEL_ROOKIE,
+                    player_count: players,
+                    max_players: MAX_ROOM_SLOTS,
+                    phase,
+                },
+            }
+        };
+
+        // 5 full 8-player racing rooms -> 5 * 56 = 280 streams -> still 60 Hz peak.
+        {
+            let mut st = reg.inner.lock().await;
+            for i in 1..=5u64 {
+                st.rooms.insert(format!("R{i:03}"), make_entry(i, 8, RoomPhase::Racing));
+            }
+            // Lobby rooms & solo racing rooms must NOT drag down sync rate!
+            for i in 100..130u64 {
+                st.rooms.insert(format!("L{i:03}"), make_entry(i, 8, RoomPhase::Lobby));
+            }
+            st.rooms.insert("SOLO".into(), make_entry(999, 1, RoomPhase::Racing));
+            assert_eq!(reg.refresh_target_sync_hz(&st), 60);
+        }
+        assert_eq!(reg.target_sync_hz(), 60);
+
+        // 6 full 8-player racing rooms -> 336 streams -> steps down to 45 Hz.
+        {
+            let mut st = reg.inner.lock().await;
+            st.rooms.insert("R006".into(), make_entry(6, 8, RoomPhase::Racing));
+            assert_eq!(reg.refresh_target_sync_hz(&st), 45);
+        }
+        assert_eq!(reg.target_sync_hz(), 45);
+
+        // 14 full 8-player racing rooms -> 784 streams -> steps down to 30 Hz.
+        {
+            let mut st = reg.inner.lock().await;
+            for i in 7..=14u64 {
+                st.rooms.insert(format!("R{i:03}"), make_entry(i, 8, RoomPhase::Racing));
+            }
+            assert_eq!(reg.refresh_target_sync_hz(&st), 30);
+        }
+        assert_eq!(reg.target_sync_hz(), 30);
+
+        // 30 full 8-player racing rooms -> 1,680 streams -> hits hard lower bound 20 Hz.
+        {
+            let mut st = reg.inner.lock().await;
+            for i in 15..=30u64 {
+                st.rooms.insert(format!("R{i:03}"), make_entry(i, 8, RoomPhase::Racing));
+            }
+            assert_eq!(reg.refresh_target_sync_hz(&st), SYNC_MIN_CLOSE_HZ);
+        }
+        assert_eq!(reg.target_sync_hz(), SYNC_MIN_CLOSE_HZ);
+
+        // Once races finish and return to Lobby, ceiling recovers back to 60 Hz.
+        {
+            let mut st = reg.inner.lock().await;
+            for e in st.rooms.values_mut() {
+                e.listing.phase = RoomPhase::Lobby;
+            }
+            assert_eq!(reg.refresh_target_sync_hz(&st), 60);
+        }
+        assert_eq!(reg.target_sync_hz(), 60);
     }
 }

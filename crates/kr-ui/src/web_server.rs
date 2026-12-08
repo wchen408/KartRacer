@@ -5273,4 +5273,233 @@ mod tests {
 
         let _ = fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn room_relay_applies_proximity_decimation_and_immediate_event_bypass() {
+        use glam::Vec3;
+        use kr_net::{
+            GameKartBumpPacket, GameKartPacket, ItemControlMsg, NetPacket, SYNC_MAX_HZ,
+            unpack_relay_frame,
+        };
+
+        let base = std::env::temp_dir().join(format!(
+            "kr_prox_relay_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let web_root = base.join("web");
+        let data_root = base.join("data");
+        fs::create_dir_all(&web_root).unwrap();
+        fs::create_dir_all(&data_root).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let roots = Arc::new(ResolvedRoots {
+            web_root,
+            data_root,
+            vfs: None,
+            vault: None,
+        });
+        let store: Arc<dyn PlayerStore> = Arc::new(SqliteStore::open_in_memory(false).unwrap());
+        std::thread::spawn(move || serve_listener(listener, roots, store));
+
+        let mut sender = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        let mut close_peer = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+        let mut far_peer = WsConn::connect(&format!("ws://{addr}/ws")).unwrap();
+
+        let join_room = |conn: &mut WsConn, name: &str| {
+            conn.send_text(
+                &RoomCmd::CreateOrJoin {
+                    room_code: Some("PROX01".into()),
+                    name: name.into(),
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                    room_name: None,
+                    password: None,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        };
+
+        let wait_snap = |conn: &mut WsConn, pred: &dyn Fn(&RoomSnapshot) -> bool| -> RoomSnapshot {
+            let dl = Instant::now() + Duration::from_secs(3);
+            let mut msgs = Vec::new();
+            while Instant::now() < dl {
+                msgs.clear();
+                let closed = conn.try_read_messages(&mut msgs).unwrap();
+                for m in msgs.drain(..) {
+                    if let WsMessage::Text(txt) = m {
+                        if let Some(RoomServerMsg::Snapshot(snap)) = RoomServerMsg::from_json(&txt) {
+                            if pred(&snap) {
+                                return snap;
+                            }
+                        }
+                    }
+                }
+                assert!(!closed, "WS closed while waiting for matching Snapshot");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("timed out waiting for matching Snapshot");
+        };
+
+        join_room(&mut sender, "SenderDao");
+        let s0 = wait_snap(&mut sender, &|s| s.members.len() == 1);
+        assert_eq!(s0.sync_hz, SYNC_MAX_HZ);
+
+        join_room(&mut close_peer, "CloseBazzi");
+        let _ = wait_snap(&mut close_peer, &|s| s.members.len() == 2);
+
+        join_room(&mut far_peer, "FarDizni");
+        let _ = wait_snap(&mut far_peer, &|s| s.members.len() == 3);
+        let _ = wait_snap(&mut sender, &|s| s.members.len() == 3);
+        let _ = wait_snap(&mut close_peer, &|s| s.members.len() == 3);
+
+        // Both guests ready up, host starts race, all 3 report loaded -> Racing!
+        for guest in [&mut close_peer, &mut far_peer] {
+            guest
+                .send_text(
+                    &RoomCmd::UpdateMember {
+                        name: None,
+                        kart_id: None,
+                        kart_folder: None,
+                        char_name: None,
+                        ready: Some(true),
+                        team: None,
+                    }
+                    .to_json(),
+                )
+                .unwrap();
+        }
+        let _ = wait_snap(&mut sender, &|s| {
+            s.members.len() == 3 && s.members.iter().all(|m| m.ready)
+        });
+
+        sender.send_text(&RoomCmd::StartRace.to_json()).unwrap();
+        let load_snap = wait_snap(&mut sender, &|s| s.phase == RoomPhase::Loading);
+        let _ = wait_snap(&mut close_peer, &|s| s.phase == RoomPhase::Loading);
+        let _ = wait_snap(&mut far_peer, &|s| s.phase == RoomPhase::Loading);
+
+        for c in [&mut sender, &mut close_peer, &mut far_peer] {
+            c.send_text(
+                &RoomCmd::ReportLoaded {
+                    race_id: load_snap.race_id,
+                }
+                .to_json(),
+            )
+            .unwrap();
+        }
+        let race_snap = wait_snap(&mut sender, &|s| s.phase == RoomPhase::Racing);
+        assert_eq!(race_snap.sync_hz, SYNC_MAX_HZ);
+        let _ = wait_snap(&mut close_peer, &|s| s.phase == RoomPhase::Racing);
+        let _ = wait_snap(&mut far_peer, &|s| s.phase == RoomPhase::Racing);
+
+        let make_kart = |t_ms: u32, x: f32, flags0: u8| GameKartPacket {
+            is_half: true,
+            sim_time_ms: t_ms,
+            flags: [flags0, 0, 0x0f],
+            pos: Vec3::new(x, 0.0, 0.0),
+            vel: Vec3::new(0.0, 30.0, 0.0),
+            course_state: [1, 1, 10.0f32.to_bits(), 0],
+            ..Default::default()
+        };
+
+        // 1) Seed initial positions: Sender=0m, ClosePeer=10m (close <= 45m), FarPeer=220m (far > 120m).
+        sender.send_binary(&make_kart(100, 0.0, 0).encode()).unwrap();
+        close_peer.send_binary(&make_kart(100, 10.0, 0).encode()).unwrap();
+        far_peer.send_binary(&make_kart(100, 220.0, 0).encode()).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        // Drain initial seed frames.
+        let mut drain = Vec::new();
+        let _ = close_peer.try_read_messages(&mut drain);
+        drain.clear();
+        let _ = far_peer.try_read_messages(&mut drain);
+        drain.clear();
+
+        // 2) Stream 18 steady-state 60 Hz kart frames from Sender (16 ms apart = ~288 ms).
+        for i in 1..=18u32 {
+            let pkt = make_kart(200 + i * 16, 0.0, 0).encode();
+            sender.send_binary(&pkt).unwrap();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+
+        let count_sender_karts = |conn: &mut WsConn| -> usize {
+            let mut msgs = Vec::new();
+            let _ = conn.try_read_messages(&mut msgs);
+            msgs.iter()
+                .filter(|m| {
+                    if let WsMessage::Binary(b) = m {
+                        if let Some((0, payload)) = unpack_relay_frame(b) {
+                            return matches!(NetPacket::decode_datagram(payload), Some(NetPacket::Kart(_)));
+                        }
+                    }
+                    false
+                })
+                .count()
+        };
+        let close_rx = count_sender_karts(&mut close_peer);
+        let far_rx = count_sender_karts(&mut far_peer);
+        assert!(
+            close_rx >= 12,
+            "close peer (10 m) must receive near-full 60 Hz stream (got {close_rx}/18)"
+        );
+        assert!(
+            (3..=9).contains(&far_rx) && far_rx < close_rx,
+            "far peer (220 m) must be decimated to ~15 Hz (>= 10 Hz floor) and strictly less than close peer (far={far_rx}, close={close_rx})"
+        );
+
+        // 3) Immediately inside FarPeer's throttle window: send kart frame -> bump -> item control -> boost-edge kart!
+        sender.send_binary(&make_kart(900, 0.0, 0).encode()).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        let bump = GameKartBumpPacket {
+            target_slot: 2,
+            sim_time_ms: 902,
+            dv: Vec3::new(3.0, 0.0, 0.0),
+            d_omega: Vec3::ZERO,
+            impact_speed: 8.0,
+        };
+        let ctrl = ItemControlMsg::ItemCast {
+            item_idx: 7,
+            target_slot: Some(2),
+            pos: [0.0, 0.0, 0.0],
+            fwd: [0.0, 1.0, 0.0],
+        }
+        .to_packet(903, 0);
+        let boost_edge = make_kart(904, 0.0, 0x10);
+        sender.send_binary(&bump.encode()).unwrap();
+        sender.send_binary(&ctrl.encode()).unwrap();
+        sender.send_binary(&boost_edge.encode()).unwrap();
+
+        // Both ClosePeer and FarPeer MUST receive bump, control, AND boost-edge immediately!
+        for (label, peer) in [("close", &mut close_peer), ("far", &mut far_peer)] {
+            let dl = Instant::now() + Duration::from_secs(2);
+            let (mut got_bump, mut got_ctrl, mut got_boost) = (false, false, false);
+            while Instant::now() < dl && !(got_bump && got_ctrl && got_boost) {
+                let mut msgs = Vec::new();
+                let _ = peer.try_read_messages(&mut msgs);
+                for m in msgs {
+                    if let WsMessage::Binary(b) = m {
+                        if let Some((0, payload)) = unpack_relay_frame(&b) {
+                            match NetPacket::decode_datagram(payload) {
+                                Some(NetPacket::KartBump(_)) => got_bump = true,
+                                Some(NetPacket::Control(_)) => got_ctrl = true,
+                                Some(NetPacket::Kart(k)) if k.is_boosting() => got_boost = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(got_bump, "{label} peer must immediately receive GameKartBumpPacket");
+            assert!(got_ctrl, "{label} peer must immediately receive GameControlPacket");
+            assert!(got_boost, "{label} peer must immediately receive kart boost state edge");
+        }
+
+        let _ = fs::remove_dir_all(base);
+    }
 }
