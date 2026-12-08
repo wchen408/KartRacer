@@ -111,12 +111,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let z_rem = draw_u.flags.z - select(0.0, 4.0, ignore_tex_a);
     let is_transparent = z_rem >= 1.5;
     let is_sky = (z_rem - select(0.0, 2.0, is_transparent)) > 0.5;
-    let eff_a = select(sampled.a, 1.0, ignore_tex_a);
-    let base = vec4<f32>(sampled.rgb, eff_a) * in.color * draw_u.tint;
 
-    if draw_u.flags.w > 0.5 && base.a < draw_u.flags.x {
+    // Alpha-test cutouts (e.g. `#FF00FF` floor padding / wheel spokes on karts & bikes with
+    // `alpha_ref = 127/255 = 0.498`) MUST test pre-tint source alpha — NEVER post-`draw_u.tint.a`,
+    // otherwise translucent ghosts (`tint.a = 0.48` PB or `0.50` WR with gloss alpha < 254)
+    // discard the entire kart/motorcycle body while leaving only the character & exhaust flames!
+    if draw_u.flags.w > 0.5 && (sampled.a * in.color.a) < draw_u.flags.x {
         discard;
     }
+
+    let eff_a = select(sampled.a, 1.0, ignore_tex_a);
+    let base = vec4<f32>(sampled.rgb, eff_a) * in.color * draw_u.tint;
 
     let rgb = shade_surface(in, base.rgb, is_sky);
     return vec4<f32>(rgb, select(1.0, base.a, is_transparent));

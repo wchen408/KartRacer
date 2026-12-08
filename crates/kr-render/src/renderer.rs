@@ -1720,7 +1720,9 @@ impl KrGpu {
         dyn_verts: &mut Vec<MeshVertex>,
         mega_indices: &mut Vec<u32>,
     ) -> GpuMesh {
-        let alpha_test = !mat.ignore_tex_alpha && (mat.alpha_test || (!mat.alpha_blend && tex_has_alpha));
+        // Preserve explicit `mat.alpha_test` cutouts (e.g. `#FF00FF` floor padding on bikes) even
+        // when `mat.ignore_tex_alpha` is set for translucent ghost opacity!
+        let alpha_test = mat.alpha_test || (!mat.ignore_tex_alpha && !mat.alpha_blend && tex_has_alpha);
         let alpha_ref = if !alpha_test {
             0.0
         } else if mat.alpha_test {

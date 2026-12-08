@@ -2534,4 +2534,102 @@ mod tests {
         session.capture_png(&gpu, 1920, 1080, &out_path);
         assert!(out_path.exists());
     }
+
+    #[test]
+    fn renders_motorcycle_ghost_pb_and_wr_1080p() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(kr_rho::Vfs::open_data_dir(&data_dir).expect("open_data_dir"));
+        let gpu = KrGpu::new_headless();
+        let out_dir = kr_rho::default_test_output_dir();
+
+        // Boot Time Attack on `village_R01` first to read exact track start pose & orientation.
+        let mut session = KartRiderSession::boot(
+            &gpu,
+            Arc::clone(&vfs),
+            data_dir.parent(),
+            RaceConfig {
+                track_id: "village_R01".to_string(),
+                mode: GameMode::TimeAttack,
+                speed_type: 2,
+                kart_id: 114,
+                kart_folder: Some("cotton7".to_string()),
+                ai_count: 0,
+                skip_countdown: true,
+                ..Default::default()
+            },
+            CLASSIC_ASPECT,
+            false,
+        )
+        .expect("boot time attack");
+
+        let p0 = session.world.player.pos;
+        let fwd0 = session.world.player.forward;
+        let right0 = session.world.player.rot.x_axis;
+        let rot0 = glam::Quat::from_mat3(&session.world.player.rot);
+
+        // Place each motorcycle ghost ~5.0m ahead and ~1.9m to the right (completely unobstructed
+        // by the player kart!) while boosting, across both PB (cyan, tint.a=0.48 < alpha_ref 127/255)
+        // and WR (gold, tint.a=0.50) modes!
+        let cases: [(&str, bool, &str); 3] = [
+            ("bike3", false, "verify_ghost_pb_bike3_1080p.png"),
+            ("bike24", false, "verify_ghost_pb_bike24_1080p.png"),
+            ("bike25", true, "verify_ghost_wr_bike25_1080p.png"),
+        ];
+        for (bike_folder, is_wr, fname) in cases {
+            let mut samples = Vec::new();
+            for step in 0..=20u32 {
+                let t_ms = step * 50;
+                let pos = p0 + fwd0 * (4.8 + step as f32 * 0.08) + right0 * 1.9;
+                samples.push(kr_store::GhostSample {
+                    t_ms,
+                    pos: pos.to_array(),
+                    quat: rot0.to_array(),
+                    speed_kmh: 210.0,
+                    steer: 0.0,
+                    flags: kr_store::GHOST_FLAG_BOOSTING
+                        | kr_store::GHOST_FLAG_TRANSFORMED
+                        | kr_store::GHOST_FLAG_GROUNDED,
+                    lap: 1,
+                });
+            }
+            let gt = kr_store::GhostTrack {
+                track_id: "village_R01".to_string(),
+                speed_type: 2,
+                kart_id: 0,
+                kart_folder: bike_folder.to_string(),
+                char_name: "dao".to_string(),
+                rider_name: format!("GHOST_{bike_folder}"),
+                finish_time_ms: 95_000,
+                samples,
+            };
+            session
+                .reload_race(
+                    &gpu,
+                    RaceConfig {
+                        track_id: "village_R01".to_string(),
+                        mode: GameMode::TimeAttack,
+                        speed_type: 2,
+                        kart_id: 114,
+                        kart_folder: Some("cotton7".to_string()),
+                        ai_count: 0,
+                        skip_countdown: true,
+                        ghost_track: Some(gt),
+                        ghost_is_server_record: is_wr,
+                        ..Default::default()
+                    },
+                    CLASSIC_ASPECT,
+                )
+                .expect("reload with motorcycle ghost");
+            assert!(session.ghost_rig.is_some(), "{bike_folder}: ghost_rig must be built");
+            for _ in 0..8 {
+                session.step_frame(20, InputState::default(), &gpu);
+            }
+            let path = out_dir.join(fname);
+            session.capture_png(&gpu, 1440, 1080, &path);
+            assert!(path.exists(), "missing rendered ghost screenshot {fname}");
+        }
+    }
 }
