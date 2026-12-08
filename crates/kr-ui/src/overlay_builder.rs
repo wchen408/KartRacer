@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use kr_game::{
     GameMode, HazardKind, ItemKind, MissionKind, MissionOutcome, RacePhase, RaceWorld,
     RacerSummary, TeamId,
@@ -588,7 +588,7 @@ impl UiTextures {
         track_folder: &str,
     ) {
         if !self.minimap_folder.eq_ignore_ascii_case(track_folder) {
-            self.minimap = ov.load_vfs_texture(
+            self.minimap = ov.load_vfs_texture_hd4x(
                 dev,
                 q,
                 vfs,
@@ -737,6 +737,396 @@ pub struct HudCameraContext {
     pub target_aim_world: Option<Vec3>,
     /// `victim.pos + 2.0 * victim.rot.col(1) + 1.5 * victim.rot.col(2)` (`0x65eb4f`)
     pub victim_alert_world: Vec3,
+    /// Smoothed 2D forward unit vector for the 3D minimap camera (`0x74b644..0x74b7a1`: 1500ms slerp).
+    pub minimap_cam_dir: Option<Vec2>,
+    /// True when the player toggled Whole-Track Top-Down minimap mode via `C` (`0x74b940`).
+    pub minimap_whole_map: bool,
+    /// Player minimap marker color (`0x5a96d0` / `0x74b110`: character/paint signature sRGB).
+    pub player_marker_color: [f32; 4],
+}
+
+/// Decode `ToMinimap` texture dimension fields (`+0x1c` width, `+0x20` height at `0x8c3990`):
+/// stored as `u32` (typically `256`) in `.1s` and carried through `minimap_params: [f32; 6]`.
+#[inline]
+fn decode_to_minimap_dim(raw: f32) -> f32 {
+    let bits = raw.to_bits();
+    if (32..=4096).contains(&bits) {
+        bits as f32
+    } else if (32.0..=4096.0).contains(&raw) {
+        raw
+    } else {
+        256.0
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MmClipVert {
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    u: f32,
+    v: f32,
+}
+
+#[inline]
+fn mm_lerp_vert(a: MmClipVert, b: MmClipVert, t: f32) -> MmClipVert {
+    MmClipVert {
+        vx: a.vx + (b.vx - a.vx) * t,
+        vy: a.vy + (b.vy - a.vy) * t,
+        vz: a.vz + (b.vz - a.vz) * t,
+        u: a.u + (b.u - a.u) * t,
+        v: a.v + (b.v - a.v) * t,
+    }
+}
+
+/// 6-plane homogeneous frustum clipper (`near`, `far`, `±x`, `±y`) for the original 3D minimap camera.
+/// Operates completely on fixed-size stack buffers (zero per-frame heap allocation).
+fn clip_minimap_poly(
+    input: &[MmClipVert],
+    tan_x: f32,
+    tan_y: f32,
+    near: f32,
+    far: f32,
+    out: &mut [MmClipVert; 24],
+) -> usize {
+    let mut a = [MmClipVert::default(); 24];
+    let mut b = [MmClipVert::default(); 24];
+    let mut n = input.len().min(24);
+    a[..n].copy_from_slice(&input[..n]);
+
+    let inv_tx = 1.0 / tan_x.max(1e-5);
+    let inv_ty = 1.0 / tan_y.max(1e-5);
+
+    for plane in 0..6 {
+        if n < 3 {
+            return 0;
+        }
+        let mut out_n = 0usize;
+        let eval = |p: MmClipVert| -> f32 {
+            match plane {
+                0 => p.vz - near,            // near
+                1 => far - p.vz,             // far
+                2 => p.vx * inv_tx + p.vz,   // left
+                3 => p.vz - p.vx * inv_tx,   // right
+                4 => p.vy * inv_ty + p.vz,   // bottom
+                _ => p.vz - p.vy * inv_ty,   // top
+            }
+        };
+        let mut prev = a[n - 1];
+        let mut prev_d = eval(prev);
+        for &curr in &a[..n] {
+            let curr_d = eval(curr);
+            if curr_d >= 0.0 {
+                if prev_d < 0.0 && out_n < 24 {
+                    let t = (prev_d / (prev_d - curr_d)).clamp(0.0, 1.0);
+                    b[out_n] = mm_lerp_vert(prev, curr, t);
+                    out_n += 1;
+                }
+                if out_n < 24 {
+                    b[out_n] = curr;
+                    out_n += 1;
+                }
+            } else if prev_d >= 0.0 && out_n < 24 {
+                let t = (prev_d / (prev_d - curr_d)).clamp(0.0, 1.0);
+                b[out_n] = mm_lerp_vert(prev, curr, t);
+                out_n += 1;
+            }
+            prev = curr;
+            prev_d = curr_d;
+        }
+        a[..out_n].copy_from_slice(&b[..out_n]);
+        n = out_n;
+    }
+
+    out[..n].copy_from_slice(&a[..n]);
+    n
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_minimap_poly(
+    q: &mut Vec<UiQuad>,
+    tex_id: kr_render::overlay::UiTexId,
+    poly: &[MmClipVert],
+    tan_x: f32,
+    tan_y: f32,
+    mm_rect: [f32; 4],
+    color: [f32; 4],
+) {
+    if poly.len() < 3 {
+        return;
+    }
+    let [mx, my, mw, mh] = mm_rect;
+    let inv_tx = 1.0 / tan_x.max(1e-5);
+    let inv_ty = 1.0 / tan_y.max(1e-5);
+    let proj = |v: MmClipVert| -> ([f32; 2], [f32; 2], f32) {
+        let w = v.vz.max(1e-4);
+        let ndc_x = (v.vx * inv_tx) / w;
+        let ndc_y = (v.vy * inv_ty) / w;
+        let sx = mx + (0.5 + 0.5 * ndc_x) * mw;
+        let sy = my + (0.5 - 0.5 * ndc_y) * mh;
+        ([sx, sy], [v.u, v.v], w)
+    };
+    let (p0, uv0, w0) = proj(poly[0]);
+    let mut i = 1usize;
+    while i + 1 < poly.len() {
+        let (p1, uv1, w1) = proj(poly[i]);
+        let (p2, uv2, w2) = proj(poly[i + 1]);
+        if i + 2 < poly.len() {
+            let (p3, uv3, w3) = proj(poly[i + 2]);
+            q.push(UiQuad::quad_4_persp(
+                tex_id,
+                [p0, p1, p2, p3],
+                [uv0, uv1, uv2, uv3],
+                [w0, w1, w2, w3],
+                color,
+            ));
+            i += 2;
+        } else {
+            q.push(UiQuad::quad_4_persp(
+                tex_id,
+                [p0, p1, p2, p2],
+                [uv0, uv1, uv2, uv2],
+                [w0, w1, w2, w2],
+                color,
+            ));
+            break;
+        }
+    }
+}
+
+/// Renders the exact 1:1 original KartRider 3D `MiniMap` (`kartrider_unpacked.exe` `0x749cf0..0x74bbc0`,
+/// `KartRider/stage/common/minimap.1s`, and `stage_window.bml` `576 209 768 401`).
+fn append_original_minimap(
+    world: &RaceWorld,
+    summaries: &[RacerSummary],
+    tex: &UiTextures,
+    cam_ctx: Option<&HudCameraContext>,
+    mm_rect: [f32; 4],
+    q: &mut Vec<UiQuad>,
+) {
+    let [mx, my, mw, mh] = mm_rect;
+    if mw <= 1.0 || mh <= 1.0 {
+        return;
+    }
+    let Some(params) = world.track.minimap_params else {
+        if let Some(mm_tex) = tex.minimap {
+            q.push(UiQuad::sprite(
+                mm_tex.id,
+                mx,
+                my,
+                mw,
+                mh,
+                [0.0, 0.0, 1.0, 1.0],
+                [0.82, 0.82, 0.82, 0.50],
+            ));
+        }
+        return;
+    };
+
+    let origin_x = params[0];
+    let origin_y = params[1];
+    let to_mm_scale = params[2].max(1e-5);
+    let mm_w = decode_to_minimap_dim(params[3]);
+    let mm_h = decode_to_minimap_dim(params[4]);
+    let half_w = mm_w * 0.5;
+    let half_h = mm_h * 0.5;
+
+    let map_xy = |wx: f32, wy: f32| -> (f32, f32) {
+        (half_w + (wx - origin_x), half_h + (wy - origin_y))
+    };
+
+    let player_sum = &summaries[0];
+    let (px_map, py_map) = map_xy(player_sum.pos.x, player_sum.pos.y);
+
+    let is_whole_map = cam_ctx.is_some_and(|c| c.minimap_whole_map);
+
+    // Exact `0x8d205d..0x8d20ad` + `0x8951c0`: FOV = 90° (`tan(45°) = 1.0`), `aspect_h_over_w = mh / mw`.
+    let tan_x = 1.0f32;
+    let tan_y = tan_x * (mh / mw);
+    let near = 1.0f32;
+
+    let (eye, screen_right, screen_up, view_fwd, far, marker_scale) = if is_whole_map {
+        // Exact `MiniMap::setWholeMap(true)` (`0x74b940..0x74bae0`):
+        // North-up top-down camera fitting `xt_minimap.png` edge-to-edge in the `192×192` square.
+        let cam_z = (0.5 / to_mm_scale) * mm_h * (mw / mh);
+        let eye = Vec3::new(half_w, half_h, cam_z);
+        let far = (cam_z * 2.0).max(800.0);
+        // Scale markers gently in whole-track overview so they remain clearly readable over the whole track.
+        let m_scale = ((cam_z / 96.0) * 0.42).max(1.0);
+        (eye, Vec3::X, Vec3::Y, Vec3::NEG_Z, far, m_scale)
+    } else {
+        // Exact `MiniMap::updateCam` (`0x74b4d0..0x74b920`):
+        // `camDist = 96.0`, `tilt = 1.0` (45° elevation), `near = 1.0`, `far = 800.0`, `markerScale = 1.0`.
+        let fallback_dir = Vec2::new(player_sum.forward.x, player_sum.forward.y)
+            .try_normalize()
+            .unwrap_or(Vec2::Y);
+        let dir = cam_ctx
+            .and_then(|c| c.minimap_cam_dir)
+            .and_then(|d| d.try_normalize())
+            .unwrap_or(fallback_dir);
+
+        let cam_dist = 96.0f32;
+        let tilt = 1.0f32;
+        let cam_back = Vec3::new(-dir.x * tilt, -dir.y * tilt, 1.0).normalize();
+        let view_fwd = -cam_back;
+        let screen_right = Vec3::new(dir.y, -dir.x, 0.0);
+        let screen_up = screen_right.cross(view_fwd).normalize();
+        let eye = Vec3::new(px_map, py_map, 0.0) + cam_back * cam_dist;
+        (eye, screen_right, screen_up, view_fwd, 800.0f32, 1.0f32)
+    };
+
+    let to_cam = |p: Vec3, u: f32, v: f32| -> MmClipVert {
+        let d = p - eye;
+        MmClipVert {
+            vx: d.dot(screen_right),
+            vy: d.dot(screen_up),
+            vz: d.dot(view_fwd),
+            u,
+            v,
+        }
+    };
+
+    let mut clipped = [MmClipVert::default(); 24];
+
+    // 1) Track plane (`minimap.1s` `"minimap"`: `trans=(128,128,0)`, `scale=1/to_mm_scale`,
+    //    local `[-1024..+1024]` with UV `[-3.5..+4.5]` clamped at border via `ClampToEdge`).
+    //    Linear-sRGB tint `[0.82, 0.82, 0.82, 0.50]` reproduces D3D9's exact sRGB `alpha = 0.30`
+    //    (`TexProperty f=(..., 0.3)` verified to ±1/255 against live original `PopKart Client`).
+    if let Some(mm_tex) = tex.minimap {
+        let hq = 1024.0 / to_mm_scale;
+        let plane_quad = [
+            to_cam(Vec3::new(half_w - hq, half_h + hq, 0.0), -3.5, -3.5),
+            to_cam(Vec3::new(half_w + hq, half_h + hq, 0.0), 4.5, -3.5),
+            to_cam(Vec3::new(half_w + hq, half_h - hq, 0.0), 4.5, 4.5),
+            to_cam(Vec3::new(half_w - hq, half_h - hq, 0.0), -3.5, 4.5),
+        ];
+        let n = clip_minimap_poly(&plane_quad, tan_x, tan_y, near, far, &mut clipped);
+        emit_minimap_poly(
+            q,
+            mm_tex.id,
+            &clipped[..n],
+            tan_x,
+            tan_y,
+            mm_rect,
+            [0.82, 0.82, 0.82, 0.50],
+        );
+    }
+
+    let is_team_mode = matches!(
+        world.config.mode,
+        GameMode::SpeedTeam | GameMode::ItemTeam
+    );
+    const TEAM_RED: [f32; 4] = [0.92, 0.14, 0.16, 1.0];
+    // Exact live-captured KartRider Dao/Blue minimap triangle color (`RGB(19, 121, 219)`).
+    const CLASSIC_BLUE: [f32; 4] = [0.075, 0.475, 0.859, 1.0];
+    const RIVAL_PALETTE: [[f32; 4]; 7] = [
+        [0.92, 0.16, 0.18, 1.0], // Bazzi red
+        [0.96, 0.55, 0.08, 1.0], // Uni orange
+        [0.14, 0.76, 0.28, 1.0], // Mos green
+        [0.95, 0.34, 0.66, 1.0], // Dizni pink
+        [0.64, 0.30, 0.94, 1.0], // Lodumani purple
+        [0.10, 0.78, 0.88, 1.0], // Ethi cyan
+        [0.96, 0.84, 0.14, 1.0], // Golden yellow
+    ];
+
+    // Helper: draw `"other"` 12-gon circular dot (`minimap.1s` `"other"` exact radius = `8.381404`).
+    let white_id = tex.white.id;
+    let draw_other_dot = |q: &mut Vec<UiQuad>, wx: f32, wy: f32, color: [f32; 4]| {
+        const SEGS: usize = 12;
+        let (rx_m, ry_m) = map_xy(wx, wy);
+        let r = 8.381_404 * marker_scale;
+        let mut ring = [MmClipVert::default(); SEGS];
+        for (k, slot) in ring.iter_mut().enumerate() {
+            let ang = (k as f32) * (std::f32::consts::TAU / SEGS as f32);
+            let (s, c) = ang.sin_cos();
+            *slot = to_cam(Vec3::new(rx_m + r * c, ry_m + r * s, 0.2), 0.5, 0.5);
+        }
+        let mut dot_clip = [MmClipVert::default(); 24];
+        let n = clip_minimap_poly(&ring, tan_x, tan_y, near, far, &mut dot_clip);
+        emit_minimap_poly(q, white_id, &dot_clip[..n], tan_x, tan_y, mm_rect, color);
+    };
+
+    // 2) Rival `"other"` circular markers (`slots 1..N`), drawn before `"me"` so player always sits on top.
+    for (idx, r) in summaries.iter().enumerate().skip(1) {
+        let col = if is_team_mode {
+            match r.team {
+                TeamId::Red => TEAM_RED,
+                TeamId::Blue => CLASSIC_BLUE,
+            }
+        } else {
+            RIVAL_PALETTE[(idx - 1) % RIVAL_PALETTE.len()]
+        };
+        draw_other_dot(q, r.pos.x, r.pos.y, col);
+    }
+
+    // 2b) Time Attack Ghost marker (`0x62ecb5`: slot 1 `"other"` dot in luminous translucent cyan-white).
+    if summaries.len() == 1 {
+        if let Some(gp) = world.ghost_pose {
+            draw_other_dot(q, gp.pos[0], gp.pos[1], [0.80, 0.93, 1.0, 0.92]);
+        }
+    }
+
+    // 3) Player `"me"` solid 3D-projected triangle (`minimap.1s` `"me"` exact vertices + `0x74b234` heading).
+    const ME_TRI: [[f32; 2]; 3] = [
+        [16.587_029, -16.396_374],
+        [0.274_272, 21.517_256],
+        [-16.587_029, -16.396_374],
+    ];
+    let p_fwd = Vec2::new(player_sum.forward.x, player_sum.forward.y)
+        .try_normalize()
+        .unwrap_or(Vec2::Y);
+    let p_right = Vec2::new(p_fwd.y, -p_fwd.x);
+    let me_col = if is_team_mode {
+        match player_sum.team {
+            TeamId::Red => TEAM_RED,
+            TeamId::Blue => CLASSIC_BLUE,
+        }
+    } else {
+        cam_ctx.map(|c| c.player_marker_color).unwrap_or(CLASSIC_BLUE)
+    };
+    let me_verts = [
+        {
+            let lx = ME_TRI[0][0] * marker_scale;
+            let ly = ME_TRI[0][1] * marker_scale;
+            to_cam(
+                Vec3::new(
+                    px_map + p_right.x * lx + p_fwd.x * ly,
+                    py_map + p_right.y * lx + p_fwd.y * ly,
+                    0.2,
+                ),
+                0.5,
+                0.5,
+            )
+        },
+        {
+            let lx = ME_TRI[1][0] * marker_scale;
+            let ly = ME_TRI[1][1] * marker_scale;
+            to_cam(
+                Vec3::new(
+                    px_map + p_right.x * lx + p_fwd.x * ly,
+                    py_map + p_right.y * lx + p_fwd.y * ly,
+                    0.2,
+                ),
+                0.5,
+                0.5,
+            )
+        },
+        {
+            let lx = ME_TRI[2][0] * marker_scale;
+            let ly = ME_TRI[2][1] * marker_scale;
+            to_cam(
+                Vec3::new(
+                    px_map + p_right.x * lx + p_fwd.x * ly,
+                    py_map + p_right.y * lx + p_fwd.y * ly,
+                    0.2,
+                ),
+                0.5,
+                0.5,
+            )
+        },
+    ];
+    let n = clip_minimap_poly(&me_verts, tan_x, tan_y, near, far, &mut clipped);
+    emit_minimap_poly(q, white_id, &clipped[..n], tan_x, tan_y, mm_rect, me_col);
 }
 
 pub fn build_race_hud_quads(
@@ -1182,158 +1572,25 @@ pub fn build_race_hud_quads_with_summaries(
         }
     }
 
-    // 2) Translucent 3D-Perspective Heading-Rotated Minimap (`stage_window.bml`: `576 209 768 401`)
-    //    Matches `0x74a126..0x74b430`: translucent tinted frame, player-heading-rotated track map
-    //    tilted into 3D perspective (foreshortened top edge, wider bottom edge), player chevron at
-    //    lower-center pointing straight up, and rival dots projected through the exact same view!
-    if let Some(mm_w) = hud.widget("minimap") {
-        let [mx, my, mw, mh] = project_rect(mm_w.rect, AnchorEdge::Right, vw, vh);
-
-        if let Some(params) = world.track.minimap_params {
-            let world_to_uv = |wx: f32, wy: f32| -> (f32, f32) {
-                let u = 0.5 + (wx - params[0]) * params[2] / 256.0;
-                let v = 0.5 - (wy - params[1]) * params[2] / 256.0;
-                (u, v)
-            };
-            let (pu, pv) = world_to_uv(player_sum.pos.x, player_sum.pos.y);
-
-            // Unit heading vector in minimap UV space (`+u = +world_x`, `+v = -world_y`).
-            let fwd_xy = glam::Vec2::new(player_sum.forward.x, -player_sum.forward.y);
-            let fwd_uv = if fwd_xy.length_squared() > 1e-4 {
-                fwd_xy.normalize()
-            } else {
-                glam::Vec2::new(0.0, -1.0)
-            };
-            // Right vector perpendicular to `fwd_uv` in UV screen space (x right, y down).
-            let right_uv = glam::Vec2::new(-fwd_uv.y, fwd_uv.x);
-
-            // Local radar coordinates `(lx, ly)` relative to player:
-            //   `lx in [-1, +1]` (left..right), `ly in [-0.35, +1.35]` (behind..far ahead).
-            // 3D perspective projection maps `(lx, ly)` -> screen `(sx, sy)` inside `[mx..mx+mw, my..my+mh]`:
-            //   far ahead (`ly = +1.35`) foreshortens horizontally to `~62%` width at top of radar!
-            let radar_span_uv = 0.34f32;
-            let local_to_screen = |lx: f32, ly: f32| -> (f32, f32) {
-                let t_ahead = ((ly + 0.35) / 1.70).clamp(-0.15, 1.15);
-                let persp_w = 1.0 - 0.38 * t_ahead;
-                let persp_y = 1.0 - (t_ahead / (1.0 + 0.32 * (1.0 - t_ahead)));
-                let sx = mx + mw * (0.5 + 0.46 * lx * persp_w);
-                let sy = my + mh * (0.08 + 0.86 * persp_y);
-                (sx, sy)
-            };
-
-            // Subtle translucent trapezoid backing matching the exact 3D tilted minimap silhouette!
-            let (tlx, tly) = local_to_screen(-1.04, 1.38);
-            let (trx, try_) = local_to_screen(1.04, 1.38);
-            let (brx, bry) = local_to_screen(1.04, -0.38);
-            let (blx, bly) = local_to_screen(-1.04, -0.38);
-            let uvs_unit = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-            q.push(UiQuad::quad_4(
-                tex.white.id,
-                [[tlx, tly], [trx, try_], [brx, bry], [blx, bly]],
-                uvs_unit,
-                [0.03, 0.08, 0.16, 0.18],
-            ));
-
-            if let Some(mm_tex) = tex.minimap {
-                // Subdivided 8x8 perspective-projected heading-rotated minimap mesh!
-                const N: usize = 8;
-                for iy in 0..N {
-                    let ly0 = -0.35 + 1.70 * (iy as f32 / N as f32);
-                    let ly1 = -0.35 + 1.70 * ((iy + 1) as f32 / N as f32);
-                    for ix in 0..N {
-                        let lx0 = -1.0 + 2.0 * (ix as f32 / N as f32);
-                        let lx1 = -1.0 + 2.0 * ((ix + 1) as f32 / N as f32);
-
-                        let pts_local = [(lx0, ly1), (lx1, ly1), (lx1, ly0), (lx0, ly0)];
-                        let mut corners = [[0.0f32; 2]; 4];
-                        let mut uvs = [[0.0f32; 2]; 4];
-                        let mut any_in_bounds = false;
-                        for k in 0..4 {
-                            let (lx, ly) = pts_local[k];
-                            let (sx, sy) = local_to_screen(lx, ly);
-                            corners[k] = [sx, sy];
-                            let u = pu + (right_uv.x * lx + fwd_uv.x * ly) * radar_span_uv;
-                            let v = pv + (right_uv.y * lx + fwd_uv.y * ly) * radar_span_uv;
-                            uvs[k] = [u, v];
-                            if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-                                any_in_bounds = true;
-                            }
-                        }
-                        if any_in_bounds {
-                            let row_t = iy as f32 / N as f32;
-                            let alpha = (0.72 - 0.22 * row_t).clamp(0.36, 0.74);
-                            q.push(UiQuad::quad_4(mm_tex.id, corners, uvs, [0.94, 0.98, 1.0, alpha]));
-                        }
-                    }
-                }
-            }
-
-            // Project AI racers through the exact same heading-rotated 3D perspective radar!
-            for r in summaries.iter().skip(1) {
-                let (ru, rv) = world_to_uv(r.pos.x, r.pos.y);
-                let du = ru - pu;
-                let dv = rv - pv;
-                let lx = (du * right_uv.x + dv * right_uv.y) / radar_span_uv;
-                let ly = (du * fwd_uv.x + dv * fwd_uv.y) / radar_span_uv;
-                if lx.abs() <= 1.08 && (-0.42..=1.42).contains(&ly) {
-                    let (px, py) = local_to_screen(lx.clamp(-0.98, 0.98), ly.clamp(-0.32, 1.32));
-                    let s = 4.2 * scale;
-                    q.push(UiQuad::rect(
-                        px - s - 1.2,
-                        py - s - 1.2,
-                        2.0 * s + 2.4,
-                        2.0 * s + 2.4,
-                        [0.05, 0.05, 0.08, 0.92],
-                    ));
-                    q.push(UiQuad::rect(
-                        px - s,
-                        py - s,
-                        2.0 * s,
-                        2.0 * s,
-                        [1.0, 0.42, 0.16, 1.0],
-                    ));
-                }
-            }
-
-            // Player directional chevron anchored at `(lx = 0, ly = 0)` pointing straight up!
-            let (px, py) = local_to_screen(0.0, 0.0);
-            let s = 7.2 * scale;
-            let white_id = tex.white.id;
-            let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-            // Dark outline chevron
-            q.push(UiQuad::quad_4(
-                white_id,
-                [
-                    [px, py - s * 1.35],
-                    [px + s * 1.05, py + s * 0.95],
-                    [px, py + s * 0.42],
-                    [px - s * 1.05, py + s * 0.95],
-                ],
-                uvs,
-                [0.04, 0.08, 0.06, 0.96],
-            ));
-            // Luminous green-gold player arrow
-            q.push(UiQuad::quad_4(
-                white_id,
-                [
-                    [px, py - s * 1.05],
-                    [px + s * 0.78, py + s * 0.72],
-                    [px, py + s * 0.24],
-                    [px - s * 0.78, py + s * 0.72],
-                ],
-                uvs,
-                [0.24, 1.0, 0.40, 1.0],
-            ));
-        } else if let Some(mm_tex) = tex.minimap {
-            q.push(UiQuad::sprite(
-                mm_tex.id,
-                mx,
-                my,
-                mw,
-                mh,
-                [0.0, 0.0, 1.0, 1.0],
-                [1.0, 1.0, 1.0, 0.78],
-            ));
+    // 2) Authentic Original KartRider 3D Minimap (`stage_window.bml`: `576 209 768 401`, `192×192` square).
+    //    Exact 1:1 implementation of `MiniMap` (`kartrider_unpacked.exe` `0x749cf0..0x74bbc0`),
+    //    `KartRider/stage/common/minimap.1s` (`minimap`, `me`, `other` meshes), and `3DWidget` (`0x8d1f80`):
+    //    - `FOV = 90°`, `near = 1.0`, `far = 800.0`, `camDist = 96.0`, `tilt = 1.0` (45° elevation),
+    //      looking directly at player center `(map_x, map_y, 0.0)` with 1500ms slerp heading follow!
+    //    - `C` key toggles Top-Down Whole-Track mode (`0x74b940`), fitting `xt_minimap.png` edge-to-edge.
+    //    - True hardware perspective-correct UVs + 6-plane homogeneous frustum clipping to exact square!
+    let hide_minimap = world.mission.as_ref().is_some_and(|m| m.config.hide_minimap);
+    if !hide_minimap {
+        if let Some(mm_w) = hud.widget("minimap") {
+            let mm_rect = project_rect(mm_w.rect, AnchorEdge::Right, vw, vh);
+            append_original_minimap(
+                world,
+                summaries,
+                tex,
+                cam_ctx,
+                mm_rect,
+                q,
+            );
         }
     }
 

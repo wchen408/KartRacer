@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use kr_audio::{AudioBank, AudioMixer, AudioOutput};
 use kr_game::{
     GameMode, KartCatalog, RaceConfig, RaceEvent, RacePhase, RaceWorld, RacerSummary, TrackCatalog,
@@ -777,6 +777,9 @@ pub struct KartRiderSession {
     cam_initialized: bool,
     cam_ever_airborne: bool,
     cam_quat: Quat,
+    // Exact `MiniMap` (`0x749cf0..0x74b940`) camera slerp (`1500ms`) & `C`-key whole-track toggle
+    minimap_cam_quat: Quat,
+    minimap_whole_map: bool,
     cam_speed_smooth: f32,
     cam_z_smooth: f32,
     cam_hfov_43_deg: f32,
@@ -1064,6 +1067,8 @@ impl KartRiderSession {
             cam_initialized: false,
             cam_ever_airborne: false,
             cam_quat: Quat::IDENTITY,
+            minimap_cam_quat: Quat::IDENTITY,
+            minimap_whole_map: false,
             cam_speed_smooth: 0.0,
             cam_z_smooth: 0.0,
             cam_hfov_43_deg: 75.0,
@@ -3289,6 +3294,8 @@ impl KartRiderSession {
             ref mut cam_initialized,
             ref mut cam_ever_airborne,
             ref mut cam_quat,
+            ref mut minimap_cam_quat,
+            minimap_whole_map,
             ref mut cam_speed_smooth,
             ref mut cam_z_smooth,
             ref mut cam_hfov_43_deg,
@@ -4178,6 +4185,7 @@ impl KartRiderSession {
         let speed_now = p.speed_ms;
         if !*cam_initialized {
             *cam_quat = q_target;
+            *minimap_cam_quat = q_target;
             *cam_speed_smooth = speed_now;
             *cam_hfov_43_deg = 75.0;
         } else {
@@ -4188,6 +4196,15 @@ impl KartRiderSession {
             };
             let t_rot = 1.0 - (-dt_ms / slerp_tau_ms.max(1.0)).exp();
             *cam_quat = q_from.slerp(q_target, t_rot).normalize();
+
+            // Exact `MiniMap::updateCam` (`0x74b644..0x74b755`): `t = min(dt_ms / 1500.0, 1.0)` slerp.
+            let mq_from = if minimap_cam_quat.dot(q_target) < 0.0 {
+                -*minimap_cam_quat
+            } else {
+                *minimap_cam_quat
+            };
+            let t_mm = (dt_ms / 1500.0).clamp(0.0, 1.0);
+            *minimap_cam_quat = mq_from.slerp(q_target, t_mm).normalize();
 
             let tau_spd = if *cam_speed_smooth <= speed_now {
                 10000.0
@@ -4810,11 +4827,18 @@ impl KartRiderSession {
             // Exact `0x65e54e..0x65e5fe`: `target.pos + 2.0 * target.rot.col(1) + 1.5 * target.rot.col(2)`.
             Some(t_pos + t_rot.y_axis * 2.0 + t_rot.z_axis * 1.5)
         });
+        let mm_rot = Mat3::from_quat(*minimap_cam_quat);
+        let mm_dir = Vec2::new(-mm_rot.y_axis.x, -mm_rot.y_axis.y)
+            .try_normalize()
+            .unwrap_or(Vec2::Y);
         *last_hud_cam_ctx = Some(HudCameraContext {
             view_proj: camera.view_proj(render_opts.left_handed_world),
             caster_aim_world,
             target_aim_world,
             victim_alert_world,
+            minimap_cam_dir: Some(mm_dir),
+            minimap_whole_map,
+            player_marker_color: [0.075, 0.475, 0.859, 1.0],
         });
 
         // 4b) Update player booster torches, SR-X9 Heart Torch & camera-facing sun-core nozzle flares
@@ -6704,6 +6728,19 @@ impl KartRiderSession {
         }
     }
 
+    /// Toggle between 3D Tilted Follow Minimap and Top-Down Whole-Track Fixed Minimap (`C` key, `0x52b66d` / `0x74b940`).
+    pub fn toggle_minimap_mode(&mut self) {
+        self.minimap_whole_map = !self.minimap_whole_map;
+    }
+
+    pub fn set_minimap_whole_map(&mut self, whole: bool) {
+        self.minimap_whole_map = whole;
+    }
+
+    pub fn minimap_whole_map(&self) -> bool {
+        self.minimap_whole_map
+    }
+
     pub fn build_overlay_quads(&self, vw: f32, vh: f32) -> Vec<UiQuad> {
         let mut quads = Vec::with_capacity(256);
         self.build_overlay_quads_into(vw, vh, &mut quads);
@@ -6735,17 +6772,32 @@ impl KartRiderSession {
             return;
         }
         let mut summaries = self.summaries_scratch.borrow_mut();
-        let cam_ctx = self.last_hud_cam_ctx.map(|mut c| {
-            c.view_proj = self.camera.view_proj(self.render_opts.left_handed_world);
-            c
-        });
+        let player_marker_color = minimap_marker_color_for_char(self.menu.current_char_name());
+        let vp = self.camera.view_proj(self.render_opts.left_handed_world);
+        let cam_ctx = match self.last_hud_cam_ctx {
+            Some(mut c) => {
+                c.view_proj = vp;
+                c.minimap_whole_map = self.minimap_whole_map;
+                c.player_marker_color = player_marker_color;
+                c
+            }
+            None => HudCameraContext {
+                view_proj: vp,
+                caster_aim_world: Vec3::ZERO,
+                target_aim_world: None,
+                victim_alert_world: Vec3::ZERO,
+                minimap_cam_dir: None,
+                minimap_whole_map: self.minimap_whole_map,
+                player_marker_color,
+            },
+        };
         build_race_hud_quads_with_summaries(
             &self.hud,
             &self.world,
             &self.ui_tex,
             self.menu.lucci,
             self.player_tachometer_kind(),
-            cam_ctx.as_ref(),
+            Some(&cam_ctx),
             vw,
             vh,
             &mut summaries,
@@ -7138,6 +7190,21 @@ fn character_signature_color(char_name: &str) -> [f32; 4] {
         "ethi" => [0.12, 0.70, 0.90, 1.0],  // Ethi Sky Teal (#1FB3E6)
         "uni" => [0.96, 0.58, 0.10, 1.0],   // Uni Amber Orange (#F5941A)
         _ => [0.06, 0.52, 0.96, 1.0],
+    }
+}
+
+/// Exact live-captured KartRider minimap `"me"` marker color per rider (`0x5a96d0` -> `0x74b110`).
+/// Dao/default matches `RGB(19, 121, 219)` (`#1379DB`) from live `PopKart Client`.
+fn minimap_marker_color_for_char(char_name: &str) -> [f32; 4] {
+    match char_name.to_ascii_lowercase().as_str() {
+        "dao" | "neo" => [0.075, 0.475, 0.859, 1.0],
+        "bazzi" => [0.92, 0.14, 0.18, 1.0],
+        "dizni" => [0.96, 0.34, 0.66, 1.0],
+        "marid" => [0.92, 0.20, 0.46, 1.0],
+        "mos" => [0.16, 0.72, 0.28, 1.0],
+        "ethi" => [0.12, 0.70, 0.90, 1.0],
+        "uni" => [0.96, 0.58, 0.10, 1.0],
+        _ => [0.075, 0.475, 0.859, 1.0],
     }
 }
 

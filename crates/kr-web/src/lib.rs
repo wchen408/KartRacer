@@ -458,6 +458,7 @@ mod wasm_app {
         ControlLeft,
         ControlRight,
         KeyR,
+        KeyC,
         Tab,
         AltLeft,
         AltRight,
@@ -484,6 +485,7 @@ mod wasm_app {
                 "ControlLeft" => Self::ControlLeft,
                 "ControlRight" => Self::ControlRight,
                 "KeyR" => Self::KeyR,
+                "KeyC" => Self::KeyC,
                 "Tab" => Self::Tab,
                 "AltLeft" => Self::AltLeft,
                 "AltRight" => Self::AltRight,
@@ -5076,6 +5078,13 @@ mod wasm_app {
                         KeyCode::Space => self.input.set_item_bit(1, down),
                         KeyCode::ControlLeft => self.input.set_item_bit(2, down),
                 KeyCode::ControlRight => self.input.set_item_bit(4, down),
+                KeyCode::KeyC if down => {
+                    if let Some(sess) = &mut self.session {
+                        if !sess.menu.open {
+                            sess.toggle_minimap_mode();
+                        }
+                    }
+                }
                 KeyCode::KeyR => self.input.reset = down,
                 _ => {}
             }

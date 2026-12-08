@@ -43,6 +43,8 @@ pub struct UiQuad {
     pub angle_rad: f32,
     /// Optional explicit 4 screen-space corners `[TL, TR, BR, BL]` + 4 UVs for perspective/trapezoid quads.
     pub custom_quad: Option<([[f32; 2]; 4], [[f32; 2]; 4])>,
+    /// Optional per-corner homogeneous `clip.w` depths (`> 0`) for hardware perspective-correct UV interpolation.
+    pub custom_w: Option<[f32; 4]>,
 }
 
 impl UiQuad {
@@ -58,6 +60,7 @@ impl UiQuad {
             pivot: [0.0, 0.0],
             angle_rad: 0.0,
             custom_quad: None,
+            custom_w: None,
         }
     }
 
@@ -73,6 +76,7 @@ impl UiQuad {
             pivot: [0.0, 0.0],
             angle_rad: 0.0,
             custom_quad: None,
+            custom_w: None,
         }
     }
 
@@ -98,6 +102,7 @@ impl UiQuad {
             pivot,
             angle_rad,
             custom_quad: None,
+            custom_w: None,
         }
     }
 
@@ -119,14 +124,48 @@ impl UiQuad {
             pivot: [0.0, 0.0],
             angle_rad: 0.0,
             custom_quad: Some((corners, uvs)),
+            custom_w: None,
         }
+    }
+
+    /// True perspective-correct 4-corner quad with explicit homogeneous `clip.w` depth per vertex.
+    pub fn quad_4_persp(
+        tex: UiTexId,
+        corners: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        ws: [f32; 4],
+        color: [f32; 4],
+    ) -> Self {
+        Self {
+            tex,
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color,
+            pivot: [0.0, 0.0],
+            angle_rad: 0.0,
+            custom_quad: Some((corners, uvs)),
+            custom_w: Some(ws),
+        }
+    }
+
+    /// Solid-color arbitrary triangle in screen coordinates (2nd triangle degenerate).
+    pub fn tri_3(tex: UiTexId, pts: [[f32; 2]; 3], color: [f32; 4]) -> Self {
+        Self::quad_4(
+            tex,
+            [pts[0], pts[1], pts[2], pts[2]],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 1.0]],
+            color,
+        )
     }
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct UiVertex {
-    pos_ndc: [f32; 2],
+    pos_clip: [f32; 3],
     uv: [f32; 2],
     color: [f32; 4],
 }
@@ -258,7 +297,7 @@ impl OverlayRenderer {
                         array_stride: std::mem::size_of::<UiVertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x2,
+                            0 => Float32x3,
                             1 => Float32x2,
                             2 => Float32x4
                         ],
@@ -804,10 +843,14 @@ impl OverlayRenderer {
                 lin_col[2] *= a_mag;
             }
             if let Some((c_pts, c_uvs)) = q.custom_quad {
+                let ws = q.custom_w.unwrap_or([1.0; 4]);
                 for k in 0..4 {
                     let [rx, ry] = c_pts[k];
+                    let w = ws[k].max(1e-4);
+                    let nx = rx * inv_w2 - 1.0;
+                    let ny = 1.0 - ry * inv_h2;
                     verts.push(UiVertex {
-                        pos_ndc: [rx * inv_w2 - 1.0, 1.0 - ry * inv_h2],
+                        pos_clip: [nx * w, ny * w, w],
                         uv: c_uvs[k],
                         color: lin_col,
                     });
@@ -837,7 +880,7 @@ impl OverlayRenderer {
                         (cx, cy)
                     };
                     verts.push(UiVertex {
-                        pos_ndc: [rx * inv_w2 - 1.0, 1.0 - ry * inv_h2],
+                        pos_clip: [rx * inv_w2 - 1.0, 1.0 - ry * inv_h2, 1.0],
                         uv: [u, v],
                         color: lin_col,
                     });
