@@ -689,7 +689,10 @@ fn draw_gold_digits_hd(
     }
 }
 
-/// Draw 4× Retina remastered mechanical odometer Lucci digits (`hud_lucci_digits_hd.png`: 10 cells of `40×60`).
+/// Draw 4× Retina remastered mechanical odometer Lucci bar (`hud_lucci_digits_hd.png`: 11 cells of
+/// `40×60` — digits `0..9` plus cell `10` for the matching blank piano-black glossy slot).
+/// Renders every blank and filled slot across `rect` with identical cell width, height, and shading
+/// so blank slots and active digits form one seamless coherent odometer across all tachometers.
 #[allow(clippy::too_many_arguments)]
 fn draw_lucci_digits(
     q: &mut Vec<UiQuad>,
@@ -700,26 +703,45 @@ fn draw_lucci_digits(
     tint: [f32; 4],
 ) {
     if let Some(lucci_hd) = tex.hud_lucci_digits_hd {
-        let gw = 10.0 * scale;
-        let gh = 15.0 * scale;
-        let total_w = gw * text.len() as f32;
-        let mut x = rect[0] + rect[2] - total_w;
-        let y = rect[1];
+        let mut digits = [0u8; 12];
+        let mut digit_count = 0usize;
         for ch in text.bytes() {
-            if ch.is_ascii_digit() {
-                let idx = (ch - b'0') as f32;
-                let px0 = idx * 40.0;
-                q.push(UiQuad::sprite(
-                    lucci_hd.id,
-                    x,
-                    y,
-                    gw,
-                    gh,
-                    lucci_hd.uv_px(px0, 0.0, px0 + 40.0, 60.0),
-                    tint,
-                ));
+            if ch.is_ascii_digit() && digit_count < digits.len() {
+                digits[digit_count] = ch - b'0';
+                digit_count += 1;
             }
-            x += gw;
+        }
+        let approx_slots = if rect[3] > 1.0 {
+            (rect[2] / (rect[3] * 0.65)).round() as usize
+        } else {
+            9
+        };
+        let slot_count = approx_slots.clamp(digit_count.max(9), 10);
+        let slot_w = rect[2] / slot_count as f32;
+        let slot_h = rect[3];
+        let lead_blanks = slot_count.saturating_sub(digit_count);
+        let has_blank_cell = lucci_hd.width >= 440;
+        let y = rect[1];
+        for s in 0..slot_count {
+            let x = rect[0] + s as f32 * slot_w;
+            let cell_idx = if s < lead_blanks {
+                if !has_blank_cell {
+                    continue;
+                }
+                10usize
+            } else {
+                digits[s - lead_blanks] as usize
+            };
+            let px0 = cell_idx as f32 * 40.0;
+            q.push(UiQuad::sprite(
+                lucci_hd.id,
+                x,
+                y,
+                slot_w,
+                slot_h,
+                lucci_hd.uv_px(px0 + 0.5, 0.0, px0 + 39.5, 60.0),
+                tint,
+            ));
         }
     } else if let Some(t2) = tex.aw_02 {
         draw_atlas_digits(q, t2, rect, [10.0, 15.0], [345.0, 0.0], scale, text, true, tint);
@@ -1860,9 +1882,9 @@ pub fn build_race_hud_quads_with_summaries(
                 }
             }
 
-            // Classic 4× Retina 10-slot Lucci odometer (`stage_window.bml`: `LucciNum`)
+            // Classic 4× Retina 9-slot Lucci odometer aligned flush inside `tacho_classic` 4-sided black bezel
             let mut lucci_rect = project_rect(
-                VirtualRect { x0: 705.0, y0: 562.0, x1: 794.0, y1: 577.0 },
+                VirtualRect { x0: 705.25, y0: 563.75, x1: 794.75, y1: 578.50 },
                 AnchorEdge::Right,
                 vw,
                 vh,
