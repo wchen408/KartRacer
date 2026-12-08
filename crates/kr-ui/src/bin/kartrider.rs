@@ -2177,6 +2177,13 @@ impl ApplicationHandler for App {
                             }
                         }
                     }
+                    KeyCode::KeyC if down => {
+                        if let Some(sess) = &mut self.session {
+                            if !sess.menu.open {
+                                sess.toggle_minimap_mode();
+                            }
+                        }
+                    }
                     KeyCode::KeyR => self.input.reset = down,
                     _ => {}
                 }

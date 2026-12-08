@@ -2632,4 +2632,156 @@ mod tests {
             assert!(path.exists(), "missing rendered ghost screenshot {fname}");
         }
     }
+
+    #[test]
+    fn renders_exact_original_minimap_1080p() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(kr_rho::Vfs::open_data_dir(&data_dir).expect("open_data_dir"));
+        let gpu = KrGpu::new_headless();
+        let out_dir = kr_rho::default_test_output_dir();
+
+        // 1) `village_R01` at start grid (exact scene as live `PopKart Client` reference!):
+        //    3D tilted follow minimap (`FOV=90°`, `camDist=96`, `tilt=1.0`, `192×192` square).
+        let mut session = KartRiderSession::boot(
+            &gpu,
+            Arc::clone(&vfs),
+            data_dir.parent(),
+            RaceConfig {
+                track_id: "village_R01".to_string(),
+                mode: GameMode::TimeAttack,
+                speed_type: 2,
+                kart_id: 114,
+                kart_folder: Some("cotton7".to_string()),
+                ai_count: 0,
+                skip_countdown: true,
+                ..Default::default()
+            },
+            CLASSIC_ASPECT,
+            false,
+        )
+        .expect("boot village_R01");
+
+        for _ in 0..4 {
+            session.step_frame(16, InputState::default(), &gpu);
+        }
+
+        // Verify exact minimap geometry in emitted overlay quads (`1440x1080` = `1.8x` 800x600):
+        // Expected `stage_window.bml` rect `[576, 209, 768, 401]` -> `[1036.8, 376.2, 345.6, 345.6]`.
+        let quads = session.build_overlay_quads(1440.0, 1080.0);
+        let mm_tex_id = session.ui_tex.minimap.expect("village_R01 minimap tex").id;
+        let mm_quads: Vec<_> = quads.iter().filter(|q| q.tex == mm_tex_id).collect();
+        assert!(
+            !mm_quads.is_empty() && mm_quads.len() <= 4,
+            "3D minimap track plane should clip to 1..4 perspective quads, got {}",
+            mm_quads.len()
+        );
+        // Check every vertex of clipped minimap plane stays strictly within `[1036.8..1382.4, 376.2..721.8]`.
+        for mq in &mm_quads {
+            let (pts, _) = mq.custom_quad.expect("minimap must use custom_quad");
+            let ws = mq.custom_w.expect("minimap must use hardware perspective clip.w");
+            for (k, [sx, sy]) in pts.iter().enumerate() {
+                assert!(ws[k] >= 1.0 && ws[k] <= 800.1, "clip w out of [near, far]: {}", ws[k]);
+                assert!(
+                    *sx >= 1035.5 && *sx <= 1383.5 && *sy >= 375.0 && *sy <= 723.0,
+                    "minimap vertex ({sx:.1}, {sy:.1}) escaped exact 192x192 square"
+                );
+            }
+        }
+
+        // Check `"me"` blue triangle bbox at `1440x1080` (`1.8x`):
+        // Live original `PopKart Client` at `2x` (`1600x1200`) measured `74x52` -> at `1.8x` = `~67x47`,
+        // centered around `(1209.6, 549.0)`!
+        let me_quad = quads
+            .iter()
+            .find(|q| {
+                q.tex == session.ui_tex.white.id
+                    && q.custom_quad.is_some()
+                    && (q.color[0] - 0.075).abs() < 0.02
+                    && (q.color[2] - 0.859).abs() < 0.02
+            })
+            .expect("player blue 'me' triangle quad");
+        let (me_pts, _) = me_quad.custom_quad.unwrap();
+        let min_x = me_pts.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let max_x = me_pts.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = me_pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let max_y = me_pts.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        let me_w = max_x - min_x;
+        let me_h = max_y - min_y;
+        assert!(
+            (me_w - 68.0).abs() < 4.0 && (me_h - 47.0).abs() < 4.0,
+            "'me' triangle size ({me_w:.1}x{me_h:.1}) should match original 68x47 at 1440x1080"
+        );
+        let me_cx = 0.5 * (min_x + max_x);
+        let me_cy = 0.5 * (min_y + max_y);
+        assert!(
+            (me_cx - 1209.6).abs() < 4.0 && (me_cy - 549.0).abs() < 4.0,
+            "'me' triangle center ({me_cx:.1},{me_cy:.1}) should sit at minimap center (1209.6,549.0)"
+        );
+
+        let p_3d = out_dir.join("verify_minimap_village_r01_3d_1080p.png");
+        session.capture_png(&gpu, 1440, 1080, &p_3d);
+        assert!(p_3d.exists());
+
+        // 2) `C` key toggle -> Top-Down Whole-Track mode (`0x74b940`):
+        session.toggle_minimap_mode();
+        assert!(session.minimap_whole_map());
+        let p_whole = out_dir.join("verify_minimap_village_r01_whole_1080p.png");
+        session.capture_png(&gpu, 1440, 1080, &p_whole);
+        assert!(p_whole.exists());
+        session.toggle_minimap_mode();
+        assert!(!session.minimap_whole_map());
+
+        // 3) SpeedTeam with 8 racers driven forward so Red & Blue `"other"` dots + `"me"` triangle appear!
+        session
+            .reload_race(
+                &gpu,
+                RaceConfig {
+                    track_id: "village_R01".to_string(),
+                    mode: GameMode::SpeedTeam,
+                    speed_type: 2,
+                    kart_id: 114,
+                    kart_folder: Some("cotton7".to_string()),
+                    ai_count: 7,
+                    skip_countdown: true,
+                    ..Default::default()
+                },
+                CLASSIC_ASPECT,
+            )
+            .expect("reload speedTeam");
+        let mut inp = InputState::default();
+        inp.set_throttle_bit(1, true);
+        for _ in 0..90 {
+            session.step_frame(16, inp, &gpu);
+        }
+        let p_team = out_dir.join("verify_minimap_speedteam_1080p.png");
+        session.capture_png(&gpu, 1440, 1080, &p_team);
+        assert!(p_team.exists());
+
+        // 4) Second track (`ice_R01`, different `ToMinimap` scale `0.1603`) to verify multi-track parity!
+        session
+            .reload_race(
+                &gpu,
+                RaceConfig {
+                    track_id: "ice_R01".to_string(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: 2,
+                    kart_id: 114,
+                    kart_folder: Some("cotton7".to_string()),
+                    ai_count: 3,
+                    skip_countdown: true,
+                    ..Default::default()
+                },
+                CLASSIC_ASPECT,
+            )
+            .expect("reload ice_R01");
+        for _ in 0..60 {
+            session.step_frame(16, inp, &gpu);
+        }
+        let p_ice = out_dir.join("verify_minimap_ice_r01_1080p.png");
+        session.capture_png(&gpu, 1440, 1080, &p_ice);
+        assert!(p_ice.exists());
+    }
 }

@@ -1,7 +1,7 @@
 // 2D 1080p UI / HUD overlay shader for KartRider (.bml widgets, aw_01/aw_02 sprites, minimap, menu cards).
 
 struct UiVsIn {
-    @location(0) pos_ndc: vec2<f32>,
+    @location(0) pos_clip: vec3<f32>, // (ndc_x * w, ndc_y * w, w); w = 1.0 for flat 2D quads
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>, // sRGB tint + linear alpha
 };
@@ -21,7 +21,7 @@ var samp_ui: sampler;
 @vertex
 fn vs_ui(v: UiVsIn) -> UiVsOut {
     var out: UiVsOut;
-    out.clip_pos = vec4<f32>(v.pos_ndc, 0.0, 1.0);
+    out.clip_pos = vec4<f32>(v.pos_clip.xy, 0.0, v.pos_clip.z);
     out.uv = v.uv;
     out.color = v.color;
     return out;
