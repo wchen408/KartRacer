@@ -71,14 +71,13 @@ pub fn try_handle_campaign_route<W: Write>(
         let bundle = crate::ui_i18n::ui_locales().bundle_to_json(&lang);
         let themes = kr_store::theme_catalog().to_web_json(&lang);
         // Merge `themes` alongside `lang` + `strings` so web clients bootstrap in 1 request!
-        let combined = format!(
-            "{},\"themes\":{}}}",
-            bundle.trim_end_matches('}'),
-            themes
-                .split_once("\"themes\":")
-                .map(|(_, rest)| rest.trim_end_matches('}'))
-                .unwrap_or("{}")
-        );
+        // NOTE: use `strip_suffix('}')` (removes ONLY the outer closing brace, NOT the inner `}}`).
+        let bundle_prefix = bundle.strip_suffix('}').unwrap_or(&bundle);
+        let themes_obj = themes
+            .split_once("\"themes\":")
+            .and_then(|(_, rest)| rest.strip_suffix('}'))
+            .unwrap_or("{}");
+        let combined = format!("{bundle_prefix},\"themes\":{themes_obj}}}");
         write_json_resp(writer, 200, "OK", &combined, keep_alive, head_only)?;
         return Ok(true);
     }
@@ -353,16 +352,26 @@ fn campaign_hd_dir() -> Option<&'static PathBuf> {
                 return Some(p);
             }
         }
-        let cwd_cand = PathBuf::from("assets/campaign_hd");
-        if cwd_cand.is_dir() {
-            return Some(cwd_cand);
+        // Prefer `web/assets/campaign_hd` so CI web deploys (`dist-oci/web`) automatically ship
+        // every remastered Story & License HD image, while still supporting legacy `assets/campaign_hd`.
+        for cand in [
+            PathBuf::from("web/assets/campaign_hd"),
+            PathBuf::from("assets/campaign_hd"),
+        ] {
+            if cand.is_dir() {
+                return Some(cand);
+            }
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 for up in [
+                    dir.join("web/assets/campaign_hd"),
                     dir.join("assets/campaign_hd"),
+                    dir.join("../Resources/web/assets/campaign_hd"),
                     dir.join("../Resources/assets/campaign_hd"),
+                    dir.join("../../web/assets/campaign_hd"),
                     dir.join("../../assets/campaign_hd"),
+                    dir.join("../../../web/assets/campaign_hd"),
                     dir.join("../../../assets/campaign_hd"),
                 ] {
                     if up.is_dir() {
@@ -427,8 +436,31 @@ fn resolve_campaign_asset(
             if code.len() > 4 || file.is_empty() || file.contains('/') {
                 return None;
             }
+            // Map Korean slide filenames (both NFC & NFD) to pure-ASCII filenames under
+            // `web/assets/campaign_hd/challenge_img` for macOS APFS/HFS+ DMG compatibility.
+            let ascii_mapped = match (code, file) {
+                ("26", s) if s.contains("1.") => Some("l3_flag_1"),
+                ("26", s) if s.contains("2.") => Some("l3_flag_2"),
+                ("31", s) if s.contains("1.") => Some("l2_missile_1"),
+                ("31", s) if s.contains("2.") => Some("l2_missile_2"),
+                _ => None,
+            };
+            if let Some(stem) = ascii_mapped {
+                if let Some(hd) = read_campaign_hd(&["challenge_img", code, &format!("{stem}.jpg")])
+                    .or_else(|| read_campaign_hd(&["challenge_img", code, &format!("{stem}.png")]))
+                {
+                    return Some(hd);
+                }
+            }
             if let Some(hd) = read_campaign_hd(&["challenge_img", code, file]) {
                 return Some(hd);
+            }
+            if let Some((stem, _ext)) = file.rsplit_once('.') {
+                if let Some(hd) = read_campaign_hd(&["challenge_img", code, &format!("{stem}.jpg")])
+                    .or_else(|| read_campaign_hd(&["challenge_img", code, &format!("{stem}.png")]))
+                {
+                    return Some(hd);
+                }
             }
             let bytes = vfs.read(&format!("stage/challengeReady/{code}/{file}")).ok()?;
             let mime = if file.to_ascii_lowercase().ends_with(".jpg")

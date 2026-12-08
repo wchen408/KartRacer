@@ -3673,14 +3673,33 @@ mod tests {
         assert!(ep.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(ep.contains("初来乍到") && ep.contains("皮蛋") && ep.contains("\"bg\":\"vill5\""));
 
-        // 3b) Multi-language JSON-driven endpoints (`?lang=en` + `/api/i18n/ui?lang=en`)
-        let ui_en = String::from_utf8(raw_http_request(
-            addr,
-            "GET /api/i18n/ui?lang=en HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        ))
-        .unwrap();
-        assert!(ui_en.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(ui_en.contains("\"lang\":\"en\"") && ui_en.contains("\"ui.mode.speed_indi\":\"SPEED SOLO\"") && ui_en.contains("\"village\":\"Village\""));
+        // 3b) Multi-language JSON-driven endpoints (`?lang=en` + `/api/i18n/ui?lang=en|zh-CN`)
+        for (lang_q, expect_map, expect_village) in [("en", "MAP", "Village"), ("zh-CN", "地图", "城镇")] {
+            let resp = String::from_utf8(raw_http_request(
+                addr,
+                &format!("GET /api/i18n/ui?lang={lang_q} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            ))
+            .unwrap();
+            assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"));
+            let (_, body) = resp.split_once("\r\n\r\n").expect("http body");
+            let parsed = kr_store::JsonValue::parse(body)
+                .unwrap_or_else(|e| panic!("/api/i18n/ui?lang={lang_q} returned invalid JSON: {e}"));
+            assert_eq!(parsed.get_str("lang"), Some(lang_q));
+            assert_eq!(
+                parsed.get("strings").and_then(|s| s.get_str("campaign.map")),
+                Some(expect_map)
+            );
+            assert!(
+                parsed
+                    .get("strings")
+                    .and_then(|s| s.get_str("campaign.ep_tag"))
+                    .is_some()
+            );
+            assert_eq!(
+                parsed.get("themes").and_then(|t| t.get_str("village")),
+                Some(expect_village)
+            );
+        }
 
         let lic_en = String::from_utf8(raw_http_request(
             addr,
