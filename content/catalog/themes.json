@@ -1,0 +1,427 @@
+{
+  "schemaVersion": 1,
+  "fallbackTab": {
+    "zh-CN": "其他",
+    "en": "OTHER"
+  },
+  "extraPrefixLabels": {
+    "korea": {
+      "zh-CN": "韩国",
+      "en": "Korea"
+    },
+    "xyy": {
+      "zh-CN": "喜羊羊",
+      "en": "Pleasant Goat"
+    }
+  },
+  "themes": [
+    {
+      "id": "ALL",
+      "prefix": "all",
+      "tab": {
+        "zh-CN": "全部",
+        "en": "ALL"
+      },
+      "full": {
+        "zh-CN": "全部",
+        "en": "All"
+      }
+    },
+    {
+      "id": "VILLAGE",
+      "prefix": "village",
+      "tab": {
+        "zh-CN": "城镇",
+        "en": "VILLAGE"
+      },
+      "full": {
+        "zh-CN": "城镇",
+        "en": "Village"
+      }
+    },
+    {
+      "id": "FOREST",
+      "prefix": "forest",
+      "tab": {
+        "zh-CN": "森林",
+        "en": "FOREST"
+      },
+      "full": {
+        "zh-CN": "森林",
+        "en": "Forest"
+      }
+    },
+    {
+      "id": "DESERT",
+      "prefix": "desert",
+      "tab": {
+        "zh-CN": "沙漠",
+        "en": "DESERT"
+      },
+      "full": {
+        "zh-CN": "沙漠",
+        "en": "Desert"
+      }
+    },
+    {
+      "id": "ICE",
+      "prefix": "ice",
+      "tab": {
+        "zh-CN": "冰河",
+        "en": "ICE"
+      },
+      "full": {
+        "zh-CN": "冰河",
+        "en": "Ice"
+      }
+    },
+    {
+      "id": "TOMB",
+      "prefix": "tomb",
+      "tab": {
+        "zh-CN": "墓地",
+        "en": "TOMB"
+      },
+      "full": {
+        "zh-CN": "墓地",
+        "en": "Tomb"
+      }
+    },
+    {
+      "id": "MINE",
+      "prefix": "mine",
+      "tab": {
+        "zh-CN": "矿山",
+        "en": "MINE"
+      },
+      "full": {
+        "zh-CN": "矿山",
+        "en": "Mine"
+      }
+    },
+    {
+      "id": "NORTHEU",
+      "prefix": "northeu",
+      "tab": {
+        "zh-CN": "太空",
+        "en": "NORTHEU"
+      },
+      "full": {
+        "zh-CN": "太空",
+        "en": "Northeu"
+      }
+    },
+    {
+      "id": "FACTORY",
+      "prefix": "factory",
+      "tab": {
+        "zh-CN": "工厂",
+        "en": "FACTORY"
+      },
+      "full": {
+        "zh-CN": "工厂",
+        "en": "Factory"
+      }
+    },
+    {
+      "id": "PIRATE",
+      "prefix": "pirate",
+      "tab": {
+        "zh-CN": "海盗",
+        "en": "PIRATE"
+      },
+      "full": {
+        "zh-CN": "海盗",
+        "en": "Pirate"
+      }
+    },
+    {
+      "id": "CHINA",
+      "prefix": "china",
+      "tab": {
+        "zh-CN": "华夏",
+        "en": "CHINA"
+      },
+      "full": {
+        "zh-CN": "华夏",
+        "en": "China"
+      }
+    },
+    {
+      "id": "CASTLE",
+      "prefix": "castle",
+      "tab": {
+        "zh-CN": "城堡",
+        "en": "CASTLE"
+      },
+      "full": {
+        "zh-CN": "城堡",
+        "en": "Castle"
+      }
+    },
+    {
+      "id": "MOONHILL",
+      "prefix": "moonhill",
+      "tab": {
+        "zh-CN": "月光",
+        "en": "MOONHILL"
+      },
+      "full": {
+        "zh-CN": "月光",
+        "en": "Moonhill"
+      }
+    },
+    {
+      "id": "GOLD",
+      "prefix": "gold",
+      "tab": {
+        "zh-CN": "黄金",
+        "en": "GOLD"
+      },
+      "full": {
+        "zh-CN": "黄金",
+        "en": "Golden"
+      }
+    },
+    {
+      "id": "FAIRY",
+      "prefix": "fairy",
+      "tab": {
+        "zh-CN": "童话",
+        "en": "FAIRY"
+      },
+      "full": {
+        "zh-CN": "童话",
+        "en": "Fairyland"
+      }
+    },
+    {
+      "id": "NYMPH",
+      "prefix": "nymph",
+      "tab": {
+        "zh-CN": "精灵",
+        "en": "NYMPH"
+      },
+      "full": {
+        "zh-CN": "精灵",
+        "en": "Nymph"
+      }
+    },
+    {
+      "id": "BEACH",
+      "prefix": "beach",
+      "tab": {
+        "zh-CN": "海滨",
+        "en": "BEACH"
+      },
+      "full": {
+        "zh-CN": "海滨",
+        "en": "Beach"
+      }
+    },
+    {
+      "id": "WKC",
+      "prefix": "wkc",
+      "tab": {
+        "zh-CN": "WKC",
+        "en": "WKC"
+      },
+      "full": {
+        "zh-CN": "世界赛道",
+        "en": "WKC"
+      }
+    },
+    {
+      "id": "WORLD",
+      "prefix": "world",
+      "tab": {
+        "zh-CN": "世界",
+        "en": "WORLD"
+      },
+      "full": {
+        "zh-CN": "世界",
+        "en": "World"
+      }
+    },
+    {
+      "id": "JURASSIC",
+      "prefix": "jurassic",
+      "tab": {
+        "zh-CN": "侏罗纪",
+        "en": "JURASSIC"
+      },
+      "full": {
+        "zh-CN": "侏罗纪",
+        "en": "Jurassic"
+      }
+    },
+    {
+      "id": "NEMO",
+      "prefix": "nemo",
+      "tab": {
+        "zh-CN": "积木",
+        "en": "NEMO"
+      },
+      "full": {
+        "zh-CN": "积木",
+        "en": "Nemo"
+      }
+    },
+    {
+      "id": "SWORD",
+      "prefix": "sword",
+      "tab": {
+        "zh-CN": "刀剑",
+        "en": "SWORD"
+      },
+      "full": {
+        "zh-CN": "刀剑",
+        "en": "Sword"
+      }
+    },
+    {
+      "id": "ABYSS",
+      "prefix": "abyss",
+      "tab": {
+        "zh-CN": "深海",
+        "en": "ABYSS"
+      },
+      "full": {
+        "zh-CN": "深海",
+        "en": "Abyss"
+      }
+    },
+    {
+      "id": "GOD",
+      "prefix": "god",
+      "tab": {
+        "zh-CN": "神国",
+        "en": "MYTH"
+      },
+      "full": {
+        "zh-CN": "神之国度",
+        "en": "Myth"
+      }
+    },
+    {
+      "id": "OLYMPOS",
+      "prefix": "olympos",
+      "tab": {
+        "zh-CN": "奥林匹斯",
+        "en": "OLYMPUS"
+      },
+      "full": {
+        "zh-CN": "奥林匹斯",
+        "en": "Olympus"
+      }
+    },
+    {
+      "id": "CAMELOT",
+      "prefix": "camelot",
+      "tab": {
+        "zh-CN": "亚瑟",
+        "en": "CAMELOT"
+      },
+      "full": {
+        "zh-CN": "亚瑟传说",
+        "en": "Camelot"
+      }
+    },
+    {
+      "id": "FENGSHEN",
+      "prefix": "fengshen",
+      "tab": {
+        "zh-CN": "封神",
+        "en": "FENGSHEN"
+      },
+      "full": {
+        "zh-CN": "封神传说",
+        "en": "Fengshen"
+      }
+    },
+    {
+      "id": "MAPLE",
+      "prefix": "maple",
+      "tab": {
+        "zh-CN": "冒险岛",
+        "en": "MAPLE"
+      },
+      "full": {
+        "zh-CN": "冒险岛",
+        "en": "Maple"
+      }
+    },
+    {
+      "id": "MABI",
+      "prefix": "mabi",
+      "tab": {
+        "zh-CN": "洛奇",
+        "en": "MABI"
+      },
+      "full": {
+        "zh-CN": "洛奇",
+        "en": "Mabinogi"
+      }
+    },
+    {
+      "id": "BRODI",
+      "prefix": "brodi",
+      "tab": {
+        "zh-CN": "布罗帝",
+        "en": "BRODI"
+      },
+      "full": {
+        "zh-CN": "布罗帝",
+        "en": "Brodi"
+      }
+    },
+    {
+      "id": "MECHANIC",
+      "prefix": "mechanic",
+      "tab": {
+        "zh-CN": "机械",
+        "en": "MECH"
+      },
+      "full": {
+        "zh-CN": "机械战场",
+        "en": "Mechanic"
+      }
+    },
+    {
+      "id": "STEAM",
+      "prefix": "steam",
+      "tab": {
+        "zh-CN": "蒸汽",
+        "en": "STEAM"
+      },
+      "full": {
+        "zh-CN": "蒸汽朋克",
+        "en": "Steam"
+      }
+    },
+    {
+      "id": "TRANSFORMER",
+      "prefix": "transformer",
+      "tab": {
+        "zh-CN": "变形金刚",
+        "en": "TRANSFORM"
+      },
+      "full": {
+        "zh-CN": "变形金刚",
+        "en": "Transformer"
+      }
+    },
+    {
+      "id": "PARK",
+      "prefix": "park",
+      "tab": {
+        "zh-CN": "游乐园",
+        "en": "PARK"
+      },
+      "full": {
+        "zh-CN": "游乐园",
+        "en": "Park"
+      }
+    }
+  ]
+}

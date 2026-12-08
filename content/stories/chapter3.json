@@ -1,0 +1,6870 @@
+{
+  "schemaVersion": 1,
+  "id": 5,
+  "name": "chapter3",
+  "titleKey": "story.chapter3.title",
+  "subTitleKey": "story.chapter3.subTitle",
+  "descKey": "story.chapter3.desc",
+  "selectImage": "info3",
+  "bgmTheme": "pirate",
+  "mapWidth": 1492,
+  "mapHeight": 502,
+  "startPos": [93, 363],
+  "mapTiles": [
+    {
+      "texture": "map_field_01",
+      "dstX": -20,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    },
+    {
+      "texture": "map_field_02",
+      "dstX": 492,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    },
+    {
+      "texture": "map_field_03",
+      "dstX": 1004,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    }
+  ],
+  "roads": [
+    {
+      "from": 0,
+      "to": 1,
+      "points": [[142,323]]
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "points": [[142,158]]
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "points": [[243,158]]
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "points": [[286,241]]
+    },
+    {
+      "from": 4,
+      "to": 5,
+      "points": [[286,326]]
+    },
+    {
+      "from": 5,
+      "to": 6,
+      "points": [[416,327]]
+    },
+    {
+      "from": 6,
+      "to": 7,
+      "points": [[416,233]]
+    },
+    {
+      "from": 7,
+      "to": 8,
+      "points": [[416,145]]
+    },
+    {
+      "from": 8,
+      "to": 9,
+      "points": [[518,145]]
+    },
+    {
+      "from": 9,
+      "to": 10,
+      "points": [[618,145]]
+    },
+    {
+      "from": 9,
+      "to": 11,
+      "points": [[621,249]]
+    },
+    {
+      "from": 11,
+      "to": 12,
+      "points": [[731,149]]
+    },
+    {
+      "from": 10,
+      "to": 12,
+      "points": [[731,149]]
+    },
+    {
+      "from": 12,
+      "to": 13,
+      "points": [[799,75], [844,76]]
+    },
+    {
+      "from": 13,
+      "to": 14,
+      "points": [[843,182], [876,182]]
+    },
+    {
+      "from": 14,
+      "to": 15,
+      "points": [[967,88]]
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "points": [[972,280]]
+    },
+    {
+      "from": 15,
+      "to": 17,
+      "points": [[1068,188]]
+    },
+    {
+      "from": 16,
+      "to": 17,
+      "points": [[1068,188]]
+    },
+    {
+      "from": 17,
+      "to": 18,
+      "points": [[1139,186]]
+    },
+    {
+      "from": 18,
+      "to": 19,
+      "points": [[1236,97]]
+    },
+    {
+      "from": 19,
+      "to": 20,
+      "points": [[1337,185], [1384,185]]
+    }
+  ],
+  "steps": [
+    {
+      "stepId": 1,
+      "preConditionIds": [],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.1.title",
+      "synopsisKey": "story.chapter3.step.1.synopsis",
+      "howtoClearKey": "story.chapter3.step.1.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.1.prizeLabel",
+      "mapX": 180,
+      "mapY": 365,
+      "visualScene": "scene1",
+      "readyStage": "1-1",
+      "rewardLucci": 495,
+      "rewardRp": 114,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "ice_I02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 19,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.1.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.1.rival.0",
+            "charName": "ethi",
+            "kartId": 19,
+            "difficultyPt": 132,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.0.speaker",
+          "textKey": "story.chapter3.step.1.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.1.speaker",
+          "textKey": "story.chapter3.step.1.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "케피_05"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.2.speaker",
+          "textKey": "story.chapter3.step.1.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.3.speaker",
+          "textKey": "story.chapter3.step.1.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.4.speaker",
+          "textKey": "story.chapter3.step.1.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "ethi",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "에띠_05"
+            },
+            {
+              "id": "kephi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "케피_04"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.5.speaker",
+          "textKey": "story.chapter3.step.1.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "로두마니_측면웃음"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.6.speaker",
+          "textKey": "story.chapter3.step.1.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "로두마니_정면기본"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.1.cs.7.speaker",
+          "textKey": "story.chapter3.step.1.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "로두마니_측면웃음"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 2,
+      "preConditionIds": [1],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter3.step.2.title",
+      "synopsisKey": "story.chapter3.step.2.synopsis",
+      "howtoClearKey": "story.chapter3.step.2.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.2.prizeLabel",
+      "mapX": 182,
+      "mapY": 202,
+      "visualScene": "scene2",
+      "readyStage": "1-2",
+      "rewardLucci": 510,
+      "rewardRp": 118,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "village_I04",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 19,
+        "fixedKartFolder": null,
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter3.step.2.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.2.rival.0",
+            "charName": "kaphae",
+            "kartId": 19,
+            "difficultyPt": 90,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.2.rival.1",
+            "charName": "bazzi",
+            "kartId": 24,
+            "difficultyPt": 80,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.0.speaker",
+          "textKey": "story.chapter3.step.2.cs.0.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.1.speaker",
+          "textKey": "story.chapter3.step.2.cs.1.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "로두마니_정면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.2.speaker",
+          "textKey": "story.chapter3.step.2.cs.2.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "로두마니_정면기본"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "해적부하_측면화냄"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.3.speaker",
+          "textKey": "story.chapter3.step.2.cs.3.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "우니_02"
+            },
+            {
+              "id": "lodumani",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "로두마니_정면기본"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.4.speaker",
+          "textKey": "story.chapter3.step.2.cs.4.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "로두마니_측면놀람"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.5.speaker",
+          "textKey": "story.chapter3.step.2.cs.5.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "우니_05"
+            },
+            {
+              "id": "lodumani",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "로두마니_정면기본"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.6.speaker",
+          "textKey": "story.chapter3.step.2.cs.6.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "로두마니_측면화냄"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.7.speaker",
+          "textKey": "story.chapter3.step.2.cs.7.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "우니_07"
+            },
+            {
+              "id": "lodumani",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "로두마니_정면기본"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.2.cs.8.speaker",
+          "textKey": "story.chapter3.step.2.cs.8.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "lodumani",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "로두마니_정면기본"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "해적부하_측면화냄"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 3,
+      "preConditionIds": [2],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.3.title",
+      "synopsisKey": "story.chapter3.step.3.synopsis",
+      "howtoClearKey": "story.chapter3.step.3.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.3.prizeLabel",
+      "mapX": 283,
+      "mapY": 202,
+      "visualScene": "scene3",
+      "readyStage": "1-3",
+      "rewardLucci": 525,
+      "rewardRp": 122,
+      "mission": {
+        "kind": "drive_practice",
+        "trackId": "village_I01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 24,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.3.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.0.speaker",
+          "textKey": "story.chapter3.step.3.cs.0.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "우니_06"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.1.speaker",
+          "textKey": "story.chapter3.step.3.cs.1.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.2.speaker",
+          "textKey": "story.chapter3.step.3.cs.2.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "디지니_06"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.3.speaker",
+          "textKey": "story.chapter3.step.3.cs.3.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.4.speaker",
+          "textKey": "story.chapter3.step.3.cs.4.text",
+          "chars": [
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.5.speaker",
+          "textKey": "story.chapter3.step.3.cs.5.text",
+          "chars": [
+            {
+              "id": "ethi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "에띠_06"
+            },
+            {
+              "id": "kephi",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "케피_05"
+            },
+            {
+              "id": "uni",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "우니_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.6.speaker",
+          "textKey": "story.chapter3.step.3.cs.6.text",
+          "chars": [
+            {
+              "id": "ethi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "에띠_07"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.7.speaker",
+          "textKey": "story.chapter3.step.3.cs.7.text",
+          "chars": [
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "uni",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "우니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.3.cs.8.speaker",
+          "textKey": "story.chapter3.step.3.cs.8.text",
+          "chars": [
+            {
+              "id": "ethi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "에띠_06"
+            },
+            {
+              "id": "kephi",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "케피_05"
+            },
+            {
+              "id": "uni",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "우니_07"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 4,
+      "preConditionIds": [3],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.4.title",
+      "synopsisKey": "story.chapter3.step.4.synopsis",
+      "howtoClearKey": "story.chapter3.step.4.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.4.prizeLabel",
+      "mapX": 325,
+      "mapY": 284,
+      "visualScene": "scene4",
+      "readyStage": "1-4",
+      "rewardLucci": 540,
+      "rewardRp": 126,
+      "mission": {
+        "kind": "tracing",
+        "trackId": "village_I01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": 1000,
+        "fixedKartId": 24,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.4.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.4.rival.0",
+            "charName": "bazzi",
+            "kartId": 9,
+            "difficultyPt": 112,
+            "team": 1,
+            "startLeadM": 16,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.0.speaker",
+          "textKey": "story.chapter3.step.4.cs.0.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.1.speaker",
+          "textKey": "story.chapter3.step.4.cs.1.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "해적부하_측면화냄"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 1000,
+          "speakerKey": "story.chapter3.step.4.cs.2.speaker",
+          "textKey": "story.chapter3.step.4.cs.2.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "해적부하_측면놀람"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.3.speaker",
+          "textKey": "story.chapter3.step.4.cs.3.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.4.speaker",
+          "textKey": "story.chapter3.step.4.cs.4.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.5.speaker",
+          "textKey": "story.chapter3.step.4.cs.5.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.6.speaker",
+          "textKey": "story.chapter3.step.4.cs.6.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "해적부하_측면놀람"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.7.speaker",
+          "textKey": "story.chapter3.step.4.cs.7.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.8.speaker",
+          "textKey": "story.chapter3.step.4.cs.8.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.9.speaker",
+          "textKey": "story.chapter3.step.4.cs.9.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.4.cs.10.speaker",
+          "textKey": "story.chapter3.step.4.cs.10.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 5,
+      "preConditionIds": [4],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter3.step.5.title",
+      "synopsisKey": "story.chapter3.step.5.synopsis",
+      "howtoClearKey": "story.chapter3.step.5.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.5.prizeLabel",
+      "mapX": 325,
+      "mapY": 370,
+      "visualScene": "scene5",
+      "readyStage": "1-5",
+      "rewardLucci": 555,
+      "rewardRp": 130,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "tomb_I04",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 20,
+        "fixedKartFolder": "saber2",
+        "cubeItems": ["Rocket"],
+        "objectiveKey": "story.chapter3.step.5.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.5.rival.0",
+            "charName": "bazzi",
+            "kartId": 5,
+            "difficultyPt": 110,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.5.cs.0.speaker",
+          "textKey": "story.chapter3.step.5.cs.0.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.5.cs.1.speaker",
+          "textKey": "story.chapter3.step.5.cs.1.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.5.cs.2.speaker",
+          "textKey": "story.chapter3.step.5.cs.2.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.5.cs.3.speaker",
+          "textKey": "story.chapter3.step.5.cs.3.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 6,
+      "preConditionIds": [5],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.6.title",
+      "synopsisKey": "story.chapter3.step.6.synopsis",
+      "howtoClearKey": "story.chapter3.step.6.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.6.prizeLabel",
+      "mapX": 454,
+      "mapY": 365,
+      "visualScene": "scene6",
+      "readyStage": "1-6",
+      "rewardLucci": 570,
+      "rewardRp": 134,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "tomb_I03",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 115000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 20,
+        "fixedKartFolder": "saber2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.6.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.0.speaker",
+          "textKey": "story.chapter3.step.6.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 1000,
+          "speakerKey": "story.chapter3.step.6.cs.1.speaker",
+          "textKey": "story.chapter3.step.6.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.2.speaker",
+          "textKey": "story.chapter3.step.6.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.3.speaker",
+          "textKey": "story.chapter3.step.6.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.4.speaker",
+          "textKey": "story.chapter3.step.6.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.5.speaker",
+          "textKey": "story.chapter3.step.6.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.6.speaker",
+          "textKey": "story.chapter3.step.6.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.7.speaker",
+          "textKey": "story.chapter3.step.6.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.8.speaker",
+          "textKey": "story.chapter3.step.6.cs.8.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.9.speaker",
+          "textKey": "story.chapter3.step.6.cs.9.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.10.speaker",
+          "textKey": "story.chapter3.step.6.cs.10.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.6.cs.11.speaker",
+          "textKey": "story.chapter3.step.6.cs.11.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 7,
+      "preConditionIds": [6],
+      "mode": "multi",
+      "stepType": 15,
+      "titleKey": "story.chapter3.step.7.title",
+      "synopsisKey": "story.chapter3.step.7.synopsis",
+      "howtoClearKey": "story.chapter3.step.7.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.7.prizeLabel",
+      "mapX": 454,
+      "mapY": 273,
+      "visualScene": "scene7",
+      "readyStage": "1-7",
+      "rewardLucci": 585,
+      "rewardRp": 138,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "pirate_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": null,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.7.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.7.rival.0",
+            "charName": "lodumani",
+            "kartId": 8,
+            "difficultyPt": 118,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.7.rival.1",
+            "charName": "dizni",
+            "kartId": 2,
+            "difficultyPt": 102,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.7.rival.2",
+            "charName": "mos",
+            "kartId": 3,
+            "difficultyPt": 93,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.7.cs.0.speaker",
+          "textKey": "story.chapter3.step.7.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.7.cs.1.speaker",
+          "textKey": "story.chapter3.step.7.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.7.cs.2.speaker",
+          "textKey": "story.chapter3.step.7.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.7.cs.3.speaker",
+          "textKey": "story.chapter3.step.7.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "디지니_06"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.7.cs.4.speaker",
+          "textKey": "story.chapter3.step.7.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.7.cs.5.speaker",
+          "textKey": "story.chapter3.step.7.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.7.cs.6.speaker",
+          "textKey": "story.chapter3.step.7.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 8,
+      "preConditionIds": [7],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.8.title",
+      "synopsisKey": "story.chapter3.step.8.synopsis",
+      "howtoClearKey": "story.chapter3.step.8.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.8.prizeLabel",
+      "mapX": 453,
+      "mapY": 186,
+      "visualScene": "scene8",
+      "readyStage": "1-8",
+      "rewardLucci": 600,
+      "rewardRp": 142,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "desert_I05",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 129000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 20,
+        "fixedKartFolder": "saber2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.8.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.8.cs.0.speaker",
+          "textKey": "story.chapter3.step.8.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.8.cs.1.speaker",
+          "textKey": "story.chapter3.step.8.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.8.cs.2.speaker",
+          "textKey": "story.chapter3.step.8.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.8.cs.3.speaker",
+          "textKey": "story.chapter3.step.8.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.8.cs.4.speaker",
+          "textKey": "story.chapter3.step.8.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.8.cs.5.speaker",
+          "textKey": "story.chapter3.step.8.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 9,
+      "preConditionIds": [8],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.9.title",
+      "synopsisKey": "story.chapter3.step.9.synopsis",
+      "howtoClearKey": "story.chapter3.step.9.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.9.prizeLabel",
+      "mapX": 555,
+      "mapY": 186,
+      "visualScene": "scene9",
+      "readyStage": "1-9",
+      "rewardLucci": 615,
+      "rewardRp": 146,
+      "mission": {
+        "kind": "tracing",
+        "trackId": "village_R03",
+        "laps": 1,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": 3000,
+        "fixedKartId": 25,
+        "fixedKartFolder": "cotton3",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.9.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.9.rival.0",
+            "charName": "bazzi",
+            "kartId": 20,
+            "difficultyPt": 112,
+            "team": 1,
+            "startLeadM": 16,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.0.speaker",
+          "textKey": "story.chapter3.step.9.cs.0.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 1000,
+          "speakerKey": "story.chapter3.step.9.cs.1.speaker",
+          "textKey": "story.chapter3.step.9.cs.1.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "해적부하_측면놀람"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.2.speaker",
+          "textKey": "story.chapter3.step.9.cs.2.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.3.speaker",
+          "textKey": "story.chapter3.step.9.cs.3.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 1000,
+          "speakerKey": "story.chapter3.step.9.cs.4.speaker",
+          "textKey": "story.chapter3.step.9.cs.4.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.5.speaker",
+          "textKey": "story.chapter3.step.9.cs.5.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "모스_03"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.6.speaker",
+          "textKey": "story.chapter3.step.9.cs.6.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.7.speaker",
+          "textKey": "story.chapter3.step.9.cs.7.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "모스_05"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.8.speaker",
+          "textKey": "story.chapter3.step.9.cs.8.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.9.speaker",
+          "textKey": "story.chapter3.step.9.cs.9.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.10.speaker",
+          "textKey": "story.chapter3.step.9.cs.10.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.11.speaker",
+          "textKey": "story.chapter3.step.9.cs.11.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.12.speaker",
+          "textKey": "story.chapter3.step.9.cs.12.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "해적부하_측면놀람"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.13.speaker",
+          "textKey": "story.chapter3.step.9.cs.13.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.9.cs.14.speaker",
+          "textKey": "story.chapter3.step.9.cs.14.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 10,
+      "preConditionIds": [9],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.10.title",
+      "synopsisKey": "story.chapter3.step.10.synopsis",
+      "howtoClearKey": "story.chapter3.step.10.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.10.prizeLabel",
+      "mapX": 658,
+      "mapY": 187,
+      "visualScene": "scene10",
+      "readyStage": "1-10",
+      "rewardLucci": 630,
+      "rewardRp": 150,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "desert_I01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 25,
+        "fixedKartFolder": "cotton3",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.10.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.10.rival.0",
+            "charName": "bazzi",
+            "kartId": 20,
+            "difficultyPt": 132,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.0.speaker",
+          "textKey": "story.chapter3.step.10.cs.0.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "해적부하_측면화냄"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.1.speaker",
+          "textKey": "story.chapter3.step.10.cs.1.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.2.speaker",
+          "textKey": "story.chapter3.step.10.cs.2.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.3.speaker",
+          "textKey": "story.chapter3.step.10.cs.3.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.4.speaker",
+          "textKey": "story.chapter3.step.10.cs.4.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.5.speaker",
+          "textKey": "story.chapter3.step.10.cs.5.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.6.speaker",
+          "textKey": "story.chapter3.step.10.cs.6.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.10.cs.7.speaker",
+          "textKey": "story.chapter3.step.10.cs.7.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 11,
+      "preConditionIds": [9],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.11.title",
+      "synopsisKey": "story.chapter3.step.11.synopsis",
+      "howtoClearKey": "story.chapter3.step.11.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.11.prizeLabel",
+      "mapX": 658,
+      "mapY": 294,
+      "visualScene": "scene11",
+      "readyStage": "1-11",
+      "rewardLucci": 645,
+      "rewardRp": 154,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "forest_I04",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 97000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 25,
+        "fixedKartFolder": "cotton3",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.11.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.0.speaker",
+          "textKey": "story.chapter3.step.11.cs.0.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "해적부하_측면화냄"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.1.speaker",
+          "textKey": "story.chapter3.step.11.cs.1.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.2.speaker",
+          "textKey": "story.chapter3.step.11.cs.2.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.3.speaker",
+          "textKey": "story.chapter3.step.11.cs.3.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.4.speaker",
+          "textKey": "story.chapter3.step.11.cs.4.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.5.speaker",
+          "textKey": "story.chapter3.step.11.cs.5.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.6.speaker",
+          "textKey": "story.chapter3.step.11.cs.6.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.11.cs.7.speaker",
+          "textKey": "story.chapter3.step.11.cs.7.text",
+          "chars": [
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 12,
+      "preConditionIds": [10, 11],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter3.step.12.title",
+      "synopsisKey": "story.chapter3.step.12.synopsis",
+      "howtoClearKey": "story.chapter3.step.12.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.12.prizeLabel",
+      "mapX": 771,
+      "mapY": 191,
+      "visualScene": "scene12",
+      "readyStage": "1-12",
+      "rewardLucci": 660,
+      "rewardRp": 158,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "forest_I03",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 5,
+        "fixedKartFolder": "saber1",
+        "cubeItems": ["Rocket"],
+        "objectiveKey": "story.chapter3.step.12.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.12.rival.0",
+            "charName": "uni",
+            "kartId": 25,
+            "difficultyPt": 110,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.12.rival.1",
+            "charName": "ethi",
+            "kartId": 5,
+            "difficultyPt": 120,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.0.speaker",
+          "textKey": "story.chapter3.step.12.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.1.speaker",
+          "textKey": "story.chapter3.step.12.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.2.speaker",
+          "textKey": "story.chapter3.step.12.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.3.speaker",
+          "textKey": "story.chapter3.step.12.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "해적부하_측면웃기"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.4.speaker",
+          "textKey": "story.chapter3.step.12.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.5.speaker",
+          "textKey": "story.chapter3.step.12.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.6.speaker",
+          "textKey": "story.chapter3.step.12.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "해적부하_측면놀람"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.7.speaker",
+          "textKey": "story.chapter3.step.12.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            },
+            {
+              "id": "ethi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "에띠_06"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.8.speaker",
+          "textKey": "story.chapter3.step.12.cs.8.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "해적부하_측면화냄"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.9.speaker",
+          "textKey": "story.chapter3.step.12.cs.9.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            },
+            {
+              "id": "ethi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "에띠_06"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.10.speaker",
+          "textKey": "story.chapter3.step.12.cs.10.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "해적부하_측면놀람"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.11.speaker",
+          "textKey": "story.chapter3.step.12.cs.11.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "모스_05"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.12.speaker",
+          "textKey": "story.chapter3.step.12.cs.12.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            },
+            {
+              "id": "pirate1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "해적부하_측면기본"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.12.cs.13.speaker",
+          "textKey": "story.chapter3.step.12.cs.13.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "pirate1",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "해적부하_측면놀람"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 13,
+      "preConditionIds": [12],
+      "mode": "multi",
+      "stepType": 1,
+      "titleKey": "story.chapter3.step.13.title",
+      "synopsisKey": "story.chapter3.step.13.synopsis",
+      "howtoClearKey": "story.chapter3.step.13.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.13.prizeLabel",
+      "mapX": 884,
+      "mapY": 116,
+      "visualScene": "scene13",
+      "readyStage": "1-13",
+      "rewardLucci": 675,
+      "rewardRp": 162,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "pirate_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": null,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.13.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.13.rival.0",
+            "charName": "lodumani",
+            "kartId": 8,
+            "difficultyPt": 118,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.13.rival.1",
+            "charName": "dizni",
+            "kartId": 2,
+            "difficultyPt": 102,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.13.rival.2",
+            "charName": "mos",
+            "kartId": 3,
+            "difficultyPt": 93,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.0.speaker",
+          "textKey": "story.chapter3.step.13.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.1.speaker",
+          "textKey": "story.chapter3.step.13.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.2.speaker",
+          "textKey": "story.chapter3.step.13.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.3.speaker",
+          "textKey": "story.chapter3.step.13.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "에띠_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.4.speaker",
+          "textKey": "story.chapter3.step.13.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.5.speaker",
+          "textKey": "story.chapter3.step.13.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "에띠_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.6.speaker",
+          "textKey": "story.chapter3.step.13.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.7.speaker",
+          "textKey": "story.chapter3.step.13.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "모스_05"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.8.speaker",
+          "textKey": "story.chapter3.step.13.cs.8.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.9.speaker",
+          "textKey": "story.chapter3.step.13.cs.9.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "에띠_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.10.speaker",
+          "textKey": "story.chapter3.step.13.cs.10.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "모스_06"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.13.cs.11.speaker",
+          "textKey": "story.chapter3.step.13.cs.11.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "ethi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "에띠_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 14,
+      "preConditionIds": [13],
+      "mode": "single",
+      "stepType": 31,
+      "titleKey": "story.chapter3.step.14.title",
+      "synopsisKey": "story.chapter3.step.14.synopsis",
+      "howtoClearKey": "story.chapter3.step.14.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.14.prizeLabel",
+      "mapX": 914,
+      "mapY": 228,
+      "visualScene": "scene14",
+      "readyStage": "1-14",
+      "rewardLucci": 690,
+      "rewardRp": 166,
+      "mission": {
+        "kind": "knockout",
+        "trackId": "desert_I04",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 5,
+        "fixedKartFolder": "saber1",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.14.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.14.rival.0",
+            "charName": "uni",
+            "kartId": 25,
+            "difficultyPt": 130,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.14.rival.1",
+            "charName": "ethi",
+            "kartId": 5,
+            "difficultyPt": 138,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.14.rival.2",
+            "charName": "bazzi",
+            "kartId": 5,
+            "difficultyPt": 146,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.0.speaker",
+          "textKey": "story.chapter3.step.14.cs.0.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "모스_02"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.1.speaker",
+          "textKey": "story.chapter3.step.14.cs.1.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.2.speaker",
+          "textKey": "story.chapter3.step.14.cs.2.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "모스_05"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.3.speaker",
+          "textKey": "story.chapter3.step.14.cs.3.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.4.speaker",
+          "textKey": "story.chapter3.step.14.cs.4.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.5.speaker",
+          "textKey": "story.chapter3.step.14.cs.5.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "케피_04"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.6.speaker",
+          "textKey": "story.chapter3.step.14.cs.6.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.14.cs.7.speaker",
+          "textKey": "story.chapter3.step.14.cs.7.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "모스_06"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 15,
+      "preConditionIds": [14],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter3.step.15.title",
+      "synopsisKey": "story.chapter3.step.15.synopsis",
+      "howtoClearKey": "story.chapter3.step.15.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.15.prizeLabel",
+      "mapX": 1007,
+      "mapY": 132,
+      "visualScene": "scene15",
+      "readyStage": "1-15",
+      "rewardLucci": 705,
+      "rewardRp": 170,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "desert_I01",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 5,
+        "fixedKartFolder": "saber1",
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter3.step.15.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.15.rival.0",
+            "charName": "uni",
+            "kartId": 20,
+            "difficultyPt": 90,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.15.rival.1",
+            "charName": "ethi",
+            "kartId": 25,
+            "difficultyPt": 92,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.15.rival.2",
+            "charName": "bazzi",
+            "kartId": 5,
+            "difficultyPt": 88,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.15.rival.3",
+            "charName": "mos",
+            "kartId": 10,
+            "difficultyPt": 86,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.0.speaker",
+          "textKey": "story.chapter3.step.15.cs.0.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "모스_03"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.1.speaker",
+          "textKey": "story.chapter3.step.15.cs.1.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.2.speaker",
+          "textKey": "story.chapter3.step.15.cs.2.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.3.speaker",
+          "textKey": "story.chapter3.step.15.cs.3.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.4.speaker",
+          "textKey": "story.chapter3.step.15.cs.4.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "모스_02"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.5.speaker",
+          "textKey": "story.chapter3.step.15.cs.5.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.6.speaker",
+          "textKey": "story.chapter3.step.15.cs.6.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "모스_06"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.7.speaker",
+          "textKey": "story.chapter3.step.15.cs.7.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.15.cs.8.speaker",
+          "textKey": "story.chapter3.step.15.cs.8.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 16,
+      "preConditionIds": [14],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter3.step.16.title",
+      "synopsisKey": "story.chapter3.step.16.synopsis",
+      "howtoClearKey": "story.chapter3.step.16.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.16.prizeLabel",
+      "mapX": 1011,
+      "mapY": 325,
+      "visualScene": "scene16",
+      "readyStage": "1-16",
+      "rewardLucci": 720,
+      "rewardRp": 174,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "ice_I02",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 5,
+        "fixedKartFolder": "saber1",
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter3.step.16.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.16.rival.0",
+            "charName": "uni",
+            "kartId": 20,
+            "difficultyPt": 90,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.16.rival.1",
+            "charName": "ethi",
+            "kartId": 25,
+            "difficultyPt": 92,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.16.rival.2",
+            "charName": "bazzi",
+            "kartId": 5,
+            "difficultyPt": 88,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter3.step.16.rival.3",
+            "charName": "mos",
+            "kartId": 10,
+            "difficultyPt": 96,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.0.speaker",
+          "textKey": "story.chapter3.step.16.cs.0.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "모스_03"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.1.speaker",
+          "textKey": "story.chapter3.step.16.cs.1.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.2.speaker",
+          "textKey": "story.chapter3.step.16.cs.2.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.3.speaker",
+          "textKey": "story.chapter3.step.16.cs.3.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.4.speaker",
+          "textKey": "story.chapter3.step.16.cs.4.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "모스_02"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.5.speaker",
+          "textKey": "story.chapter3.step.16.cs.5.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.6.speaker",
+          "textKey": "story.chapter3.step.16.cs.6.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "모스_06"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.7.speaker",
+          "textKey": "story.chapter3.step.16.cs.7.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "des1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.16.cs.8.speaker",
+          "textKey": "story.chapter3.step.16.cs.8.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 17,
+      "preConditionIds": [15, 16],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.17.title",
+      "synopsisKey": "story.chapter3.step.17.synopsis",
+      "howtoClearKey": "story.chapter3.step.17.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.17.prizeLabel",
+      "mapX": 1106,
+      "mapY": 227,
+      "visualScene": "scene17",
+      "readyStage": "1-17",
+      "rewardLucci": 735,
+      "rewardRp": 178,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "desert_I02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 5,
+        "fixedKartFolder": "saber1",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.17.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.17.rival.0",
+            "charName": "bazzi",
+            "kartId": 10,
+            "difficultyPt": 132,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.0.speaker",
+          "textKey": "story.chapter3.step.17.cs.0.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "모스_02"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.1.speaker",
+          "textKey": "story.chapter3.step.17.cs.1.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.2.speaker",
+          "textKey": "story.chapter3.step.17.cs.2.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "모스_06"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.3.speaker",
+          "textKey": "story.chapter3.step.17.cs.3.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "케피_02"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.4.speaker",
+          "textKey": "story.chapter3.step.17.cs.4.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.5.speaker",
+          "textKey": "story.chapter3.step.17.cs.5.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "모스_05"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.6.speaker",
+          "textKey": "story.chapter3.step.17.cs.6.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.7.speaker",
+          "textKey": "story.chapter3.step.17.cs.7.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "케피_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.8.speaker",
+          "textKey": "story.chapter3.step.17.cs.8.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "의문라이더_측면"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.9.speaker",
+          "textKey": "story.chapter3.step.17.cs.9.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.10.speaker",
+          "textKey": "story.chapter3.step.17.cs.10.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "의문라이더_측면"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.11.speaker",
+          "textKey": "story.chapter3.step.17.cs.11.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.12.speaker",
+          "textKey": "story.chapter3.step.17.cs.12.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "des2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.17.cs.13.speaker",
+          "textKey": "story.chapter3.step.17.cs.13.text",
+          "chars": [
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 18,
+      "preConditionIds": [17],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter3.step.18.title",
+      "synopsisKey": "story.chapter3.step.18.synopsis",
+      "howtoClearKey": "story.chapter3.step.18.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.18.prizeLabel",
+      "mapX": 1177,
+      "mapY": 227,
+      "visualScene": "scene18",
+      "readyStage": "1-18",
+      "rewardLucci": 750,
+      "rewardRp": 182,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "forest_I05",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": ["Rocket", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter3.step.18.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.18.rival.0",
+            "charName": "bazzi",
+            "kartId": 10,
+            "difficultyPt": 80,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.0.speaker",
+          "textKey": "story.chapter3.step.18.cs.0.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.1.speaker",
+          "textKey": "story.chapter3.step.18.cs.1.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.2.speaker",
+          "textKey": "story.chapter3.step.18.cs.2.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "모스_04"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.3.speaker",
+          "textKey": "story.chapter3.step.18.cs.3.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.4.speaker",
+          "textKey": "story.chapter3.step.18.cs.4.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.5.speaker",
+          "textKey": "story.chapter3.step.18.cs.5.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "의문라이더_측면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.6.speaker",
+          "textKey": "story.chapter3.step.18.cs.6.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.7.speaker",
+          "textKey": "story.chapter3.step.18.cs.7.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "for1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.18.cs.8.speaker",
+          "textKey": "story.chapter3.step.18.cs.8.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 19,
+      "preConditionIds": [18],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.19.title",
+      "synopsisKey": "story.chapter3.step.19.synopsis",
+      "howtoClearKey": "story.chapter3.step.19.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.19.prizeLabel",
+      "mapX": 1275,
+      "mapY": 135,
+      "visualScene": "scene19",
+      "readyStage": "1-19",
+      "rewardLucci": 765,
+      "rewardRp": 186,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "tomb_R01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 123000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.19.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.0.speaker",
+          "textKey": "story.chapter3.step.19.cs.0.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.1.speaker",
+          "textKey": "story.chapter3.step.19.cs.1.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.2.speaker",
+          "textKey": "story.chapter3.step.19.cs.2.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "의문라이더_측면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.3.speaker",
+          "textKey": "story.chapter3.step.19.cs.3.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.4.speaker",
+          "textKey": "story.chapter3.step.19.cs.4.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 1000,
+          "speakerKey": "story.chapter3.step.19.cs.5.speaker",
+          "textKey": "story.chapter3.step.19.cs.5.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.6.speaker",
+          "textKey": "story.chapter3.step.19.cs.6.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "케피_05"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.7.speaker",
+          "textKey": "story.chapter3.step.19.cs.7.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.8.speaker",
+          "textKey": "story.chapter3.step.19.cs.8.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.9.speaker",
+          "textKey": "story.chapter3.step.19.cs.9.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "모스_02"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.19.cs.10.speaker",
+          "textKey": "story.chapter3.step.19.cs.10.text",
+          "chars": [
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 20,
+      "preConditionIds": [19],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter3.step.20.title",
+      "synopsisKey": "story.chapter3.step.20.synopsis",
+      "howtoClearKey": "story.chapter3.step.20.howtoClear",
+      "prizeLabelKey": "story.chapter3.step.20.prizeLabel",
+      "mapX": 1423,
+      "mapY": 228,
+      "visualScene": "scene20",
+      "readyStage": "1-20",
+      "rewardLucci": 2200,
+      "rewardRp": 370,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "ice_R02",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter3.step.20.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter3.step.20.rival.0",
+            "charName": "bazzi",
+            "kartId": 10,
+            "difficultyPt": 132,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.0.speaker",
+          "textKey": "story.chapter3.step.20.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.1.speaker",
+          "textKey": "story.chapter3.step.20.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.2.speaker",
+          "textKey": "story.chapter3.step.20.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "모스_05"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.3.speaker",
+          "textKey": "story.chapter3.step.20.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.4.speaker",
+          "textKey": "story.chapter3.step.20.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "모스_07"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.5.speaker",
+          "textKey": "story.chapter3.step.20.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.6.speaker",
+          "textKey": "story.chapter3.step.20.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "케피_05"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.7.speaker",
+          "textKey": "story.chapter3.step.20.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "모스_08"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.8.speaker",
+          "textKey": "story.chapter3.step.20.cs.8.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.9.speaker",
+          "textKey": "story.chapter3.step.20.cs.9.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "의문라이더_측면"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.10.speaker",
+          "textKey": "story.chapter3.step.20.cs.10.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        },
+        {
+          "bg": "ice1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter3.step.20.cs.11.speaker",
+          "textKey": "story.chapter3.step.20.cs.11.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "kephi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "케피_01"
+            },
+            {
+              "id": "mos",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "모스_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "mysteryMan",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "의문라이더_정면"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

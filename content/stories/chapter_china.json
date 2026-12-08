@@ -1,0 +1,4462 @@
+{
+  "schemaVersion": 1,
+  "id": 4,
+  "name": "chapter_china",
+  "titleKey": "story.chapter_china.title",
+  "subTitleKey": "story.chapter_china.subTitle",
+  "descKey": "story.chapter_china.desc",
+  "selectImage": "info_china",
+  "bgmTheme": "china",
+  "mapWidth": 1492,
+  "mapHeight": 502,
+  "startPos": [103, 270],
+  "mapTiles": [
+    {
+      "texture": "map_field_01",
+      "dstX": -20,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    },
+    {
+      "texture": "map_field_02",
+      "dstX": 492,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    },
+    {
+      "texture": "map_field_03",
+      "dstX": 1004,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    }
+  ],
+  "roads": [
+    {
+      "from": null,
+      "to": 1,
+      "points": [[171,228]]
+    },
+    {
+      "from": null,
+      "to": 2,
+      "points": [[241,303]]
+    },
+    {
+      "from": null,
+      "to": 3,
+      "points": [[342,303]]
+    },
+    {
+      "from": null,
+      "to": 4,
+      "points": [[342,180]]
+    },
+    {
+      "from": null,
+      "to": 5,
+      "points": [[472,180]]
+    },
+    {
+      "from": null,
+      "to": 6,
+      "points": [[472,303]]
+    },
+    {
+      "from": null,
+      "to": 7,
+      "points": [[562,212]]
+    },
+    {
+      "from": null,
+      "to": 8,
+      "points": [[675,99]]
+    },
+    {
+      "from": 7,
+      "to": 9,
+      "points": [[675,321]]
+    },
+    {
+      "from": 8,
+      "to": 10,
+      "points": [[782,212]]
+    },
+    {
+      "from": null,
+      "to": 10,
+      "points": [[782,212]]
+    },
+    {
+      "from": null,
+      "to": 11,
+      "points": [[820,212], [820,62]]
+    },
+    {
+      "from": null,
+      "to": 12,
+      "points": [[883,62], [883,213]]
+    },
+    {
+      "from": null,
+      "to": 13,
+      "points": [[959,298]]
+    },
+    {
+      "from": null,
+      "to": 14,
+      "points": [[1048,298]]
+    },
+    {
+      "from": null,
+      "to": 15,
+      "points": [[1048,190]]
+    },
+    {
+      "from": null,
+      "to": 16,
+      "points": [[1048,80]]
+    },
+    {
+      "from": null,
+      "to": 17,
+      "points": [[1090,80], [1113,158]]
+    },
+    {
+      "from": null,
+      "to": 18,
+      "points": [[1218,63]]
+    },
+    {
+      "from": 17,
+      "to": 19,
+      "points": [[1218,263]]
+    },
+    {
+      "from": 18,
+      "to": 20,
+      "points": [[1322,158]]
+    },
+    {
+      "from": null,
+      "to": 20,
+      "points": [[1322,158]]
+    }
+  ],
+  "steps": [
+    {
+      "stepId": 1,
+      "preConditionIds": [],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.1.title",
+      "synopsisKey": "story.chapter_china.step.1.synopsis",
+      "howtoClearKey": "story.chapter_china.step.1.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.1.prizeLabel",
+      "mapX": 208,
+      "mapY": 273,
+      "visualScene": "scene1",
+      "readyStage": "1-1",
+      "rewardLucci": 455,
+      "rewardRp": 104,
+      "mission": {
+        "kind": "drive_practice",
+        "trackId": "china_I01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 19,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.1.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.1.cs.0.speaker",
+          "textKey": "story.chapter_china.step.1.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.1.cs.1.speaker",
+          "textKey": "story.chapter_china.step.1.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.1.cs.2.speaker",
+          "textKey": "story.chapter_china.step.1.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "배찌_03"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.1.cs.3.speaker",
+          "textKey": "story.chapter_china.step.1.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 2,
+      "preConditionIds": [1],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.2.title",
+      "synopsisKey": "story.chapter_china.step.2.synopsis",
+      "howtoClearKey": "story.chapter_china.step.2.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.2.prizeLabel",
+      "mapX": 278,
+      "mapY": 348,
+      "visualScene": "scene2",
+      "readyStage": "1-2",
+      "rewardLucci": 470,
+      "rewardRp": 108,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "china_I01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 133000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 19,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.2.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.2.cs.0.speaker",
+          "textKey": "story.chapter_china.step.2.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.2.cs.1.speaker",
+          "textKey": "story.chapter_china.step.2.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "dizini",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "배찌_05"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.2.cs.2.speaker",
+          "textKey": "story.chapter_china.step.2.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "wenwen_04"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.2.cs.3.speaker",
+          "textKey": "story.chapter_china.step.2.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "배찌_05"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.2.cs.4.speaker",
+          "textKey": "story.chapter_china.step.2.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "wenwen_07"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.2.cs.5.speaker",
+          "textKey": "story.chapter_china.step.2.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 3,
+      "preConditionIds": [2],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.3.title",
+      "synopsisKey": "story.chapter_china.step.3.synopsis",
+      "howtoClearKey": "story.chapter_china.step.3.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.3.prizeLabel",
+      "mapX": 379,
+      "mapY": 348,
+      "visualScene": "scene3",
+      "readyStage": "1-3",
+      "rewardLucci": 485,
+      "rewardRp": 112,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "village_I05",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 24,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.3.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.3.rival.0",
+            "charName": "bazzi",
+            "kartId": 9,
+            "difficultyPt": 122,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.3.cs.0.speaker",
+          "textKey": "story.chapter_china.step.3.cs.0.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "wenwen_05"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.3.cs.1.speaker",
+          "textKey": "story.chapter_china.step.3.cs.1.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.3.cs.2.speaker",
+          "textKey": "story.chapter_china.step.3.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "배찌_05"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.3.cs.3.speaker",
+          "textKey": "story.chapter_china.step.3.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "wenwen_02"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.3.cs.4.speaker",
+          "textKey": "story.chapter_china.step.3.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "sharming_03"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.3.cs.5.speaker",
+          "textKey": "story.chapter_china.step.3.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 4,
+      "preConditionIds": [3],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter_china.step.4.title",
+      "synopsisKey": "story.chapter_china.step.4.synopsis",
+      "howtoClearKey": "story.chapter_china.step.4.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.4.prizeLabel",
+      "mapX": 379,
+      "mapY": 225,
+      "visualScene": "scene4",
+      "readyStage": "1-4",
+      "rewardLucci": 500,
+      "rewardRp": 116,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_S01",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 14,
+        "fixedKartFolder": null,
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter_china.step.4.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.4.rival.0",
+            "charName": "bazzi",
+            "kartId": 9,
+            "difficultyPt": 84,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.4.rival.1",
+            "charName": "dizni",
+            "kartId": 134,
+            "difficultyPt": 80,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.4.cs.0.speaker",
+          "textKey": "story.chapter_china.step.4.cs.0.text",
+          "chars": [
+            {
+              "id": "sharming",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "sharming_01"
+            }
+          ]
+        },
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.4.cs.1.speaker",
+          "textKey": "story.chapter_china.step.4.cs.1.text",
+          "chars": [
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.4.cs.2.speaker",
+          "textKey": "story.chapter_china.step.4.cs.2.text",
+          "chars": [
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "rick_04"
+            }
+          ]
+        },
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.4.cs.3.speaker",
+          "textKey": "story.chapter_china.step.4.cs.3.text",
+          "chars": [
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        },
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.4.cs.4.speaker",
+          "textKey": "story.chapter_china.step.4.cs.4.text",
+          "chars": [
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rick_02"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.4.cs.5.speaker",
+          "textKey": "story.chapter_china.step.4.cs.5.text",
+          "chars": [
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 5,
+      "preConditionIds": [4],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.5.title",
+      "synopsisKey": "story.chapter_china.step.5.synopsis",
+      "howtoClearKey": "story.chapter_china.step.5.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.5.prizeLabel",
+      "mapX": 509,
+      "mapY": 225,
+      "visualScene": "scene5",
+      "readyStage": "1-5",
+      "rewardLucci": 515,
+      "rewardRp": 120,
+      "mission": {
+        "kind": "delivery",
+        "trackId": "desert_I02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 138000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 4,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 4,
+        "fixedKartFolder": "marathon1",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.5.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "des3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.5.cs.0.speaker",
+          "textKey": "story.chapter_china.step.5.cs.0.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rick_02"
+            }
+          ]
+        },
+        {
+          "bg": "des3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.5.cs.1.speaker",
+          "textKey": "story.chapter_china.step.5.cs.1.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        },
+        {
+          "bg": "des3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.5.cs.2.speaker",
+          "textKey": "story.chapter_china.step.5.cs.2.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "sharming_02"
+            }
+          ]
+        },
+        {
+          "bg": "des3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.5.cs.3.speaker",
+          "textKey": "story.chapter_china.step.5.cs.3.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "des3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.5.cs.4.speaker",
+          "textKey": "story.chapter_china.step.5.cs.4.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 6,
+      "preConditionIds": [5],
+      "mode": "multi",
+      "stepType": 1,
+      "titleKey": "story.chapter_china.step.6.title",
+      "synopsisKey": "story.chapter_china.step.6.synopsis",
+      "howtoClearKey": "story.chapter_china.step.6.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.6.prizeLabel",
+      "mapX": 509,
+      "mapY": 348,
+      "visualScene": "scene6",
+      "readyStage": "1-6",
+      "rewardLucci": 530,
+      "rewardRp": 124,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": null,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.6.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.6.rival.0",
+            "charName": "uni",
+            "kartId": 8,
+            "difficultyPt": 110,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.6.rival.1",
+            "charName": "dizni",
+            "kartId": 2,
+            "difficultyPt": 96,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.6.rival.2",
+            "charName": "mos",
+            "kartId": 3,
+            "difficultyPt": 88,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.6.cs.0.speaker",
+          "textKey": "story.chapter_china.step.6.cs.0.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "wenwen_03"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.6.cs.1.speaker",
+          "textKey": "story.chapter_china.step.6.cs.1.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.6.cs.2.speaker",
+          "textKey": "story.chapter_china.step.6.cs.2.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.6.cs.3.speaker",
+          "textKey": "story.chapter_china.step.6.cs.3.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.6.cs.4.speaker",
+          "textKey": "story.chapter_china.step.6.cs.4.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "wenwen_03"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 7,
+      "preConditionIds": [6],
+      "mode": "single",
+      "stepType": 31,
+      "titleKey": "story.chapter_china.step.7.title",
+      "synopsisKey": "story.chapter_china.step.7.synopsis",
+      "howtoClearKey": "story.chapter_china.step.7.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.7.prizeLabel",
+      "mapX": 599,
+      "mapY": 257,
+      "visualScene": "scene7",
+      "readyStage": "1-7",
+      "rewardLucci": 545,
+      "rewardRp": 128,
+      "mission": {
+        "kind": "knockout",
+        "trackId": "china_R01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 134,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.7.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.7.rival.0",
+            "charName": "bazzi",
+            "kartId": 3,
+            "difficultyPt": 120,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.7.rival.1",
+            "charName": "bazzi",
+            "kartId": 8,
+            "difficultyPt": 128,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.7.cs.0.speaker",
+          "textKey": "story.chapter_china.step.7.cs.0.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "wenwen_06"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.7.cs.1.speaker",
+          "textKey": "story.chapter_china.step.7.cs.1.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.7.cs.2.speaker",
+          "textKey": "story.chapter_china.step.7.cs.2.text",
+          "chars": [
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "zindaru_07"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 8,
+      "preConditionIds": [7],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.8.title",
+      "synopsisKey": "story.chapter_china.step.8.synopsis",
+      "howtoClearKey": "story.chapter_china.step.8.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.8.prizeLabel",
+      "mapX": 712,
+      "mapY": 144,
+      "visualScene": "scene8",
+      "readyStage": "1-8",
+      "rewardLucci": 560,
+      "rewardRp": 132,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "china_I02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 129000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 14,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.8.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.8.cs.0.speaker",
+          "textKey": "story.chapter_china.step.8.cs.0.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            }
+          ]
+        },
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.8.cs.1.speaker",
+          "textKey": "story.chapter_china.step.8.cs.1.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "china3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.8.cs.2.speaker",
+          "textKey": "story.chapter_china.step.8.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 9,
+      "preConditionIds": [7],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.9.title",
+      "synopsisKey": "story.chapter_china.step.9.synopsis",
+      "howtoClearKey": "story.chapter_china.step.9.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.9.prizeLabel",
+      "mapX": 712,
+      "mapY": 366,
+      "visualScene": "scene9",
+      "readyStage": "1-9",
+      "rewardLucci": 575,
+      "rewardRp": 136,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_I02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 24,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.9.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.9.rival.0",
+            "charName": "bazzi",
+            "kartId": 9,
+            "difficultyPt": 122,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.9.cs.0.speaker",
+          "textKey": "story.chapter_china.step.9.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.9.cs.1.speaker",
+          "textKey": "story.chapter_china.step.9.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "wenwen_05"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.9.cs.2.speaker",
+          "textKey": "story.chapter_china.step.9.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zindaru_01"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.9.cs.3.speaker",
+          "textKey": "story.chapter_china.step.9.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.9.cs.4.speaker",
+          "textKey": "story.chapter_china.step.9.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "zindaru_07"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 10,
+      "preConditionIds": [8, 9],
+      "mode": "single",
+      "stepType": 32,
+      "titleKey": "story.chapter_china.step.10.title",
+      "synopsisKey": "story.chapter_china.step.10.synopsis",
+      "howtoClearKey": "story.chapter_china.step.10.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.10.prizeLabel",
+      "mapX": 819,
+      "mapY": 257,
+      "visualScene": "scene10",
+      "readyStage": "1-10",
+      "rewardLucci": 590,
+      "rewardRp": 140,
+      "mission": {
+        "kind": "checkpoint",
+        "trackId": "forest_S03",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 12000,
+        "checkpointBonusesMs": [
+          13000,
+          13000,
+          12000,
+          15000,
+          10000,
+          12000,
+          12000,
+          15000,
+          9000,
+          1000
+        ],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 9,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.10.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "for2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.10.cs.0.speaker",
+          "textKey": "story.chapter_china.step.10.cs.0.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "zindaru_05"
+            }
+          ]
+        },
+        {
+          "bg": "for2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.10.cs.1.speaker",
+          "textKey": "story.chapter_china.step.10.cs.1.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "for2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.10.cs.2.speaker",
+          "textKey": "story.chapter_china.step.10.cs.2.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "wenwen_02"
+            }
+          ]
+        },
+        {
+          "bg": "for2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.10.cs.3.speaker",
+          "textKey": "story.chapter_china.step.10.cs.3.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 11,
+      "preConditionIds": [10],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.11.title",
+      "synopsisKey": "story.chapter_china.step.11.synopsis",
+      "howtoClearKey": "story.chapter_china.step.11.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.11.prizeLabel",
+      "mapX": 857,
+      "mapY": 107,
+      "visualScene": "scene11",
+      "readyStage": "1-11",
+      "rewardLucci": 605,
+      "rewardRp": 144,
+      "mission": {
+        "kind": "tracing",
+        "trackId": "ice_I05",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": 1000,
+        "fixedKartId": 134,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.11.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.11.rival.0",
+            "charName": "bazzi",
+            "kartId": 9,
+            "difficultyPt": 104,
+            "team": 1,
+            "startLeadM": 16,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "ice2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.11.cs.0.speaker",
+          "textKey": "story.chapter_china.step.11.cs.0.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "ice2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.11.cs.1.speaker",
+          "textKey": "story.chapter_china.step.11.cs.1.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "wenwen_06"
+            }
+          ]
+        },
+        {
+          "bg": "ice2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.11.cs.2.speaker",
+          "textKey": "story.chapter_china.step.11.cs.2.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            }
+          ]
+        },
+        {
+          "bg": "ice2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.11.cs.3.speaker",
+          "textKey": "story.chapter_china.step.11.cs.3.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "ice2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.11.cs.4.speaker",
+          "textKey": "story.chapter_china.step.11.cs.4.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 12,
+      "preConditionIds": [11],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter_china.step.12.title",
+      "synopsisKey": "story.chapter_china.step.12.synopsis",
+      "howtoClearKey": "story.chapter_china.step.12.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.12.prizeLabel",
+      "mapX": 920,
+      "mapY": 258,
+      "visualScene": "scene12",
+      "readyStage": "1-12",
+      "rewardLucci": 620,
+      "rewardRp": 148,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_I01",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 14,
+        "fixedKartFolder": null,
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter_china.step.12.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.12.rival.0",
+            "charName": "bazzi",
+            "kartId": 3,
+            "difficultyPt": 94,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.12.rival.1",
+            "charName": "bazzi",
+            "kartId": 14,
+            "difficultyPt": 98,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.12.cs.0.speaker",
+          "textKey": "story.chapter_china.step.12.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.12.cs.1.speaker",
+          "textKey": "story.chapter_china.step.12.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "sharming_04"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.12.cs.2.speaker",
+          "textKey": "story.chapter_china.step.12.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "배찌_05"
+            }
+          ]
+        },
+        {
+          "bg": "china2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.12.cs.3.speaker",
+          "textKey": "story.chapter_china.step.12.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "sharming_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 13,
+      "preConditionIds": [12],
+      "mode": "single",
+      "stepType": 32,
+      "titleKey": "story.chapter_china.step.13.title",
+      "synopsisKey": "story.chapter_china.step.13.synopsis",
+      "howtoClearKey": "story.chapter_china.step.13.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.13.prizeLabel",
+      "mapX": 996,
+      "mapY": 343,
+      "visualScene": "scene13",
+      "readyStage": "1-13",
+      "rewardLucci": 635,
+      "rewardRp": 152,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": null,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.13.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.13.rival.0",
+            "charName": "uni",
+            "kartId": 8,
+            "difficultyPt": 110,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.13.rival.1",
+            "charName": "dizni",
+            "kartId": 2,
+            "difficultyPt": 96,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.13.rival.2",
+            "charName": "mos",
+            "kartId": 3,
+            "difficultyPt": 88,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.13.cs.0.speaker",
+          "textKey": "story.chapter_china.step.13.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.13.cs.1.speaker",
+          "textKey": "story.chapter_china.step.13.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "wenwen_06"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.13.cs.2.speaker",
+          "textKey": "story.chapter_china.step.13.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 14,
+      "preConditionIds": [13],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.14.title",
+      "synopsisKey": "story.chapter_china.step.14.synopsis",
+      "howtoClearKey": "story.chapter_china.step.14.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.14.prizeLabel",
+      "mapX": 1085,
+      "mapY": 343,
+      "visualScene": "scene14",
+      "readyStage": "1-14",
+      "rewardLucci": 650,
+      "rewardRp": 156,
+      "mission": {
+        "kind": "delivery",
+        "trackId": "mine_I02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 120000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 6,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 9,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.14.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "mine1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.14.cs.0.speaker",
+          "textKey": "story.chapter_china.step.14.cs.0.text",
+          "chars": []
+        },
+        {
+          "bg": "mine1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.14.cs.1.speaker",
+          "textKey": "story.chapter_china.step.14.cs.1.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "디지니_05"
+            }
+          ]
+        },
+        {
+          "bg": "mine1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.14.cs.2.speaker",
+          "textKey": "story.chapter_china.step.14.cs.2.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "wenwen_03"
+            }
+          ]
+        },
+        {
+          "bg": "mine1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.14.cs.3.speaker",
+          "textKey": "story.chapter_china.step.14.cs.3.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 15,
+      "preConditionIds": [14],
+      "mode": "single",
+      "stepType": 31,
+      "titleKey": "story.chapter_china.step.15.title",
+      "synopsisKey": "story.chapter_china.step.15.synopsis",
+      "howtoClearKey": "story.chapter_china.step.15.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.15.prizeLabel",
+      "mapX": 1085,
+      "mapY": 235,
+      "visualScene": "scene15",
+      "readyStage": "1-15",
+      "rewardLucci": 665,
+      "rewardRp": 160,
+      "mission": {
+        "kind": "knockout",
+        "trackId": "china_I02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 20,
+        "fixedKartFolder": "saber2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.15.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.15.rival.0",
+            "charName": "bazzi",
+            "kartId": 241,
+            "difficultyPt": 120,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.15.rival.1",
+            "charName": "bazzi",
+            "kartId": 10,
+            "difficultyPt": 128,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.15.rival.2",
+            "charName": "dao",
+            "kartId": 15,
+            "difficultyPt": 136,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.15.cs.0.speaker",
+          "textKey": "story.chapter_china.step.15.cs.0.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.15.cs.1.speaker",
+          "textKey": "story.chapter_china.step.15.cs.1.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.15.cs.2.speaker",
+          "textKey": "story.chapter_china.step.15.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.15.cs.3.speaker",
+          "textKey": "story.chapter_china.step.15.cs.3.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "wenwen_06"
+            }
+          ]
+        },
+        {
+          "bg": "china4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.15.cs.4.speaker",
+          "textKey": "story.chapter_china.step.15.cs.4.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 16,
+      "preConditionIds": [15],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter_china.step.16.title",
+      "synopsisKey": "story.chapter_china.step.16.synopsis",
+      "howtoClearKey": "story.chapter_china.step.16.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.16.prizeLabel",
+      "mapX": 1085,
+      "mapY": 125,
+      "visualScene": "scene16",
+      "readyStage": "1-16",
+      "rewardLucci": 680,
+      "rewardRp": 164,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_I01",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 5,
+        "fixedKartFolder": "saber1",
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter_china.step.16.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.16.rival.0",
+            "charName": "bazzi",
+            "kartId": 241,
+            "difficultyPt": 98,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.16.rival.1",
+            "charName": "dizni",
+            "kartId": 241,
+            "difficultyPt": 94,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.16.rival.2",
+            "charName": "bazzi",
+            "kartId": 241,
+            "difficultyPt": 98,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.16.cs.0.speaker",
+          "textKey": "story.chapter_china.step.16.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.16.cs.1.speaker",
+          "textKey": "story.chapter_china.step.16.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "wenwen",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "wenwen_06"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.16.cs.2.speaker",
+          "textKey": "story.chapter_china.step.16.cs.2.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "rick_04"
+            },
+            {
+              "id": "sharming",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "sharming_04"
+            },
+            {
+              "id": "hantao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "hantao_03"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.16.cs.3.speaker",
+          "textKey": "story.chapter_china.step.16.cs.3.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "hantao_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "배찌_02"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.16.cs.4.speaker",
+          "textKey": "story.chapter_china.step.16.cs.4.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "hantao_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.16.cs.5.speaker",
+          "textKey": "story.chapter_china.step.16.cs.5.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "hantao_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "배찌_05"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.16.cs.6.speaker",
+          "textKey": "story.chapter_china.step.16.cs.6.text",
+          "chars": [
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "hantao_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 17,
+      "preConditionIds": [16],
+      "mode": "multi",
+      "stepType": 15,
+      "titleKey": "story.chapter_china.step.17.title",
+      "synopsisKey": "story.chapter_china.step.17.synopsis",
+      "howtoClearKey": "story.chapter_china.step.17.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.17.prizeLabel",
+      "mapX": 1150,
+      "mapY": 203,
+      "visualScene": "scene17",
+      "readyStage": "1-17",
+      "rewardLucci": 695,
+      "rewardRp": 168,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": null,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.17.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.17.rival.0",
+            "charName": "uni",
+            "kartId": 8,
+            "difficultyPt": 110,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.17.rival.1",
+            "charName": "dizni",
+            "kartId": 2,
+            "difficultyPt": 96,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_china.step.17.rival.2",
+            "charName": "mos",
+            "kartId": 3,
+            "difficultyPt": 88,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.17.cs.0.speaker",
+          "textKey": "story.chapter_china.step.17.cs.0.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.17.cs.1.speaker",
+          "textKey": "story.chapter_china.step.17.cs.1.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "hantao_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.17.cs.2.speaker",
+          "textKey": "story.chapter_china.step.17.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "hantao_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.17.cs.3.speaker",
+          "textKey": "story.chapter_china.step.17.cs.3.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "hantao_02"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.17.cs.4.speaker",
+          "textKey": "story.chapter_china.step.17.cs.4.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "hantao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "hantao_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.17.cs.5.speaker",
+          "textKey": "story.chapter_china.step.17.cs.5.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "배찌_03"
+            },
+            {
+              "id": "hantao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "hantao_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 18,
+      "preConditionIds": [17],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.18.title",
+      "synopsisKey": "story.chapter_china.step.18.synopsis",
+      "howtoClearKey": "story.chapter_china.step.18.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.18.prizeLabel",
+      "mapX": 1255,
+      "mapY": 108,
+      "visualScene": "scene18",
+      "readyStage": "1-18",
+      "rewardLucci": 710,
+      "rewardRp": 172,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "china_R01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 150000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 15,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.18.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "china5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.18.cs.0.speaker",
+          "textKey": "story.chapter_china.step.18.cs.0.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "배찌_03"
+            }
+          ]
+        },
+        {
+          "bg": "china5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.18.cs.1.speaker",
+          "textKey": "story.chapter_china.step.18.cs.1.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "wenwen_03"
+            }
+          ]
+        },
+        {
+          "bg": "china5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.18.cs.2.speaker",
+          "textKey": "story.chapter_china.step.18.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "china5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.18.cs.3.speaker",
+          "textKey": "story.chapter_china.step.18.cs.3.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "china5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.18.cs.4.speaker",
+          "textKey": "story.chapter_china.step.18.cs.4.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "china5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.18.cs.5.speaker",
+          "textKey": "story.chapter_china.step.18.cs.5.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 19,
+      "preConditionIds": [17],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_china.step.19.title",
+      "synopsisKey": "story.chapter_china.step.19.synopsis",
+      "howtoClearKey": "story.chapter_china.step.19.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.19.prizeLabel",
+      "mapX": 1255,
+      "mapY": 308,
+      "visualScene": "scene19",
+      "readyStage": "1-19",
+      "rewardLucci": 725,
+      "rewardRp": 176,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_R01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 15,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_china.step.19.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.19.rival.0",
+            "charName": "bazzi",
+            "kartId": 10,
+            "difficultyPt": 122,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.19.cs.0.speaker",
+          "textKey": "story.chapter_china.step.19.cs.0.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "zindaru_07"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.19.cs.1.speaker",
+          "textKey": "story.chapter_china.step.19.cs.1.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.19.cs.2.speaker",
+          "textKey": "story.chapter_china.step.19.cs.2.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "zindaru_06"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.19.cs.3.speaker",
+          "textKey": "story.chapter_china.step.19.cs.3.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            },
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.19.cs.4.speaker",
+          "textKey": "story.chapter_china.step.19.cs.4.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "zindaru_07"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.19.cs.5.speaker",
+          "textKey": "story.chapter_china.step.19.cs.5.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "china6",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.19.cs.6.speaker",
+          "textKey": "story.chapter_china.step.19.cs.6.text",
+          "chars": [
+            {
+              "id": "zindaru",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "zindaru_07"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 20,
+      "preConditionIds": [18, 19],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter_china.step.20.title",
+      "synopsisKey": "story.chapter_china.step.20.synopsis",
+      "howtoClearKey": "story.chapter_china.step.20.howtoClear",
+      "prizeLabelKey": "story.chapter_china.step.20.prizeLabel",
+      "mapX": 1359,
+      "mapY": 203,
+      "visualScene": "scene20",
+      "readyStage": "1-20",
+      "rewardLucci": 2000,
+      "rewardRp": 340,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "china_I01",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter_china.step.20.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_china.step.20.rival.0",
+            "charName": "bazzi",
+            "kartId": 241,
+            "difficultyPt": 102,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.0.speaker",
+          "textKey": "story.chapter_china.step.20.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.1.speaker",
+          "textKey": "story.chapter_china.step.20.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.2.speaker",
+          "textKey": "story.chapter_china.step.20.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "배찌_05"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.3.speaker",
+          "textKey": "story.chapter_china.step.20.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "rick_01"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.4.speaker",
+          "textKey": "story.chapter_china.step.20.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.5.speaker",
+          "textKey": "story.chapter_china.step.20.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "sharming_03"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.6.speaker",
+          "textKey": "story.chapter_china.step.20.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "wenwen_06"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.7.speaker",
+          "textKey": "story.chapter_china.step.20.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "zindaru_05"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.8.speaker",
+          "textKey": "story.chapter_china.step.20.cs.8.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.9.speaker",
+          "textKey": "story.chapter_china.step.20.cs.9.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.10.speaker",
+          "textKey": "story.chapter_china.step.20.cs.10.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            }
+          ]
+        },
+        {
+          "bg": "china1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_china.step.20.cs.11.speaker",
+          "textKey": "story.chapter_china.step.20.cs.11.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "rick",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rick_01"
+            },
+            {
+              "id": "sharming",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "sharming_01"
+            },
+            {
+              "id": "wenwen",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "wenwen_01"
+            },
+            {
+              "id": "zindaru",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zindaru_01"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

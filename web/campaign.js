@@ -1,9 +1,8 @@
 // KartRider Architectural Steel-Chrome & Motorsport-Gold Campaign UI:
-// - Driver License Academy (驾照考试 / Driver License)
-// - Story Mode (故事模式 / Story Mode): 80%-Scale Image-First 6-Chapter Gallery,
-//   Panoramic Overworld Adventure Map & Visual-Novel Cutscene Theater
-// - Bulletproof Singleton Audio Player (zero Lobby/Campaign/Track BGM overlap)
-// - Full Global Simplified Chinese (default) & English Localization
+// - Driver License Academy & Story Mode driven by `content/stories/*.json` & `content/licenses.json`
+// - Unified key-based i18n via `./i18n.js` (`content/locales/<lang>.json`)
+
+import { i18n } from "./i18n.js";
 
 function esc(s) {
   return String(s ?? "")
@@ -43,37 +42,11 @@ const CHECKER_SVG = `
   </svg>
 `;
 
-const TIER_EN = {
-  1: { name: "Rookie", subtitle: "Master core controls, drifting & racing items" },
-  2: { name: "Junior", subtitle: "Conquer shortcuts, boost timing & track hazards" },
-  3: { name: "L3 Pro", subtitle: "High-speed cornering & competitive duel exams" },
-  4: { name: "L2 Expert", subtitle: "Advanced drift chains & tight precision lines" },
-  5: { name: "L1 Master", subtitle: "Ultimate Boom Hill elite certification trials" },
-};
-
-const SPEAKER_EN_FALLBACK = {
-  "皮蛋": "Dao",
-  "黑妞": "Dizni",
-  "宝宝": "Bazzi",
-  "小乖": "Mos",
-  "葱头": "Ethi",
-  "琪琪": "Marid",
-  "小强": "Uni",
-  "胖墩": "Kephi",
-  "海盗船长": "Captain Lodumani",
-  "尼欧": "Neo",
-  "奇奇": "Taki",
-  "工头": "Brodi",
-  "关羽": "Guan Yu",
-  "张飞": "Zhang Fei",
-  "刘备": "Liu Bei",
-};
-
 export function initCampaignUi(bridge) {
   const root = document.getElementById("campaign-root");
   const hudEl = document.getElementById("mission-hud");
   const resEl = document.getElementById("mission-result");
-  const buildVer = bridge.buildVersion || "20261206-obf53";
+  const buildVer = bridge.buildVersion || "20261207-obf54";
 
   const ICON = {
     story: `./assets/ui/emblem-story.png?v=${buildVer}`,
@@ -105,9 +78,9 @@ export function initCampaignUi(bridge) {
 
   const state = {
     mode: null, // null | "license" | "story_chapters" | "story_map" | "cutscene"
-    enBundle: null,
-    enPromise: null,
     licenseCatalog: null,
+    themeMap: null,
+    themeMapLang: null,
     selectedTier: 1,
     selectedExamId: null,
     tipModal: null, // { slides, idx }
@@ -124,93 +97,41 @@ export function initCampaignUi(bridge) {
     bgmBaseVol: 0.32,
   };
 
-  function isZh() {
-    return (bridge.getLang?.() || "zh") !== "en";
-  }
-
-  function tr(zh, en) {
-    return isZh() ? zh : en;
+  function currentLangCode() {
+    return i18n.normalizeLang(bridge.getLang?.() || i18n.getLang());
   }
 
   function licenseLabel(lvl) {
-    if (isZh()) {
-      switch (lvl) {
-        case 1: return "新手驾照";
-        case 2: return "初级驾照";
-        case 3: return "L3 驾照";
-        case 4: return "L2 驾照";
-        case 5: return "L1 驾照";
-        case 6: return "L1 大师";
-        default: return "无驾照";
-      }
-    }
-    switch (lvl) {
-      case 1: return "Rookie License";
-      case 2: return "Junior License";
-      case 3: return "L3 License";
-      case 4: return "L2 License";
-      case 5: return "L1 License";
-      case 6: return "L1 Master";
-      default: return "Unlicensed";
-    }
+    const map = state.licenseCatalog?.levelLabels;
+    if (map && map[String(lvl)]) return map[String(lvl)];
+    return state.licenseCatalog?.licenseLabel || `L${lvl}`;
+  }
+
+  async function ensureThemeMap() {
+    const lang = currentLangCode();
+    await i18n.load(lang);
+    state.themeMapLang = lang;
   }
 
   function formatTrackName(trackId) {
     const raw = String(trackId || "").trim();
     if (!raw) return "";
     const low = raw.toLowerCase();
-    const zh = isZh();
-    const themesZh = {
-      village: "城镇",
-      forest: "森林",
-      ice: "冰河",
-      desert: "沙漠",
-      tomb: "墓地",
-      mine: "矿山",
-      northeu: "太空",
-      factory: "工厂",
-      pirate: "海盗",
-      china: "华夏",
-      moonhill: "月光",
-      gold: "黄金",
-      castle: "城堡",
-      fairy: "童话",
-      beach: "海滨",
-      wkc: "世界赛道",
-    };
-    const themesEn = {
-      village: "Village",
-      forest: "Forest",
-      ice: "Ice",
-      desert: "Desert",
-      tomb: "Tomb",
-      mine: "Mine",
-      northeu: "Northeu",
-      factory: "Factory",
-      pirate: "Pirate",
-      china: "China",
-      moonhill: "Moonhill",
-      gold: "Golden",
-      castle: "Castle",
-      fairy: "Fairyland",
-      beach: "Beach",
-      wkc: "WKC",
-    };
     const [prefix, ...restParts] = low.split("_");
     const rest = restParts.join("_").toUpperCase();
-    const theme = (zh ? themesZh : themesEn)[prefix];
+    const theme = i18n.themeName(prefix);
     if (!theme) return raw.toUpperCase();
     if (!rest) return theme;
     if (rest.startsWith("C")) {
-      return zh ? `${theme}驾校场地` : `${theme} Academy`;
+      return i18n.t("campaign.track.academy", { theme });
     }
     if (rest.startsWith("I")) {
-      const n = rest.slice(1).replace(/^0+/, "") || "1";
-      return zh ? `${theme}道具赛道 ${n}` : `${theme} Item ${n}`;
+      const num = rest.slice(1).replace(/^0+/, "") || "1";
+      return i18n.t("campaign.track.item", { theme, num });
     }
     if (rest.startsWith("R")) {
-      const n = rest.slice(1).replace(/^0+/, "") || "1";
-      return zh ? `${theme}竞速赛道 ${n}` : `${theme} Speed ${n}`;
+      const num = rest.slice(1).replace(/^0+/, "") || "1";
+      return i18n.t("campaign.track.speed", { theme, num });
     }
     return `${theme} ${rest}`;
   }
@@ -233,41 +154,13 @@ export function initCampaignUi(bridge) {
     }
   }
 
-  function missionKindLabel(kind, fallbackCn) {
-    const k = String(kind || "").toLowerCase();
-    if (isZh()) {
-      switch (k) {
-        case "drive_practice": return "基础操控";
-        case "time_attack": return "限时竞速";
-        case "checkpoint": return "检查点赛";
-        case "rival_duel": return "竞速对决";
-        case "team_race": return "团队竞速";
-        case "item_duel": return "道具对决";
-        case "item_skill": return "道具技巧";
-        case "escape": return "追逐逃脱";
-        case "tracing": return "跟踪任务";
-        case "delivery": return "运送任务";
-        default: return fallbackCn || "驾驶挑战";
-      }
-    }
-    switch (k) {
-      case "drive_practice": return "CONTROLS";
-      case "time_attack": return "TIME TRIAL";
-      case "checkpoint": return "CHECKPOINT";
-      case "rival_duel": return "RIVAL DUEL";
-      case "team_race": return "TEAM RACE";
-      case "item_duel": return "ITEM DUEL";
-      case "item_skill": return "ITEM DRILL";
-      case "escape": return "ESCAPE";
-      case "tracing": return "PURSUIT";
-      case "delivery": return "DELIVERY";
-      default: return "CHALLENGE";
-    }
+  function missionKindLabel(kind, serverLabel) {
+    return serverLabel || String(kind || "").toUpperCase();
   }
 
   function translateRuntimeText(txt) {
     const s = String(txt || "");
-    if (!s || isZh()) return s;
+    if (!s || i18n.isCjk(currentLangCode())) return s;
     if (s.includes("时间耗尽")) return "Time expired! Try again!";
     if (s.includes("被追击的对手赶上")) return "Caught by the pursuing rival!";
     const traceM = s.match(/被追踪目标甩开超过\s*([0-9.]+)m/);
@@ -324,105 +217,50 @@ export function initCampaignUi(bridge) {
     return s;
   }
 
-  async function ensureEnBundle() {
-    if (isZh() || state.enBundle) return state.enBundle;
-    if (!state.enPromise) {
-      state.enPromise = fetch(`./assets/campaign_en.json?v=${buildVer}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          state.enBundle = data;
-          return data;
-        })
-        .catch(() => null);
-    }
-    return state.enPromise;
-  }
-
-  // Localization accessors (seamless ZH default / EN from validated bundle)
+  // All story, license, and cutscene copy is already localized by the server from
+  // `content/locales/campaign/<lang>.json` — thin defensive accessors only.
   function locTierName(t) {
-    return isZh() ? t.nameCn : (TIER_EN[t.tier]?.name || t.nameCn);
+    return t?.name || t?.nameCn || "";
   }
 
   function locTierSubtitle(t) {
-    return isZh() ? t.subtitleCn : (TIER_EN[t.tier]?.subtitle || "");
+    return t?.subtitle || t?.subtitleCn || "";
   }
 
   function locExam(ex) {
     if (!ex) return null;
-    if (isZh()) {
-      return {
-        title: ex.titleCn,
-        desc1: ex.desc1Cn,
-        desc2: ex.desc2Cn,
-        rewardLabel: ex.rewardLabel,
-        passMsg: ex.passMsgCn || "",
-      };
-    }
-    const en = state.enBundle?.license?.exams?.[ex.id] || state.enBundle?.license?.exams?.[ex.code];
     return {
-      title: en?.title || ex.titleCn,
-      desc1: en?.desc1 || ex.desc1Cn,
-      desc2: en?.desc2 || "",
-      rewardLabel: en?.rewardLabel || `+${ex.rewardLucci || 0} Lucci`,
-      passMsg: en?.passMsg || "",
+      title: ex.title || ex.titleCn || "",
+      desc1: ex.desc1 ?? ex.desc1Cn ?? "",
+      desc2: ex.desc2 ?? ex.desc2Cn ?? "",
+      rewardLabel: ex.rewardLabel || "",
+      passMsg: ex.passMsg || ex.passMsgCn || "",
     };
   }
 
-  function locTipText(tier, slide) {
-    if (isZh()) return slide.text || "";
-    const key = `${tier}:${slide.origIdx}`;
-    return state.enBundle?.license?.tips?.[key] || slide.text || "";
+  function locTipText(_tier, slide) {
+    return slide?.text || "";
   }
 
   function locChapter(ch) {
     if (!ch) return null;
-    if (isZh()) {
-      return { subTitle: ch.subTitle, title: ch.title, desc: ch.desc };
-    }
-    const en = state.enBundle?.story?.[ch.name];
-    return {
-      subTitle: en?.subTitle || ch.subTitle,
-      title: en?.title || ch.title,
-      desc: en?.desc || ch.desc,
-    };
+    return { subTitle: ch.subTitle || "", title: ch.title || "", desc: ch.desc || "" };
   }
 
-  function locStep(ch, step) {
+  function locStep(_ch, step) {
     if (!step) return null;
-    if (isZh()) {
-      return {
-        title: step.title,
-        synopsis: step.synopsis,
-        howtoClear: step.howtoClear,
-        prizeLabel: step.prizeLabel,
-      };
-    }
-    const en = state.enBundle?.story?.[ch?.name]?.steps?.[String(step.stepId)];
     return {
-      title: en?.title || step.title,
-      synopsis: en?.synopsis || step.synopsis,
-      howtoClear: en?.howtoClear || step.howtoClear,
-      prizeLabel: en?.prizeLabel || `${step.rewardLucci} Lucci`,
+      title: step.title || "",
+      synopsis: step.synopsis || "",
+      howtoClear: step.howtoClear || "",
+      prizeLabel: step.prizeLabel || "",
     };
   }
 
-  function locCutsceneFrame(cs, idx, fr) {
-    if (isZh()) {
-      const cleanZh = String(fr.text || "").replace(/([！？。，：；])\s+/g, "$1");
-      return { speaker: fr.speaker || "", text: cleanZh };
-    }
-    const enFrames = state.enBundle?.story?.[cs.chapter?.name]?.steps?.[String(cs.step?.stepId)]?.cutscene;
-    const enFr = Array.isArray(enFrames) ? enFrames[idx] : null;
-    if (enFr) {
-      return {
-        speaker: enFr.speaker ?? (SPEAKER_EN_FALLBACK[fr.speaker] || fr.speaker || ""),
-        text: enFr.text ?? (fr.text || ""),
-      };
-    }
-    return {
-      speaker: SPEAKER_EN_FALLBACK[fr.speaker] || fr.speaker || "",
-      text: fr.text || "",
-    };
+  function locCutsceneFrame(_cs, _idx, fr) {
+    const raw = String(fr?.text || "");
+    const clean = i18n.isCjk(currentLangCode()) ? raw.replace(/([！？。，：；])\s+/g, "$1") : raw;
+    return { speaker: fr?.speaker || "", text: clean };
   }
 
   async function apiGet(url) {
@@ -611,12 +449,15 @@ export function initCampaignUi(bridge) {
     root.innerHTML = `<div class="cmp-header">
       <div class="cmp-header-left">
         <img class="cmp-emblem" src="${ICON.license}" alt="" />
-        <div class="cmp-title">${tr("驾照考试中心 · 加载中...", "DRIVER LICENSE · LOADING...")}</div>
+        <div class="cmp-title">${i18n.t("campaign.driver_license_loading")}</div>
       </div>
       ${CHECKER_SVG}
     </div>`;
     try {
-      const [cat] = await Promise.all([apiGet("/api/license/catalog"), ensureEnBundle()]);
+      const [cat] = await Promise.all([
+        apiGet(`/api/license/catalog?lang=${encodeURIComponent(currentLangCode())}`),
+        ensureThemeMap(),
+      ]);
       if (mySeq !== episodeLoadSeq || state.mode !== "license") return;
       state.licenseCatalog = cat;
       if (preferredTier) {
@@ -630,7 +471,7 @@ export function initCampaignUi(bridge) {
       playBgm("/api/campaign_asset/bgm_single/1", 0.30);
       renderLicense();
     } catch (err) {
-      bridge.showToast?.(tr(`加载驾照数据失败: ${err.message || err}`, `Failed to load license data: ${err.message || err}`));
+      bridge.showToast?.(i18n.t("campaign.err.load_license", { err: err.message || err }));
       closeAllToLobby();
     }
   }
@@ -680,17 +521,17 @@ export function initCampaignUi(bridge) {
         const numLabel = ex.passed
           ? "✓"
           : ex.isBonus
-            ? tr("奖", "★")
+            ? i18n.t("campaign.label")
             : String(ex.indexInTier).padStart(2, "0");
         const statusTag = ex.passed
-          ? `<span class="cmp-chip cmp-chip-green">${tr("通过", "PASS")}${ex.bestTimeMs ? ` · ${fmtMs(ex.bestTimeMs)}` : ""}</span>`
+          ? `<span class="cmp-chip cmp-chip-green">${i18n.t("campaign.pass")}${ex.bestTimeMs ? ` · ${fmtMs(ex.bestTimeMs)}` : ""}</span>`
           : ex.unlocked
-            ? `<span class="cmp-chip cmp-chip-steel">${tr("可挑战", "OPEN")}</span>`
-            : `<span class="cmp-chip cmp-chip-muted">🔒 ${tr("未解锁", "LOCKED")}</span>`;
+            ? `<span class="cmp-chip cmp-chip-steel">${i18n.t("campaign.open")}</span>`
+            : `<span class="cmp-chip cmp-chip-muted">🔒 ${i18n.t("campaign.locked")}</span>`;
         const grantTag = ex.isLicenseGrant
-          ? `<span class="cmp-chip cmp-chip-gold">${tr("考核", "EXAM")}</span>`
+          ? `<span class="cmp-chip cmp-chip-gold">${i18n.t("campaign.exam")}</span>`
           : ex.isBonus
-            ? `<span class="cmp-chip cmp-chip-gold">${tr("附加", "BONUS")}</span>`
+            ? `<span class="cmp-chip cmp-chip-gold">${i18n.t("campaign.bonus")}</span>`
             : "";
         return `<button class="${cls}" data-exam-id="${esc(ex.id)}">
           <div class="lic-card-num">${numLabel}</div>
@@ -698,7 +539,7 @@ export function initCampaignUi(bridge) {
             <div class="lic-card-title"><span>${esc(lex.title)}</span>${grantTag ? ` ${grantTag}` : ""}</div>
             <div class="lic-card-meta">
               ${statusTag}
-              <span>${ex.timeLimitMs > 0 ? fmtMs(ex.timeLimitMs) : tr("自由", "FREE")}</span>
+              <span>${ex.timeLimitMs > 0 ? fmtMs(ex.timeLimitMs) : i18n.t("campaign.free")}</span>
             </div>
           </div>
         </button>`;
@@ -721,45 +562,46 @@ export function initCampaignUi(bridge) {
       const fallbackTips = matchingTips.length > 0 ? matchingTips : indexedTips;
       const tipBtnHtml =
         fallbackTips.length > 0
-          ? `<button class="cmp-btn cmp-btn-chrome" id="lic-open-tips">${tr("皮蛋指导", "COACH TIPS")}</button>`
+          ? `<button class="cmp-btn cmp-btn-chrome" id="lic-open-tips">${i18n.t("campaign.coach_tips")}</button>`
           : "";
 
-      const kartName = isZh()
-        ? selected.fixedKartNameCn || "练习车 (板车)"
-        : selected.fixedKartNameEn || "Practice Kart";
+      const kartName =
+        selected.fixedKartName ||
+        (i18n.isCjk(currentLangCode()) ? selected.fixedKartNameCn : selected.fixedKartNameEn) ||
+        "";
       const specCardHtml = `
         <div class="lic-spec-card">
           <div class="lic-spec-row">
             <img src="${missionKindIcon(selected.mission?.kind)}" alt="" />
-            <span class="lic-spec-lbl">${tr("模式", "MODE")}</span>
+            <span class="lic-spec-lbl">${i18n.t("campaign.mode")}</span>
             <span class="lic-spec-val">${esc(missionKindLabel(selected.mission?.kind, selected.kindLabel))}</span>
           </div>
           <div class="lic-spec-row lic-spec-kart">
             <img src="${ICON.license}" alt="" />
-            <span class="lic-spec-lbl">${tr("指定车", "KART")}</span>
+            <span class="lic-spec-lbl">${i18n.t("campaign.kart")}</span>
             <span class="lic-spec-val">${esc(kartName)}</span>
           </div>
           <div class="lic-spec-row">
             <img src="${ICON.time}" alt="" />
-            <span class="lic-spec-lbl">${tr("限时", "TIME")}</span>
-            <span class="lic-spec-val">${selected.timeLimitMs > 0 ? fmtMs(selected.timeLimitMs) : tr("不限时", "NO LIMIT")}</span>
+            <span class="lic-spec-lbl">${i18n.t("campaign.time")}</span>
+            <span class="lic-spec-val">${selected.timeLimitMs > 0 ? fmtMs(selected.timeLimitMs) : i18n.t("campaign.no_limit")}</span>
           </div>
           <div class="lic-spec-row lic-spec-gold">
             <img src="${ICON.coin}" alt="" />
-            <span class="lic-spec-lbl">${tr("奖励", "REWARD")}</span>
+            <span class="lic-spec-lbl">${i18n.t("campaign.reward")}</span>
             <span class="lic-spec-val">${esc(lex.rewardLabel)}</span>
           </div>
           ${
             selected.bestTimeMs
               ? `<div class="lic-spec-row">
                   <img src="${ICON.trophy}" alt="" />
-                  <span class="lic-spec-lbl">${tr("最佳", "BEST")}</span>
+                  <span class="lic-spec-lbl">${i18n.t("campaign.best")}</span>
                   <span class="lic-spec-val">${fmtMs(selected.bestTimeMs)}</span>
                 </div>`
               : ""
           }
           <div class="lic-spec-obj">
-            <div class="lic-spec-obj-hdr">${tr("考核目标", "OBJECTIVE")}</div>
+            <div class="lic-spec-obj-hdr">${i18n.t("campaign.objective")}</div>
             <div class="lic-spec-obj-txt">${esc(lex.desc1)}${lex.desc2 ? `<br>${esc(lex.desc2)}` : ""}</div>
           </div>
         </div>
@@ -771,19 +613,19 @@ export function initCampaignUi(bridge) {
               <div class="lic-left-col">
                 ${
                   minimapUrl
-                    ? `<div class="lic-img-box lic-minimap-box"><img src="${minimapUrl}" alt="${tr("赛道图", "Minimap")}" loading="lazy" /></div>`
+                    ? `<div class="lic-img-box lic-minimap-box"><img src="${minimapUrl}" alt="${i18n.t("campaign.minimap")}" loading="lazy" /></div>`
                     : ""
                 }
                 ${specCardHtml}
               </div>
               <div class="lic-slides-col">${slideUrls
-                .map((u) => `<div class="lic-img-box"><img src="${u}" alt="${tr("教学图解", "Exam Guide")}" loading="lazy" /></div>`)
+                .map((u) => `<div class="lic-img-box"><img src="${u}" alt="${i18n.t("campaign.exam_guide")}" loading="lazy" /></div>`)
                 .join("")}</div>
             </div>`
           : `<div class="lic-showcase lic-showcase-noslides">
               ${
                 minimapUrl
-                  ? `<div class="lic-img-box lic-minimap-hero"><img src="${minimapUrl}" alt="${tr("赛道图", "Minimap")}" loading="lazy" /></div>`
+                  ? `<div class="lic-img-box lic-minimap-hero"><img src="${minimapUrl}" alt="${i18n.t("campaign.minimap")}" loading="lazy" /></div>`
                   : ""
               }
               ${specCardHtml}
@@ -792,7 +634,7 @@ export function initCampaignUi(bridge) {
       detailHtml = `
         <div class="lic-panel-hdr">
           <span class="lic-panel-hdr-title">${esc(lex.title)}</span>
-          <span class="lic-panel-hdr-meta">${esc(trackNice)} · ${selected.laps}${tr("圈", "L")}</span>
+          <span class="lic-panel-hdr-meta">${esc(trackNice)} · ${selected.laps}${i18n.t("campaign.l")}</span>
         </div>
         <div class="lic-detail-main">
           ${showcaseHtml}
@@ -800,7 +642,7 @@ export function initCampaignUi(bridge) {
         <div class="lic-detail-footer">
           <div class="lic-footer-left">${tipBtnHtml}</div>
           <button class="cmp-btn cmp-btn-gold cmp-btn-lg" id="lic-start-exam" ${selected.unlocked ? "" : "disabled"}>
-            ${selected.unlocked ? tr("开始考试", "START EXAM") : tr("🔒 需先通过前置科目", "🔒 LOCKED")}
+            ${selected.unlocked ? i18n.t("campaign.start_exam") : i18n.t("campaign.locked_2")}
           </button>
         </div>
       `;
@@ -819,10 +661,10 @@ export function initCampaignUi(bridge) {
           <div class="cmp-header cmp-header-compact">
             <div class="cmp-header-left">
               <img class="cmp-emblem cmp-emblem-sm" src="${ICON.license}" alt="" />
-              <div class="cmp-title">${tr("皮蛋教练指导", "COACH DAO'S GUIDE")} (${idx + 1}/${slides.length})</div>
+              <div class="cmp-title">${i18n.t("campaign.coach_dao_s_guide")} (${idx + 1}/${slides.length})</div>
             </div>
             <div class="cmp-header-right">
-              <button class="cmp-btn cmp-btn-steel" id="tip-close">${tr("关闭", "CLOSE")}</button>
+              <button class="cmp-btn cmp-btn-steel" id="tip-close">${i18n.t("campaign.close")}</button>
             </div>
             ${CHECKER_SVG}
           </div>
@@ -840,8 +682,8 @@ export function initCampaignUi(bridge) {
               <div class="tip-coach-text">${esc(locTipText(tier, sl))}</div>
             </div>
             <div class="tip-modal-actions">
-              <button class="cmp-btn cmp-btn-chrome" id="tip-prev" ${idx === 0 ? "disabled" : ""}>← ${tr("上一页", "PREV")}</button>
-              <button class="cmp-btn cmp-btn-gold" id="tip-next">${idx + 1 < slides.length ? `${tr("下一页", "NEXT")} →` : tr("明白了", "GOT IT")}</button>
+              <button class="cmp-btn cmp-btn-chrome" id="tip-prev" ${idx === 0 ? "disabled" : ""}>← ${i18n.t("campaign.prev")}</button>
+              <button class="cmp-btn cmp-btn-gold" id="tip-next">${idx + 1 < slides.length ? `${i18n.t("campaign.next")} →` : i18n.t("campaign.got_it")}</button>
             </div>
           </div>
         </div>
@@ -858,7 +700,7 @@ export function initCampaignUi(bridge) {
               : ""
           }
           <div class="cmp-title-wrap">
-            <div class="cmp-title">${tr("驾照考试", "DRIVER LICENSE")} · ${esc(licenseLabel(licLevel))}</div>
+            <div class="cmp-title">${i18n.t("campaign.driver_license")} · ${esc(licenseLabel(licLevel))}</div>
             <div class="cmp-subtitle">${esc(locTierSubtitle(curTierMeta))}</div>
           </div>
         </div>
@@ -872,8 +714,8 @@ export function initCampaignUi(bridge) {
               ? `<span class="cmp-stat-chip"><img src="${ICON.coin}" alt="" /><span><strong>${prof.lucci}</strong></span></span>`
               : ""
           }
-          <button class="cmp-btn cmp-btn-steel" id="cmp-switch-story">${tr("故事模式", "STORY")}</button>
-          <button class="cmp-btn cmp-btn-chrome" id="cmp-close">${tr("返回大厅", "LOBBY")}</button>
+          <button class="cmp-btn cmp-btn-steel" id="cmp-switch-story">${i18n.t("campaign.story")}</button>
+          <button class="cmp-btn cmp-btn-chrome" id="cmp-close">${i18n.t("campaign.lobby")}</button>
         </div>
         ${CHECKER_SVG}
       </div>
@@ -973,12 +815,15 @@ export function initCampaignUi(bridge) {
     root.innerHTML = `<div class="cmp-header">
       <div class="cmp-header-left">
         <img class="cmp-emblem" src="${ICON.story}" alt="" />
-        <div class="cmp-title">${tr("故事模式 · 加载中...", "STORY MODE · LOADING...")}</div>
+        <div class="cmp-title">${i18n.t("campaign.story_mode_loading")}</div>
       </div>
       ${CHECKER_SVG}
     </div>`;
     try {
-      const [cat] = await Promise.all([apiGet("/api/story/catalog"), ensureEnBundle()]);
+      const [cat] = await Promise.all([
+        apiGet(`/api/story/catalog?lang=${encodeURIComponent(currentLangCode())}`),
+        ensureThemeMap(),
+      ]);
       if (mySeq !== episodeLoadSeq || (state.mode !== "story_chapters" && state.mode !== "story_map")) return;
       state.storyCatalog = cat;
       if (chapterName) {
@@ -996,7 +841,7 @@ export function initCampaignUi(bridge) {
         renderStoryChapters();
       }
     } catch (err) {
-      bridge.showToast?.(tr(`加载故事模式失败: ${err.message || err}`, `Failed to load Story Mode: ${err.message || err}`));
+      bridge.showToast?.(i18n.t("campaign.err.load_story", { err: err.message || err }));
       closeAllToLobby();
     }
   }
@@ -1021,7 +866,7 @@ export function initCampaignUi(bridge) {
             <span class="story-ch-badge">${esc(lch.subTitle)}</span>
             ${
               ch.completed
-                ? `<span class="story-ch-stamp cleared">★ ${tr("通关", "CLEAR")}</span>`
+                ? `<span class="story-ch-stamp cleared">★ ${i18n.t("campaign.clear")}</span>`
                 : `<span class="story-ch-stamp">${ch.clearedCount}/${ch.totalSteps}</span>`
             }
           </div>
@@ -1041,8 +886,8 @@ export function initCampaignUi(bridge) {
         <div class="cmp-header-left">
           <img class="cmp-emblem" src="${ICON.story}" alt="" />
           <div class="cmp-title-wrap">
-            <div class="cmp-title">${tr("故事模式", "STORY MODE")}</div>
-            <div class="cmp-subtitle">${tr("6 大经典章节 · 120 话繁荣山丘冒险", "6 Classic Chapters · 120 Boom Hill Episodes")}</div>
+            <div class="cmp-title">${i18n.t("campaign.story_mode")}</div>
+            <div class="cmp-subtitle">${i18n.t("campaign.6_classic_chapters_120_boom_hill_episodes")}</div>
           </div>
         </div>
         <div class="cmp-header-right">
@@ -1055,8 +900,8 @@ export function initCampaignUi(bridge) {
               ? `<span class="cmp-stat-chip"><img src="${ICON.coin}" alt="" /><span><strong>${prof.lucci}</strong></span></span>`
               : ""
           }
-          <button class="cmp-btn cmp-btn-gold" id="cmp-switch-lic">${tr("驾照考试", "LICENSE")}</button>
-          <button class="cmp-btn cmp-btn-chrome" id="cmp-close">${tr("返回大厅", "LOBBY")}</button>
+          <button class="cmp-btn cmp-btn-gold" id="cmp-switch-lic">${i18n.t("campaign.license")}</button>
+          <button class="cmp-btn cmp-btn-chrome" id="cmp-close">${i18n.t("campaign.lobby")}</button>
         </div>
         ${CHECKER_SVG}
       </div>
@@ -1125,7 +970,7 @@ export function initCampaignUi(bridge) {
             : st.stepId === 20
               ? `<span class="story-node-badge boss">👑</span>`
               : "";
-        return `<button class="${cls}" style="left:${leftPct}%;top:${topPct}%;" data-step="${st.stepId}" title="${isZh() ? `第${st.stepId}话` : `EP.${st.stepId}`} ${esc(lst.title)}">
+        return `<button class="${cls}" style="left:${leftPct}%;top:${topPct}%;" data-step="${st.stepId}" title="${i18n.t("campaign.ep_tag", { step: st.stepId })} ${esc(lst.title)}">
           <span class="story-node-num">${st.stepId}</span>${badge}
         </button>`;
       })
@@ -1134,7 +979,10 @@ export function initCampaignUi(bridge) {
     const daoLeft = (((step?.mapX || 150) / mw) * 100).toFixed(3);
     const daoTop = ((((step?.mapY || 220) - 24) / mh) * 100).toFixed(3);
 
-    const epTag = isZh() ? `第${step?.stepId}话` : `EP.${String(step?.stepId || 1).padStart(2, "0")}`;
+    const epTag = i18n.t("campaign.ep_tag_pad", {
+      step: step?.stepId,
+      stepPad: String(step?.stepId || 1).padStart(2, "0"),
+    });
     const synopsisPopover =
       state.synopsisOpen && lstep?.synopsis
         ? `<div class="story-synopsis-pop">
@@ -1149,7 +997,7 @@ export function initCampaignUi(bridge) {
     root.innerHTML = `
       <div class="cmp-header">
         <div class="cmp-header-left">
-          <button class="cmp-btn cmp-btn-steel" id="story-back-chapters">← ${tr("章节", "CHAPTERS")}</button>
+          <button class="cmp-btn cmp-btn-steel" id="story-back-chapters">← ${i18n.t("campaign.chapters")}</button>
           <img class="cmp-emblem cmp-emblem-sm" src="${ICON.story}" alt="" />
           <div class="cmp-title-wrap">
             <div class="cmp-title">${esc(lch.subTitle)} · ${esc(lch.title)}</div>
@@ -1160,7 +1008,7 @@ export function initCampaignUi(bridge) {
             <img src="${ICON.trophy}" alt="" />
             <span><strong>${ch.clearedCount}</strong>/${ch.totalSteps}</span>
           </span>
-          <button class="cmp-btn cmp-btn-chrome" id="cmp-close">${tr("返回大厅", "LOBBY")}</button>
+          <button class="cmp-btn cmp-btn-chrome" id="cmp-close">${i18n.t("campaign.lobby")}</button>
         </div>
         ${CHECKER_SVG}
       </div>
@@ -1182,12 +1030,12 @@ export function initCampaignUi(bridge) {
                     <span class="story-ep-name">${esc(lstep.title)}</span>
                     ${
                       step.cleared
-                        ? `<span class="cmp-chip cmp-chip-green">✓ ${tr("已通关", "CLEAR")}${step.bestTimeMs ? ` · ${fmtMs(step.bestTimeMs)}` : ""}</span>`
+                        ? `<span class="cmp-chip cmp-chip-green">✓ ${i18n.t("campaign.clear_2")}${step.bestTimeMs ? ` · ${fmtMs(step.bestTimeMs)}` : ""}</span>`
                         : ""
                     }
                     ${
                       lstep.synopsis
-                        ? `<button class="story-info-btn ${state.synopsisOpen ? "active" : ""}" id="story-toggle-info" title="${tr("查看剧情梗概", "Story Synopsis")}">i</button>`
+                        ? `<button class="story-info-btn ${state.synopsisOpen ? "active" : ""}" id="story-toggle-info" title="${i18n.t("campaign.story_synopsis")}">i</button>`
                         : ""
                     }
                   </div>
@@ -1197,7 +1045,7 @@ export function initCampaignUi(bridge) {
                       <span>${esc(missionKindLabel(step.kind, step.kindLabel))}</span>
                     </span>
                     <span class="cmp-icon-chip">
-                      <span>${esc(formatTrackName(step.trackId))} · ${step.laps}${tr("圈", "L")}</span>
+                      <span>${esc(formatTrackName(step.trackId))} · ${step.laps}${i18n.t("campaign.l")}</span>
                     </span>
                     ${
                       step.timeLimitMs > 0
@@ -1214,16 +1062,16 @@ export function initCampaignUi(bridge) {
                 <div class="story-dock-actions">
                   ${
                     step.hasCutscene
-                      ? `<button class="cmp-btn cmp-btn-chrome" id="story-watch-scene" ${step.unlocked ? "" : "disabled"}>${tr("剧情", "SCENE")}</button>`
+                      ? `<button class="cmp-btn cmp-btn-chrome" id="story-watch-scene" ${step.unlocked ? "" : "disabled"}>${i18n.t("campaign.scene")}</button>`
                       : ""
                   }
                   <button class="cmp-btn cmp-btn-gold cmp-btn-lg" id="story-play-ep" ${step.unlocked ? "" : "disabled"}>
                     ${
                       step.unlocked
                         ? step.hasCutscene && !step.cleared
-                          ? tr("剧情挑战", "PLAY EPISODE")
-                          : tr("开始任务", "START")
-                        : tr("🔒 未解锁", "🔒 LOCKED")
+                          ? i18n.t("campaign.play_episode")
+                          : i18n.t("campaign.start")
+                        : i18n.t("campaign.locked_3")
                     }
                   </button>
                 </div>
@@ -1318,22 +1166,21 @@ export function initCampaignUi(bridge) {
       root.innerHTML = `<div class="cmp-header">
         <div class="cmp-header-left">
           <img class="cmp-emblem" src="${ICON.story}" alt="" />
-          <div class="cmp-title">${esc(lch?.subTitle || "")} · ${isZh() ? `第${step.stepId}话` : `EP.${step.stepId}`} ${esc(lstep?.title || "")}</div>
+          <div class="cmp-title">${esc(lch?.subTitle || "")} · ${i18n.t("campaign.ep_tag", { step: step.stepId })} ${esc(lstep?.title || "")}</div>
         </div>
         ${CHECKER_SVG}
       </div>
       <div class="story-loading-stage">
         <div class="story-loading-card">
-          <div class="story-loading-title">${tr("正在加载剧情与关卡...", "LOADING EPISODE...")}</div>
+          <div class="story-loading-title">${i18n.t("campaign.loading_episode")}</div>
           <div class="cmp-prog-track"><div class="cmp-prog-fill" style="width:65%"></div></div>
         </div>
       </div>`;
     }
     try {
-      const [detail] = await Promise.all([
-        apiGet(`/api/story/episode?chapter=${encodeURIComponent(chapter.name)}&step=${step.stepId}`),
-        ensureEnBundle(),
-      ]);
+      const detail = await apiGet(
+        `/api/story/episode?chapter=${encodeURIComponent(chapter.name)}&step=${step.stepId}&lang=${encodeURIComponent(currentLangCode())}`,
+      );
       if (mySeq !== episodeLoadSeq) return;
       state.episodeDetail = detail;
       state.selectedChapterName = chapter.name;
@@ -1357,7 +1204,7 @@ export function initCampaignUi(bridge) {
       }
     } catch (err) {
       if (mySeq !== episodeLoadSeq) return;
-      bridge.showToast?.(tr(`加载剧情失败: ${err.message || err}`, `Failed to load cutscene: ${err.message || err}`));
+      bridge.showToast?.(i18n.t("campaign.err.load_cutscene", { err: err.message || err }));
       openStory(chapter?.name || null);
     }
   }
@@ -1368,7 +1215,7 @@ export function initCampaignUi(bridge) {
     const missionCopy = {
       ...detail.mission,
       title: lstep.title,
-      subtitle: `${lch.subTitle} · ${isZh() ? `第${step.stepId}话` : `EP.${step.stepId}`}`,
+      subtitle: `${lch.subTitle} · ${i18n.t("campaign.ep_tag", { step: step.stepId })}`,
       objectiveText: lstep.howtoClear,
       kindLabel: missionKindLabel(detail.mission?.kind, step.kindLabel),
     };
@@ -1419,10 +1266,10 @@ export function initCampaignUi(bridge) {
           <div class="vn-chars-layer">${charsHtml}</div>
           <div class="vn-vignette"></div>
           <div class="vn-top-controls">
-            <span class="vn-chapter-chip">${esc(lch.subTitle)} · ${isZh() ? `第${cs.step.stepId}话` : `EP.${cs.step.stepId}`} ${esc(lstep.title)}</span>
+            <span class="vn-chapter-chip">${esc(lch.subTitle)} · ${i18n.t("campaign.ep_tag", { step: cs.step.stepId })} ${esc(lstep.title)}</span>
             <div class="vn-top-btns">
-              <button class="cmp-btn cmp-btn-steel" id="vn-back">${tr("地图", "MAP")}</button>
-              <button class="cmp-btn cmp-btn-gold" id="vn-skip">${cs.replayOnly ? tr("结束", "CLOSE") : tr("跳过 ⏭", "SKIP ⏭")}</button>
+              <button class="cmp-btn cmp-btn-steel" id="vn-back">${i18n.t("campaign.map")}</button>
+              <button class="cmp-btn cmp-btn-gold" id="vn-skip">${cs.replayOnly ? i18n.t("campaign.close_2") : i18n.t("campaign.skip")}</button>
             </div>
           </div>
         </div>
@@ -1431,7 +1278,7 @@ export function initCampaignUi(bridge) {
           <div class="vn-text" id="vn-text"></div>
           <div class="vn-footer-row">
             <span>${idx + 1} / ${cs.frames.length}</span>
-            <span>${tr("点击画面或按 Space / Enter 继续 ▸", "Click or press Space / Enter ▸")}</span>
+            <span>${i18n.t("campaign.click_or_press_space_enter")}</span>
           </div>
         </div>
       </div>
@@ -1604,6 +1451,7 @@ export function initCampaignUi(bridge) {
           examId: ctx.exam.id,
           passed,
           timeMs: finishMs,
+          lang: currentLangCode(),
         });
         serverResp = res.parsed;
       } else if (ctx?.type === "story") {
@@ -1674,7 +1522,7 @@ export function initCampaignUi(bridge) {
       if (nextExam) {
         const lnex = locExam(nextExam);
         const nextTierMeta = state.licenseCatalog.tiers.find((t) => t.tier === nextExam.tier);
-        nextLabel = tr(`下一科目：${lnex.title} →`, `NEXT: ${lnex.title} →`);
+        nextLabel = i18n.t("campaign.next.exam", { title: lnex.title });
         onNext = () => {
           state.selectedTier = nextExam.tier;
           state.selectedExamId = nextExam.id;
@@ -1696,7 +1544,7 @@ export function initCampaignUi(bridge) {
       if (nextStep) {
         nextStep.unlocked = true;
         const lns = locStep(ctx.chapter, nextStep);
-        nextLabel = tr(`下一话：${lns.title} →`, `NEXT EP.${nextStep.stepId}: ${lns.title} →`);
+        nextLabel = i18n.t("campaign.next.episode", { step: nextStep.stepId, title: lns.title });
         onNext = () => {
           state.selectedChapterName = ctx.chapter.name;
           state.selectedStepId = nextStep.stepId;
@@ -1710,7 +1558,7 @@ export function initCampaignUi(bridge) {
         const nextCh = chIdx >= 0 ? state.storyCatalog.chapters[chIdx + 1] : null;
         if (nextCh) {
           const lnch = locChapter(nextCh);
-          nextLabel = tr(`下一章：${lnch.title} →`, `NEXT CHAPTER: ${lnch.title} →`);
+          nextLabel = i18n.t("campaign.next.chapter", { title: lnch.title });
           onNext = () => {
             bridge.setCampaignOpen?.(true);
             bridge.returnToLobby?.();
@@ -1729,15 +1577,15 @@ export function initCampaignUi(bridge) {
         ? `<div class="mres-license-ceremony">
             <img src="/api/campaign_asset/license_badge/${Math.min(6, serverResp.newLicenseLevel)}?v=${buildVer}" alt="" />
             <div>
-              <div class="mres-ceremony-title">${tr(`恭喜晋升 · ${licenseLabel(serverResp.newLicenseLevel)}！`, `PROMOTED · ${licenseLabel(serverResp.newLicenseLevel).toUpperCase()}!`)}</div>
-              <div class="mres-ceremony-sub">${tr("驾照徽章已同步至个人车手档案", "License badge synced to your rider profile")}</div>
+              <div class="mres-ceremony-title">${i18n.t("campaign.ceremony.promoted", { label: licenseLabel(serverResp.newLicenseLevel), labelUpper: licenseLabel(serverResp.newLicenseLevel).toUpperCase() })}</div>
+              <div class="mres-ceremony-sub">${i18n.t("campaign.license_badge_synced_to_your_rider_profile")}</div>
             </div>
           </div>`
         : passed && serverResp?.chapterNewlyCleared
           ? `<div class="mres-license-ceremony">
               <img src="${ICON.trophy}" alt="" />
               <div>
-                <div class="mres-ceremony-title">${tr("章节完全通关！+2000 金币 · +300 经验", "CHAPTER CLEARED! +2000 LUCCI · +300 RP")}</div>
+                <div class="mres-ceremony-title">${i18n.t("campaign.chapter_cleared_2000_lucci_300_rp")}</div>
                 <div class="mres-ceremony-sub">${esc(lch?.title || "")} · 20/20</div>
               </div>
             </div>`
@@ -1745,18 +1593,15 @@ export function initCampaignUi(bridge) {
 
     const coinSummary =
       hudData.coinsTotal > 0
-        ? tr(
-            ` · 本局收集金币 ${hudData.coinsCollected}/${hudData.coinsTotal}`,
-            ` · Coins Collected ${hudData.coinsCollected}/${hudData.coinsTotal}`,
-          )
+        ? i18n.t("campaign.result.coins_summary", { got: hudData.coinsCollected, total: hudData.coinsTotal })
         : "";
     const msgText = (passed
       ? ctx?.type === "license"
-        ? (isZh() ? serverResp?.passMsg : lex?.passMsg) ||
-          tr("表现出色，顺利通过考核！", "Outstanding driving — exam passed!")
-        : tr(`成功完成「${lstep?.title || ""}」！`, `Episode "${lstep?.title || ""}" cleared!`)
+        ? (serverResp?.passMsg || lex?.passMsg) ||
+          i18n.t("campaign.outstanding_driving_exam_passed")
+        : i18n.t("campaign.result.episode_cleared", { title: lstep?.title || "" })
       : translateRuntimeText(hudData.failReason) ||
-        tr("距离成功仅差一步，调整节奏再试一次吧！", "So close! Adjust your line and try again!")) +
+        i18n.t("campaign.so_close_adjust_your_line_and_try_again")) +
       (passed ? coinSummary : "");
 
     resEl.classList.remove("hidden");
@@ -1766,9 +1611,9 @@ export function initCampaignUi(bridge) {
           <div class="mres-verdict">${
             passed
               ? ctx?.type === "license"
-                ? tr("科目通过", "EXAM PASSED")
-                : tr("任务完成", "MISSION CLEAR")
-              : tr("挑战失败", "TRY AGAIN")
+                ? i18n.t("campaign.exam_passed")
+                : i18n.t("campaign.mission_clear")
+              : i18n.t("campaign.try_again")
           }</div>
           <div class="mres-sub">${esc(hudData.subtitle)} · ${esc(hudData.title)}</div>
           ${CHECKER_SVG}
@@ -1777,24 +1622,24 @@ export function initCampaignUi(bridge) {
           ${ceremonyHtml}
           <div class="mres-stats-grid">
             <div class="mres-stat-box">
-              <div class="mres-stat-lbl">${tr("用时", "TIME")}</div>
+              <div class="mres-stat-lbl">${i18n.t("campaign.time_2")}</div>
               <div class="mres-stat-val">${fmtMs(finishMs)}${serverResp?.isNewBest ? " ✦" : ""}</div>
             </div>
             <div class="mres-stat-box">
-              <div class="mres-stat-lbl">${tr("金币", "LUCCI")}</div>
+              <div class="mres-stat-lbl">${i18n.t("campaign.lucci")}</div>
               <div class="mres-stat-val mres-val-gold">+${serverResp?.lucciDelta || 0}</div>
             </div>
             <div class="mres-stat-box">
-              <div class="mres-stat-lbl">${tr("经验", "RP")}</div>
+              <div class="mres-stat-lbl">${i18n.t("campaign.rp")}</div>
               <div class="mres-stat-val mres-val-steel">+${serverResp?.rpDelta || 0}</div>
             </div>
           </div>
           <div class="mres-msg">${esc(msgText)}</div>
           <div class="mres-actions">
             ${nextLabel ? `<button class="cmp-btn cmp-btn-gold cmp-btn-lg" id="mres-next">${esc(nextLabel)}</button>` : ""}
-            <button class="cmp-btn ${!nextLabel ? "cmp-btn-gold cmp-btn-lg" : "cmp-btn-steel"}" id="mres-retry">${tr("↻ 重试", "↻ RETRY")}</button>
-            <button class="cmp-btn cmp-btn-chrome" id="mres-hub">${ctx?.type === "license" ? tr("驾照中心", "LICENSE") : tr("冒险地图", "STORY MAP")}</button>
-            <button class="cmp-btn cmp-btn-chrome" id="mres-lobby">${tr("返回大厅", "LOBBY")}</button>
+            <button class="cmp-btn ${!nextLabel ? "cmp-btn-gold cmp-btn-lg" : "cmp-btn-steel"}" id="mres-retry">${i18n.t("campaign.retry")}</button>
+            <button class="cmp-btn cmp-btn-chrome" id="mres-hub">${ctx?.type === "license" ? i18n.t("campaign.license_2") : i18n.t("campaign.story_map")}</button>
+            <button class="cmp-btn cmp-btn-chrome" id="mres-lobby">${i18n.t("campaign.lobby")}</button>
           </div>
         </div>
       </div>
@@ -1877,11 +1722,34 @@ export function initCampaignUi(bridge) {
       }
     },
     async setLang() {
-      await ensureEnBundle();
-      if (state.mode === "license") renderLicense();
-      else if (state.mode === "story_chapters") renderStoryChapters();
-      else if (state.mode === "story_map") renderStoryMap();
-      else if (state.mode === "cutscene" && state.cutscene) renderCutsceneFrame(state.cutscene.idx);
+      const langQ = encodeURIComponent(currentLangCode());
+      await ensureThemeMap();
+      if (state.mode === "license") {
+        try {
+          state.licenseCatalog = await apiGet(`/api/license/catalog?lang=${langQ}`);
+        } catch (_) {}
+        renderLicense();
+      } else if (state.mode === "story_chapters" || state.mode === "story_map") {
+        try {
+          state.storyCatalog = await apiGet(`/api/story/catalog?lang=${langQ}`);
+        } catch (_) {}
+        if (state.mode === "story_chapters") renderStoryChapters();
+        else renderStoryMap();
+      } else if (state.mode === "cutscene" && state.cutscene) {
+        try {
+          const cs = state.cutscene;
+          const detail = await apiGet(
+            `/api/story/episode?chapter=${encodeURIComponent(cs.chapter.name)}&step=${cs.step.stepId}&lang=${langQ}`,
+          );
+          if (state.cutscene === cs && detail?.cutscene) {
+            cs.detail = detail;
+            cs.frames = detail.cutscene;
+            cs.chapter = { ...cs.chapter, title: detail.chapterTitle || cs.chapter.title };
+            cs.step = { ...cs.step, title: detail.title || cs.step.title };
+          }
+        } catch (_) {}
+        renderCutsceneFrame(state.cutscene.idx);
+      }
     },
     syncAudioPrefs,
     getAudioDiag() {

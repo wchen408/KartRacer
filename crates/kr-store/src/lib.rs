@@ -4,16 +4,27 @@
 //! - Native server: `SqliteStore` backed by SQLite WAL (`libSQL` / Turso-compatible SQL dialect)
 //!   behind a swappable `PlayerStore` trait.
 
+pub mod catalog;
 pub mod ghost;
+pub mod i18n;
+pub mod json;
 pub mod models;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sqlite;
 
+pub use catalog::{
+    CharacterCatalog, CharacterEntry, EngineGenMeta, KartCatalogConfig, KartNameEntry,
+    KartSeriesMeta, SpecialSpeedometerLayout, SpeedometerCatalog, ThemeCatalog, ThemeEntry,
+    character_catalog, kart_catalog_cfg, speedometer_catalog, theme_catalog,
+};
+
 pub use ghost::{
     GHOST_FLAG_BOOSTING, GHOST_FLAG_DRIFTING, GHOST_FLAG_FINISHED, GHOST_FLAG_GROUNDED,
     GHOST_FLAG_TRANSFORMED, GHOST_SAMPLE_INTERVAL_MS, GhostPose, GhostSample, GhostTrack,
 };
+pub use i18n::{LocaleMeta, LocaleTable};
+pub use json::{JsonValue, load_content_json, load_content_text};
 pub use models::{
     GloveRank, LicenseCompleteResp, LicenseProgressRow, PlayerProfile, PlayerTrackBest,
     RaceRunRecord, STARTER_CHARS, STARTER_KART_IDS, STARTER_LUCCI, StoryCompleteResp,

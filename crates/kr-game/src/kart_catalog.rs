@@ -55,25 +55,8 @@ impl KartCatalog {
                 .archives
                 .iter()
                 .any(|a| a.file_name.eq_ignore_ascii_case("kart.rho"));
-        let starter_karts = [
-            "cotton7",
-            "saber7",
-            "cotton6",
-            "saber6",
-            "couple2",
-            "couple1",
-            "loveme_z7",
-            "lovelove10",
-            "lovelove1",
-            "brutus_z7",
-            "storm_z7",
-            "plasma_ft",
-            "cotton",
-            "saber",
-            "marathon",
-            "solid",
-            "burst",
-        ];
+        let karts_cfg = kr_store::kart_catalog_cfg();
+        let starter_karts = &karts_cfg.starter_folders;
 
         // 2) Parse `KartRider/etc/itemTable.xml` for `<kart id='...' name='...' .../>` records.
         let mut parsed: Vec<KartEntry> = Vec::new();
@@ -101,7 +84,9 @@ impl KartCatalog {
                 let low = trimmed.to_ascii_lowercase();
                 let real_folder = if let Some(found) = vfs_folders.get(&low) {
                     found.clone()
-                } else if unmounted_kart_pack && starter_karts.contains(&low.as_str()) {
+                } else if unmounted_kart_pack
+                    && starter_karts.iter().any(|s| s.eq_ignore_ascii_case(&low))
+                {
                     trimmed.to_string()
                 } else {
                     continue;
@@ -130,25 +115,7 @@ impl KartCatalog {
         // 3) Order karts by engine generation (`1=C1, 2=E2, 3=G3, 4=R4, 5=PRO, 6=SR, 7=Z7, 8+=HT...`,
         //    unclassified `0` last), placing iconic flagship models first within each generation,
         //    then remaining models by ascending `kart_id`.
-        let preferred_folders = [
-            "cotton7",
-            "saber7",
-            "cotton6",
-            "saber6",
-            "couple2",
-            "couple1",
-            "loveme_z7",
-            "lovelove10",
-            "lovelove1",
-            "Brutus_Z7",
-            "STORM_Z7",
-            "plasma_ft",
-            "cotton",
-            "saber",
-            "marathon",
-            "solid",
-            "burst",
-        ];
+        let preferred_folders = &karts_cfg.preferred_folders;
         parsed.sort_by_key(|e| {
             let gen_key = if e.grade == 0 { u8::MAX } else { e.grade };
             let pref_rank = preferred_folders

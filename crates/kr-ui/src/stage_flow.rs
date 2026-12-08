@@ -6328,7 +6328,7 @@ impl KartRiderSession {
             }
         }
 
-        let zh_podium = crate::ui_i18n::hud_lang_zh();
+        let lang_podium = crate::ui_i18n::hud_lang();
         let fallback_folder = self
             .catalog
             .get(&self.world.config.track_id)
@@ -6337,9 +6337,9 @@ impl KartRiderSession {
         let track_label = crate::ui_i18n::track_display_label(
             &self.world.config.track_id,
             fallback_folder,
-            zh_podium,
+            lang_podium,
         );
-        let mode_label = crate::ui_i18n::mode_label(self.world.config.mode, zh_podium).to_string();
+        let mode_label = crate::ui_i18n::mode_label(self.world.config.mode, lang_podium).to_string();
 
         self.award_podium = Some(AwardPodiumState {
             elapsed_s: 0.0,

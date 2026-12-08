@@ -84,6 +84,16 @@ impl TachometerKind {
             _ => Self::Classic,
         }
     }
+
+    pub fn as_id(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Cotton => "cotton",
+            Self::Bike => "bike",
+            Self::Pylon => "pylon",
+            Self::Angel => "angel",
+        }
+    }
 }
 
 pub struct UiTextures {
@@ -268,10 +278,7 @@ impl UiTextures {
         let icon_back = Some(hd.icon_back);
 
         let mut char_faces = HashMap::new();
-        for ch in [
-            "dao", "bazzi", "dizni", "marid", "mos", "ethi", "uni", "kaphae", "neo", "brodi",
-            "lodumani", "taki",
-        ] {
+        for ch in kr_store::character_catalog().preload_face_ids() {
             if let Some(meta) = ["f00.png", "f00_1.png", "f01.png", "f01_1.png"]
                 .iter()
                 .find_map(|f| {
@@ -848,7 +855,8 @@ pub fn build_race_hud_quads_with_summaries(
 ) {
     q.clear();
     let scale = (vh / 600.0).max(0.1);
-    let zh = crate::ui_i18n::hud_lang_zh();
+    let lang = crate::ui_i18n::hud_lang();
+    let is_cjk = crate::ui_i18n::is_cjk_lang(lang);
     world.racer_summaries_into(summaries);
     if world.player_warp.hide_hud() {
         append_warp_transition_quads(world, vw, vh, q);
@@ -867,7 +875,7 @@ pub fn build_race_hud_quads_with_summaries(
         };
 
         // Batch all 3 top-right telemetry labels cleanly in 1 draw call using Nano Banana HD labels!
-        if zh {
+        if is_cjk {
             if let Some(lbl_cn) = tex.hud_labels_cn {
                 // Tight `圈数`/`时间`/`最佳` bounds are `130x54` (`2.41` aspect -> `48x20` undistorted!).
                 draw_panel(
@@ -1191,147 +1199,17 @@ pub fn build_race_hud_quads_with_summaries(
             TachometerKind::Classic => None,
         };
 
-        if let Some(body_tex) = special_body {
-            struct SpecialSpec {
-                rect: VirtualRect,
-                pivot: [f32; 2],
-                tip_r: f32,
-                min_deg: f32,
-                max_deg: f32,
-                max_val: f32,
-                needle_col: [f32; 4],
-                jewel_r: f32,
-                jewel_col: [f32; 4],
-                n2o_center: [f32; 2],
-                n2o_r_in: f32,
-                n2o_r_out: f32,
-                n2o_start_deg: f32,
-                n2o_end_deg: f32,
-                n2o_badge_center: [f32; 2],
-                n2o_badge_size: [f32; 2],
-                n2o_col: [f32; 4],
-                boxy: bool,
-                heart_zero: bool,
-                kmh_box: [f32; 4],
-                kmh_digit_sz: [f32; 2],
-                kmh_col: [f32; 4],
-                kmh_boost_col: [f32; 4],
-                kmh_core: Option<[f32; 4]>,
-                lucci_box: [f32; 4],
-            }
-
-            let spec = match player_tacho {
-                TachometerKind::Cotton => SpecialSpec {
-                    rect: VirtualRect { x0: 544.0, y0: 424.0, x1: 793.0, y1: 584.0 },
-                    pivot: [79.5, 79.0],
-                    tip_r: 54.0,
-                    min_deg: -90.0,
-                    max_deg: 180.0,
-                    max_val: 375.0,
-                    needle_col: [1.0, 0.20, 0.10, 1.0],
-                    jewel_r: 10.0,
-                    jewel_col: [1.0, 0.16, 0.12, 1.0],
-                    n2o_center: [190.0, 35.0],
-                    n2o_r_in: 19.3,
-                    n2o_r_out: 24.7,
-                    n2o_start_deg: 126.5,
-                    n2o_end_deg: -115.5,
-                    n2o_badge_center: [185.0, 35.0],
-                    n2o_badge_size: [36.0, 13.5],
-                    n2o_col: [0.34, 1.0, 0.20, 1.0],
-                    boxy: false,
-                    heart_zero: false,
-                    kmh_box: [142.0, 91.0, 204.0, 123.0],
-                    kmh_digit_sz: [20.5, 32.0],
-                    kmh_col: [0.32, 1.0, 0.18, 1.0],
-                    kmh_boost_col: [0.68, 1.0, 0.36, 1.0],
-                    kmh_core: Some([0.82, 1.0, 0.72, 0.55]),
-                    lucci_box: [150.0, 141.0, 244.0, 156.0],
-                },
-                TachometerKind::Bike => SpecialSpec {
-                    rect: VirtualRect { x0: 553.0, y0: 412.0, x1: 793.0, y1: 584.0 },
-                    pivot: [136.0, 66.0],
-                    tip_r: 49.0,
-                    min_deg: -15.0,
-                    max_deg: 195.0,
-                    max_val: 375.0,
-                    needle_col: [1.0, 0.20, 0.10, 1.0],
-                    jewel_r: 8.4,
-                    jewel_col: [1.0, 0.16, 0.12, 1.0],
-                    n2o_center: [32.2, 98.2],
-                    n2o_r_in: 17.8,
-                    n2o_r_out: 21.5,
-                    n2o_start_deg: 115.5,
-                    n2o_end_deg: -132.5,
-                    n2o_badge_center: [27.5, 98.2],
-                    n2o_badge_size: [30.0, 11.5],
-                    n2o_col: [0.22, 0.84, 1.0, 1.0],
-                    boxy: true,
-                    heart_zero: false,
-                    kmh_box: [103.0, 88.0, 169.0, 109.0],
-                    kmh_digit_sz: [21.5, 21.0],
-                    kmh_col: [0.18, 0.74, 1.0, 1.0],
-                    kmh_boost_col: [0.52, 0.94, 1.0, 1.0],
-                    kmh_core: Some([0.84, 0.97, 1.0, 0.82]),
-                    lucci_box: [111.0, 140.0, 208.0, 155.0],
-                },
-                TachometerKind::Pylon => SpecialSpec {
-                    rect: VirtualRect { x0: 508.0, y0: 413.0, x1: 793.0, y1: 584.0 },
-                    pivot: [210.2, 68.2],
-                    tip_r: 55.0,
-                    min_deg: -70.0,
-                    max_deg: 150.0,
-                    max_val: 360.0,
-                    needle_col: [1.0, 0.20, 0.08, 1.0],
-                    jewel_r: 4.8,
-                    jewel_col: [0.92, 0.18, 0.12, 1.0],
-                    n2o_center: [99.5, 99.5],
-                    n2o_r_in: 19.3,
-                    n2o_r_out: 24.7,
-                    n2o_start_deg: 125.0,
-                    n2o_end_deg: -115.0,
-                    n2o_badge_center: [93.0, 99.5],
-                    n2o_badge_size: [36.0, 13.5],
-                    n2o_col: [1.0, 0.50, 0.08, 1.0],
-                    boxy: false,
-                    heart_zero: false,
-                    kmh_box: [204.0, 75.0, 265.0, 102.0],
-                    kmh_digit_sz: [19.5, 27.0],
-                    kmh_col: [1.0, 0.48, 0.08, 1.0],
-                    kmh_boost_col: [1.0, 0.80, 0.24, 1.0],
-                    kmh_core: Some([1.0, 0.90, 0.55, 0.68]),
-                    lucci_box: [183.0, 145.0, 270.0, 160.0],
-                },
-                TachometerKind::Angel | TachometerKind::Classic => SpecialSpec {
-                    rect: VirtualRect { x0: 550.0, y0: 407.0, x1: 793.0, y1: 584.0 },
-                    pivot: [136.0, 66.0],
-                    tip_r: 49.0,
-                    min_deg: -15.0,
-                    max_deg: 195.0,
-                    max_val: 375.0,
-                    needle_col: [1.0, 0.20, 0.64, 1.0],
-                    jewel_r: 8.0,
-                    jewel_col: [1.0, 0.22, 0.68, 1.0],
-                    n2o_center: [33.8, 97.8],
-                    n2o_r_in: 18.2,
-                    n2o_r_out: 21.5,
-                    n2o_start_deg: 115.5,
-                    n2o_end_deg: -132.5,
-                    n2o_badge_center: [29.0, 97.8],
-                    n2o_badge_size: [30.0, 11.5],
-                    n2o_col: [1.0, 0.34, 0.74, 1.0],
-                    boxy: true,
-                    heart_zero: true,
-                    kmh_box: [103.0, 88.0, 169.0, 109.0],
-                    kmh_digit_sz: [21.5, 21.0],
-                    kmh_col: [1.0, 0.28, 0.72, 1.0],
-                    kmh_boost_col: [1.0, 0.62, 0.86, 1.0],
-                    kmh_core: Some([1.0, 0.88, 0.96, 0.85]),
-                    lucci_box: [111.0, 140.0, 208.0, 155.0],
-                },
+        if let (Some(body_tex), Some(spec)) = (
+            special_body,
+            kr_store::speedometer_catalog().get_special(player_tacho.as_id()),
+        ) {
+            let rect = VirtualRect {
+                x0: spec.rect[0],
+                y0: spec.rect[1],
+                x1: spec.rect[2],
+                y1: spec.rect[3],
             };
-
-            let [dx, dy_raw, dw, dh] = project_rect(spec.rect, AnchorEdge::Right, vw, vh);
+            let [dx, dy_raw, dw, dh] = project_rect(rect, AnchorEdge::Right, vw, vh);
             let lift = (dy_raw + dh - (vh - bar_h - 4.0 * scale)).max(0.0);
             let dy = dy_raw - lift;
 
@@ -1402,25 +1280,8 @@ pub fn build_race_hud_quads_with_summaries(
                 badge_col,
             ));
 
-            // 3) Rotating 4x Retina needle + glossy 3D center jewel cap
-            let angle_deg = if player_tacho == TachometerKind::Cotton {
-                // `tacho_cotton.png` compresses `0..150` into the lower-left 90° (`-90°..0°`)
-                // and spaces `150..350` evenly across `0°..+174°` (`250` at 12 o'clock = `+90°`!).
-                let v = player_sum.speed_kmh.clamp(0.0, spec.max_val);
-                if v <= 150.0 {
-                    -90.0 + (v / 150.0) * 90.0
-                } else if v <= 250.0 {
-                    ((v - 150.0) / 100.0) * 90.0
-                } else if v <= 350.0 {
-                    90.0 + ((v - 250.0) / 100.0) * 84.0
-                } else {
-                    174.0 + ((v - 350.0) / 25.0) * 6.0
-                }
-            } else {
-                let t_spd = (player_sum.speed_kmh / spec.max_val).clamp(0.0, 1.0);
-                spec.min_deg + t_spd * (spec.max_deg - spec.min_deg)
-            };
-            let angle_rad = angle_deg.to_radians();
+            // 3) Rotating 4x Retina needle + glossy 3D center jewel cap (curve driven by `content/catalog/speedometers.json`)
+            let angle_rad = spec.needle_angle_deg(player_sum.speed_kmh).to_radians();
             draw_tacho_needle_and_jewel(
                 q,
                 fx,
@@ -1476,7 +1337,7 @@ pub fn build_race_hud_quads_with_summaries(
             let lift = (dy_raw + dh - (vh - bar_h - 4.0 * scale)).max(0.0);
             let dy = dy_raw - lift;
 
-            let classic_hd = if zh {
+            let classic_hd = if is_cjk {
                 tex.tacho_classic_cn.or(tex.tacho_classic_en)
             } else {
                 tex.tacho_classic_en
@@ -1528,7 +1389,7 @@ pub fn build_race_hud_quads_with_summaries(
                 vw,
                 vh,
             );
-            if let Some(lbl) = if zh { tex.hud_labels_cn.or(tex.hud_labels_en) } else { tex.hud_labels_en } {
+            if let Some(lbl) = if is_cjk { tex.hud_labels_cn.or(tex.hud_labels_en) } else { tex.hud_labels_en } {
                 q.push(UiQuad::sprite(
                     lbl.id,
                     ux,
@@ -1600,7 +1461,7 @@ pub fn build_race_hud_quads_with_summaries(
         world.player.max_n2o_stock.max(2) as usize
     };
     if world.config.mode.is_item_mode() {
-        let zh_slots = crate::ui_i18n::hud_lang_zh();
+        let slot_lang = crate::ui_i18n::hud_lang();
         let mut any_item = false;
         for s_idx in 0..2 {
             let sx = slot_x0 + s_idx as f32 * (slot_sz + slot_gap);
@@ -1644,11 +1505,7 @@ pub fn build_race_hud_quads_with_summaries(
         // Subtle compact key hint directly beneath the two item slots (always shown while
         // holding items or during the opening 12 s of a race).
         if any_item || world.now_ms < 12_000 {
-            let hint_txt = if zh_slots {
-                "CTRL 使用 · ALT 换位"
-            } else {
-                "CTRL USE · ALT SWAP"
-            };
+            let hint_txt = crate::ui_i18n::t(slot_lang, "hud.slots.hint");
             let fh = 11.0 * scale;
             let tw = measure_hd_text_for(tex.hd.ui_font, fh, hint_txt);
             let hy = slot_y + slot_sz + 3.5 * scale;
@@ -2334,29 +2191,20 @@ pub fn build_race_hud_quads_with_summaries(
     }
 
     // 6) Active item status / Countdown / Wrong Way / Finish center banners
-    let zh = crate::ui_i18n::hud_lang_zh();
-    let mut mode_tag = StackStr::<96>::new();
-    let mode_label = crate::ui_i18n::mode_label(world.config.mode, zh);
-    if zh {
-        let track_disp = crate::ui_i18n::track_display_label(&world.config.track_id, "", true);
-        let _ = write!(mode_tag, "{} | {} | 赛车 #{}", track_disp, mode_label, world.config.kart_id);
-    } else {
-        for ch in world.config.track_id.chars() {
-            let _ = mode_tag.write_char(ch.to_ascii_uppercase());
-        }
-        let _ = write!(mode_tag, " | {} | KART #{}", mode_label, world.config.kart_id);
-    }
-    let mode_str = mode_tag.as_str();
+    let lang = crate::ui_i18n::hud_lang();
+    let mode_label = crate::ui_i18n::mode_label(world.config.mode, lang);
+    let track_disp = crate::ui_i18n::track_display_label(&world.config.track_id, "", lang);
+    let kart_id_s = world.config.kart_id.to_string();
+    let mode_str_owned = crate::ui_i18n::t_fmt(
+        lang,
+        "hud.mode_tag",
+        &[("track", &track_disp), ("mode", mode_label), ("kart_id", &kart_id_s)],
+    );
+    let mode_str = mode_str_owned.as_str();
     let hint = if is_item_mode {
-        if zh {
-            "方向键驾驶 | SHIFT 漂移 | CTRL/SPACE 道具 | ALT/TAB 换位 | R 复位 | ESC 菜单"
-        } else {
-            "WASD/ARROWS DRIVE | SHIFT DRIFT | CTRL/SPACE ITEM | ALT/TAB SWAP | R RESET | ESC MENU"
-        }
-    } else if zh {
-        "方向键驾驶 | SHIFT 漂移 | CTRL/SPACE 道具加速 | R 复位 | ESC 菜单"
+        crate::ui_i18n::t(lang, "hud.hint.item")
     } else {
-        "WASD/ARROWS DRIVE | SHIFT DRIFT | SPACE BOOST/ITEM | R RESET | ESC MENU"
+        crate::ui_i18n::t(lang, "hud.hint.speed")
     };
     let bar_s = (vh / 1080.0).clamp(0.72, 1.35);
     let bar_h = 34.0 * bar_s;
@@ -2520,7 +2368,7 @@ pub fn build_race_hud_quads_with_summaries(
                 } else {
                     [1.0, 0.86, 0.18, 1.0]
                 };
-                let head = if zh { "冲线计时" } else { "FINISH COUNTDOWN" };
+                let head = crate::ui_i18n::t(lang, "hud.finish_countdown");
                 let th_head = 16.5 * scale;
                 let tw_head = measure_hd_text_for(tex.hd.ui_font, th_head, head);
                 let pill_w = tw_head + 28.0 * scale;
@@ -2688,11 +2536,7 @@ pub fn build_race_hud_quads_with_summaries(
                 .max(3000);
             let rem_frac = (rem_ms as f32 / total_ms as f32).clamp(0.0, 1.0);
             let left_hi = ((now_ms / 110) % 2) == 0;
-            let prompt = if zh {
-                "快速按 ← → 挣脱！"
-            } else {
-                "TAP ← → TO ESCAPE!"
-            };
+            let prompt = crate::ui_i18n::t(lang, "hud.trap_escape");
             let th = 16.0 * scale;
             let tw = measure_hd_text_for(tex.hd.ui_font, th, prompt);
             let key_sz = 28.0 * scale;
@@ -2806,11 +2650,8 @@ pub fn build_race_hud_quads_with_summaries(
             let rem_s = (tb.activate_at_ms.saturating_sub(now_ms)) as f32 * 0.001;
             let flash = ((now_ms / 140) % 2) == 0;
             let mut s = StackStr::<48>::new();
-            if zh {
-                let _ = write!(s, "自爆水炸弹 {rem_s:.1}s");
-            } else {
-                let _ = write!(s, "TIMEBOMB {rem_s:.1}s");
-            }
+            let sec_s = format!("{rem_s:.1}");
+            let _ = s.write_str(&crate::ui_i18n::t_fmt(lang, "hud.pill.timebomb", &[("sec", &sec_s)]));
             pills[pill_n] = (
                 s,
                 if flash { [1.0, 0.30, 0.20, 0.98] } else { [1.0, 0.72, 0.18, 0.98] },
@@ -2822,17 +2663,14 @@ pub fn build_race_hud_quads_with_summaries(
         // 2. Devil (Preaffect warning OR active inverted steering)
         if pill_n < pills.len() && ps.is_devil_preaffect(now_ms) {
             let mut s = StackStr::<48>::new();
-            let _ = write!(s, "{}", if zh { "大魔王来袭！" } else { "DEVIL INCOMING!" });
+            let _ = s.write_str(crate::ui_i18n::t(lang, "hud.pill.devil_in"));
             pills[pill_n] = (s, [0.92, 0.36, 1.0, 0.98], [0.22, 0.05, 0.32, 0.88]);
             pill_n += 1;
         } else if pill_n < pills.len() && ps.invert_steering(now_ms) {
             let rem_s = (ps.devil_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
             let mut s = StackStr::<48>::new();
-            if zh {
-                let _ = write!(s, "大魔王 · 方向反转 {rem_s:.1}s");
-            } else {
-                let _ = write!(s, "DEVIL · INVERTED {rem_s:.1}s");
-            }
+            let sec_s = format!("{rem_s:.1}");
+            let _ = s.write_str(&crate::ui_i18n::t_fmt(lang, "hud.pill.devil_on", &[("sec", &sec_s)]));
             pills[pill_n] = (s, [1.0, 0.32, 0.82, 0.98], [0.26, 0.04, 0.28, 0.88]);
             pill_n += 1;
         }
@@ -2841,16 +2679,13 @@ pub fn build_race_hud_quads_with_summaries(
         if pill_n < pills.len() && ps.is_ufo_slowed(now_ms) {
             let rem_s = (ps.ufo_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
             let mut s = StackStr::<48>::new();
-            if zh {
-                let _ = write!(s, "飞碟减速 {rem_s:.1}s");
-            } else {
-                let _ = write!(s, "UFO SLOW {rem_s:.1}s");
-            }
+            let sec_s = format!("{rem_s:.1}");
+            let _ = s.write_str(&crate::ui_i18n::t_fmt(lang, "hud.pill.ufo_slow", &[("sec", &sec_s)]));
             pills[pill_n] = (s, [1.0, 0.56, 0.20, 0.98], [0.26, 0.10, 0.04, 0.88]);
             pill_n += 1;
         } else if pill_n < pills.len() && ps.has_active_ufo(now_ms) {
             let mut s = StackStr::<48>::new();
-            let _ = write!(s, "{}", if zh { "飞碟来袭！" } else { "UFO INCOMING!" });
+            let _ = s.write_str(crate::ui_i18n::t(lang, "hud.pill.ufo_in"));
             pills[pill_n] = (s, [1.0, 0.78, 0.24, 0.98], [0.22, 0.14, 0.04, 0.88]);
             pill_n += 1;
         }
@@ -2859,33 +2694,24 @@ pub fn build_race_hud_quads_with_summaries(
         if pill_n < pills.len() && now_ms < ps.angel_until_ms {
             let rem_s = (ps.angel_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
             let mut s = StackStr::<48>::new();
-            if zh {
-                let _ = write!(s, "天使护体 {rem_s:.1}s");
-            } else {
-                let _ = write!(s, "ANGEL {rem_s:.1}s");
-            }
+            let sec_s = format!("{rem_s:.1}");
+            let _ = s.write_str(&crate::ui_i18n::t_fmt(lang, "hud.pill.angel", &[("sec", &sec_s)]));
             pills[pill_n] = (s, [1.0, 0.90, 0.36, 0.98], [0.24, 0.20, 0.04, 0.86]);
             pill_n += 1;
         }
         if pill_n < pills.len() && now_ms < ps.shield_until_ms {
             let rem_s = (ps.shield_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
             let mut s = StackStr::<48>::new();
-            if zh {
-                let _ = write!(s, "护盾防御 {rem_s:.1}s");
-            } else {
-                let _ = write!(s, "SHIELD {rem_s:.1}s");
-            }
+            let sec_s = format!("{rem_s:.1}");
+            let _ = s.write_str(&crate::ui_i18n::t_fmt(lang, "hud.pill.shield", &[("sec", &sec_s)]));
             pills[pill_n] = (s, [0.32, 0.88, 1.0, 0.98], [0.04, 0.18, 0.32, 0.86]);
             pill_n += 1;
         }
         if pill_n < pills.len() && now_ms < ps.magnet_until_ms {
             let rem_s = (ps.magnet_until_ms.saturating_sub(now_ms)) as f32 * 0.001;
             let mut s = StackStr::<48>::new();
-            if zh {
-                let _ = write!(s, "磁铁加速 {rem_s:.1}s");
-            } else {
-                let _ = write!(s, "MAGNET {rem_s:.1}s");
-            }
+            let sec_s = format!("{rem_s:.1}");
+            let _ = s.write_str(&crate::ui_i18n::t_fmt(lang, "hud.pill.magnet", &[("sec", &sec_s)]));
             pills[pill_n] = (s, [0.46, 0.96, 0.82, 0.98], [0.04, 0.22, 0.24, 0.86]);
             pill_n += 1;
         }
@@ -3028,7 +2854,7 @@ struct MissionHudGeometry {
 
 fn format_mission_hud_strings(
     world: &RaceWorld,
-    zh: bool,
+    lang: &str,
     title_out: &mut StackStr<96>,
     obj_out: &mut StackStr<128>,
     timer_out: &mut StackStr<24>,
@@ -3063,123 +2889,73 @@ fn format_mission_hud_strings(
     let mut metric_warn = false;
     if m.coins_total > 0 {
         let met = m.coins_required > 0 && m.coins_collected >= m.coins_required;
-        if zh {
-            if m.coins_required > 0 {
-                let _ = write!(
-                    metric_out,
-                    "金币 {}/{} (达标 {}){}",
-                    m.coins_collected,
-                    m.coins_total,
-                    m.coins_required,
-                    if met { " ✓" } else { "" }
-                );
-            } else {
-                let _ = write!(metric_out, "金币 {}/{}", m.coins_collected, m.coins_total);
-            }
-        } else if m.coins_required > 0 {
-            let _ = write!(
-                metric_out,
-                "COINS {}/{} (GOAL {}){}",
-                m.coins_collected,
-                m.coins_total,
-                m.coins_required,
-                if met { " ✓" } else { "" }
-            );
+        let got_s = m.coins_collected.to_string();
+        let tot_s = m.coins_total.to_string();
+        if m.coins_required > 0 {
+            let req_s = m.coins_required.to_string();
+            let chk = if met { " ✓" } else { "" };
+            let _ = metric_out.write_str(&crate::ui_i18n::t_fmt(
+                lang,
+                "hud.mission.coins_goal",
+                &[("got", &got_s), ("total", &tot_s), ("req", &req_s), ("check", chk)],
+            ));
         } else {
-            let _ = write!(metric_out, "COINS {}/{}", m.coins_collected, m.coins_total);
+            let _ = metric_out.write_str(&crate::ui_i18n::t_fmt(
+                lang,
+                "hud.mission.coins",
+                &[("got", &got_s), ("total", &tot_s)],
+            ));
         }
         metric_warn = m.coins_required > 0 && m.coins_collected < m.coins_required;
     } else if m.aim_active {
-        if m.aim_lock_state == 2 {
-            let _ = write!(
-                metric_out,
-                "{}",
-                if zh { "已锁定！松开 Ctrl 发射" } else { "LOCKED! RELEASE CTRL" }
-            );
+        let key = if m.aim_lock_state == 2 {
             metric_warn = true;
+            "hud.mission.aim_locked"
         } else if m.aim_lock_state == 1 {
-            let _ = write!(
-                metric_out,
-                "{}",
-                if zh { "接近锁定... 继续瞄准" } else { "IN RANGE... HOLD CTRL" }
-            );
+            "hud.mission.aim_range"
         } else {
-            let _ = write!(
-                metric_out,
-                "{}",
-                if zh { "瞄准中... 按住 Ctrl" } else { "AIMING... HOLD CTRL" }
-            );
-        }
+            "hud.mission.aim_hold"
+        };
+        let _ = metric_out.write_str(crate::ui_i18n::t(lang, key));
     } else if m.incoming_alert {
-        let _ = write!(
-            metric_out,
-            "{}",
-            if zh { "攻击来袭！快按 Ctrl 防御" } else { "INCOMING! PRESS CTRL SHIELD" }
-        );
+        let _ = metric_out.write_str(crate::ui_i18n::t(lang, "hud.mission.incoming"));
         metric_warn = true;
     } else if m.config.target_hits_needed > 0 {
-        let lbl = if m.config.kind == MissionKind::DrivePractice {
-            if zh { "操控" } else { "KEYS" }
-        } else if zh {
-            "目标"
-        } else {
-            "HITS"
-        };
+        let lbl = crate::ui_i18n::t(
+            lang,
+            if m.config.kind == MissionKind::DrivePractice {
+                "hud.mission.lbl_keys"
+            } else {
+                "hud.mission.lbl_target"
+            },
+        );
         let _ = write!(metric_out, "{lbl} {}/{}", m.target_hits, m.config.target_hits_needed);
     } else if m.config.special_drill == "item_pickup" {
-        let _ = write!(
-            metric_out,
-            "{}",
-            if m.items_picked_up > 0 {
-                if zh { "道具箱 ✓" } else { "CUBE ✓" }
-            } else if zh {
-                "道具箱 0/1"
-            } else {
-                "CUBE 0/1"
-            }
-        );
+        let _ = metric_out.write_str(crate::ui_i18n::t(
+            lang,
+            if m.items_picked_up > 0 { "hud.mission.cube_ok" } else { "hud.mission.cube_zero" },
+        ));
     } else if m.config.special_drill == "booster_use" {
-        let _ = write!(
-            metric_out,
-            "{}",
-            if m.items_used > 0 {
-                if zh { "加速 ✓" } else { "BOOST ✓" }
-            } else if zh {
-                "加速 0/1"
-            } else {
-                "BOOST 0/1"
-            }
-        );
+        let _ = metric_out.write_str(crate::ui_i18n::t(
+            lang,
+            if m.items_used > 0 { "hud.mission.boost_ok" } else { "hud.mission.boost_zero" },
+        ));
     } else if m.config.special_drill == "shield_block" {
-        let _ = write!(
-            metric_out,
-            "{}",
-            if m.shield_blocked {
-                if zh { "护盾防御 ✓" } else { "SHIELD ✓" }
-            } else if zh {
-                "等待攻击防御"
-            } else {
-                "BLOCK ATTACK"
-            }
-        );
+        let _ = metric_out.write_str(crate::ui_i18n::t(
+            lang,
+            if m.shield_blocked { "hud.mission.shield_ok" } else { "hud.mission.shield_wait" },
+        ));
     } else if m.config.special_drill == "drift_boost_req" {
-        let _ = write!(
-            metric_out,
-            "{}",
-            if m.drift_boost_used {
-                if zh { "漂移加速 ✓" } else { "DRIFT N2O ✓" }
-            } else if zh {
-                "漂移集气加速 0/1"
-            } else {
-                "DRIFT N2O 0/1"
-            }
-        );
+        let _ = metric_out.write_str(crate::ui_i18n::t(
+            lang,
+            if m.drift_boost_used { "hud.mission.drift_ok" } else { "hud.mission.drift_zero" },
+        ));
     } else if m.config.kind == MissionKind::Delivery {
-        let lbl = if zh { "碰撞" } else { "HITS" };
+        let lbl = crate::ui_i18n::t(lang, "hud.mission.lbl_hits");
         let _ = write!(metric_out, "{lbl} {}/{}", m.collisions, m.config.max_collisions);
         metric_warn = m.collisions >= m.config.max_collisions;
     } else if m.config.kind == MissionKind::CheckPoint && !m.checkpoint_thresholds_m.is_empty() {
-        let lbl = if zh { "检查点" } else { "CP" };
+        let lbl = crate::ui_i18n::t(lang, "hud.mission.lbl_cp");
         let _ = write!(
             metric_out,
             "{lbl} {}/{}",
@@ -3188,14 +2964,14 @@ fn format_mission_hud_strings(
         );
     } else if m.config.kind == MissionKind::Escape {
         if let Some(gap) = m.rival_gap_m {
-            let lbl = if zh { "领先" } else { "LEAD" };
+            let lbl = crate::ui_i18n::t(lang, "hud.mission.lbl_lead");
             let sign = if gap >= 0.0 { "+" } else { "" };
             let _ = write!(metric_out, "{lbl} {sign}{gap:.1}m");
             metric_warn = gap < m.config.distance_m;
         }
     } else if m.config.kind == MissionKind::Tracing {
         if let Some(gap) = m.rival_gap_m {
-            let lbl = if zh { "距离" } else { "GAP" };
+            let lbl = crate::ui_i18n::t(lang, "hud.mission.lbl_gap");
             let _ = write!(metric_out, "{lbl} {gap:.1}m/{:.0}m", m.config.distance_m);
             metric_warn = gap > m.config.distance_m;
         }
@@ -3211,7 +2987,7 @@ fn compute_mission_hud_geometry(
     tex: &UiTextures,
     vw: f32,
     vh: f32,
-    zh: bool,
+    lang: &str,
     title: &str,
     obj: &str,
     timer: &str,
@@ -3244,8 +3020,8 @@ fn compute_mission_hud_geometry(
     } else {
         measure_hd_text_for(tex.hd.ui_font, metric_h, metric) + 20.0 * scale
     };
-    let retry_lbl = if zh { "重来" } else { "RETRY" };
-    let exit_lbl = if zh { "退出" } else { "EXIT" };
+    let retry_lbl = crate::ui_i18n::t(lang, "hud.mission.retry");
+    let exit_lbl = crate::ui_i18n::t(lang, "hud.mission.exit");
     let retry_w = measure_hd_text_for(tex.hd.ui_font, btn_h_text, retry_lbl) + 22.0 * scale;
     let exit_w = measure_hd_text_for(tex.hd.ui_font, btn_h_text, exit_lbl) + 22.0 * scale;
 
@@ -3336,7 +3112,7 @@ pub fn mission_hud_hit_test(
     {
         return None;
     }
-    let zh = crate::ui_i18n::hud_lang_zh();
+    let lang = crate::ui_i18n::hud_lang();
     let mut title = StackStr::<96>::new();
     let mut obj = StackStr::<128>::new();
     let mut timer = StackStr::<24>::new();
@@ -3344,7 +3120,7 @@ pub fn mission_hud_hit_test(
     let mut hint = StackStr::<160>::new();
     format_mission_hud_strings(
         world,
-        zh,
+        lang,
         &mut title,
         &mut obj,
         &mut timer,
@@ -3355,7 +3131,7 @@ pub fn mission_hud_hit_test(
         tex,
         vw,
         vh,
-        zh,
+        lang,
         title.as_str(),
         obj.as_str(),
         timer.as_str(),
@@ -3377,7 +3153,7 @@ fn append_mission_hud_quads(
     vh: f32,
     q: &mut Vec<UiQuad>,
 ) {
-    let zh = crate::ui_i18n::hud_lang_zh();
+    let lang = crate::ui_i18n::hud_lang();
     let mut title = StackStr::<96>::new();
     let mut obj = StackStr::<128>::new();
     let mut timer = StackStr::<24>::new();
@@ -3385,7 +3161,7 @@ fn append_mission_hud_quads(
     let mut hint = StackStr::<160>::new();
     let (_has_timer, low_time, metric_warn) = format_mission_hud_strings(
         world,
-        zh,
+        lang,
         &mut title,
         &mut obj,
         &mut timer,
@@ -3396,7 +3172,7 @@ fn append_mission_hud_quads(
         tex,
         vw,
         vh,
-        zh,
+        lang,
         title.as_str(),
         obj.as_str(),
         timer.as_str(),
@@ -3518,7 +3294,7 @@ fn append_mission_hud_quads(
         rx + rw * 0.5,
         ry + (rh - g.btn_h_text) * 0.5,
         g.btn_h_text,
-        if zh { "重来" } else { "RETRY" },
+        crate::ui_i18n::t(lang, "hud.mission.retry"),
         [1.0, 1.0, 1.0, 1.0],
     );
 
@@ -3531,7 +3307,7 @@ fn append_mission_hud_quads(
         ex + ew * 0.5,
         ey + (eh - g.btn_h_text) * 0.5,
         g.btn_h_text,
-        if zh { "退出" } else { "EXIT" },
+        crate::ui_i18n::t(lang, "hud.mission.exit"),
         [1.0, 1.0, 1.0, 1.0],
     );
 
@@ -4467,29 +4243,31 @@ pub fn append_award_podium_overlay_quads(
         }
     }
 
-    // 5) Sleek Floating Bottom Action Pills (`返回房间` / `BACK TO ROOM`, `再来一次` / `RACE AGAIN`, `TAB`)
-    let zh_podium = crate::ui_i18n::hud_lang_zh();
+    // 5) Sleek Floating Bottom Action Pills (`hud.podium.*`)
+    let lang_podium = crate::ui_i18n::hud_lang();
     let btn_h = 44.0 * s;
     let btn_y = vh - 60.0 * s;
     let btn_gap = 18.0 * s;
     let mut back_buf = StackStr::<48>::new();
     if let Some(rem) = podium.auto_return_s {
-        if zh_podium {
-            let _ = write!(back_buf, "返回房间 ({})", rem.ceil().max(0.0) as u32);
-        } else {
-            let _ = write!(back_buf, "BACK TO ROOM ({})", rem.ceil().max(0.0) as u32);
-        }
+        let sec_s = (rem.ceil().max(0.0) as u32).to_string();
+        let _ = back_buf.write_str(&crate::ui_i18n::t_fmt(
+            lang_podium,
+            "hud.podium.back_countdown",
+            &[("sec", &sec_s)],
+        ));
     } else {
-        let _ = back_buf.write_str(if zh_podium { "返回房间" } else { "BACK TO ROOM" });
+        let _ = back_buf.write_str(crate::ui_i18n::t(lang_podium, "hud.podium.back"));
     }
-    let again_label = if zh_podium { "再来一次" } else { "RACE AGAIN" };
-    let toggle_label = if podium.table_visible {
-        if zh_podium { "隐藏列表 (TAB)" } else { "HIDE TABLE (TAB)" }
-    } else if zh_podium {
-        "切换列表 (TAB)"
-    } else {
-        "SHOW TABLE (TAB)"
-    };
+    let again_label = crate::ui_i18n::t(lang_podium, "hud.podium.again");
+    let toggle_label = crate::ui_i18n::t(
+        lang_podium,
+        if podium.table_visible {
+            "hud.podium.hide_table"
+        } else {
+            "hud.podium.show_table"
+        },
+    );
     let mut specs: [(&str, f32, PodiumAction, bool); 3] =
         [("", 0.0, PodiumAction::BackToRoom, false); 3];
     let mut spec_len = 0usize;

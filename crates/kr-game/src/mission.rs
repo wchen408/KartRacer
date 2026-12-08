@@ -765,41 +765,14 @@ fn parse_rivals_array(json: &str) -> Vec<MissionRivalSpec> {
     out
 }
 
-/// Maps numeric Story/Challenge BML `characterId` to playable VFS character folder.
+/// Maps numeric Story/Challenge BML `characterId` to playable VFS character folder
+/// using `content/catalog/characters.json`.
 pub fn char_name_from_bml_id(id: u32) -> &'static str {
-    match id {
-        1 => "dao",
-        2 => "dizni",
-        3 => "bazzi",
-        4 => "ethi",
-        5 => "mos",
-        6 => "marid",
-        7 => "uni",
-        8 => "kephi",
-        9 => "kaphae",
-        10 => "lodumani",
-        11 => "brodi",
-        12 => "neo",
-        13 => "taki",
-        _ => "bazzi",
-    }
+    kr_store::character_catalog().bml_id_to_name(id)
 }
 
-/// Maps numeric Story/Challenge BML `kartId` to playable VFS kart folder.
+/// Maps numeric Story/Challenge BML `kartId` to playable VFS kart folder
+/// using `content/catalog/karts.json`.
 pub fn kart_folder_from_bml_id(id: i16) -> Option<&'static str> {
-    match id {
-        0 => Some("practice0"),
-        1 => Some("burst1"),
-        2 => Some("cotton1"),
-        3 => Some("solid1"),
-        4 => Some("marathon1"),
-        5 => Some("saber1"),
-        8 => Some("cotton2"),
-        10 => Some("burst2"),
-        13 => Some("solid2"),
-        17 => Some("solid1"),
-        20 => Some("saber2"),
-        25 => Some("cotton3"),
-        _ => None,
-    }
+    kr_store::kart_catalog_cfg().bml_folder(id)
 }

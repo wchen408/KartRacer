@@ -1,0 +1,4588 @@
+{
+  "schemaVersion": 1,
+  "starterFolders": [
+    "cotton7",
+    "saber7",
+    "cotton6",
+    "saber6",
+    "couple2",
+    "couple1",
+    "loveme_z7",
+    "lovelove10",
+    "lovelove1",
+    "brutus_z7",
+    "storm_z7",
+    "plasma_ft",
+    "cotton",
+    "saber",
+    "marathon",
+    "solid",
+    "burst"
+  ],
+  "preferredFolders": [
+    "cotton7",
+    "saber7",
+    "cotton6",
+    "saber6",
+    "couple2",
+    "couple1",
+    "loveme_z7",
+    "lovelove10",
+    "lovelove1",
+    "Brutus_Z7",
+    "STORM_Z7",
+    "plasma_ft",
+    "cotton",
+    "saber",
+    "marathon",
+    "solid",
+    "burst"
+  ],
+  "bmlKartIdToFolder": {
+    "0": "practice0",
+    "1": "burst1",
+    "2": "cotton1",
+    "3": "solid1",
+    "4": "marathon1",
+    "5": "saber1",
+    "8": "cotton2",
+    "10": "burst2",
+    "13": "solid2",
+    "17": "solid1",
+    "20": "saber2",
+    "25": "cotton3"
+  },
+  "unownedBadgeColor": [
+    0.34,
+    0.39,
+    0.46,
+    0.9
+  ],
+  "defaultBadgeColor": [
+    0.36,
+    0.44,
+    0.56,
+    0.92
+  ],
+  "engineGenerations": [
+    {
+      "gen": 1,
+      "label": "C1",
+      "color": [
+        0.4,
+        0.5,
+        0.62,
+        0.94
+      ]
+    },
+    {
+      "gen": 2,
+      "label": "E2",
+      "color": [
+        0.14,
+        0.6,
+        0.46,
+        0.94
+      ]
+    },
+    {
+      "gen": 3,
+      "label": "G3",
+      "color": [
+        0.16,
+        0.48,
+        0.86,
+        0.95
+      ]
+    },
+    {
+      "gen": 4,
+      "label": "R4",
+      "color": [
+        0.48,
+        0.3,
+        0.86,
+        0.95
+      ]
+    },
+    {
+      "gen": 5,
+      "label": "PRO",
+      "color": [
+        0.88,
+        0.46,
+        0.1,
+        0.96
+      ]
+    },
+    {
+      "gen": 6,
+      "label": "SR",
+      "color": [
+        0.84,
+        0.16,
+        0.4,
+        0.96
+      ]
+    },
+    {
+      "gen": 7,
+      "label": "Z7",
+      "color": [
+        0.86,
+        0.62,
+        0.06,
+        0.98
+      ]
+    },
+    {
+      "gen": 8,
+      "label": "HT",
+      "color": [
+        0.08,
+        0.68,
+        0.88,
+        0.98
+      ]
+    },
+    {
+      "gen": 9,
+      "label": "NEW",
+      "color": [
+        0.08,
+        0.68,
+        0.88,
+        0.98
+      ]
+    },
+    {
+      "gen": 10,
+      "label": "9",
+      "color": [
+        0.08,
+        0.68,
+        0.88,
+        0.98
+      ]
+    },
+    {
+      "gen": 11,
+      "label": "X",
+      "color": [
+        0.08,
+        0.68,
+        0.88,
+        0.98
+      ]
+    },
+    {
+      "gen": 12,
+      "label": "V1",
+      "color": [
+        0.08,
+        0.68,
+        0.88,
+        0.98
+      ]
+    }
+  ],
+  "seriesPrefixes": [
+    {
+      "prefix": "practice",
+      "zh-CN": "练习车",
+      "desc": {
+        "zh-CN": "新手入门专用标准练习车",
+        "en": "Classic rookie trainer"
+      }
+    },
+    {
+      "prefix": "cotton",
+      "zh-CN": "棉花糖",
+      "desc": {
+        "zh-CN": "均衡顺滑的经典竞速系列",
+        "en": "Balanced all-round racer"
+      }
+    },
+    {
+      "prefix": "burst",
+      "zh-CN": "爆烈",
+      "desc": {
+        "zh-CN": "强劲加速爆发型竞速赛车",
+        "en": "High-torque burst power"
+      }
+    },
+    {
+      "prefix": "solid",
+      "zh-CN": "合金",
+      "desc": {
+        "zh-CN": "稳健抗撞的装甲防撞赛车",
+        "en": "Heavy anti-bump stability"
+      }
+    },
+    {
+      "prefix": "marathon",
+      "zh-CN": "马拉松",
+      "desc": {
+        "zh-CN": "超长氮气续航的耐力赛驹",
+        "en": "Extended nitro endurance"
+      }
+    },
+    {
+      "prefix": "saber",
+      "zh-CN": "尖锋",
+      "desc": {
+        "zh-CN": "极限弯道速度的锋锐战车",
+        "en": "Razor-sharp drift speed"
+      }
+    },
+    {
+      "prefix": "plasma",
+      "zh-CN": "等离子",
+      "desc": {
+        "zh-CN": "高效集气的等离子竞速车",
+        "en": "Rapid plasma nitro charge"
+      }
+    },
+    {
+      "prefix": "slrpro",
+      "zh-CN": "黑骑士",
+      "desc": {
+        "zh-CN": "暗黑流线顶级极速黑骑士",
+        "en": "Elite dark-knight speedster"
+      }
+    },
+    {
+      "prefix": "paragon",
+      "zh-CN": "游侠",
+      "desc": {
+        "zh-CN": "弯道与极速兼备的游侠神车",
+        "en": "Legendary cornering speed"
+      }
+    },
+    {
+      "prefix": "zeno",
+      "zh-CN": "飓风",
+      "desc": {
+        "zh-CN": "凌厉气动操控的飓风竞速车",
+        "en": "Agile aerodynamic hurricane"
+      }
+    },
+    {
+      "prefix": "monster",
+      "zh-CN": "魔怪",
+      "desc": {
+        "zh-CN": "狂暴弯道爆发力的魔怪战车",
+        "en": "Ferocious drift acceleration"
+      }
+    },
+    {
+      "prefix": "panda",
+      "zh-CN": "熊猫",
+      "desc": {
+        "zh-CN": "国宝萌系熊猫专属加速道具车",
+        "en": "Iconic panda booster kart"
+      }
+    },
+    {
+      "prefix": "storm",
+      "zh-CN": "威龙",
+      "desc": {
+        "zh-CN": "威猛霸气的威龙系列战车",
+        "en": "Fierce Storm Dragon chassis"
+      }
+    },
+    {
+      "prefix": "boxter",
+      "zh-CN": "雷霆",
+      "desc": {
+        "zh-CN": "凌厉疾驰的雷霆系列跑车",
+        "en": "Lightning-fast Boxster racer"
+      }
+    },
+    {
+      "prefix": "guardian",
+      "zh-CN": "捍卫者",
+      "desc": {
+        "zh-CN": "守护赛道的正义铁甲战车",
+        "en": "Armored track defender"
+      }
+    },
+    {
+      "prefix": "justice",
+      "zh-CN": "正义",
+      "desc": {
+        "zh-CN": "守护赛道的正义铁甲战车",
+        "en": "Armored track defender"
+      }
+    },
+    {
+      "prefix": "horus",
+      "zh-CN": "太阳神",
+      "desc": {
+        "zh-CN": "黄金文明太阳神尊贵道具车",
+        "en": "Golden Sun God defender"
+      }
+    },
+    {
+      "prefix": "blackbat",
+      "zh-CN": "黑蝙蝠",
+      "desc": {
+        "zh-CN": "暗夜出击的黑蝙蝠特战车",
+        "en": "Stealthy night-bat attacker"
+      }
+    },
+    {
+      "prefix": "bike",
+      "zh-CN": "摩托",
+      "desc": {
+        "zh-CN": "灵活切弯的高速竞速摩托",
+        "en": "Nimble high-speed racing bike"
+      }
+    },
+    {
+      "prefix": "loveme",
+      "zh-CN": "甜蜜情侣车",
+      "desc": {
+        "zh-CN": "限定爱心喷射特效情侣车",
+        "en": "Special heart-spray nitro"
+      }
+    },
+    {
+      "prefix": "couple",
+      "zh-CN": "甜蜜情侣车",
+      "desc": {
+        "zh-CN": "限定爱心喷射特效情侣车",
+        "en": "Special heart-spray nitro"
+      }
+    },
+    {
+      "prefix": "brutus",
+      "zh-CN": "陆战舰",
+      "desc": {
+        "zh-CN": "霸气强攻型陆战舰 Z7 战车",
+        "en": "Aggressive Brutus Z7 dreadnought"
+      }
+    },
+    {
+      "prefix": "lovelove",
+      "zh-CN": "花篮车"
+    },
+    {
+      "prefix": "vise",
+      "zh-CN": "疾风"
+    },
+    {
+      "prefix": "rudolf",
+      "zh-CN": "红鼻驯鹿车"
+    },
+    {
+      "prefix": "blackshark",
+      "zh-CN": "黑鲨"
+    },
+    {
+      "prefix": "pot",
+      "zh-CN": "无敌马桶车"
+    },
+    {
+      "prefix": "skuna",
+      "zh-CN": "海盗船"
+    },
+    {
+      "prefix": "flubber",
+      "zh-CN": "胶鞋车"
+    }
+  ],
+  "gradeDescriptions": {
+    "8": {
+      "zh-CN": "次世代高阶引擎竞速战车",
+      "en": "Next-gen high-output racer"
+    },
+    "7": {
+      "zh-CN": "Z7 世代高阶变形氮气赛车",
+      "en": "Z7 transforming boost"
+    },
+    "6": {
+      "zh-CN": "SR 世代高极速变形赛车",
+      "en": "SR high-speed series"
+    },
+    "5": {
+      "zh-CN": "PRO 专业级操控竞速车",
+      "en": "PRO precision handling"
+    },
+    "4": {
+      "zh-CN": "R4 经典均衡动力竞速车",
+      "en": "R4 classic balanced chassis"
+    },
+    "3": {
+      "zh-CN": "G3 第三代经典动力赛车",
+      "en": "G3 classic 3rd-gen engine"
+    },
+    "2": {
+      "zh-CN": "E2 经典入门轻量化赛车",
+      "en": "E2 classic 2nd-gen engine"
+    },
+    "1": {
+      "zh-CN": "C1 繁荣山丘初代经典赛车",
+      "en": "C1 original Boom Hill classic"
+    }
+  },
+  "byId": [
+    {
+      "id": 0,
+      "zh-CN": "新手练习车",
+      "en": "Practice Kart"
+    },
+    {
+      "id": 1,
+      "zh-CN": "爆烈 C1",
+      "en": "Burst C1"
+    },
+    {
+      "id": 2,
+      "zh-CN": "爆烈 E2",
+      "en": "Burst E2"
+    },
+    {
+      "id": 3,
+      "zh-CN": "爆烈 G3",
+      "en": "Burst G3"
+    },
+    {
+      "id": 4,
+      "zh-CN": "爆烈 R4",
+      "en": "Burst R4"
+    },
+    {
+      "id": 5,
+      "zh-CN": "爆烈 PRO",
+      "en": "Burst PRO"
+    },
+    {
+      "id": 6,
+      "zh-CN": "尖锋 C1",
+      "en": "Saber C1"
+    },
+    {
+      "id": 7,
+      "zh-CN": "尖锋 E2",
+      "en": "Saber E2"
+    },
+    {
+      "id": 8,
+      "zh-CN": "尖锋 G3",
+      "en": "Saber G3"
+    },
+    {
+      "id": 9,
+      "zh-CN": "尖锋 R4",
+      "en": "Saber R4"
+    },
+    {
+      "id": 10,
+      "zh-CN": "尖锋 PRO",
+      "en": "Saber PRO"
+    },
+    {
+      "id": 11,
+      "zh-CN": "棉花糖 C1",
+      "en": "Cotton C1"
+    },
+    {
+      "id": 12,
+      "zh-CN": "棉花糖 E2",
+      "en": "Cotton E2"
+    },
+    {
+      "id": 13,
+      "zh-CN": "棉花糖 G3",
+      "en": "Cotton G3"
+    },
+    {
+      "id": 14,
+      "zh-CN": "棉花糖 R4",
+      "en": "Cotton R4"
+    },
+    {
+      "id": 15,
+      "zh-CN": "棉花糖 PRO",
+      "en": "Cotton PRO"
+    },
+    {
+      "id": 16,
+      "zh-CN": "合金 C1",
+      "en": "Solid C1"
+    },
+    {
+      "id": 17,
+      "zh-CN": "合金 E2",
+      "en": "Solid E2"
+    },
+    {
+      "id": 18,
+      "zh-CN": "合金 G3",
+      "en": "Solid G3"
+    },
+    {
+      "id": 19,
+      "zh-CN": "合金 R4",
+      "en": "Solid R4"
+    },
+    {
+      "id": 20,
+      "zh-CN": "合金 PRO",
+      "en": "Solid PRO"
+    },
+    {
+      "id": 21,
+      "zh-CN": "马拉松 C1",
+      "en": "Marathon C1"
+    },
+    {
+      "id": 22,
+      "zh-CN": "马拉松 E2",
+      "en": "Marathon E2"
+    },
+    {
+      "id": 23,
+      "zh-CN": "马拉松 G3",
+      "en": "Marathon G3"
+    },
+    {
+      "id": 24,
+      "zh-CN": "马拉松 R4",
+      "en": "Marathon R4"
+    },
+    {
+      "id": 25,
+      "zh-CN": "马拉松 PRO",
+      "en": "Marathon PRO"
+    },
+    {
+      "id": 26,
+      "zh-CN": "龟龟车",
+      "en": "TURTLE 1"
+    },
+    {
+      "id": 27,
+      "zh-CN": "经典敞篷跑车",
+      "en": "LODI 1"
+    },
+    {
+      "id": 28,
+      "zh-CN": "章鱼车",
+      "en": "OCTOPUS 1"
+    },
+    {
+      "id": 29,
+      "zh-CN": "野马敞篷跑车",
+      "en": "LODI 2"
+    },
+    {
+      "id": 30,
+      "zh-CN": "校车",
+      "en": "SCHOOL 1"
+    },
+    {
+      "id": 31,
+      "zh-CN": "飞碟车 R4",
+      "en": "NORDIC 1"
+    },
+    {
+      "id": 32,
+      "zh-CN": "圣诞车",
+      "en": "RUDOLF 1"
+    },
+    {
+      "id": 33,
+      "zh-CN": "马桶车",
+      "en": "Toilet Kart"
+    },
+    {
+      "id": 34,
+      "zh-CN": "LoveMe 摇篮车",
+      "en": "LOVELOVE 1"
+    },
+    {
+      "id": 35,
+      "zh-CN": "方程式 R4-Bigi",
+      "en": "KTF 1"
+    },
+    {
+      "id": 36,
+      "zh-CN": "幸福雏菊车 PRO",
+      "en": "LOVELOVE 2"
+    },
+    {
+      "id": 37,
+      "zh-CN": "纯洁百合车 PRO",
+      "en": "LOVELOVE 3"
+    },
+    {
+      "id": 38,
+      "zh-CN": "热情玫瑰车 PRO",
+      "en": "LOVELOVE 4"
+    },
+    {
+      "id": 39,
+      "zh-CN": "思念波斯菊车 PRO",
+      "en": "LOVELOVE 5"
+    },
+    {
+      "id": 40,
+      "zh-CN": "求爱郁金香车 PRO",
+      "en": "LOVELOVE 6"
+    },
+    {
+      "id": 41,
+      "zh-CN": "忠诚向日葵车 PRO",
+      "en": "LOVELOVE 7"
+    },
+    {
+      "id": 42,
+      "zh-CN": "CokePlay R4",
+      "en": "COKE 1"
+    },
+    {
+      "id": 43,
+      "zh-CN": "CokePlay PRO-S",
+      "en": "COKE 2"
+    },
+    {
+      "id": 44,
+      "zh-CN": "老爷车",
+      "en": "DRMAD 1"
+    },
+    {
+      "id": 45,
+      "zh-CN": "灵动敞篷跑车",
+      "en": "LODI 3"
+    },
+    {
+      "id": 46,
+      "zh-CN": "宝宝专用车 PRO",
+      "en": "PCCAFE 1"
+    },
+    {
+      "id": 47,
+      "zh-CN": "皮蛋专用车 PRO",
+      "en": "PCCAFE 2"
+    },
+    {
+      "id": 48,
+      "zh-CN": "黑妞专用车 PRO",
+      "en": "PCCAFE 3"
+    },
+    {
+      "id": 49,
+      "zh-CN": "艾尔迪",
+      "en": "PCCAFE 4"
+    },
+    {
+      "id": 50,
+      "zh-CN": "胖墩专用车 PRO",
+      "en": "PCCAFE 5"
+    },
+    {
+      "id": 51,
+      "zh-CN": "蓝蓝卡丁车",
+      "en": "PCCAFE 6"
+    },
+    {
+      "id": 52,
+      "zh-CN": "小强卡丁车",
+      "en": "PCCAFE 7"
+    },
+    {
+      "id": 53,
+      "zh-CN": "小乖专用车 PRO",
+      "en": "PCCAFE 8"
+    },
+    {
+      "id": 54,
+      "zh-CN": "等离子 FT",
+      "en": "Plasma FT"
+    },
+    {
+      "id": 55,
+      "zh-CN": "天行者 R4",
+      "en": "INFECTOR 1"
+    },
+    {
+      "id": 56,
+      "zh-CN": "特级龟龟",
+      "en": "TURTLE 2"
+    },
+    {
+      "id": 57,
+      "zh-CN": "章鱼王",
+      "en": "OCTOPUS 2"
+    },
+    {
+      "id": 58,
+      "zh-CN": "无敌马桶车 PRO",
+      "en": "Super Toilet PRO"
+    },
+    {
+      "id": 59,
+      "zh-CN": "等离子 PT",
+      "en": "Plasma PT"
+    },
+    {
+      "id": 60,
+      "zh-CN": "Na PRO",
+      "en": "KTF 2"
+    },
+    {
+      "id": 61,
+      "zh-CN": "放映机 PRO-SE",
+      "en": "MEGABOX 1"
+    },
+    {
+      "id": 62,
+      "zh-CN": "兔兔车",
+      "en": "RABBIT 1"
+    },
+    {
+      "id": 63,
+      "zh-CN": "等离子 FXT",
+      "en": "Plasma FXT"
+    },
+    {
+      "id": 64,
+      "zh-CN": "纵帆海盗船",
+      "en": "SKUNA 1"
+    },
+    {
+      "id": 65,
+      "zh-CN": "MINI PRO",
+      "en": "MINI COOPER 1"
+    },
+    {
+      "id": 66,
+      "zh-CN": "MINI PRO-A",
+      "en": "MINI COOPER 2"
+    },
+    {
+      "id": 67,
+      "zh-CN": "MINI PRO-B",
+      "en": "MINI COOPER 3"
+    },
+    {
+      "id": 68,
+      "zh-CN": "MINI PRO-X",
+      "en": "MINI COOPER 4"
+    },
+    {
+      "id": 69,
+      "zh-CN": "CokePlay PRO-X",
+      "en": "COKE 3"
+    },
+    {
+      "id": 70,
+      "zh-CN": "等离子 PXT",
+      "en": "Plasma PXT"
+    },
+    {
+      "id": 71,
+      "zh-CN": "工程车",
+      "en": "INDUST 1"
+    },
+    {
+      "id": 72,
+      "zh-CN": "圣诞车 R4",
+      "en": "RUDOLF 2"
+    },
+    {
+      "id": 73,
+      "zh-CN": "跑跑卡丁车 PRO",
+      "en": "PASAN 1"
+    },
+    {
+      "id": 74,
+      "zh-CN": "六代概念车",
+      "en": "Proto Six PRO"
+    },
+    {
+      "id": 75,
+      "zh-CN": "胶鞋车 PRO",
+      "en": "FLUBBER 1"
+    },
+    {
+      "id": 76,
+      "zh-CN": "约会花篮车 R4",
+      "en": "LOVELOVE 8"
+    },
+    {
+      "id": 77,
+      "zh-CN": "CokePlay PRO-W",
+      "en": "COKE 4"
+    },
+    {
+      "id": 78,
+      "zh-CN": "现代 Pony",
+      "en": "HYUNDAI 1"
+    },
+    {
+      "id": 79,
+      "zh-CN": "起亚 Pride",
+      "en": "HYUNDAI 2"
+    },
+    {
+      "id": 80,
+      "zh-CN": "龟龟车 E2",
+      "en": "TURTLE 1"
+    },
+    {
+      "id": 81,
+      "zh-CN": "章鱼车 E2",
+      "en": "OCTOPUS 1"
+    },
+    {
+      "id": 82,
+      "zh-CN": "棉花糖 SR",
+      "en": "Cotton SR"
+    },
+    {
+      "id": 83,
+      "zh-CN": "呜呜祖拉",
+      "en": "ADBO 1"
+    },
+    {
+      "id": 84,
+      "zh-CN": "概念车 SR",
+      "en": "Proto Six SR"
+    },
+    {
+      "id": 85,
+      "zh-CN": "加农炮 SR",
+      "en": "CANNON 1"
+    },
+    {
+      "id": 86,
+      "zh-CN": "皮蛋 5.5",
+      "en": "PCCAFE 9"
+    },
+    {
+      "id": 87,
+      "zh-CN": "黑妞 5.5",
+      "en": "PCCAFE 10"
+    },
+    {
+      "id": 88,
+      "zh-CN": "蓝蓝 5.5",
+      "en": "PCCAFE 11"
+    },
+    {
+      "id": 89,
+      "zh-CN": "小强 5.5",
+      "en": "PCCAFE 12"
+    },
+    {
+      "id": 90,
+      "zh-CN": "宝宝 5.5",
+      "en": "PCCAFE 13"
+    },
+    {
+      "id": 91,
+      "zh-CN": "葱头 5.5",
+      "en": "PCCAFE 14"
+    },
+    {
+      "id": 92,
+      "zh-CN": "小乖 5.5",
+      "en": "PCCAFE 15"
+    },
+    {
+      "id": 93,
+      "zh-CN": "胖墩 5.5",
+      "en": "PCCAFE 16"
+    },
+    {
+      "id": 94,
+      "zh-CN": "奇奇 5.5",
+      "en": "PCCAFE 17"
+    },
+    {
+      "id": 95,
+      "zh-CN": "爆烈 SR",
+      "en": "Burst SR"
+    },
+    {
+      "id": 96,
+      "zh-CN": "CokePlay SR-T",
+      "en": "COKE 5"
+    },
+    {
+      "id": 97,
+      "zh-CN": "喵咪 SR",
+      "en": "CAT 1"
+    },
+    {
+      "id": 98,
+      "zh-CN": "胶鞋车 SR",
+      "en": "FLUBBER 2"
+    },
+    {
+      "id": 99,
+      "zh-CN": "MINI COOPER-SS",
+      "en": "MINI COOPER 5"
+    },
+    {
+      "id": 100,
+      "zh-CN": "熊猫 G3",
+      "en": "Panda G3"
+    },
+    {
+      "id": 101,
+      "zh-CN": "猎豹敞篷跑车",
+      "en": "LODI 4"
+    },
+    {
+      "id": 102,
+      "zh-CN": "玉兔 SR",
+      "en": "RABBIT 2"
+    },
+    {
+      "id": 103,
+      "zh-CN": "合金 SR",
+      "en": "Solid SR"
+    },
+    {
+      "id": 104,
+      "zh-CN": "电磁王 SR",
+      "en": "DIMENTER 1"
+    },
+    {
+      "id": 105,
+      "zh-CN": "起亚敞篷跑车",
+      "en": "HYUNDAI 3"
+    },
+    {
+      "id": 106,
+      "zh-CN": "方程式赛车 SR-T",
+      "en": "FORMULA 1"
+    },
+    {
+      "id": 107,
+      "zh-CN": "MCDonald SR",
+      "en": "MCDONALD 1"
+    },
+    {
+      "id": 108,
+      "zh-CN": "梦幻 SR",
+      "en": "SWEEPI 1"
+    },
+    {
+      "id": 109,
+      "zh-CN": "方程式赛车 SR-LE",
+      "en": "FORMULA 2"
+    },
+    {
+      "id": 110,
+      "zh-CN": "爆烈 SR-Z",
+      "en": "Burst SR-Z"
+    },
+    {
+      "id": 111,
+      "zh-CN": "马拉松 SR",
+      "en": "Marathon SR"
+    },
+    {
+      "id": 112,
+      "zh-CN": "红鼻驯鹿车 R4",
+      "en": "RUDOLF 3"
+    },
+    {
+      "id": 113,
+      "zh-CN": "红鼻驯鹿车 SR",
+      "en": "RUDOLF 4"
+    },
+    {
+      "id": 114,
+      "zh-CN": "棉花糖 SRX-9",
+      "en": "Cotton SRX-9"
+    },
+    {
+      "id": 115,
+      "zh-CN": "猫头鹰 SR",
+      "en": "OWL"
+    },
+    {
+      "id": 116,
+      "zh-CN": "疯狂老爷车 R4",
+      "en": "DRMAD 2"
+    },
+    {
+      "id": 117,
+      "zh-CN": "尖锋 SR",
+      "en": "Saber SR"
+    },
+    {
+      "id": 118,
+      "zh-CN": "魔力花篮车 R4",
+      "en": "LOVELOVE 9"
+    },
+    {
+      "id": 119,
+      "zh-CN": "福猪迎祥车 R4",
+      "en": "PIG 1"
+    },
+    {
+      "id": 120,
+      "zh-CN": "金猪祈福车 R4",
+      "en": "PIG 2"
+    },
+    {
+      "id": 121,
+      "zh-CN": "雷霆 R4",
+      "en": "Boxster R4"
+    },
+    {
+      "id": 122,
+      "zh-CN": "福猪迎祥车 SR",
+      "en": "PIG 3"
+    },
+    {
+      "id": 123,
+      "zh-CN": "金猪祈福车 SR",
+      "en": "PIG 4"
+    },
+    {
+      "id": 124,
+      "zh-CN": "校车 R4",
+      "en": "SCHOOL 2"
+    },
+    {
+      "id": 125,
+      "zh-CN": "魔力花篮车 SR",
+      "en": "LOVELOVE 10"
+    },
+    {
+      "id": 126,
+      "zh-CN": "现代酷派 SR",
+      "en": "HYUNDAI 4"
+    },
+    {
+      "id": 127,
+      "zh-CN": "宝岛 G3",
+      "en": "SOLID 7"
+    },
+    {
+      "id": 128,
+      "zh-CN": "马拉松 SR-T3",
+      "en": "Marathon SR-T3"
+    },
+    {
+      "id": 129,
+      "zh-CN": "鲨鱼 SR",
+      "en": "HOVER 1"
+    },
+    {
+      "id": 130,
+      "zh-CN": "无敌马桶车 R4",
+      "en": "Super Toilet R4"
+    },
+    {
+      "id": 131,
+      "zh-CN": "超级少年商务车",
+      "en": "SUPER JUNIOR T 1"
+    },
+    {
+      "id": 132,
+      "zh-CN": "疯狂老爷车 SR",
+      "en": "DRMAD 3"
+    },
+    {
+      "id": 133,
+      "zh-CN": "小绵羊 PRO",
+      "en": "SCOOTER"
+    },
+    {
+      "id": 134,
+      "zh-CN": "疾风 R4",
+      "en": "VISE 1"
+    },
+    {
+      "id": 135,
+      "zh-CN": "棉花糖SR烈焰版",
+      "en": "Cotton SR Flame"
+    },
+    {
+      "id": 136,
+      "zh-CN": "棉花糖SR至尊版",
+      "en": "Cotton SR Supreme"
+    },
+    {
+      "id": 137,
+      "zh-CN": "净化器",
+      "en": "PURIFIER 1"
+    },
+    {
+      "id": 138,
+      "zh-CN": "方程式 SR-Z",
+      "en": "FORMULA 3"
+    },
+    {
+      "id": 139,
+      "zh-CN": "棉花糖SR极光版",
+      "en": "Cotton SR Aurora"
+    },
+    {
+      "id": 140,
+      "zh-CN": "威龙 SR",
+      "en": "Storm SR"
+    },
+    {
+      "id": 141,
+      "zh-CN": "龙舟车 R4",
+      "en": "DRAGON 1"
+    },
+    {
+      "id": 142,
+      "zh-CN": "天行者 SR",
+      "en": "INFECTOR 2"
+    },
+    {
+      "id": 143,
+      "zh-CN": "合金 PRO",
+      "en": "SOLID 5 2"
+    },
+    {
+      "id": 144,
+      "zh-CN": "宝岛 G3-LE",
+      "en": "COTTON 3LE"
+    },
+    {
+      "id": 145,
+      "zh-CN": "合金 R4-LE",
+      "en": "SOLID 4LE"
+    },
+    {
+      "id": 146,
+      "zh-CN": "小飞侠 SR",
+      "en": "BIKE 1"
+    },
+    {
+      "id": 147,
+      "zh-CN": "烈焰飞侠 SR",
+      "en": "BIKE 2"
+    },
+    {
+      "id": 148,
+      "zh-CN": "合金PRO限定版",
+      "en": "SOLID 5 2LE"
+    },
+    {
+      "id": 149,
+      "zh-CN": "棉花糖SR绝影版",
+      "en": "Cotton SR Shadow"
+    },
+    {
+      "id": 150,
+      "zh-CN": "猎鹰 SR",
+      "en": "BIKE 3"
+    },
+    {
+      "id": 151,
+      "zh-CN": "正义 SR",
+      "en": "Justice SR"
+    },
+    {
+      "id": 152,
+      "zh-CN": "正义 R4",
+      "en": "JUSTICE 2"
+    },
+    {
+      "id": 153,
+      "zh-CN": "工程车 PRO",
+      "en": "INDUST 1"
+    },
+    {
+      "id": 154,
+      "zh-CN": "工程车 PRO特别版",
+      "en": "INDUST 2"
+    },
+    {
+      "id": 155,
+      "zh-CN": "龟龟车 PRO",
+      "en": "TURTLE 3"
+    },
+    {
+      "id": 156,
+      "zh-CN": "踏板车 SR",
+      "en": "BIKE 4"
+    },
+    {
+      "id": 157,
+      "zh-CN": "小绵羊 SR",
+      "en": "BIKE 5"
+    },
+    {
+      "id": 158,
+      "zh-CN": "大头狗黄包车 SR",
+      "en": "DOG 1"
+    },
+    {
+      "id": 159,
+      "zh-CN": "熊猫 PRO",
+      "en": "Panda PRO"
+    },
+    {
+      "id": 160,
+      "zh-CN": "龟龟车 SR",
+      "en": "TURTLE 4"
+    },
+    {
+      "id": 161,
+      "zh-CN": "踏板车 R4",
+      "en": "SCOOTER 2"
+    },
+    {
+      "id": 162,
+      "zh-CN": "爆烈 SR-W",
+      "en": "BURST 6 W"
+    },
+    {
+      "id": 163,
+      "zh-CN": "正义 R4-A",
+      "en": "JUSTICE 3"
+    },
+    {
+      "id": 164,
+      "zh-CN": "三星 M618 PRO",
+      "en": "ANYCALL 1"
+    },
+    {
+      "id": 165,
+      "zh-CN": "三星 M618 Pro S型",
+      "en": "ANYCALL 1 S"
+    },
+    {
+      "id": 166,
+      "zh-CN": "三星 M618 Pro W型",
+      "en": "ANYCALL 1 A"
+    },
+    {
+      "id": 167,
+      "zh-CN": "清雪机 SR",
+      "en": "FREEZER 1"
+    },
+    {
+      "id": 168,
+      "zh-CN": "玉兔 R4",
+      "en": "RABBIT 3"
+    },
+    {
+      "id": 169,
+      "zh-CN": "章鱼车 PRO",
+      "en": "OCTOPUS 2"
+    },
+    {
+      "id": 170,
+      "zh-CN": "方程式赛车 PRO",
+      "en": "FORMULA 4"
+    },
+    {
+      "id": 171,
+      "zh-CN": "棉花糖PRO限定版",
+      "en": "COTTON 5LE"
+    },
+    {
+      "id": 172,
+      "zh-CN": "威龙 SR SE",
+      "en": "Storm SR SE"
+    },
+    {
+      "id": 173,
+      "zh-CN": "工程车 SR",
+      "en": "INDUST 3"
+    },
+    {
+      "id": 174,
+      "zh-CN": "标致敞篷 207",
+      "en": "PEUZEOT 207CC"
+    },
+    {
+      "id": 175,
+      "zh-CN": "小绵羊 R4",
+      "en": "BIKE 6"
+    },
+    {
+      "id": 176,
+      "zh-CN": "爆烈 R4-Z",
+      "en": "BURST 8"
+    },
+    {
+      "id": 177,
+      "zh-CN": "棉花糖 R4-SE",
+      "en": "COTTON 8"
+    },
+    {
+      "id": 178,
+      "zh-CN": "章鱼王 SR",
+      "en": "OCTOPUS 3"
+    },
+    {
+      "id": 179,
+      "zh-CN": "南瓜车",
+      "en": "PUMPKIN"
+    },
+    {
+      "id": 180,
+      "zh-CN": "筋斗云",
+      "en": "CLOUD 1"
+    },
+    {
+      "id": 181,
+      "zh-CN": "黄金筋斗云",
+      "en": "CLOUD 2"
+    },
+    {
+      "id": 182,
+      "zh-CN": "放映机 PRO",
+      "en": "MEGABOX 2"
+    },
+    {
+      "id": 183,
+      "zh-CN": "闪电侠 SR",
+      "en": "Curvy SR"
+    },
+    {
+      "id": 184,
+      "zh-CN": "疾风 PRO",
+      "en": "VISE 2"
+    },
+    {
+      "id": 185,
+      "zh-CN": "无敌马桶车 PRO",
+      "en": "Super Toilet PRO"
+    },
+    {
+      "id": 186,
+      "zh-CN": "捍卫者 SR",
+      "en": "Guardian SR"
+    },
+    {
+      "id": 187,
+      "zh-CN": "皮蛋 SR",
+      "en": "PCCAFE 18"
+    },
+    {
+      "id": 188,
+      "zh-CN": "黑妞 SR",
+      "en": "PCCAFE 19"
+    },
+    {
+      "id": 189,
+      "zh-CN": "蓝蓝 SR",
+      "en": "PCCAFE 20"
+    },
+    {
+      "id": 190,
+      "zh-CN": "小强 SR",
+      "en": "PCCAFE 21"
+    },
+    {
+      "id": 191,
+      "zh-CN": "宝宝 SR",
+      "en": "PCCAFE 22"
+    },
+    {
+      "id": 192,
+      "zh-CN": "葱头 SR",
+      "en": "PCCAFE 23"
+    },
+    {
+      "id": 193,
+      "zh-CN": "小乖 SR",
+      "en": "PCCAFE 24"
+    },
+    {
+      "id": 194,
+      "zh-CN": "胖墩 SR",
+      "en": "PCCAFE 25"
+    },
+    {
+      "id": 195,
+      "zh-CN": "奇奇 SR",
+      "en": "PCCAFE 26"
+    },
+    {
+      "id": 196,
+      "zh-CN": "红鼻驯鹿车 PRO",
+      "en": "RUDOLF 5"
+    },
+    {
+      "id": 197,
+      "zh-CN": "黄金捍卫者 SR",
+      "en": "Gold Guardian SR"
+    },
+    {
+      "id": 198,
+      "zh-CN": "终结者 SR",
+      "en": "BIKE 7"
+    },
+    {
+      "id": 199,
+      "zh-CN": "极地雪橇车 PRO",
+      "en": "SNOW MOBILE 1"
+    },
+    {
+      "id": 200,
+      "zh-CN": "F6-SR",
+      "en": "FORMULA 5"
+    },
+    {
+      "id": 201,
+      "zh-CN": "捍卫者 PRO",
+      "en": "GUARDIAN 3"
+    },
+    {
+      "id": 202,
+      "zh-CN": "极地雪橇车 SR",
+      "en": "SNOW MOBILE 2"
+    },
+    {
+      "id": 203,
+      "zh-CN": "大头狗黄包车 PRO",
+      "en": "DOG 2"
+    },
+    {
+      "id": 204,
+      "zh-CN": "爆烈PRO限量版",
+      "en": "BURST 9"
+    },
+    {
+      "id": 205,
+      "zh-CN": "马拉松 R4-X",
+      "en": "MARATHON 8"
+    },
+    {
+      "id": 206,
+      "zh-CN": "大头狗黄包车 R4",
+      "en": "DOG 3"
+    },
+    {
+      "id": 207,
+      "zh-CN": "标致敞篷 R4",
+      "en": "PEUZEOT 207CC 2"
+    },
+    {
+      "id": 208,
+      "zh-CN": "舞狮车 PRO",
+      "en": "LIONMASK 1"
+    },
+    {
+      "id": 209,
+      "zh-CN": "机械熊猫 PRO",
+      "en": "Mecha Panda PRO"
+    },
+    {
+      "id": 210,
+      "zh-CN": "等离子 SR",
+      "en": "Plasma SR"
+    },
+    {
+      "id": 211,
+      "zh-CN": "方程式PRO特别款",
+      "en": "FORMULA 6"
+    },
+    {
+      "id": 212,
+      "zh-CN": "魔力花篮车 E2",
+      "en": "LOVELOVE 11"
+    },
+    {
+      "id": 213,
+      "zh-CN": "狮王车 SR",
+      "en": "LION 1"
+    },
+    {
+      "id": 214,
+      "zh-CN": "猎鹰 SR SE",
+      "en": "BIKE 8"
+    },
+    {
+      "id": 215,
+      "zh-CN": "概念车 SRX",
+      "en": "Proto Six SRX"
+    },
+    {
+      "id": 216,
+      "zh-CN": "约会花篮车 PRO",
+      "en": "LOVELOVE 12"
+    },
+    {
+      "id": 217,
+      "zh-CN": "捍卫者PRO黄金版",
+      "en": "GUARDIAN 4"
+    },
+    {
+      "id": 218,
+      "zh-CN": "跑鞋车 SR",
+      "en": "SHOE 1"
+    },
+    {
+      "id": 219,
+      "zh-CN": "天浪 SR",
+      "en": "Skywave SR"
+    },
+    {
+      "id": 220,
+      "zh-CN": "等离子 SR-T",
+      "en": "Plasma SR-T"
+    },
+    {
+      "id": 221,
+      "zh-CN": "尖锋 PRO-G型",
+      "en": "Saber PRO-G"
+    },
+    {
+      "id": 222,
+      "zh-CN": "终结者 PRO",
+      "en": "BIKE 10"
+    },
+    {
+      "id": 223,
+      "zh-CN": "狮王车 PRO",
+      "en": "LION 2"
+    },
+    {
+      "id": 224,
+      "zh-CN": "标致敞篷 407",
+      "en": "PEUZEOT 407"
+    },
+    {
+      "id": 225,
+      "zh-CN": "雷霆 PRO",
+      "en": "Boxster PRO"
+    },
+    {
+      "id": 226,
+      "zh-CN": "小飞侠 PRO",
+      "en": "BIKE 11"
+    },
+    {
+      "id": 227,
+      "zh-CN": "跑鞋车 PRO",
+      "en": "SHOE 2"
+    },
+    {
+      "id": 228,
+      "zh-CN": "猫头鹰车 PRO",
+      "en": "OWL 2"
+    },
+    {
+      "id": 229,
+      "zh-CN": "闪电侠 SR SE",
+      "en": "CURVY 2"
+    },
+    {
+      "id": 230,
+      "zh-CN": "天浪 SR-SE",
+      "en": "Skywave SR-SE"
+    },
+    {
+      "id": 231,
+      "zh-CN": "烈焰飞侠 PRO",
+      "en": "BIKE 13"
+    },
+    {
+      "id": 232,
+      "zh-CN": "黑条纹卡丁车 R4",
+      "en": "PRACTICE R 4"
+    },
+    {
+      "id": 233,
+      "zh-CN": "棉花糖PRO极限版",
+      "en": "COTTON 9"
+    },
+    {
+      "id": 234,
+      "zh-CN": "龙舟车 PRO",
+      "en": "DRAGON 2"
+    },
+    {
+      "id": 235,
+      "zh-CN": "幻影 SR",
+      "en": "Sprint SR"
+    },
+    {
+      "id": 236,
+      "zh-CN": "龙舟车 PRO",
+      "en": "DRAGON 2"
+    },
+    {
+      "id": 237,
+      "zh-CN": "军用吉普车 SR",
+      "en": "JEEP"
+    },
+    {
+      "id": 238,
+      "zh-CN": "魔怪 PRO",
+      "en": "Monster PRO"
+    },
+    {
+      "id": 239,
+      "zh-CN": "魔怪 PRO-W型",
+      "en": "MONSTER 2"
+    },
+    {
+      "id": 240,
+      "zh-CN": "冲锋战士 SR",
+      "en": "VENGER"
+    },
+    {
+      "id": 241,
+      "zh-CN": "龙车 PRO",
+      "en": "DRAGON 3"
+    },
+    {
+      "id": 242,
+      "zh-CN": "雷霆 PRO-S型",
+      "en": "BOXTER 3"
+    },
+    {
+      "id": 243,
+      "zh-CN": "龙车 SR",
+      "en": "DRAGON 4"
+    },
+    {
+      "id": 244,
+      "zh-CN": "金猪祈福车 PRO",
+      "en": "PIG 5"
+    },
+    {
+      "id": 245,
+      "zh-CN": "军用吉普车 SR MP",
+      "en": "JEEP 2"
+    },
+    {
+      "id": 246,
+      "zh-CN": "冲锋战士SR勇士版",
+      "en": "VENGER 2"
+    },
+    {
+      "id": 247,
+      "zh-CN": "鲨鱼 SR-SE",
+      "en": "HOVER 2"
+    },
+    {
+      "id": 248,
+      "zh-CN": "YAMAHA PRO",
+      "en": "BIKE 14"
+    },
+    {
+      "id": 249,
+      "zh-CN": "马拉松 PRO-X",
+      "en": "MARATHON 9"
+    },
+    {
+      "id": 250,
+      "zh-CN": "黄金龙车 SR",
+      "en": "DRAGON 5"
+    },
+    {
+      "id": 251,
+      "zh-CN": "量子火",
+      "en": "QUANTUM 1"
+    },
+    {
+      "id": 252,
+      "zh-CN": "军用吉普车 PRO",
+      "en": "JEEP 3"
+    },
+    {
+      "id": 253,
+      "zh-CN": "蓝色跑鞋车 PRO",
+      "en": "SHOE 3"
+    },
+    {
+      "id": 254,
+      "zh-CN": "黄金龙车 PRO",
+      "en": "DRAGON 6"
+    },
+    {
+      "id": 255,
+      "zh-CN": "凤凰车 PRO",
+      "en": "PHOENIX 1"
+    },
+    {
+      "id": 256,
+      "zh-CN": "刀锋 SR",
+      "en": "Sheffer SR"
+    },
+    {
+      "id": 257,
+      "zh-CN": "黑骑士 PRO",
+      "en": "Black Knight PRO"
+    },
+    {
+      "id": 258,
+      "zh-CN": "猎鹰 PRO",
+      "en": "BIKE 15"
+    },
+    {
+      "id": 259,
+      "zh-CN": "蜘蛛 SR",
+      "en": "SPIDER 1"
+    },
+    {
+      "id": 260,
+      "zh-CN": "南瓜车 PRO",
+      "en": "HALLOWEEN 1"
+    },
+    {
+      "id": 261,
+      "zh-CN": "闪电侠 PRO",
+      "en": "CURVY 3"
+    },
+    {
+      "id": 262,
+      "zh-CN": "南瓜车 SR",
+      "en": "HALLOWEEN 2"
+    },
+    {
+      "id": 263,
+      "zh-CN": "甜蜜情侣车 PRO",
+      "en": "Couple PRO"
+    },
+    {
+      "id": 264,
+      "zh-CN": "甜蜜情侣车 SR",
+      "en": "Couple SR"
+    },
+    {
+      "id": 265,
+      "zh-CN": "月影敞篷跑车",
+      "en": "LODI 5"
+    },
+    {
+      "id": 266,
+      "zh-CN": "驯鹿车SR冰晶版",
+      "en": "RUDOLF 6"
+    },
+    {
+      "id": 267,
+      "zh-CN": "冰点驯鹿车 PRO",
+      "en": "RUDOLF 7"
+    },
+    {
+      "id": 268,
+      "zh-CN": "极地雪橇车 SE",
+      "en": "SNOW MOBILE 3"
+    },
+    {
+      "id": 269,
+      "zh-CN": "魔怪 PRO-XE",
+      "en": "MONSTER 3"
+    },
+    {
+      "id": 270,
+      "zh-CN": "Fabia晶锐 PRO",
+      "en": "FABIA"
+    },
+    {
+      "id": 271,
+      "zh-CN": "方程式 X G3",
+      "en": "FORMULA 7"
+    },
+    {
+      "id": 272,
+      "zh-CN": "魔怪 PRO-Z",
+      "en": "MONSTER 4"
+    },
+    {
+      "id": 273,
+      "zh-CN": "威豪 SR",
+      "en": "MASTER 1"
+    },
+    {
+      "id": 274,
+      "zh-CN": "天浪 PRO",
+      "en": "Skywave PRO"
+    },
+    {
+      "id": 275,
+      "zh-CN": "威豪 PRO",
+      "en": "MASTER 2"
+    },
+    {
+      "id": 276,
+      "zh-CN": "跑鞋车 G3",
+      "en": "SHOE 4"
+    },
+    {
+      "id": 277,
+      "zh-CN": "正义 SR-W型",
+      "en": "JUSTICE 4"
+    },
+    {
+      "id": 278,
+      "zh-CN": "刀锋 SR LE",
+      "en": "SHEFFER 2"
+    },
+    {
+      "id": 279,
+      "zh-CN": "筋斗云 SR",
+      "en": "CLOUD 3"
+    },
+    {
+      "id": 280,
+      "zh-CN": "威猛 SR",
+      "en": "QUANTUM 2"
+    },
+    {
+      "id": 281,
+      "zh-CN": "幽灵闪电侠 PRO",
+      "en": "CURVY 4"
+    },
+    {
+      "id": 282,
+      "zh-CN": "花篮小绵羊 PRO",
+      "en": "BIKE 17"
+    },
+    {
+      "id": 283,
+      "zh-CN": "ACER INTEL SR",
+      "en": "ACER 1"
+    },
+    {
+      "id": 284,
+      "zh-CN": "校车PRO特制版",
+      "en": "SCHOOL 3"
+    },
+    {
+      "id": 285,
+      "zh-CN": "等离子 EXT",
+      "en": "Plasma EXT"
+    },
+    {
+      "id": 286,
+      "zh-CN": "狮王车 R4",
+      "en": "LION 3"
+    },
+    {
+      "id": 287,
+      "zh-CN": "鲨鱼车 R4",
+      "en": "HOVER 3"
+    },
+    {
+      "id": 288,
+      "zh-CN": "威豪 PRO-SE",
+      "en": "MASTER 3"
+    },
+    {
+      "id": 289,
+      "zh-CN": "FROG-4WDS",
+      "en": "FROG 1"
+    },
+    {
+      "id": 290,
+      "zh-CN": "棉花糖 R4-RX",
+      "en": "COTTON 10"
+    },
+    {
+      "id": 291,
+      "zh-CN": "风刃 LE",
+      "en": "BIKE 18"
+    },
+    {
+      "id": 292,
+      "zh-CN": "风刃",
+      "en": "BIKE 19"
+    },
+    {
+      "id": 293,
+      "zh-CN": "迅影 PRO",
+      "en": "BIKE 20"
+    },
+    {
+      "id": 294,
+      "zh-CN": "加农炮 G3",
+      "en": "CANNON 2"
+    },
+    {
+      "id": 295,
+      "zh-CN": "星级合金 SR",
+      "en": "SOLID 8"
+    },
+    {
+      "id": 296,
+      "zh-CN": "雷霆 SR",
+      "en": "Boxster SR"
+    },
+    {
+      "id": 297,
+      "zh-CN": "游侠 SR",
+      "en": "Paragon SR"
+    },
+    {
+      "id": 298,
+      "zh-CN": "黑鲨 SR",
+      "en": "Black Shark SR"
+    },
+    {
+      "id": 299,
+      "zh-CN": "飓风 SR",
+      "en": "Hurricane SR"
+    },
+    {
+      "id": 300,
+      "zh-CN": "精灵之翼",
+      "en": "NYMPHWING 1"
+    },
+    {
+      "id": 301,
+      "zh-CN": "龙舟车 SR",
+      "en": "DRAGON 7"
+    },
+    {
+      "id": 302,
+      "zh-CN": "棉花糖 Z7",
+      "en": "Cotton Z7"
+    },
+    {
+      "id": 303,
+      "zh-CN": "夜精灵 SR",
+      "en": "Night Eagle SR"
+    },
+    {
+      "id": 304,
+      "zh-CN": "棉花糖 Z7-E",
+      "en": "Cotton Z7-E"
+    },
+    {
+      "id": 305,
+      "zh-CN": "黑鲨 SR-LE",
+      "en": "Black Shark SR-LE"
+    },
+    {
+      "id": 306,
+      "zh-CN": "熊猫 SR",
+      "en": "Panda SR"
+    },
+    {
+      "id": 307,
+      "zh-CN": "快艇 SR",
+      "en": "CRUZ 1"
+    },
+    {
+      "id": 308,
+      "zh-CN": "皮蛋毁灭者 SR",
+      "en": "BATTLE 1"
+    },
+    {
+      "id": 309,
+      "zh-CN": "飞行兔 Z7",
+      "en": "RABBIT 4"
+    },
+    {
+      "id": 310,
+      "zh-CN": "夜精灵SR魅影版",
+      "en": "NIGHT EAGLE 2"
+    },
+    {
+      "id": 311,
+      "zh-CN": "爆烈 Z7",
+      "en": "Burst Z7"
+    },
+    {
+      "id": 312,
+      "zh-CN": "金猪鸿运车SR",
+      "en": "PIG 6"
+    },
+    {
+      "id": 313,
+      "zh-CN": "博特 Z7",
+      "en": "VOLT"
+    },
+    {
+      "id": 314,
+      "zh-CN": "魔鞋 SR",
+      "en": "SHOE 5"
+    },
+    {
+      "id": 315,
+      "zh-CN": "超级南瓜车 Z7",
+      "en": "HALLOWEEN 3"
+    },
+    {
+      "id": 316,
+      "zh-CN": "皮蛋毁灭者 PRO",
+      "en": "BATTLE 2"
+    },
+    {
+      "id": 317,
+      "zh-CN": "校车 PRO 豪华版",
+      "en": "SCHOOL 4"
+    },
+    {
+      "id": 318,
+      "zh-CN": "疾风 SR",
+      "en": "VISE 3"
+    },
+    {
+      "id": 319,
+      "zh-CN": "喵咪 Z7",
+      "en": "CAT 2"
+    },
+    {
+      "id": 320,
+      "zh-CN": "烈焰熊猫 SR",
+      "en": "Flame Panda SR"
+    },
+    {
+      "id": 321,
+      "zh-CN": "命运箱",
+      "en": "DUMMY BOX"
+    },
+    {
+      "id": 322,
+      "zh-CN": "河马 Z7",
+      "en": "HIPPO 1"
+    },
+    {
+      "id": 323,
+      "zh-CN": "红鼻驯鹿车 E2",
+      "en": "RUDOLF 8"
+    },
+    {
+      "id": 324,
+      "zh-CN": "梦幻 SR 圣诞版",
+      "en": "SWEEPI 2"
+    },
+    {
+      "id": 325,
+      "zh-CN": "夜鹰 SR",
+      "en": "BIKE 21"
+    },
+    {
+      "id": 326,
+      "zh-CN": "风翼 Z7 黄金版",
+      "en": "Gold Wind Wing Z7"
+    },
+    {
+      "id": 327,
+      "zh-CN": "风翼 Z7",
+      "en": "Wind Wing Z7"
+    },
+    {
+      "id": 328,
+      "zh-CN": "尖锋 SR 地狱火",
+      "en": "Saber SR Hellfire"
+    },
+    {
+      "id": 329,
+      "zh-CN": "黑骑士 SR",
+      "en": "Black Knight SR"
+    },
+    {
+      "id": 330,
+      "zh-CN": "爆龙 SR",
+      "en": "FIRECRACKER 1"
+    },
+    {
+      "id": 331,
+      "zh-CN": "宝岛 SR",
+      "en": "SOLID 9"
+    },
+    {
+      "id": 332,
+      "zh-CN": "狂野战车 SR",
+      "en": "JEEP 4"
+    },
+    {
+      "id": 333,
+      "zh-CN": "蜜蜂车 SR",
+      "en": "HONEY 1"
+    },
+    {
+      "id": 334,
+      "zh-CN": "特勤战车 SR",
+      "en": "SWAT"
+    },
+    {
+      "id": 335,
+      "zh-CN": "蔷薇骑士 SR",
+      "en": "BIKE 24"
+    },
+    {
+      "id": 336,
+      "zh-CN": "钢铁宝宝 SR",
+      "en": "BATTLE 3"
+    },
+    {
+      "id": 337,
+      "zh-CN": "丫丫 SR",
+      "en": "DUCK 1"
+    },
+    {
+      "id": 338,
+      "zh-CN": "红莲 SR",
+      "en": "Blitz SR"
+    },
+    {
+      "id": 339,
+      "zh-CN": "魔怪 SR",
+      "en": "Monster SR"
+    },
+    {
+      "id": 340,
+      "zh-CN": "魔怪 SR-W",
+      "en": "Monster SR-W"
+    },
+    {
+      "id": 341,
+      "zh-CN": "皮蛋追击者",
+      "en": "PRISON 1"
+    },
+    {
+      "id": 342,
+      "zh-CN": "宝宝毁灭者 SR",
+      "en": "BATTLE 4"
+    },
+    {
+      "id": 343,
+      "zh-CN": "宝宝追击者",
+      "en": "PRISON 2"
+    },
+    {
+      "id": 344,
+      "zh-CN": "幻翼 SR",
+      "en": "DARK WING 1"
+    },
+    {
+      "id": 345,
+      "zh-CN": "MINI COOPER",
+      "en": "MINI COOPER 6"
+    },
+    {
+      "id": 346,
+      "zh-CN": "MINI COOPER-B",
+      "en": "MINI COOPER 7"
+    },
+    {
+      "id": 347,
+      "zh-CN": "MINI COOPER-X",
+      "en": "MINI COOPER 8"
+    },
+    {
+      "id": 348,
+      "zh-CN": "爱国者 SR",
+      "en": "AIGO 1"
+    },
+    {
+      "id": 349,
+      "zh-CN": "复仇者 SR",
+      "en": "FORMULA 8"
+    },
+    {
+      "id": 350,
+      "zh-CN": "喜鹊 SR",
+      "en": "BIRD 1"
+    },
+    {
+      "id": 351,
+      "zh-CN": "乌鸦 SR",
+      "en": "BIRD 2"
+    },
+    {
+      "id": 352,
+      "zh-CN": "乌鸦 SR(网吧)",
+      "en": "BIRD 2"
+    },
+    {
+      "id": 353,
+      "zh-CN": "蔷薇骑士 Z7",
+      "en": "White Angel Z7"
+    },
+    {
+      "id": 354,
+      "zh-CN": "威龙 Z7",
+      "en": "Storm Z7"
+    },
+    {
+      "id": 355,
+      "zh-CN": "威龙 Z7 GT",
+      "en": "Storm Z7 GT"
+    },
+    {
+      "id": 356,
+      "zh-CN": "威龙 Z7-N",
+      "en": "Storm Z7-N"
+    },
+    {
+      "id": 357,
+      "zh-CN": "尖锋 Z7-GT",
+      "en": "Saber Z7-GT"
+    },
+    {
+      "id": 358,
+      "zh-CN": "等离子 K7",
+      "en": "Plasma K7"
+    },
+    {
+      "id": 359,
+      "zh-CN": "幻影 Z7",
+      "en": "Sprinter Z7"
+    },
+    {
+      "id": 360,
+      "zh-CN": "幻翼 Z7",
+      "en": "DARK WING 2"
+    },
+    {
+      "id": 361,
+      "zh-CN": "尖锋 Z7",
+      "en": "Saber Z7"
+    },
+    {
+      "id": 362,
+      "zh-CN": "胶鞋车 Z7",
+      "en": "FLUBBER 7"
+    },
+    {
+      "id": 363,
+      "zh-CN": "海盗船 Z7",
+      "en": "Skuna Z7"
+    },
+    {
+      "id": 364,
+      "zh-CN": "黄金海盗船 Z7",
+      "en": "Gold Skuna Z7"
+    },
+    {
+      "id": 365,
+      "zh-CN": "风翼 Z7-N",
+      "en": "BIKE 26"
+    },
+    {
+      "id": 366,
+      "zh-CN": "黄金捍卫者SR",
+      "en": "Gold Guardian SR"
+    },
+    {
+      "id": 367,
+      "zh-CN": "甜蜜情侣车 Z7",
+      "en": "LoveMe Z7"
+    },
+    {
+      "id": 368,
+      "zh-CN": "毒刺 Z7-GT",
+      "en": "Spike Z7-GT"
+    },
+    {
+      "id": 369,
+      "zh-CN": "毒刺 Z7",
+      "en": "Spike Z7"
+    },
+    {
+      "id": 370,
+      "zh-CN": "海盗船 Z7-N",
+      "en": "SKUNA 7 N"
+    },
+    {
+      "id": 371,
+      "zh-CN": "魅影敞篷跑车",
+      "en": "LODI 6 Z 7VENTUS"
+    },
+    {
+      "id": 372,
+      "zh-CN": "正义 Z7",
+      "en": "Justice Z7"
+    },
+    {
+      "id": 373,
+      "zh-CN": "正义 Z7-S",
+      "en": "Justice Z7-S"
+    },
+    {
+      "id": 374,
+      "zh-CN": "HelloKitty Z7",
+      "en": "HELLO KITTY Z 7"
+    },
+    {
+      "id": 375,
+      "zh-CN": "陆战舰 Z7",
+      "en": "Brutus Z7"
+    },
+    {
+      "id": 376,
+      "zh-CN": "风翼 Z7 墨金版",
+      "en": "BIKE 25"
+    },
+    {
+      "id": 377,
+      "zh-CN": "海盗船 Z7(网吧)",
+      "en": "SKUNA 7 PC"
+    },
+    {
+      "id": 378,
+      "zh-CN": "合金 Z7",
+      "en": "Solid Z7"
+    },
+    {
+      "id": 379,
+      "zh-CN": "凯蒂猫 Z7-I",
+      "en": "HELLO KITTY I"
+    },
+    {
+      "id": 380,
+      "zh-CN": "闪电侠 Z7",
+      "en": "Curvy Z7"
+    },
+    {
+      "id": 381,
+      "zh-CN": "KEG-Z7",
+      "en": "KEG Z 7"
+    },
+    {
+      "id": 382,
+      "zh-CN": "凯蒂猫 Z7-S",
+      "en": "HELLO KITTY S"
+    },
+    {
+      "id": 383,
+      "zh-CN": "Redfoot Z7",
+      "en": "REDFOOT Z 7"
+    },
+    {
+      "id": 384,
+      "zh-CN": "校车 SR",
+      "en": "SCHOOL 5"
+    },
+    {
+      "id": 385,
+      "zh-CN": "丫丫 Z7",
+      "en": "DUCK 2"
+    },
+    {
+      "id": 386,
+      "zh-CN": "大魔王",
+      "en": "CHIMERA 1"
+    },
+    {
+      "id": 387,
+      "zh-CN": "尖锋 6.5",
+      "en": "Saber 6.5"
+    },
+    {
+      "id": 388,
+      "zh-CN": "黄金兔 SR",
+      "en": "RABBIT 5"
+    },
+    {
+      "id": 389,
+      "zh-CN": "夜鹰 Z7",
+      "en": "BIKE 27"
+    },
+    {
+      "id": 390,
+      "zh-CN": "疾影 SR",
+      "en": "ZENITH 1"
+    },
+    {
+      "id": 391,
+      "zh-CN": "狂野战车 Z7",
+      "en": "JEEP 5"
+    },
+    {
+      "id": 392,
+      "zh-CN": "方程式 Z7",
+      "en": "FORMULA 9"
+    },
+    {
+      "id": 393,
+      "zh-CN": "贵族丫丫 Z7",
+      "en": "DUCK 3"
+    },
+    {
+      "id": 394,
+      "zh-CN": "特勤战车 Z7",
+      "en": "SWAT 2"
+    },
+    {
+      "id": 395,
+      "zh-CN": "猕猴 SR",
+      "en": "MONKEY 1"
+    },
+    {
+      "id": 396,
+      "zh-CN": "红焰 SR",
+      "en": "FORMULA 10"
+    },
+    {
+      "id": 397,
+      "zh-CN": "红焰 Z7",
+      "en": "FORMULA 11"
+    },
+    {
+      "id": 398,
+      "zh-CN": "黑蝙蝠 Z7",
+      "en": "Black Bat Z7"
+    },
+    {
+      "id": 399,
+      "zh-CN": "太阳神 SR",
+      "en": "Horus SR"
+    },
+    {
+      "id": 400,
+      "zh-CN": "黑蝙蝠 SR",
+      "en": "Black Bat SR"
+    },
+    {
+      "id": 401,
+      "zh-CN": "黑蝙蝠 PRO",
+      "en": "Black Bat PRO"
+    },
+    {
+      "id": 402,
+      "zh-CN": "白马 SR",
+      "en": "HORSE 1"
+    },
+    {
+      "id": 403,
+      "zh-CN": "黑马 SR",
+      "en": "HORSE 2"
+    },
+    {
+      "id": 404,
+      "zh-CN": "斑马 SR",
+      "en": "HORSE 3"
+    },
+    {
+      "id": 405,
+      "zh-CN": "熔岩 Z7",
+      "en": "MAGMA 1"
+    },
+    {
+      "id": 406,
+      "zh-CN": "X10-SR",
+      "en": "X10-SR"
+    },
+    {
+      "id": 407,
+      "zh-CN": "尖锋 SR-光",
+      "en": "Saber SR Light"
+    },
+    {
+      "id": 408,
+      "zh-CN": "太极雪车 Z7",
+      "en": "BOBSLEIGH 1"
+    },
+    {
+      "id": 409,
+      "zh-CN": "等离子 EXT-W型",
+      "en": "PLASMA 8"
+    },
+    {
+      "id": 410,
+      "zh-CN": "游侠 SR XE",
+      "en": "Paragon SR XE"
+    },
+    {
+      "id": 411,
+      "zh-CN": "黑蝙蝠 Z7-E",
+      "en": "Black Bat Z7-E"
+    },
+    {
+      "id": 412,
+      "zh-CN": "太阳神 Z7",
+      "en": "Horus Z7"
+    },
+    {
+      "id": 415,
+      "zh-CN": "游侠 Z7 XE",
+      "en": "Paragon Z7 XE"
+    }
+  ],
+  "byFolder": [
+    {
+      "folder": "acer1",
+      "zh-CN": "ACER INTEL SR",
+      "en": "ACER 1"
+    },
+    {
+      "folder": "adbo1",
+      "zh-CN": "呜呜祖拉",
+      "en": "ADBO 1"
+    },
+    {
+      "folder": "aigo1",
+      "zh-CN": "爱国者 SR",
+      "en": "AIGO 1"
+    },
+    {
+      "folder": "anycall1",
+      "zh-CN": "三星 M618 PRO",
+      "en": "ANYCALL 1"
+    },
+    {
+      "folder": "anycall1_a",
+      "zh-CN": "三星 M618 Pro W型",
+      "en": "ANYCALL 1 A"
+    },
+    {
+      "folder": "anycall1_s",
+      "zh-CN": "三星 M618 Pro S型",
+      "en": "ANYCALL 1 S"
+    },
+    {
+      "folder": "battle1",
+      "zh-CN": "皮蛋毁灭者 SR",
+      "en": "BATTLE 1"
+    },
+    {
+      "folder": "battle2",
+      "zh-CN": "皮蛋毁灭者 PRO",
+      "en": "BATTLE 2"
+    },
+    {
+      "folder": "battle3",
+      "zh-CN": "钢铁宝宝 SR",
+      "en": "BATTLE 3"
+    },
+    {
+      "folder": "battle4",
+      "zh-CN": "宝宝毁灭者 SR",
+      "en": "BATTLE 4"
+    },
+    {
+      "folder": "bike1",
+      "zh-CN": "小飞侠 SR",
+      "en": "BIKE 1"
+    },
+    {
+      "folder": "bike10",
+      "zh-CN": "终结者 PRO",
+      "en": "BIKE 10"
+    },
+    {
+      "folder": "bike11",
+      "zh-CN": "小飞侠 PRO",
+      "en": "BIKE 11"
+    },
+    {
+      "folder": "bike12",
+      "zh-CN": "天浪 SR-SE",
+      "en": "Skywave SR-SE"
+    },
+    {
+      "folder": "bike13",
+      "zh-CN": "烈焰飞侠 PRO",
+      "en": "BIKE 13"
+    },
+    {
+      "folder": "bike14",
+      "zh-CN": "YAMAHA PRO",
+      "en": "BIKE 14"
+    },
+    {
+      "folder": "bike15",
+      "zh-CN": "猎鹰 PRO",
+      "en": "BIKE 15"
+    },
+    {
+      "folder": "bike16",
+      "zh-CN": "天浪 PRO",
+      "en": "Skywave PRO"
+    },
+    {
+      "folder": "bike17",
+      "zh-CN": "花篮小绵羊 PRO",
+      "en": "BIKE 17"
+    },
+    {
+      "folder": "bike18",
+      "zh-CN": "风刃 LE",
+      "en": "BIKE 18"
+    },
+    {
+      "folder": "bike19",
+      "zh-CN": "风刃",
+      "en": "BIKE 19"
+    },
+    {
+      "folder": "bike2",
+      "zh-CN": "烈焰飞侠 SR",
+      "en": "BIKE 2"
+    },
+    {
+      "folder": "bike20",
+      "zh-CN": "迅影 PRO",
+      "en": "BIKE 20"
+    },
+    {
+      "folder": "bike21",
+      "zh-CN": "夜鹰 SR",
+      "en": "BIKE 21"
+    },
+    {
+      "folder": "bike22",
+      "zh-CN": "风翼 Z7 黄金版",
+      "en": "Gold Wind Wing Z7"
+    },
+    {
+      "folder": "bike23",
+      "zh-CN": "风翼 Z7",
+      "en": "Wind Wing Z7"
+    },
+    {
+      "folder": "bike24",
+      "zh-CN": "蔷薇骑士 SR",
+      "en": "BIKE 24"
+    },
+    {
+      "folder": "bike25",
+      "zh-CN": "风翼 Z7 墨金版",
+      "en": "BIKE 25"
+    },
+    {
+      "folder": "bike26",
+      "zh-CN": "风翼 Z7-N",
+      "en": "BIKE 26"
+    },
+    {
+      "folder": "bike27",
+      "zh-CN": "夜鹰 Z7",
+      "en": "BIKE 27"
+    },
+    {
+      "folder": "bike3",
+      "zh-CN": "猎鹰 SR",
+      "en": "BIKE 3"
+    },
+    {
+      "folder": "bike4",
+      "zh-CN": "踏板车 SR",
+      "en": "BIKE 4"
+    },
+    {
+      "folder": "bike5",
+      "zh-CN": "小绵羊 SR",
+      "en": "BIKE 5"
+    },
+    {
+      "folder": "bike6",
+      "zh-CN": "小绵羊 R4",
+      "en": "BIKE 6"
+    },
+    {
+      "folder": "bike7",
+      "zh-CN": "终结者 SR",
+      "en": "BIKE 7"
+    },
+    {
+      "folder": "bike8",
+      "zh-CN": "猎鹰 SR SE",
+      "en": "BIKE 8"
+    },
+    {
+      "folder": "bike9",
+      "zh-CN": "天浪 SR",
+      "en": "Skywave SR"
+    },
+    {
+      "folder": "bird1",
+      "zh-CN": "喜鹊 SR",
+      "en": "BIRD 1"
+    },
+    {
+      "folder": "bird2",
+      "zh-CN": "乌鸦 SR(网吧)",
+      "en": "BIRD 2"
+    },
+    {
+      "folder": "blackbat1",
+      "zh-CN": "黑蝙蝠 Z7",
+      "en": "Black Bat Z7"
+    },
+    {
+      "folder": "blackbat2",
+      "zh-CN": "黑蝙蝠 SR",
+      "en": "Black Bat SR"
+    },
+    {
+      "folder": "blackbat3",
+      "zh-CN": "黑蝙蝠 PRO",
+      "en": "Black Bat PRO"
+    },
+    {
+      "folder": "blackbat4",
+      "zh-CN": "X10-SR",
+      "en": "X10-SR"
+    },
+    {
+      "folder": "blackbat5",
+      "zh-CN": "黑蝙蝠 Z7-E",
+      "en": "Black Bat Z7-E"
+    },
+    {
+      "folder": "blackshark",
+      "zh-CN": "黑鲨 SR",
+      "en": "Black Shark SR"
+    },
+    {
+      "folder": "blackshark2",
+      "zh-CN": "黑鲨 SR-LE",
+      "en": "Black Shark SR-LE"
+    },
+    {
+      "folder": "blitz",
+      "zh-CN": "红莲 SR",
+      "en": "Blitz SR"
+    },
+    {
+      "folder": "bobsleigh1",
+      "zh-CN": "太极雪车 Z7",
+      "en": "BOBSLEIGH 1"
+    },
+    {
+      "folder": "boxter1",
+      "zh-CN": "雷霆 R4",
+      "en": "Boxster R4"
+    },
+    {
+      "folder": "boxter2",
+      "zh-CN": "雷霆 PRO",
+      "en": "Boxster PRO"
+    },
+    {
+      "folder": "boxter3",
+      "zh-CN": "雷霆 PRO-S型",
+      "en": "BOXTER 3"
+    },
+    {
+      "folder": "boxter4",
+      "zh-CN": "雷霆 SR",
+      "en": "Boxster SR"
+    },
+    {
+      "folder": "brutus_z7",
+      "zh-CN": "陆战舰 Z7",
+      "en": "Brutus Z7"
+    },
+    {
+      "folder": "burst1",
+      "zh-CN": "爆烈 C1",
+      "en": "Burst C1"
+    },
+    {
+      "folder": "burst10",
+      "zh-CN": "爆烈 Z7",
+      "en": "Burst Z7"
+    },
+    {
+      "folder": "burst2",
+      "zh-CN": "爆烈 E2",
+      "en": "Burst E2"
+    },
+    {
+      "folder": "burst3",
+      "zh-CN": "爆烈 G3",
+      "en": "Burst G3"
+    },
+    {
+      "folder": "burst4",
+      "zh-CN": "爆烈 R4",
+      "en": "Burst R4"
+    },
+    {
+      "folder": "burst5",
+      "zh-CN": "爆烈 PRO",
+      "en": "Burst PRO"
+    },
+    {
+      "folder": "burst6",
+      "zh-CN": "爆烈 SR",
+      "en": "Burst SR"
+    },
+    {
+      "folder": "burst6_w",
+      "zh-CN": "爆烈 SR-W",
+      "en": "BURST 6 W"
+    },
+    {
+      "folder": "burst7",
+      "zh-CN": "爆烈 SR-Z",
+      "en": "Burst SR-Z"
+    },
+    {
+      "folder": "burst8",
+      "zh-CN": "爆烈 R4-Z",
+      "en": "BURST 8"
+    },
+    {
+      "folder": "burst9",
+      "zh-CN": "爆烈PRO限量版",
+      "en": "BURST 9"
+    },
+    {
+      "folder": "cannon1",
+      "zh-CN": "加农炮 SR",
+      "en": "CANNON 1"
+    },
+    {
+      "folder": "cannon2",
+      "zh-CN": "加农炮 G3",
+      "en": "CANNON 2"
+    },
+    {
+      "folder": "cat1",
+      "zh-CN": "喵咪 SR",
+      "en": "CAT 1"
+    },
+    {
+      "folder": "cat2",
+      "zh-CN": "喵咪 Z7",
+      "en": "CAT 2"
+    },
+    {
+      "folder": "chimera1",
+      "zh-CN": "大魔王",
+      "en": "CHIMERA 1"
+    },
+    {
+      "folder": "cloud1",
+      "zh-CN": "筋斗云",
+      "en": "CLOUD 1"
+    },
+    {
+      "folder": "cloud2",
+      "zh-CN": "黄金筋斗云",
+      "en": "CLOUD 2"
+    },
+    {
+      "folder": "cloud3",
+      "zh-CN": "筋斗云 SR",
+      "en": "CLOUD 3"
+    },
+    {
+      "folder": "coke1",
+      "zh-CN": "CokePlay R4",
+      "en": "COKE 1"
+    },
+    {
+      "folder": "coke2",
+      "zh-CN": "CokePlay PRO-S",
+      "en": "COKE 2"
+    },
+    {
+      "folder": "coke3",
+      "zh-CN": "CokePlay PRO-X",
+      "en": "COKE 3"
+    },
+    {
+      "folder": "coke4",
+      "zh-CN": "CokePlay PRO-W",
+      "en": "COKE 4"
+    },
+    {
+      "folder": "coke5",
+      "zh-CN": "CokePlay SR-T",
+      "en": "COKE 5"
+    },
+    {
+      "folder": "cotton1",
+      "zh-CN": "棉花糖 C1",
+      "en": "Cotton C1"
+    },
+    {
+      "folder": "cotton10",
+      "zh-CN": "棉花糖 R4-RX",
+      "en": "COTTON 10"
+    },
+    {
+      "folder": "cotton11",
+      "zh-CN": "棉花糖 Z7",
+      "en": "Cotton Z7"
+    },
+    {
+      "folder": "cotton12",
+      "zh-CN": "棉花糖 Z7-E",
+      "en": "Cotton Z7-E"
+    },
+    {
+      "folder": "cotton2",
+      "zh-CN": "棉花糖 E2",
+      "en": "Cotton E2"
+    },
+    {
+      "folder": "cotton3",
+      "zh-CN": "棉花糖 G3",
+      "en": "Cotton G3"
+    },
+    {
+      "folder": "cotton3le",
+      "zh-CN": "宝岛 G3-LE",
+      "en": "COTTON 3LE"
+    },
+    {
+      "folder": "cotton4",
+      "zh-CN": "棉花糖 R4",
+      "en": "Cotton R4"
+    },
+    {
+      "folder": "cotton5",
+      "zh-CN": "棉花糖 PRO",
+      "en": "Cotton PRO"
+    },
+    {
+      "folder": "cotton5le",
+      "zh-CN": "棉花糖PRO限定版",
+      "en": "COTTON 5LE"
+    },
+    {
+      "folder": "cotton6",
+      "zh-CN": "棉花糖 SR",
+      "en": "Cotton SR"
+    },
+    {
+      "folder": "cotton6_b",
+      "zh-CN": "棉花糖SR极光版",
+      "en": "Cotton SR Aurora"
+    },
+    {
+      "folder": "cotton6_e",
+      "zh-CN": "棉花糖SR绝影版",
+      "en": "Cotton SR Shadow"
+    },
+    {
+      "folder": "cotton6_s",
+      "zh-CN": "棉花糖SR至尊版",
+      "en": "Cotton SR Supreme"
+    },
+    {
+      "folder": "cotton6_w",
+      "zh-CN": "棉花糖SR烈焰版",
+      "en": "Cotton SR Flame"
+    },
+    {
+      "folder": "cotton7",
+      "zh-CN": "棉花糖 SRX-9",
+      "en": "Cotton SRX-9"
+    },
+    {
+      "folder": "cotton8",
+      "zh-CN": "棉花糖 R4-SE",
+      "en": "COTTON 8"
+    },
+    {
+      "folder": "cotton9",
+      "zh-CN": "棉花糖PRO极限版",
+      "en": "COTTON 9"
+    },
+    {
+      "folder": "couple1",
+      "zh-CN": "甜蜜情侣车 PRO",
+      "en": "Couple PRO"
+    },
+    {
+      "folder": "couple2",
+      "zh-CN": "甜蜜情侣车 SR",
+      "en": "Couple SR"
+    },
+    {
+      "folder": "cruz1",
+      "zh-CN": "快艇 SR",
+      "en": "CRUZ 1"
+    },
+    {
+      "folder": "curvy1",
+      "zh-CN": "闪电侠 SR",
+      "en": "Curvy SR"
+    },
+    {
+      "folder": "curvy2",
+      "zh-CN": "闪电侠 SR SE",
+      "en": "CURVY 2"
+    },
+    {
+      "folder": "curvy3",
+      "zh-CN": "闪电侠 PRO",
+      "en": "CURVY 3"
+    },
+    {
+      "folder": "curvy4",
+      "zh-CN": "幽灵闪电侠 PRO",
+      "en": "CURVY 4"
+    },
+    {
+      "folder": "curvy_z7",
+      "zh-CN": "闪电侠 Z7",
+      "en": "Curvy Z7"
+    },
+    {
+      "folder": "darkwing1",
+      "zh-CN": "幻翼 SR",
+      "en": "DARK WING 1"
+    },
+    {
+      "folder": "darkwing2",
+      "zh-CN": "幻翼 Z7",
+      "en": "DARK WING 2"
+    },
+    {
+      "folder": "dimenter1",
+      "zh-CN": "电磁王 SR",
+      "en": "DIMENTER 1"
+    },
+    {
+      "folder": "dog1",
+      "zh-CN": "大头狗黄包车 SR",
+      "en": "DOG 1"
+    },
+    {
+      "folder": "dog2",
+      "zh-CN": "大头狗黄包车 PRO",
+      "en": "DOG 2"
+    },
+    {
+      "folder": "dog3",
+      "zh-CN": "大头狗黄包车 R4",
+      "en": "DOG 3"
+    },
+    {
+      "folder": "dragon1",
+      "zh-CN": "龙舟车 R4",
+      "en": "DRAGON 1"
+    },
+    {
+      "folder": "dragon2",
+      "zh-CN": "龙舟车 PRO",
+      "en": "DRAGON 2"
+    },
+    {
+      "folder": "dragon3",
+      "zh-CN": "龙车 PRO",
+      "en": "DRAGON 3"
+    },
+    {
+      "folder": "dragon4",
+      "zh-CN": "龙车 SR",
+      "en": "DRAGON 4"
+    },
+    {
+      "folder": "dragon5",
+      "zh-CN": "黄金龙车 SR",
+      "en": "DRAGON 5"
+    },
+    {
+      "folder": "dragon6",
+      "zh-CN": "黄金龙车 PRO",
+      "en": "DRAGON 6"
+    },
+    {
+      "folder": "dragon7",
+      "zh-CN": "龙舟车 SR",
+      "en": "DRAGON 7"
+    },
+    {
+      "folder": "drmad1",
+      "zh-CN": "老爷车",
+      "en": "DRMAD 1"
+    },
+    {
+      "folder": "drmad2",
+      "zh-CN": "疯狂老爷车 R4",
+      "en": "DRMAD 2"
+    },
+    {
+      "folder": "drmad3",
+      "zh-CN": "疯狂老爷车 SR",
+      "en": "DRMAD 3"
+    },
+    {
+      "folder": "duck1",
+      "zh-CN": "丫丫 SR",
+      "en": "DUCK 1"
+    },
+    {
+      "folder": "duck2",
+      "zh-CN": "丫丫 Z7",
+      "en": "DUCK 2"
+    },
+    {
+      "folder": "duck3",
+      "zh-CN": "贵族丫丫 Z7",
+      "en": "DUCK 3"
+    },
+    {
+      "folder": "dummybox",
+      "zh-CN": "命运箱",
+      "en": "DUMMY BOX"
+    },
+    {
+      "folder": "fabia",
+      "zh-CN": "Fabia晶锐 PRO",
+      "en": "FABIA"
+    },
+    {
+      "folder": "firecracker1",
+      "zh-CN": "爆龙 SR",
+      "en": "FIRECRACKER 1"
+    },
+    {
+      "folder": "flubber1",
+      "zh-CN": "胶鞋车 PRO",
+      "en": "FLUBBER 1"
+    },
+    {
+      "folder": "flubber2",
+      "zh-CN": "胶鞋车 SR",
+      "en": "FLUBBER 2"
+    },
+    {
+      "folder": "flubber7",
+      "zh-CN": "胶鞋车 Z7",
+      "en": "FLUBBER 7"
+    },
+    {
+      "folder": "formula1",
+      "zh-CN": "方程式赛车 SR-T",
+      "en": "FORMULA 1"
+    },
+    {
+      "folder": "formula10",
+      "zh-CN": "红焰 SR",
+      "en": "FORMULA 10"
+    },
+    {
+      "folder": "formula11",
+      "zh-CN": "红焰 Z7",
+      "en": "FORMULA 11"
+    },
+    {
+      "folder": "formula2",
+      "zh-CN": "方程式赛车 SR-LE",
+      "en": "FORMULA 2"
+    },
+    {
+      "folder": "formula3",
+      "zh-CN": "方程式 SR-Z",
+      "en": "FORMULA 3"
+    },
+    {
+      "folder": "formula4",
+      "zh-CN": "方程式赛车 PRO",
+      "en": "FORMULA 4"
+    },
+    {
+      "folder": "formula5",
+      "zh-CN": "F6-SR",
+      "en": "FORMULA 5"
+    },
+    {
+      "folder": "formula6",
+      "zh-CN": "方程式PRO特别款",
+      "en": "FORMULA 6"
+    },
+    {
+      "folder": "formula7",
+      "zh-CN": "方程式 X G3",
+      "en": "FORMULA 7"
+    },
+    {
+      "folder": "formula8",
+      "zh-CN": "复仇者 SR",
+      "en": "FORMULA 8"
+    },
+    {
+      "folder": "formula9",
+      "zh-CN": "方程式 Z7",
+      "en": "FORMULA 9"
+    },
+    {
+      "folder": "freezer1",
+      "zh-CN": "清雪机 SR",
+      "en": "FREEZER 1"
+    },
+    {
+      "folder": "frog1",
+      "zh-CN": "FROG-4WDS",
+      "en": "FROG 1"
+    },
+    {
+      "folder": "guardian1",
+      "zh-CN": "捍卫者 SR",
+      "en": "Guardian SR"
+    },
+    {
+      "folder": "guardian2",
+      "zh-CN": "黄金捍卫者 SR",
+      "en": "Gold Guardian SR"
+    },
+    {
+      "folder": "guardian3",
+      "zh-CN": "捍卫者 PRO",
+      "en": "GUARDIAN 3"
+    },
+    {
+      "folder": "guardian4",
+      "zh-CN": "捍卫者PRO黄金版",
+      "en": "GUARDIAN 4"
+    },
+    {
+      "folder": "guardian_sr_pc",
+      "zh-CN": "黄金捍卫者SR",
+      "en": "Gold Guardian SR"
+    },
+    {
+      "folder": "halloween1",
+      "zh-CN": "南瓜车 PRO",
+      "en": "HALLOWEEN 1"
+    },
+    {
+      "folder": "halloween2",
+      "zh-CN": "南瓜车 SR",
+      "en": "HALLOWEEN 2"
+    },
+    {
+      "folder": "halloween3",
+      "zh-CN": "超级南瓜车 Z7",
+      "en": "HALLOWEEN 3"
+    },
+    {
+      "folder": "hellokitty_i",
+      "zh-CN": "凯蒂猫 Z7-I",
+      "en": "HELLO KITTY I"
+    },
+    {
+      "folder": "hellokitty_s",
+      "zh-CN": "凯蒂猫 Z7-S",
+      "en": "HELLO KITTY S"
+    },
+    {
+      "folder": "hellokitty_z7",
+      "zh-CN": "HelloKitty Z7",
+      "en": "HELLO KITTY Z 7"
+    },
+    {
+      "folder": "hippo1",
+      "zh-CN": "河马 Z7",
+      "en": "HIPPO 1"
+    },
+    {
+      "folder": "honey1",
+      "zh-CN": "蜜蜂车 SR",
+      "en": "HONEY 1"
+    },
+    {
+      "folder": "horse1",
+      "zh-CN": "白马 SR",
+      "en": "HORSE 1"
+    },
+    {
+      "folder": "horse2",
+      "zh-CN": "黑马 SR",
+      "en": "HORSE 2"
+    },
+    {
+      "folder": "horse3",
+      "zh-CN": "斑马 SR",
+      "en": "HORSE 3"
+    },
+    {
+      "folder": "horus1",
+      "zh-CN": "太阳神 SR",
+      "en": "Horus SR"
+    },
+    {
+      "folder": "horus2",
+      "zh-CN": "太阳神 Z7",
+      "en": "Horus Z7"
+    },
+    {
+      "folder": "hover1",
+      "zh-CN": "鲨鱼 SR",
+      "en": "HOVER 1"
+    },
+    {
+      "folder": "hover2",
+      "zh-CN": "鲨鱼 SR-SE",
+      "en": "HOVER 2"
+    },
+    {
+      "folder": "hover3",
+      "zh-CN": "鲨鱼车 R4",
+      "en": "HOVER 3"
+    },
+    {
+      "folder": "hyundai1",
+      "zh-CN": "现代 Pony",
+      "en": "HYUNDAI 1"
+    },
+    {
+      "folder": "hyundai2",
+      "zh-CN": "起亚 Pride",
+      "en": "HYUNDAI 2"
+    },
+    {
+      "folder": "hyundai3",
+      "zh-CN": "起亚敞篷跑车",
+      "en": "HYUNDAI 3"
+    },
+    {
+      "folder": "hyundai4",
+      "zh-CN": "现代酷派 SR",
+      "en": "HYUNDAI 4"
+    },
+    {
+      "folder": "indust1",
+      "zh-CN": "工程车 PRO",
+      "en": "INDUST 1"
+    },
+    {
+      "folder": "indust2",
+      "zh-CN": "工程车 PRO特别版",
+      "en": "INDUST 2"
+    },
+    {
+      "folder": "indust3",
+      "zh-CN": "工程车 SR",
+      "en": "INDUST 3"
+    },
+    {
+      "folder": "infector1",
+      "zh-CN": "天行者 R4",
+      "en": "INFECTOR 1"
+    },
+    {
+      "folder": "infector2",
+      "zh-CN": "天行者 SR",
+      "en": "INFECTOR 2"
+    },
+    {
+      "folder": "jeep",
+      "zh-CN": "军用吉普车 SR",
+      "en": "JEEP"
+    },
+    {
+      "folder": "jeep2",
+      "zh-CN": "军用吉普车 SR MP",
+      "en": "JEEP 2"
+    },
+    {
+      "folder": "jeep3",
+      "zh-CN": "军用吉普车 PRO",
+      "en": "JEEP 3"
+    },
+    {
+      "folder": "jeep4",
+      "zh-CN": "狂野战车 SR",
+      "en": "JEEP 4"
+    },
+    {
+      "folder": "jeep5",
+      "zh-CN": "狂野战车 Z7",
+      "en": "JEEP 5"
+    },
+    {
+      "folder": "justice",
+      "zh-CN": "正义 SR",
+      "en": "Justice SR"
+    },
+    {
+      "folder": "justice2",
+      "zh-CN": "正义 R4",
+      "en": "JUSTICE 2"
+    },
+    {
+      "folder": "justice3",
+      "zh-CN": "正义 R4-A",
+      "en": "JUSTICE 3"
+    },
+    {
+      "folder": "justice4",
+      "zh-CN": "正义 SR-W型",
+      "en": "JUSTICE 4"
+    },
+    {
+      "folder": "justice_z7",
+      "zh-CN": "正义 Z7",
+      "en": "Justice Z7"
+    },
+    {
+      "folder": "justice_z7gt",
+      "zh-CN": "正义 Z7-S",
+      "en": "Justice Z7-S"
+    },
+    {
+      "folder": "keg_z7",
+      "zh-CN": "KEG-Z7",
+      "en": "KEG Z 7"
+    },
+    {
+      "folder": "ktf1",
+      "zh-CN": "方程式 R4-Bigi",
+      "en": "KTF 1"
+    },
+    {
+      "folder": "ktf2",
+      "zh-CN": "Na PRO",
+      "en": "KTF 2"
+    },
+    {
+      "folder": "lion1",
+      "zh-CN": "狮王车 SR",
+      "en": "LION 1"
+    },
+    {
+      "folder": "lion2",
+      "zh-CN": "狮王车 PRO",
+      "en": "LION 2"
+    },
+    {
+      "folder": "lion3",
+      "zh-CN": "狮王车 R4",
+      "en": "LION 3"
+    },
+    {
+      "folder": "lionmask1",
+      "zh-CN": "舞狮车 PRO",
+      "en": "LIONMASK 1"
+    },
+    {
+      "folder": "lodi1",
+      "zh-CN": "经典敞篷跑车",
+      "en": "LODI 1"
+    },
+    {
+      "folder": "lodi2",
+      "zh-CN": "野马敞篷跑车",
+      "en": "LODI 2"
+    },
+    {
+      "folder": "lodi3",
+      "zh-CN": "灵动敞篷跑车",
+      "en": "LODI 3"
+    },
+    {
+      "folder": "lodi4",
+      "zh-CN": "猎豹敞篷跑车",
+      "en": "LODI 4"
+    },
+    {
+      "folder": "lodi5",
+      "zh-CN": "月影敞篷跑车",
+      "en": "LODI 5"
+    },
+    {
+      "folder": "lodi6_z7ventus",
+      "zh-CN": "魅影敞篷跑车",
+      "en": "LODI 6 Z 7VENTUS"
+    },
+    {
+      "folder": "lovelove1",
+      "zh-CN": "LoveMe 摇篮车",
+      "en": "LOVELOVE 1"
+    },
+    {
+      "folder": "lovelove10",
+      "zh-CN": "魔力花篮车 SR",
+      "en": "LOVELOVE 10"
+    },
+    {
+      "folder": "lovelove11",
+      "zh-CN": "魔力花篮车 E2",
+      "en": "LOVELOVE 11"
+    },
+    {
+      "folder": "lovelove12",
+      "zh-CN": "约会花篮车 PRO",
+      "en": "LOVELOVE 12"
+    },
+    {
+      "folder": "lovelove2",
+      "zh-CN": "幸福雏菊车 PRO",
+      "en": "LOVELOVE 2"
+    },
+    {
+      "folder": "lovelove3",
+      "zh-CN": "纯洁百合车 PRO",
+      "en": "LOVELOVE 3"
+    },
+    {
+      "folder": "lovelove4",
+      "zh-CN": "热情玫瑰车 PRO",
+      "en": "LOVELOVE 4"
+    },
+    {
+      "folder": "lovelove5",
+      "zh-CN": "思念波斯菊车 PRO",
+      "en": "LOVELOVE 5"
+    },
+    {
+      "folder": "lovelove6",
+      "zh-CN": "求爱郁金香车 PRO",
+      "en": "LOVELOVE 6"
+    },
+    {
+      "folder": "lovelove7",
+      "zh-CN": "忠诚向日葵车 PRO",
+      "en": "LOVELOVE 7"
+    },
+    {
+      "folder": "lovelove8",
+      "zh-CN": "约会花篮车 R4",
+      "en": "LOVELOVE 8"
+    },
+    {
+      "folder": "lovelove9",
+      "zh-CN": "魔力花篮车 R4",
+      "en": "LOVELOVE 9"
+    },
+    {
+      "folder": "loveme_z7",
+      "zh-CN": "甜蜜情侣车 Z7",
+      "en": "LoveMe Z7"
+    },
+    {
+      "folder": "magma1",
+      "zh-CN": "熔岩 Z7",
+      "en": "MAGMA 1"
+    },
+    {
+      "folder": "marathon1",
+      "zh-CN": "马拉松 C1",
+      "en": "Marathon C1"
+    },
+    {
+      "folder": "marathon2",
+      "zh-CN": "马拉松 E2",
+      "en": "Marathon E2"
+    },
+    {
+      "folder": "marathon3",
+      "zh-CN": "马拉松 G3",
+      "en": "Marathon G3"
+    },
+    {
+      "folder": "marathon4",
+      "zh-CN": "马拉松 R4",
+      "en": "Marathon R4"
+    },
+    {
+      "folder": "marathon5",
+      "zh-CN": "马拉松 PRO",
+      "en": "Marathon PRO"
+    },
+    {
+      "folder": "marathon6",
+      "zh-CN": "马拉松 SR",
+      "en": "Marathon SR"
+    },
+    {
+      "folder": "marathon7",
+      "zh-CN": "马拉松 SR-T3",
+      "en": "Marathon SR-T3"
+    },
+    {
+      "folder": "marathon8",
+      "zh-CN": "马拉松 R4-X",
+      "en": "MARATHON 8"
+    },
+    {
+      "folder": "marathon9",
+      "zh-CN": "马拉松 PRO-X",
+      "en": "MARATHON 9"
+    },
+    {
+      "folder": "master1",
+      "zh-CN": "威豪 SR",
+      "en": "MASTER 1"
+    },
+    {
+      "folder": "master2",
+      "zh-CN": "威豪 PRO",
+      "en": "MASTER 2"
+    },
+    {
+      "folder": "master3",
+      "zh-CN": "威豪 PRO-SE",
+      "en": "MASTER 3"
+    },
+    {
+      "folder": "mcdonald1",
+      "zh-CN": "MCDonald SR",
+      "en": "MCDONALD 1"
+    },
+    {
+      "folder": "megabox1",
+      "zh-CN": "放映机 PRO-SE",
+      "en": "MEGABOX 1"
+    },
+    {
+      "folder": "megabox2",
+      "zh-CN": "放映机 PRO",
+      "en": "MEGABOX 2"
+    },
+    {
+      "folder": "minicooper1",
+      "zh-CN": "MINI PRO",
+      "en": "MINI COOPER 1"
+    },
+    {
+      "folder": "minicooper2",
+      "zh-CN": "MINI PRO-A",
+      "en": "MINI COOPER 2"
+    },
+    {
+      "folder": "minicooper3",
+      "zh-CN": "MINI PRO-B",
+      "en": "MINI COOPER 3"
+    },
+    {
+      "folder": "minicooper4",
+      "zh-CN": "MINI PRO-X",
+      "en": "MINI COOPER 4"
+    },
+    {
+      "folder": "minicooper5",
+      "zh-CN": "MINI COOPER-SS",
+      "en": "MINI COOPER 5"
+    },
+    {
+      "folder": "minicooper6",
+      "zh-CN": "MINI COOPER",
+      "en": "MINI COOPER 6"
+    },
+    {
+      "folder": "minicooper7",
+      "zh-CN": "MINI COOPER-B",
+      "en": "MINI COOPER 7"
+    },
+    {
+      "folder": "minicooper8",
+      "zh-CN": "MINI COOPER-X",
+      "en": "MINI COOPER 8"
+    },
+    {
+      "folder": "monkey1",
+      "zh-CN": "猕猴 SR",
+      "en": "MONKEY 1"
+    },
+    {
+      "folder": "monster1",
+      "zh-CN": "魔怪 PRO",
+      "en": "Monster PRO"
+    },
+    {
+      "folder": "monster2",
+      "zh-CN": "魔怪 PRO-W型",
+      "en": "MONSTER 2"
+    },
+    {
+      "folder": "monster3",
+      "zh-CN": "魔怪 PRO-XE",
+      "en": "MONSTER 3"
+    },
+    {
+      "folder": "monster4",
+      "zh-CN": "魔怪 PRO-Z",
+      "en": "MONSTER 4"
+    },
+    {
+      "folder": "monster5",
+      "zh-CN": "魔怪 SR",
+      "en": "Monster SR"
+    },
+    {
+      "folder": "monster6",
+      "zh-CN": "魔怪 SR-W",
+      "en": "Monster SR-W"
+    },
+    {
+      "folder": "nighteagle1",
+      "zh-CN": "夜精灵 SR",
+      "en": "Night Eagle SR"
+    },
+    {
+      "folder": "nighteagle2",
+      "zh-CN": "夜精灵SR魅影版",
+      "en": "NIGHT EAGLE 2"
+    },
+    {
+      "folder": "nordic1",
+      "zh-CN": "飞碟车 R4",
+      "en": "NORDIC 1"
+    },
+    {
+      "folder": "nymphwing1",
+      "zh-CN": "精灵之翼",
+      "en": "NYMPHWING 1"
+    },
+    {
+      "folder": "octopus1",
+      "zh-CN": "章鱼车 E2",
+      "en": "OCTOPUS 1"
+    },
+    {
+      "folder": "octopus2",
+      "zh-CN": "章鱼车 PRO",
+      "en": "OCTOPUS 2"
+    },
+    {
+      "folder": "octopus3",
+      "zh-CN": "章鱼王 SR",
+      "en": "OCTOPUS 3"
+    },
+    {
+      "folder": "owl",
+      "zh-CN": "猫头鹰 SR",
+      "en": "OWL"
+    },
+    {
+      "folder": "owl2",
+      "zh-CN": "猫头鹰车 PRO",
+      "en": "OWL 2"
+    },
+    {
+      "folder": "panda1",
+      "zh-CN": "熊猫 G3",
+      "en": "Panda G3"
+    },
+    {
+      "folder": "panda2",
+      "zh-CN": "熊猫 PRO",
+      "en": "Panda PRO"
+    },
+    {
+      "folder": "panda3",
+      "zh-CN": "机械熊猫 PRO",
+      "en": "Mecha Panda PRO"
+    },
+    {
+      "folder": "panda4",
+      "zh-CN": "熊猫 SR",
+      "en": "Panda SR"
+    },
+    {
+      "folder": "panda5",
+      "zh-CN": "烈焰熊猫 SR",
+      "en": "Flame Panda SR"
+    },
+    {
+      "folder": "paragon1",
+      "zh-CN": "游侠 SR",
+      "en": "Paragon SR"
+    },
+    {
+      "folder": "paragon2",
+      "zh-CN": "游侠 SR XE",
+      "en": "Paragon SR XE"
+    },
+    {
+      "folder": "paragon3",
+      "zh-CN": "游侠 Z7 XE",
+      "en": "Paragon Z7 XE"
+    },
+    {
+      "folder": "pasan1",
+      "zh-CN": "跑跑卡丁车 PRO",
+      "en": "PASAN 1"
+    },
+    {
+      "folder": "pccafe1",
+      "zh-CN": "宝宝专用车 PRO",
+      "en": "PCCAFE 1"
+    },
+    {
+      "folder": "pccafe10",
+      "zh-CN": "黑妞 5.5",
+      "en": "PCCAFE 10"
+    },
+    {
+      "folder": "pccafe11",
+      "zh-CN": "蓝蓝 5.5",
+      "en": "PCCAFE 11"
+    },
+    {
+      "folder": "pccafe12",
+      "zh-CN": "小强 5.5",
+      "en": "PCCAFE 12"
+    },
+    {
+      "folder": "pccafe13",
+      "zh-CN": "宝宝 5.5",
+      "en": "PCCAFE 13"
+    },
+    {
+      "folder": "pccafe14",
+      "zh-CN": "葱头 5.5",
+      "en": "PCCAFE 14"
+    },
+    {
+      "folder": "pccafe15",
+      "zh-CN": "小乖 5.5",
+      "en": "PCCAFE 15"
+    },
+    {
+      "folder": "pccafe16",
+      "zh-CN": "胖墩 5.5",
+      "en": "PCCAFE 16"
+    },
+    {
+      "folder": "pccafe17",
+      "zh-CN": "奇奇 5.5",
+      "en": "PCCAFE 17"
+    },
+    {
+      "folder": "pccafe18",
+      "zh-CN": "皮蛋 SR",
+      "en": "PCCAFE 18"
+    },
+    {
+      "folder": "pccafe19",
+      "zh-CN": "黑妞 SR",
+      "en": "PCCAFE 19"
+    },
+    {
+      "folder": "pccafe2",
+      "zh-CN": "皮蛋专用车 PRO",
+      "en": "PCCAFE 2"
+    },
+    {
+      "folder": "pccafe20",
+      "zh-CN": "蓝蓝 SR",
+      "en": "PCCAFE 20"
+    },
+    {
+      "folder": "pccafe21",
+      "zh-CN": "小强 SR",
+      "en": "PCCAFE 21"
+    },
+    {
+      "folder": "pccafe22",
+      "zh-CN": "宝宝 SR",
+      "en": "PCCAFE 22"
+    },
+    {
+      "folder": "pccafe23",
+      "zh-CN": "葱头 SR",
+      "en": "PCCAFE 23"
+    },
+    {
+      "folder": "pccafe24",
+      "zh-CN": "小乖 SR",
+      "en": "PCCAFE 24"
+    },
+    {
+      "folder": "pccafe25",
+      "zh-CN": "胖墩 SR",
+      "en": "PCCAFE 25"
+    },
+    {
+      "folder": "pccafe26",
+      "zh-CN": "奇奇 SR",
+      "en": "PCCAFE 26"
+    },
+    {
+      "folder": "pccafe3",
+      "zh-CN": "黑妞专用车 PRO",
+      "en": "PCCAFE 3"
+    },
+    {
+      "folder": "pccafe4",
+      "zh-CN": "艾尔迪",
+      "en": "PCCAFE 4"
+    },
+    {
+      "folder": "pccafe5",
+      "zh-CN": "胖墩专用车 PRO",
+      "en": "PCCAFE 5"
+    },
+    {
+      "folder": "pccafe6",
+      "zh-CN": "蓝蓝卡丁车",
+      "en": "PCCAFE 6"
+    },
+    {
+      "folder": "pccafe7",
+      "zh-CN": "小强卡丁车",
+      "en": "PCCAFE 7"
+    },
+    {
+      "folder": "pccafe8",
+      "zh-CN": "小乖专用车 PRO",
+      "en": "PCCAFE 8"
+    },
+    {
+      "folder": "pccafe9",
+      "zh-CN": "皮蛋 5.5",
+      "en": "PCCAFE 9"
+    },
+    {
+      "folder": "peuzeot207cc",
+      "zh-CN": "标致敞篷 207",
+      "en": "PEUZEOT 207CC"
+    },
+    {
+      "folder": "peuzeot207cc2",
+      "zh-CN": "标致敞篷 R4",
+      "en": "PEUZEOT 207CC 2"
+    },
+    {
+      "folder": "peuzeot407",
+      "zh-CN": "标致敞篷 407",
+      "en": "PEUZEOT 407"
+    },
+    {
+      "folder": "phoenix1",
+      "zh-CN": "凤凰车 PRO",
+      "en": "PHOENIX 1"
+    },
+    {
+      "folder": "pig1",
+      "zh-CN": "福猪迎祥车 R4",
+      "en": "PIG 1"
+    },
+    {
+      "folder": "pig2",
+      "zh-CN": "金猪祈福车 R4",
+      "en": "PIG 2"
+    },
+    {
+      "folder": "pig3",
+      "zh-CN": "福猪迎祥车 SR",
+      "en": "PIG 3"
+    },
+    {
+      "folder": "pig4",
+      "zh-CN": "金猪祈福车 SR",
+      "en": "PIG 4"
+    },
+    {
+      "folder": "pig5",
+      "zh-CN": "金猪祈福车 PRO",
+      "en": "PIG 5"
+    },
+    {
+      "folder": "pig6",
+      "zh-CN": "金猪鸿运车SR",
+      "en": "PIG 6"
+    },
+    {
+      "folder": "plasma1",
+      "zh-CN": "等离子 FT",
+      "en": "Plasma FT"
+    },
+    {
+      "folder": "plasma2",
+      "zh-CN": "等离子 PT",
+      "en": "Plasma PT"
+    },
+    {
+      "folder": "plasma3",
+      "zh-CN": "等离子 FXT",
+      "en": "Plasma FXT"
+    },
+    {
+      "folder": "plasma4",
+      "zh-CN": "等离子 PXT",
+      "en": "Plasma PXT"
+    },
+    {
+      "folder": "plasma5",
+      "zh-CN": "等离子 SR",
+      "en": "Plasma SR"
+    },
+    {
+      "folder": "plasma6",
+      "zh-CN": "等离子 SR-T",
+      "en": "Plasma SR-T"
+    },
+    {
+      "folder": "plasma7",
+      "zh-CN": "等离子 EXT",
+      "en": "Plasma EXT"
+    },
+    {
+      "folder": "plasma8",
+      "zh-CN": "等离子 EXT-W型",
+      "en": "PLASMA 8"
+    },
+    {
+      "folder": "plasma_exv",
+      "zh-CN": "等离子 K7",
+      "en": "Plasma K7"
+    },
+    {
+      "folder": "pot1",
+      "zh-CN": "无敌马桶车 R4",
+      "en": "Super Toilet R4"
+    },
+    {
+      "folder": "pot2",
+      "zh-CN": "无敌马桶车 PRO",
+      "en": "Super Toilet PRO"
+    },
+    {
+      "folder": "practice0",
+      "zh-CN": "新手练习车",
+      "en": "Novice Practice Kart"
+    },
+    {
+      "folder": "practice1",
+      "zh-CN": "初级练习车",
+      "en": "Rookie Practice Kart"
+    },
+    {
+      "folder": "practice2",
+      "zh-CN": "L3 练习车",
+      "en": "L3 Practice Kart"
+    },
+    {
+      "folder": "practice3",
+      "zh-CN": "L2 练习车",
+      "en": "L2 Practice Kart"
+    },
+    {
+      "folder": "practice4",
+      "zh-CN": "L1 练习车",
+      "en": "L1 Practice Kart"
+    },
+    {
+      "folder": "practice5",
+      "zh-CN": "PRO 练习车",
+      "en": "PRO Practice Kart"
+    },
+    {
+      "folder": "practiceblack0",
+      "zh-CN": "黑条纹练习车 · 新手",
+      "en": "Black-Stripe Practice · Novice"
+    },
+    {
+      "folder": "practiceblack1",
+      "zh-CN": "黑条纹练习车 · 初级",
+      "en": "Black-Stripe Practice · Rookie"
+    },
+    {
+      "folder": "practiceblack2",
+      "zh-CN": "黑条纹练习车 · L3",
+      "en": "Black-Stripe Practice · L3"
+    },
+    {
+      "folder": "practiceblack3",
+      "zh-CN": "黑条纹练习车 · L2",
+      "en": "Black-Stripe Practice · L2"
+    },
+    {
+      "folder": "practiceblack4",
+      "zh-CN": "黑条纹练习车 · L1",
+      "en": "Black-Stripe Practice · L1"
+    },
+    {
+      "folder": "practiceblack5",
+      "zh-CN": "黑条纹练习车 · PRO",
+      "en": "Black-Stripe Practice · PRO"
+    },
+    {
+      "folder": "practicer4",
+      "zh-CN": "黑条纹卡丁车 R4",
+      "en": "PRACTICE R 4"
+    },
+    {
+      "folder": "prison1",
+      "zh-CN": "皮蛋追击者",
+      "en": "PRISON 1"
+    },
+    {
+      "folder": "prison2",
+      "zh-CN": "宝宝追击者",
+      "en": "PRISON 2"
+    },
+    {
+      "folder": "protosix1",
+      "zh-CN": "六代概念车",
+      "en": "Proto Six PRO"
+    },
+    {
+      "folder": "protosix2",
+      "zh-CN": "概念车 SR",
+      "en": "Proto Six SR"
+    },
+    {
+      "folder": "protosix3",
+      "zh-CN": "概念车 SRX",
+      "en": "Proto Six SRX"
+    },
+    {
+      "folder": "pumpkin",
+      "zh-CN": "南瓜车",
+      "en": "PUMPKIN"
+    },
+    {
+      "folder": "purifier1",
+      "zh-CN": "净化器",
+      "en": "PURIFIER 1"
+    },
+    {
+      "folder": "quantum1",
+      "zh-CN": "量子火",
+      "en": "QUANTUM 1"
+    },
+    {
+      "folder": "quantum2",
+      "zh-CN": "威猛 SR",
+      "en": "QUANTUM 2"
+    },
+    {
+      "folder": "rabbit1",
+      "zh-CN": "兔兔车",
+      "en": "RABBIT 1"
+    },
+    {
+      "folder": "rabbit2",
+      "zh-CN": "玉兔 SR",
+      "en": "RABBIT 2"
+    },
+    {
+      "folder": "rabbit3",
+      "zh-CN": "玉兔 R4",
+      "en": "RABBIT 3"
+    },
+    {
+      "folder": "rabbit4",
+      "zh-CN": "飞行兔 Z7",
+      "en": "RABBIT 4"
+    },
+    {
+      "folder": "rabbit5",
+      "zh-CN": "黄金兔 SR",
+      "en": "RABBIT 5"
+    },
+    {
+      "folder": "redfoot_z7",
+      "zh-CN": "Redfoot Z7",
+      "en": "REDFOOT Z 7"
+    },
+    {
+      "folder": "rudolf1",
+      "zh-CN": "圣诞车",
+      "en": "RUDOLF 1"
+    },
+    {
+      "folder": "rudolf2",
+      "zh-CN": "圣诞车 R4",
+      "en": "RUDOLF 2"
+    },
+    {
+      "folder": "rudolf3",
+      "zh-CN": "红鼻驯鹿车 R4",
+      "en": "RUDOLF 3"
+    },
+    {
+      "folder": "rudolf4",
+      "zh-CN": "红鼻驯鹿车 SR",
+      "en": "RUDOLF 4"
+    },
+    {
+      "folder": "rudolf5",
+      "zh-CN": "红鼻驯鹿车 PRO",
+      "en": "RUDOLF 5"
+    },
+    {
+      "folder": "rudolf6",
+      "zh-CN": "驯鹿车SR冰晶版",
+      "en": "RUDOLF 6"
+    },
+    {
+      "folder": "rudolf7",
+      "zh-CN": "冰点驯鹿车 PRO",
+      "en": "RUDOLF 7"
+    },
+    {
+      "folder": "rudolf8",
+      "zh-CN": "红鼻驯鹿车 E2",
+      "en": "RUDOLF 8"
+    },
+    {
+      "folder": "saber1",
+      "zh-CN": "尖锋 C1",
+      "en": "Saber C1"
+    },
+    {
+      "folder": "saber10",
+      "zh-CN": "尖锋 6.5",
+      "en": "Saber 6.5"
+    },
+    {
+      "folder": "saber11",
+      "zh-CN": "尖锋 SR-光",
+      "en": "Saber SR Light"
+    },
+    {
+      "folder": "saber2",
+      "zh-CN": "尖锋 E2",
+      "en": "Saber E2"
+    },
+    {
+      "folder": "saber3",
+      "zh-CN": "尖锋 G3",
+      "en": "Saber G3"
+    },
+    {
+      "folder": "saber4",
+      "zh-CN": "尖锋 R4",
+      "en": "Saber R4"
+    },
+    {
+      "folder": "saber5",
+      "zh-CN": "尖锋 PRO",
+      "en": "Saber PRO"
+    },
+    {
+      "folder": "saber6",
+      "zh-CN": "尖锋 SR",
+      "en": "Saber SR"
+    },
+    {
+      "folder": "saber7",
+      "zh-CN": "尖锋 PRO-G型",
+      "en": "Saber PRO-G"
+    },
+    {
+      "folder": "saber8",
+      "zh-CN": "尖锋 SR 地狱火",
+      "en": "Saber SR Hellfire"
+    },
+    {
+      "folder": "saber9",
+      "zh-CN": "尖锋 Z7",
+      "en": "Saber Z7"
+    },
+    {
+      "folder": "saber_z7gt",
+      "zh-CN": "尖锋 Z7-GT",
+      "en": "Saber Z7-GT"
+    },
+    {
+      "folder": "school1",
+      "zh-CN": "校车",
+      "en": "SCHOOL 1"
+    },
+    {
+      "folder": "school2",
+      "zh-CN": "校车 R4",
+      "en": "SCHOOL 2"
+    },
+    {
+      "folder": "school3",
+      "zh-CN": "校车PRO特制版",
+      "en": "SCHOOL 3"
+    },
+    {
+      "folder": "school4",
+      "zh-CN": "校车 PRO 豪华版",
+      "en": "SCHOOL 4"
+    },
+    {
+      "folder": "school5",
+      "zh-CN": "校车 SR",
+      "en": "SCHOOL 5"
+    },
+    {
+      "folder": "scooter",
+      "zh-CN": "小绵羊 PRO",
+      "en": "SCOOTER"
+    },
+    {
+      "folder": "scooter2",
+      "zh-CN": "踏板车 R4",
+      "en": "SCOOTER 2"
+    },
+    {
+      "folder": "sheffer1",
+      "zh-CN": "刀锋 SR",
+      "en": "Sheffer SR"
+    },
+    {
+      "folder": "sheffer2",
+      "zh-CN": "刀锋 SR LE",
+      "en": "SHEFFER 2"
+    },
+    {
+      "folder": "shoe1",
+      "zh-CN": "跑鞋车 SR",
+      "en": "SHOE 1"
+    },
+    {
+      "folder": "shoe2",
+      "zh-CN": "跑鞋车 PRO",
+      "en": "SHOE 2"
+    },
+    {
+      "folder": "shoe3",
+      "zh-CN": "蓝色跑鞋车 PRO",
+      "en": "SHOE 3"
+    },
+    {
+      "folder": "shoe4",
+      "zh-CN": "跑鞋车 G3",
+      "en": "SHOE 4"
+    },
+    {
+      "folder": "shoe5",
+      "zh-CN": "魔鞋 SR",
+      "en": "SHOE 5"
+    },
+    {
+      "folder": "skuna1",
+      "zh-CN": "纵帆海盗船",
+      "en": "SKUNA 1"
+    },
+    {
+      "folder": "skuna7",
+      "zh-CN": "海盗船 Z7",
+      "en": "Skuna Z7"
+    },
+    {
+      "folder": "skuna7_n",
+      "zh-CN": "海盗船 Z7-N",
+      "en": "SKUNA 7 N"
+    },
+    {
+      "folder": "skuna7_pc",
+      "zh-CN": "海盗船 Z7(网吧)",
+      "en": "SKUNA 7 PC"
+    },
+    {
+      "folder": "skuna7gt",
+      "zh-CN": "黄金海盗船 Z7",
+      "en": "Gold Skuna Z7"
+    },
+    {
+      "folder": "slrpro1",
+      "zh-CN": "黑骑士 PRO",
+      "en": "Black Knight PRO"
+    },
+    {
+      "folder": "slrpro2",
+      "zh-CN": "黑骑士 SR",
+      "en": "Black Knight SR"
+    },
+    {
+      "folder": "snowmobile1",
+      "zh-CN": "极地雪橇车 PRO",
+      "en": "SNOW MOBILE 1"
+    },
+    {
+      "folder": "snowmobile2",
+      "zh-CN": "极地雪橇车 SR",
+      "en": "SNOW MOBILE 2"
+    },
+    {
+      "folder": "snowmobile3",
+      "zh-CN": "极地雪橇车 SE",
+      "en": "SNOW MOBILE 3"
+    },
+    {
+      "folder": "solid1",
+      "zh-CN": "合金 C1",
+      "en": "Solid C1"
+    },
+    {
+      "folder": "solid2",
+      "zh-CN": "合金 E2",
+      "en": "Solid E2"
+    },
+    {
+      "folder": "solid3",
+      "zh-CN": "合金 G3",
+      "en": "Solid G3"
+    },
+    {
+      "folder": "solid4",
+      "zh-CN": "合金 R4",
+      "en": "Solid R4"
+    },
+    {
+      "folder": "solid4le",
+      "zh-CN": "合金 R4-LE",
+      "en": "SOLID 4LE"
+    },
+    {
+      "folder": "solid5",
+      "zh-CN": "合金 PRO",
+      "en": "Solid PRO"
+    },
+    {
+      "folder": "solid5_2",
+      "zh-CN": "合金 PRO",
+      "en": "SOLID 5 2"
+    },
+    {
+      "folder": "solid5_2le",
+      "zh-CN": "合金PRO限定版",
+      "en": "SOLID 5 2LE"
+    },
+    {
+      "folder": "solid6",
+      "zh-CN": "合金 SR",
+      "en": "Solid SR"
+    },
+    {
+      "folder": "solid7",
+      "zh-CN": "宝岛 G3",
+      "en": "SOLID 7"
+    },
+    {
+      "folder": "solid8",
+      "zh-CN": "星级合金 SR",
+      "en": "SOLID 8"
+    },
+    {
+      "folder": "solid9",
+      "zh-CN": "宝岛 SR",
+      "en": "SOLID 9"
+    },
+    {
+      "folder": "solid_z7",
+      "zh-CN": "合金 Z7",
+      "en": "Solid Z7"
+    },
+    {
+      "folder": "spider1",
+      "zh-CN": "蜘蛛 SR",
+      "en": "SPIDER 1"
+    },
+    {
+      "folder": "spike7",
+      "zh-CN": "毒刺 Z7",
+      "en": "Spike Z7"
+    },
+    {
+      "folder": "spike7_gt",
+      "zh-CN": "毒刺 Z7-GT",
+      "en": "Spike Z7-GT"
+    },
+    {
+      "folder": "sprint",
+      "zh-CN": "幻影 SR",
+      "en": "Sprint SR"
+    },
+    {
+      "folder": "sprinter_z7",
+      "zh-CN": "幻影 Z7",
+      "en": "Sprinter Z7"
+    },
+    {
+      "folder": "storm1",
+      "zh-CN": "威龙 SR",
+      "en": "Storm SR"
+    },
+    {
+      "folder": "storm2",
+      "zh-CN": "威龙 SR SE",
+      "en": "Storm SR SE"
+    },
+    {
+      "folder": "storm_z7",
+      "zh-CN": "威龙 Z7",
+      "en": "Storm Z7"
+    },
+    {
+      "folder": "storm_z7gt",
+      "zh-CN": "威龙 Z7 GT",
+      "en": "Storm Z7 GT"
+    },
+    {
+      "folder": "storm_z7n",
+      "zh-CN": "威龙 Z7-N",
+      "en": "Storm Z7-N"
+    },
+    {
+      "folder": "superjuniort1",
+      "zh-CN": "超级少年商务车",
+      "en": "SUPER JUNIOR T 1"
+    },
+    {
+      "folder": "swat",
+      "zh-CN": "特勤战车 SR",
+      "en": "SWAT"
+    },
+    {
+      "folder": "swat2",
+      "zh-CN": "特勤战车 Z7",
+      "en": "SWAT 2"
+    },
+    {
+      "folder": "sweepi1",
+      "zh-CN": "梦幻 SR",
+      "en": "SWEEPI 1"
+    },
+    {
+      "folder": "sweepi2",
+      "zh-CN": "梦幻 SR 圣诞版",
+      "en": "SWEEPI 2"
+    },
+    {
+      "folder": "turtle1",
+      "zh-CN": "龟龟车 E2",
+      "en": "TURTLE 1"
+    },
+    {
+      "folder": "turtle2",
+      "zh-CN": "特级龟龟",
+      "en": "TURTLE 2"
+    },
+    {
+      "folder": "turtle3",
+      "zh-CN": "龟龟车 PRO",
+      "en": "TURTLE 3"
+    },
+    {
+      "folder": "turtle4",
+      "zh-CN": "龟龟车 SR",
+      "en": "TURTLE 4"
+    },
+    {
+      "folder": "venger",
+      "zh-CN": "冲锋战士 SR",
+      "en": "VENGER"
+    },
+    {
+      "folder": "venger2",
+      "zh-CN": "冲锋战士SR勇士版",
+      "en": "VENGER 2"
+    },
+    {
+      "folder": "vise1",
+      "zh-CN": "疾风 R4",
+      "en": "VISE 1"
+    },
+    {
+      "folder": "vise2",
+      "zh-CN": "疾风 PRO",
+      "en": "VISE 2"
+    },
+    {
+      "folder": "vise3",
+      "zh-CN": "疾风 SR",
+      "en": "VISE 3"
+    },
+    {
+      "folder": "volt",
+      "zh-CN": "博特 Z7",
+      "en": "VOLT"
+    },
+    {
+      "folder": "whiteangel",
+      "zh-CN": "蔷薇骑士 Z7",
+      "en": "White Angel Z7"
+    },
+    {
+      "folder": "zenith1",
+      "zh-CN": "疾影 SR",
+      "en": "ZENITH 1"
+    },
+    {
+      "folder": "zeno1",
+      "zh-CN": "飓风 SR",
+      "en": "Hurricane SR"
+    }
+  ]
+}

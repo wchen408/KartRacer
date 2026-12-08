@@ -19,14 +19,10 @@ pub struct CampaignCache {
 }
 
 impl CampaignCache {
-    pub fn from_vfs(vfs: Option<&Vfs>) -> Self {
-        let (license, story) = match vfs {
-            Some(v) => (LicenseCatalog::load(v), StoryCatalog::load(v)),
-            None => (LicenseCatalog::default(), StoryCatalog::default()),
-        };
+    pub fn from_vfs(_vfs: Option<&Vfs>) -> Self {
         Self {
-            license,
-            story,
+            license: LicenseCatalog::load_content(),
+            story: StoryCatalog::load_content(),
             stitched: Mutex::new(HashMap::new()),
         }
     }
@@ -69,6 +65,32 @@ pub fn try_handle_campaign_route<W: Write>(
     campaign: &CampaignCache,
     mut on_profile_updated: impl FnMut(&str, u32, u8, bool),
 ) -> io::Result<bool> {
+    // 0a. GET /api/i18n/ui?lang=<code?>
+    if path == "/api/i18n/ui" && method_is_get_or_head {
+        let lang = query_param(query, "lang").unwrap_or_else(|| "zh-CN".to_string());
+        let bundle = crate::ui_i18n::ui_locales().bundle_to_json(&lang);
+        let themes = kr_store::theme_catalog().to_web_json(&lang);
+        // Merge `themes` alongside `lang` + `strings` so web clients bootstrap in 1 request!
+        let combined = format!(
+            "{},\"themes\":{}}}",
+            bundle.trim_end_matches('}'),
+            themes
+                .split_once("\"themes\":")
+                .map(|(_, rest)| rest.trim_end_matches('}'))
+                .unwrap_or("{}")
+        );
+        write_json_resp(writer, 200, "OK", &combined, keep_alive, head_only)?;
+        return Ok(true);
+    }
+
+    // 0b. GET /api/content/themes?lang=<code?>
+    if path == "/api/content/themes" && method_is_get_or_head {
+        let lang = query_param(query, "lang").unwrap_or_else(|| "zh-CN".to_string());
+        let json = kr_store::theme_catalog().to_web_json(&lang);
+        write_json_resp(writer, 200, "OK", &json, keep_alive, head_only)?;
+        return Ok(true);
+    }
+
     // 1. GET /api/license/catalog
     if path == "/api/license/catalog" && method_is_get_or_head {
         let mut license_level = 0u8;
@@ -85,9 +107,10 @@ pub fn try_handle_campaign_route<W: Write>(
                 }
             }
         }
+        let lang = query_param(query, "lang").unwrap_or_else(|| "zh-CN".to_string());
         let json = campaign
             .license
-            .to_catalog_json(license_level, &progress_map, unlock_all);
+            .to_catalog_json_for_lang(&lang, license_level, &progress_map, unlock_all);
         write_json_resp(writer, 200, "OK", &json, keep_alive, head_only)?;
         return Ok(true);
     }
@@ -156,7 +179,10 @@ pub fn try_handle_campaign_route<W: Write>(
                     resp.profile.license_level,
                     resp.profile.unlock_all,
                 );
-                let json = resp.to_json(&exam.pass_msg_cn);
+                let lang = json_str(&body_str, "lang")
+                    .or_else(|| query_param(query, "lang"))
+                    .unwrap_or_else(|| "zh-CN".to_string());
+                let json = resp.to_json(&exam.pass_msg_for_lang(&lang));
                 write_json_resp(writer, 200, "OK", &json, keep_alive, false)?;
             }
             Err(e) => {
@@ -188,21 +214,21 @@ pub fn try_handle_campaign_route<W: Write>(
                 }
             }
         }
-        let json = campaign.story.to_catalog_json(&progress_map, unlock_all);
+        let lang = query_param(query, "lang").unwrap_or_else(|| "zh-CN".to_string());
+        let json = campaign
+            .story
+            .to_catalog_json_for_lang(&lang, &progress_map, unlock_all);
         write_json_resp(writer, 200, "OK", &json, keep_alive, head_only)?;
         return Ok(true);
     }
 
-    // 4. GET /api/story/episode?chapter=<name>&step=<1..20>
+    // 4. GET /api/story/episode?chapter=<name>&step=<1..20>&lang=<code?>
     if path == "/api/story/episode" && method_is_get_or_head {
         let chapter_name = query_param(query, "chapter").unwrap_or_default();
         let step_id = query_param(query, "step")
             .and_then(|s| s.parse::<u8>().ok())
             .unwrap_or(1);
-        let Some(v) = vfs else {
-            write_err_json(writer, 503, "Service Unavailable", "vfs unavailable", keep_alive)?;
-            return Ok(true);
-        };
+        let lang = query_param(query, "lang").unwrap_or_else(|| "zh-CN".to_string());
         let mut cleared = false;
         let mut best_ms = None;
         if let (Some(tok), Some(ch)) = (bearer_token, campaign.story.chapter_by_name(&chapter_name))
@@ -219,7 +245,7 @@ pub fn try_handle_campaign_route<W: Write>(
         }
         match campaign
             .story
-            .episode_detail_json(v, &chapter_name, step_id, cleared, best_ms)
+            .episode_detail_json_for_lang(&lang, &chapter_name, step_id, cleared, best_ms)
         {
             Some(json) => write_json_resp(writer, 200, "OK", &json, keep_alive, head_only)?,
             None => write_err_json(writer, 404, "Not Found", "unknown story episode", keep_alive)?,

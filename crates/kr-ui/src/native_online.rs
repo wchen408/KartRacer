@@ -22,7 +22,7 @@ pub struct SavedSession {
     pub server_url: String,
     pub token: String,
     pub username: String,
-    pub lang_zh: bool,
+    pub lang: String,
 }
 
 impl Default for SavedSession {
@@ -31,7 +31,7 @@ impl Default for SavedSession {
             server_url: DEFAULT_SERVER_URL.to_string(),
             token: String::new(),
             username: String::new(),
-            lang_zh: true,
+            lang: "zh-CN".to_string(),
         }
     }
 }
@@ -66,11 +66,18 @@ pub fn load_saved_session() -> SavedSession {
     let Ok(raw) = fs::read_to_string(session_file_path()) else {
         return SavedSession::default();
     };
+    let lang = json_str(&raw, "lang").unwrap_or_else(|| {
+        if json_bool(&raw, "langZh").unwrap_or(true) {
+            "zh-CN".to_string()
+        } else {
+            "en".to_string()
+        }
+    });
     SavedSession {
         server_url: json_str(&raw, "serverUrl").unwrap_or_else(|| DEFAULT_SERVER_URL.to_string()),
         token: json_str(&raw, "token").unwrap_or_default(),
         username: json_str(&raw, "username").unwrap_or_default(),
-        lang_zh: json_bool(&raw, "langZh").unwrap_or(true),
+        lang,
     }
 }
 
@@ -78,11 +85,11 @@ pub fn save_saved_session(sess: &SavedSession) {
     let dir = app_support_dir();
     let _ = fs::create_dir_all(&dir);
     let json = format!(
-        "{{\"serverUrl\":\"{}\",\"token\":\"{}\",\"username\":\"{}\",\"langZh\":{}}}\n",
+        "{{\"serverUrl\":\"{}\",\"token\":\"{}\",\"username\":\"{}\",\"lang\":\"{}\"}}\n",
         escape_json(&sess.server_url),
         escape_json(&sess.token),
         escape_json(&sess.username),
-        if sess.lang_zh { "true" } else { "false" }
+        escape_json(&sess.lang)
     );
     let _ = fs::write(session_file_path(), json);
 }

@@ -648,7 +648,7 @@ mod wasm_app {
         static FETCH_PREVIEWS_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static FETCH_GHOST_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static INITIAL_PROFILE: RefCell<Option<kr_store::PlayerProfile>> = const { RefCell::new(None) };
-        static INITIAL_LANG_ZH: Cell<bool> = const { Cell::new(true) };
+        static INITIAL_LANG: RefCell<String> = RefCell::new(String::from("zh-CN"));
         static SESSION_BLOCKED_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
         static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(4) };
         static LAST_RAF_TS_MS: Cell<f64> = const { Cell::new(0.0) };
@@ -2439,10 +2439,10 @@ mod wasm_app {
 
     #[wasm_bindgen]
     pub fn kr_web_set_lang(lang: &str) {
-        let zh = !lang.trim().eq_ignore_ascii_case("en");
-        INITIAL_LANG_ZH.with(|c| c.set(zh));
-        kr_ui::ui_i18n::set_hud_lang_zh(zh);
-        send_web_event(WebEvent::SetLang(zh));
+        let canon = kr_ui::ui_i18n::normalize_lang(lang).to_string();
+        INITIAL_LANG.with(|c| *c.borrow_mut() = canon.clone());
+        kr_ui::ui_i18n::set_hud_lang(&canon);
+        send_web_event(WebEvent::SetLang(canon));
     }
 
     #[wasm_bindgen]
@@ -2643,7 +2643,7 @@ mod wasm_app {
         StartMission(kr_game::MissionConfig),
         ReturnToLobby,
         SetCampaignOverlayOpen(bool),
-        SetLang(bool),
+        SetLang(String),
         SendDomChat(String),
         SetChatFocused(bool),
     }
@@ -3371,8 +3371,8 @@ mod wasm_app {
             };
             let bubbles = sess.menu.active_chat_bubble_anchors();
             let mut json = String::with_capacity(128 + bubbles.len() * 80);
-            json.push_str("{\"visible\":true,\"langZh\":");
-            json.push_str(if sess.menu.lang_zh { "true" } else { "false" });
+            json.push_str("{\"visible\":true,\"lang\":");
+            json.push_str(&json_escape(&sess.menu.lang));
             json.push_str(",\"error\":");
             if let Some(ref err) = sess.menu.status_error {
                 json.push_str(&json_escape(err));
@@ -4341,7 +4341,7 @@ mod wasm_app {
                             ready.session.menu.apply_profile(prof);
                         }
                     });
-                    ready.session.menu.lang_zh = INITIAL_LANG_ZH.with(|c| c.get());
+                    ready.session.menu.lang = INITIAL_LANG.with(|c| c.borrow().clone());
                     ready.session.menu.web_dom_chat = true;
                     let init_audio = format!(
                         "{{\"enabled\":{},\"master\":{:.3},\"bgm\":{:.3},\"sfx\":{:.3},\"bgmMuted\":{},\"sfxMuted\":{}}}",
@@ -4669,11 +4669,12 @@ mod wasm_app {
                     if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                         sess.menu.apply_profile(prof);
                         sess.menu.status_error = None;
-                        sess.menu.status_notice = Some(if sess.menu.lang_zh {
-                            format!("档案已同步 · {} 金币", sess.menu.lucci)
-                        } else {
-                            format!("PROFILE SYNCED - {} LUCCI", sess.menu.lucci)
-                        });
+                        let lucci_s = sess.menu.lucci.to_string();
+                        sess.menu.status_notice = Some(kr_ui::ui_i18n::t_fmt(
+                            &sess.menu.lang,
+                            "ui.notice.profile_synced",
+                            &[("lucci", &lucci_s)],
+                        ));
                         sess.ensure_menu_preview(gpu);
                     }
                     self.ensure_menu_char_packs();
@@ -4765,9 +4766,9 @@ mod wasm_app {
                         }
                     }
                 }
-                WebEvent::SetLang(zh) => {
+                WebEvent::SetLang(lang) => {
                     if let Some(sess) = &mut self.session {
-                        sess.menu.lang_zh = zh;
+                        sess.menu.lang = lang;
                     }
                     self.sync_room_chat_ui();
                 }

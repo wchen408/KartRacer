@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "chapters": ["chapter1.json", "extra1.json", "chapter2.json", "chapter_china.json", "chapter3.json", "chapter_moonhill.json"],
+  "portraitAliases": {
+    "dizni": "dizini",
+    "dizini": "dizni",
+    "ethi": "etti",
+    "marid": "marid"
+  }
+}
