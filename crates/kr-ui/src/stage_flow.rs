@@ -6329,14 +6329,14 @@ impl KartRiderSession {
         }
 
         let lang_podium = crate::ui_i18n::hud_lang();
-        let fallback_folder = self
+        let fallback_name = self
             .catalog
             .get(&self.world.config.track_id)
-            .map(|m| m.folder.as_str())
+            .map(|m| m.display_name.as_str())
             .unwrap_or(self.world.config.track_id.as_str());
         let track_label = crate::ui_i18n::track_display_label(
             &self.world.config.track_id,
-            fallback_folder,
+            fallback_name,
             lang_podium,
         );
         let mode_label = crate::ui_i18n::mode_label(self.world.config.mode, lang_podium).to_string();
@@ -6370,16 +6370,21 @@ impl KartRiderSession {
 
     /// Leaves the 3D Award Pedestal Stage cleanly and returns to the Waiting Room.
     pub fn exit_award_podium_to_room(&mut self, gpu: &KrGpu) {
+        let lang = crate::ui_i18n::hud_lang();
         let notice = self.award_podium.as_ref().map(|p| {
             if p.is_team_mode {
-                format!("{} WON THE MATCH!", p.winning_team.label())
+                let team_lbl = match p.winning_team {
+                    kr_game::TeamId::Red => crate::ui_i18n::t(lang, "podium.team_red"),
+                    kr_game::TeamId::Blue => crate::ui_i18n::t(lang, "podium.team_blue"),
+                };
+                crate::ui_i18n::t_fmt(lang, "podium.team_won_notice", &[("team", team_lbl)])
             } else {
                 let winner = p
                     .entries
                     .first()
                     .map(|e| e.name.to_ascii_uppercase())
                     .unwrap_or_else(|| self.menu.rider_name.to_ascii_uppercase());
-                format!("{winner} WON! READY FOR NEXT RACE")
+                crate::ui_i18n::t_fmt(lang, "podium.solo_won_notice", &[("winner", &winner)])
             }
         });
         self.award_podium = None;
