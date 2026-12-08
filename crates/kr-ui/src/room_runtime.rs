@@ -2147,7 +2147,7 @@ impl ServerRegistry {
         let clean_password = password.as_deref().and_then(normalize_room_password);
 
         let clean_folder = if kart_folder.trim().is_empty() {
-            "cotton7".to_string()
+            "practice0".to_string()
         } else {
             kart_folder.trim().to_string()
         };

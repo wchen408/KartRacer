@@ -36,7 +36,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf67";
+} from "./pkg/kr_web.js?v=20261207-obf68";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -626,8 +626,8 @@ async function bootWorker(msg) {
           msg.wsUrl,
           msg.initialRoom || "",
           msg.profile.username,
-          msg.profile.equippedKartFolder || "cotton7",
-          msg.profile.equippedKartId ?? 114,
+          msg.profile.equippedKartFolder || "practice0",
+          msg.profile.equippedKartId ?? 0,
           handleRoomSocketEvent,
         );
       } catch (_) {}
@@ -647,7 +647,7 @@ async function bootWorker(msg) {
 
     kr_web_set_msaa(msg.initialAa === "off" || msg.initialAa === "0" || msg.initialAa === "1" ? 1 : 4);
     const equippedChar = (msg.profile.equippedChar || "dao").toLowerCase();
-    const equippedKartFolder = msg.profile.equippedKartFolder || "cotton7";
+    const equippedKartFolder = msg.profile.equippedKartFolder || "practice0";
 
     const metaPackNames = hasExpansionManifest
       ? ["etc.rho", "track_common.rho", "track_common_p3587.krp"]

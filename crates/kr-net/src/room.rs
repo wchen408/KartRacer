@@ -731,8 +731,8 @@ impl RoomCmd {
                         .chars()
                         .take(20)
                         .collect(),
-                    kart_id: obj.get_i64("kartId").unwrap_or(114).clamp(0, 2000) as i16,
-                    kart_folder: obj.get_str("kartFolder").unwrap_or("cotton7").to_string(),
+                    kart_id: obj.get_i64("kartId").unwrap_or(0).clamp(0, 2000) as i16,
+                    kart_folder: obj.get_str("kartFolder").unwrap_or("practice0").to_string(),
                     char_name: obj.get_str("charName").unwrap_or("dao").to_string(),
                     room_name: obj
                         .get_str("roomName")

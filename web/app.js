@@ -32,11 +32,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf67";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf67";
-import { i18n } from "./i18n.js?v=20261207-obf67";
+} from "./pkg/kr_web.js?v=20261207-obf68";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf68";
+import { i18n } from "./i18n.js?v=20261207-obf68";
 
-const BUILD_VERSION = "20261207-obf67";
+const BUILD_VERSION = "20261207-obf68";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -2124,8 +2124,8 @@ function connectRoomWebSocket(initialRoom = "") {
       wsUrl,
       initialRoom,
       username: activeProfile.username,
-      kartFolder: activeProfile.equippedKartFolder || "cotton7",
-      kartId: activeProfile.equippedKartId ?? 114,
+      kartFolder: activeProfile.equippedKartFolder || "practice0",
+      kartId: activeProfile.equippedKartId ?? 0,
     });
     return;
   }
@@ -2137,8 +2137,8 @@ function connectRoomWebSocket(initialRoom = "") {
       wsUrl,
       initialRoom,
       activeProfile.username,
-      activeProfile.equippedKartFolder || "cotton7",
-      activeProfile.equippedKartId ?? 114,
+      activeProfile.equippedKartFolder || "practice0",
+      activeProfile.equippedKartId ?? 0,
       handleRoomSocketEvent,
     );
   } catch (err) {
@@ -2876,7 +2876,7 @@ async function bootGameWithProfile(profile) {
     }
     kr_web_set_msaa(initialAa === "off" || initialAa === "0" || initialAa === "1" ? 1 : 4);
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
-    const equippedKartFolder = profile.equippedKartFolder || "cotton7";
+    const equippedKartFolder = profile.equippedKartFolder || "practice0";
 
     // Stage 1: Mount slim core packs + player's own equipped character + initial room track.
     const metaPackNames = hasExpansionManifest

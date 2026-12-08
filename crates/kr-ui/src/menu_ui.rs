@@ -604,7 +604,7 @@ impl MenuState {
         let karts = kart_catalog.playable().to_vec();
         let kart_idx = karts
             .iter()
-            .position(|k| k.kart_id == 114 || k.folder.eq_ignore_ascii_case("cotton7"))
+            .position(|k| k.kart_id == 0 || k.folder.eq_ignore_ascii_case("practice0"))
             .unwrap_or(0);
 
         let char_cat = kr_store::character_catalog();
@@ -933,11 +933,11 @@ impl MenuState {
     pub fn current_kart_dir(&self) -> &str {
         self.current_kart()
             .map(|k| k.folder.as_str())
-            .unwrap_or("cotton7")
+            .unwrap_or("practice0")
     }
 
     pub fn current_kart_id(&self) -> i16 {
-        self.current_kart().map(|k| k.kart_id).unwrap_or(114)
+        self.current_kart().map(|k| k.kart_id).unwrap_or(0)
     }
 
     pub fn current_char_name(&self) -> &str {
@@ -1759,7 +1759,7 @@ impl MenuState {
                     .karts
                     .get((idx + 1) % self.karts.len().max(1))
                     .map(|k| k.folder.as_str())
-                    .unwrap_or("cotton7");
+                    .unwrap_or("practice0");
                 push_unique(ch, kf, true);
             }
         }
@@ -6126,7 +6126,7 @@ fn build_room_screen(
                 .karts
                 .get((idx + 1) % menu.karts.len().max(1))
                 .map(|k| k.folder.as_str())
-                .unwrap_or("cotton7");
+                .unwrap_or("practice0");
             q.push(UiQuad::sprite(
                 tex.hd.rider_card.id,
                 vp.x(rx),

@@ -418,8 +418,8 @@ impl SqliteStore {
                  pass_hash            TEXT,
                  lucci                INTEGER NOT NULL DEFAULT 0,
                  rp                   INTEGER NOT NULL DEFAULT 0,
-                 equipped_kart_id     INTEGER NOT NULL DEFAULT 114,
-                 equipped_kart_folder TEXT NOT NULL DEFAULT 'cotton7',
+                 equipped_kart_id     INTEGER NOT NULL DEFAULT 0,
+                 equipped_kart_folder TEXT NOT NULL DEFAULT 'practice0',
                  equipped_char        TEXT NOT NULL DEFAULT 'dao',
                  created_at           INTEGER NOT NULL,
                  last_seen_at         INTEGER NOT NULL
@@ -509,6 +509,44 @@ impl SqliteStore {
         }
         if !has_license_col {
             db.exec("ALTER TABLE players ADD COLUMN license_level INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        db.exec(
+            "CREATE TABLE IF NOT EXISTS schema_meta (
+                 key TEXT PRIMARY KEY,
+                 val TEXT NOT NULL
+             );",
+        )?;
+        // One-time migration: switch all existing accounts that received free legacy starter karts
+        // (`114/cotton7`, etc. granted at registration) over to the classic Practice Kart (`0/practice0`),
+        // while preserving any kart legitimately purchased later (`acquired_at > players.created_at`).
+        let already_migrated = {
+            let mut st = db.prepare(
+                "SELECT val FROM schema_meta WHERE key = 'migrated_starter_practice_kart_v1'",
+            )?;
+            st.step_row()?
+        };
+        if !already_migrated {
+            db.exec(
+                "BEGIN IMMEDIATE;
+                 DELETE FROM player_inventory
+                  WHERE item_kind = 'kart'
+                    AND item_key IN ('114', '221', '82', '1', '17', '264', '263')
+                    AND acquired_at = (SELECT p.created_at FROM players p WHERE p.id = player_inventory.player_id);
+                 INSERT OR IGNORE INTO player_inventory (player_id, item_kind, item_key, acquired_at)
+                  SELECT id, 'kart', '0', created_at FROM players;
+                 UPDATE players
+                    SET equipped_kart_id = 0,
+                        equipped_kart_folder = 'practice0'
+                  WHERE NOT EXISTS (
+                      SELECT 1 FROM player_inventory inv
+                       WHERE inv.player_id = players.id
+                         AND inv.item_kind = 'kart'
+                         AND inv.item_key = CAST(players.equipped_kart_id AS TEXT)
+                  );
+                 INSERT OR REPLACE INTO schema_meta (key, val)
+                  VALUES ('migrated_starter_practice_kart_v1', '1');
+                 COMMIT;",
+            )?;
         }
         Ok(Self {
             db: Mutex::new(db),
@@ -691,7 +729,7 @@ impl PlayerStore for SqliteStore {
             let res = (|| -> Result<i64, String> {
                 let mut ins = db.prepare(
                     "INSERT INTO players (username, pass_hash, lucci, rp, equipped_kart_id, equipped_kart_folder, equipped_char, created_at, last_seen_at)
-                     VALUES (?1, ?2, ?3, 0, 114, 'cotton7', 'dao', ?4, ?4)",
+                     VALUES (?1, ?2, ?3, 0, 0, 'practice0', 'dao', ?4, ?4)",
                 )?;
                 ins.bind_str(1, &clean)?;
                 ins.bind_opt_str(2, pass_hash.as_deref())?;
@@ -1653,12 +1691,15 @@ mod tests {
     fn sqlite_wal_auth_shop_records_and_ghost_roundtrip() {
         let store = SqliteStore::open_in_memory(false).expect("open sqlite");
 
-        // 1) New account starts at 0 Lucci and 0 RP (Yellow 5-Finger Glove).
+        // 1) New account starts at 0 Lucci, 0 RP (Yellow 5-Finger Glove), and Practice Kart (`0`/`practice0`).
         let alice = store.login_or_register("Alice", None).expect("register alice");
         assert!(alice.is_new_account);
         assert_eq!(alice.profile.lucci, 0);
         assert_eq!(alice.profile.rp, 0);
-        assert!(alice.profile.owns_kart(114));
+        assert_eq!(alice.profile.equipped_kart_id, 0);
+        assert_eq!(alice.profile.equipped_kart_folder, "practice0");
+        assert!(alice.profile.owns_kart(0));
+        assert!(!alice.profile.owns_kart(114));
         assert!(alice.profile.owns_char("dao"));
         assert!(!alice.profile.owns_char("marid"));
 
@@ -1850,5 +1891,130 @@ mod tests {
         assert_eq!(rt.license_level, 1);
         assert_eq!(rt.license_exams_cleared, 1);
         assert_eq!(rt.story_steps_cleared, 2);
+    }
+
+    #[test]
+    fn practice_starter_and_rare_cotton_srx9_pricing_and_legacy_migration() {
+        // 1) Pricing: practice0 is free; Cotton SRX-9 (`114`/`cotton7`) is 50,000 Lucci regardless of folder spoof.
+        assert_eq!(crate::kart_shop_price(0, "practice0"), 0);
+        assert_eq!(crate::kart_shop_price(114, "cotton7"), 50_000);
+        assert_eq!(crate::kart_shop_price(114, "burst1"), 50_000);
+        assert_eq!(crate::kart_shop_price(999, "cotton7"), 50_000);
+        assert_eq!(crate::kart_shop_price(221, "saber7"), 5_000);
+
+        let store = SqliteStore::open_in_memory(false).expect("open mem db");
+        let racer = store.login_or_register("Rookie", None).expect("register rookie");
+        assert_eq!(racer.profile.equipped_kart_id, 0);
+        assert_eq!(racer.profile.equipped_kart_folder, "practice0");
+        assert_eq!(racer.profile.owned_karts, vec![0]);
+
+        // Cannot buy Cotton SRX-9 with 49,999 Lucci.
+        {
+            let db = store.db.lock().unwrap();
+            db.exec("UPDATE players SET lucci = 49999 WHERE username = 'Rookie';")
+                .expect("set lucci 49999");
+        }
+        assert!(
+            store
+                .buy_item(&racer.token, "kart", "114", Some("cotton7"))
+                .is_err()
+        );
+
+        // At 50,000 Lucci, buying Cotton SRX-9 succeeds and deducts 50,000 Lucci.
+        {
+            let db = store.db.lock().unwrap();
+            db.exec("UPDATE players SET lucci = 50000 WHERE username = 'Rookie';")
+                .expect("set lucci 50000");
+        }
+        let bought = store
+            .buy_item(&racer.token, "kart", "114", Some("cotton7"))
+            .expect("buy cotton7 at 50000");
+        assert_eq!(bought.lucci, 0);
+        assert!(bought.owns_kart(114));
+        assert!(bought.owns_kart(0));
+        assert_eq!(bought.equipped_kart_id, 114);
+        assert_eq!(bought.equipped_kart_folder, "cotton7");
+
+        // 2) Legacy DB migration switches free signup starter grants to `0/practice0`
+        //    while preserving karts purchased after account creation (`acquired_at > created_at`).
+        let mut db_path = std::env::temp_dir();
+        db_path.push(format!(
+            "kr_store_legacy_migration_{}_{}.sqlite3",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        {
+            let raw = RawDb::open(&db_path.to_string_lossy()).expect("open legacy raw db");
+            raw.exec(
+                "CREATE TABLE players (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                     pass_hash TEXT,
+                     lucci INTEGER NOT NULL DEFAULT 0,
+                     rp INTEGER NOT NULL DEFAULT 0,
+                     equipped_kart_id INTEGER NOT NULL DEFAULT 114,
+                     equipped_kart_folder TEXT NOT NULL DEFAULT 'cotton7',
+                     equipped_char TEXT NOT NULL DEFAULT 'dao',
+                     license_level INTEGER NOT NULL DEFAULT 0,
+                     created_at INTEGER NOT NULL,
+                     last_seen_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE player_inventory (
+                     player_id INTEGER NOT NULL,
+                     item_kind TEXT NOT NULL,
+                     item_key TEXT NOT NULL,
+                     acquired_at INTEGER NOT NULL,
+                     PRIMARY KEY (player_id, item_kind, item_key)
+                 );
+                 INSERT INTO players (id, username, pass_hash, lucci, rp, equipped_kart_id, equipped_kart_folder, equipped_char, license_level, created_at, last_seen_at)
+                  VALUES (1, 'LegacyStarter', NULL, 500, 0, 114, 'cotton7', 'dao', 0, 1000, 1000),
+                         (2, 'EarnedCotton',  NULL, 500, 0, 114, 'cotton7', 'dao', 0, 1000, 2000);
+                 INSERT INTO player_inventory (player_id, item_kind, item_key, acquired_at)
+                  VALUES (1, 'kart', '114', 1000),
+                         (1, 'kart', '221', 1000),
+                         (1, 'char', 'dao', 1000),
+                         (2, 'kart', '114', 2000),
+                         (2, 'kart', '221', 1000),
+                         (2, 'char', 'dao', 1000);",
+            )
+            .expect("seed legacy db");
+        }
+
+        let migrated = SqliteStore::open(&db_path, false).expect("migrate legacy db");
+        let p_legacy = migrated
+            .login_or_register("LegacyStarter", None)
+            .expect("login legacy")
+            .profile;
+        assert_eq!(p_legacy.equipped_kart_id, 0);
+        assert_eq!(p_legacy.equipped_kart_folder, "practice0");
+        assert!(p_legacy.owns_kart(0));
+        assert!(!p_legacy.owns_kart(114));
+        assert!(!p_legacy.owns_kart(221));
+
+        let p_earned = migrated
+            .login_or_register("EarnedCotton", None)
+            .expect("login earned")
+            .profile;
+        assert_eq!(p_earned.equipped_kart_id, 114);
+        assert_eq!(p_earned.equipped_kart_folder, "cotton7");
+        assert!(p_earned.owns_kart(114));
+        assert!(p_earned.owns_kart(0));
+        assert!(!p_earned.owns_kart(221));
+        drop(migrated);
+
+        // Re-opening is idempotent.
+        let reopened = SqliteStore::open(&db_path, false).expect("reopen migrated db");
+        let p_legacy2 = reopened
+            .login_or_register("LegacyStarter", None)
+            .expect("relogin legacy")
+            .profile;
+        assert_eq!(p_legacy2.equipped_kart_id, 0);
+        assert_eq!(p_legacy2.equipped_kart_folder, "practice0");
+        drop(reopened);
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
     }
 }

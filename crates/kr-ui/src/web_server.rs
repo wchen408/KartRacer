@@ -1425,8 +1425,8 @@ async fn dispatch_api(
                 req.keep_alive,
             );
         }
-        let kart_id = json_i64(&body_str, "kartId").unwrap_or(114) as i16;
-        let kart_folder = json_str(&body_str, "kartFolder").unwrap_or_else(|| "cotton7".to_string());
+        let kart_id = json_i64(&body_str, "kartId").unwrap_or(0) as i16;
+        let kart_folder = json_str(&body_str, "kartFolder").unwrap_or_else(|| "practice0".to_string());
         let char_name = json_str(&body_str, "charName").unwrap_or_else(|| "dao".to_string());
         let rank = json_i64(&body_str, "rank").unwrap_or(1).clamp(1, 8) as u8;
         let lap_splits_ms = json_u32_array(&body_str, "lapSplitsMs");

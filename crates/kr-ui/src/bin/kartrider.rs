@@ -133,7 +133,7 @@ fn print_help() {
            --track <ID>                         Track ID (default: village_R01)\n\
            --mode <speed|item|time|...>         Game mode (default: speedindi)\n\
            --ai <N>                             AI racer count 0..7 (default: 0)\n\
-           --kart <NAME>                        Kart query or id (default: cotton7)\n\
+           --kart <NAME>                        Kart query or id (default: practice0)\n\
            --speed <0..5>                       Speed channel (default: 3 = S2/L2)\n\
            --present <vsync|immediate>          Presentation sync (default: vsync, tear-free)\n\
            --uncapped                           Alias for --present immediate (benchmark / stress test)\n\
@@ -151,7 +151,7 @@ fn parse_args() -> CliArgs {
         track: "village_R01".to_string(),
         mode: GameMode::SpeedIndi,
         ai: 0,
-        kart_query: "cotton7".to_string(), // Cotton SR-X9 (`cotton7`, spec #114)
+        kart_query: "practice0".to_string(), // Practice Kart / 板车 (`practice0`, spec #0)
         speed_type: 3,                     // S2 classic speed channel (`L2`)
         target_fps: 0,                     // 0 = follow display VSync when `--present vsync`
         present: PresentPref::Vsync,       // Tear-free 1-frame-latency hardware sync by default
@@ -2637,11 +2637,11 @@ fn main() {
     let (kart_id, kart_folder) = match resolved {
         Some(entry) => (entry.kart_id, entry.folder.clone()),
         None => {
-            let fallback_id = cli.kart_query.parse::<i16>().unwrap_or(114).clamp(0, 1000);
+            let fallback_id = cli.kart_query.parse::<i16>().unwrap_or(0).clamp(0, 1000);
             let fallback_folder = kart_catalog
                 .by_id(fallback_id)
                 .map(|e| e.folder.clone())
-                .unwrap_or_else(|| "cotton7".to_string());
+                .unwrap_or_else(|| "practice0".to_string());
             eprintln!(
                 "warning: kart '{}' not found in itemTable.xml; using {} (#{})",
                 cli.kart_query, fallback_folder, fallback_id
@@ -2797,7 +2797,7 @@ fn main() {
             cli.room_code,
             cli.player_name,
             kart_id,
-            cfg.kart_folder.clone().unwrap_or_else(|| "cotton7".to_string()),
+            cfg.kart_folder.clone().unwrap_or_else(|| "practice0".to_string()),
             settings,
             cli.auto_start,
             cli.wait_peers,
@@ -2822,7 +2822,7 @@ fn main() {
             cli.room_code.clone(),
             cli.player_name.clone(),
             kart_id,
-            cfg.kart_folder.clone().unwrap_or_else(|| "cotton7".to_string()),
+            cfg.kart_folder.clone().unwrap_or_else(|| "practice0".to_string()),
             Some(settings),
             cli.auto_start,
             cli.wait_peers,
