@@ -994,7 +994,11 @@ pub fn build_race_hud_quads_with_summaries(
         if let Some(ref gt) = world.active_ghost {
             let (gm, gs, gc) = format_mm_ss_cc_stack(gt.finish_time_ms);
             let mut label = StackStr::<64>::new();
-            let prefix = if world.ghost_is_server_record { "WR SHADOW " } else { "PB SHADOW " };
+            let prefix = if world.ghost_is_server_record {
+                crate::ui_i18n::t(lang, "hud.wr_shadow")
+            } else {
+                crate::ui_i18n::t(lang, "hud.pb_shadow")
+            };
             let _ = label.write_str(prefix);
             for ch in gt.rider_name.chars() {
                 let _ = label.write_char(ch.to_ascii_uppercase());
@@ -1799,7 +1803,7 @@ pub fn build_race_hud_quads_with_summaries(
                     q.push(UiQuad::rect(cav_x, tb_y, fw, tb_h, fill_col));
                 }
             }
-            let lbl = "TEAM";
+            let lbl = crate::ui_i18n::t(lang, "hud.team_gauge");
             let lh = 10.5 * gs;
             draw_hd_text_right(
                 q,
@@ -1811,7 +1815,7 @@ pub fn build_race_hud_quads_with_summaries(
                 [0.44, 0.90, 1.0, 1.0],
             );
             if flash_ms > 0 {
-                let msg = "BLUE TEAM BOOSTER UPGRADED!";
+                let msg = crate::ui_i18n::t(lang, "hud.blue_team_booster");
                 let mh = 15.0 * scale;
                 let mw = measure_hd_text_for(tex.hd.ui_font, mh, msg);
                 q.push(UiQuad::rect(
@@ -1835,7 +1839,7 @@ pub fn build_race_hud_quads_with_summaries(
 
         // Optional subtle mini-boost tap-Up prompt cleanly above the Nitro bar
         if player_sum.mini_boost_window_s > 0.0 {
-            let tag = "TAP UP FOR MINI BOOST!";
+            let tag = crate::ui_i18n::t(lang, "hud.mini_boost_hint");
             let th = 14.0 * scale;
             let tw = measure_hd_text_for(tex.hd.ui_font, th, tag);
             draw_hd_text(
@@ -2329,7 +2333,9 @@ pub fn build_race_hud_quads_with_summaries(
                         [0.98, 0.99, 1.0, 1.0],
                     )
                 } else {
-                    let _ = write!(banner, "RANK #{}   DID NOT FINISH", player_sum.rank);
+                    let rank_str = player_sum.rank.to_string();
+                    let dnf_txt = crate::ui_i18n::t_fmt(lang, "hud.dnf_banner", &[("rank", &rank_str)]);
+                    let _ = banner.write_str(&dnf_txt);
                     (
                         "RETIRE!",
                         [1.0, 0.34, 0.28, 1.0],
@@ -2451,15 +2457,13 @@ pub fn build_race_hud_quads_with_summaries(
         let base_th = 56.0 * scale;
         let th = base_th * scale_pop;
         let cy = vh * 0.18 - (th - base_th) * 0.5;
-        draw_banner_text_center(
-            q,
-            tex.hd.font,
-            vw * 0.5,
-            cy,
-            th,
-            "WRONG WAY!",
-            [1.0, 0.24 + 0.16 * pulse, 0.18, alpha],
-        );
+        let ww_txt = crate::ui_i18n::t(lang, "hud.wrong_way");
+        let ww_col = [1.0, 0.24 + 0.16 * pulse, 0.18, alpha];
+        if ww_txt.is_ascii() {
+            draw_banner_text_center(q, tex.hd.font, vw * 0.5, cy, th, ww_txt, ww_col);
+        } else {
+            draw_podium_text_center(q, tex.hd.ui_font, vw * 0.5, cy, th * 0.86, ww_txt, ww_col, scale);
+        }
     }
 
     // Authentic Hold-Ctrl Rocket & Magnet 3-stage 3D-tracked rotating targeting crosshair
@@ -3686,22 +3690,23 @@ pub fn append_award_podium_overlay_quads(
 
     // 1) Top Victory Title + Compact Subtitle / Team Score Pill floating cleanly over the track sky
     //    (zero heavy opaque top/bottom bars blocking the real track gantry & scenery!).
+    let lang = crate::ui_i18n::hud_lang();
     let (title_text, title_col, accent_col) = if podium.is_team_mode {
         match podium.winning_team {
             TeamId::Red => (
                 if podium.perfect_victory {
-                    "RED TEAM PERFECT VICTORY!"
+                    crate::ui_i18n::t(lang, "podium.red_perfect")
                 } else {
-                    "RED TEAM VICTORY!"
+                    crate::ui_i18n::t(lang, "podium.red_win")
                 },
                 [1.0, 0.94, 0.36, 1.0],
                 [0.94, 0.20, 0.24, 0.96],
             ),
             TeamId::Blue => (
                 if podium.perfect_victory {
-                    "BLUE TEAM PERFECT VICTORY!"
+                    crate::ui_i18n::t(lang, "podium.blue_perfect")
                 } else {
-                    "BLUE TEAM VICTORY!"
+                    crate::ui_i18n::t(lang, "podium.blue_win")
                 },
                 [0.54, 0.95, 1.0, 1.0],
                 [0.14, 0.58, 1.0, 0.96],
@@ -3709,25 +3714,25 @@ pub fn append_award_podium_overlay_quads(
         }
     } else if !podium.player_finished {
         (
-            "RETIRE",
+            crate::ui_i18n::t(lang, "podium.retire"),
             [1.0, 0.42, 0.36, 1.0],
             [0.88, 0.24, 0.22, 0.92],
         )
     } else if podium.player_rank == 1 {
         (
-            "1ST PLACE VICTORY!",
+            crate::ui_i18n::t(lang, "podium.first_victory"),
             [1.0, 0.94, 0.36, 1.0],
             [1.0, 0.78, 0.14, 0.94],
         )
     } else if podium.player_won {
         (
-            "PODIUM FINISH!",
+            crate::ui_i18n::t(lang, "podium.podium_finish"),
             [0.54, 0.95, 1.0, 1.0],
             [0.18, 0.68, 1.0, 0.94],
         )
     } else {
         (
-            "RACE COMPLETE",
+            crate::ui_i18n::t(lang, "podium.race_complete"),
             [0.92, 0.96, 1.0, 1.0],
             [0.36, 0.58, 0.86, 0.90],
         )
@@ -3735,15 +3740,28 @@ pub fn append_award_podium_overlay_quads(
 
     // Thick-outlined glossy KartRider racing banner title directly over the live track sky!
     let title_h = 44.0 * s;
-    draw_banner_text_center(
-        q,
-        tex.hd.font,
-        vw * 0.5,
-        14.0 * s,
-        title_h,
-        title_text,
-        title_col,
-    );
+    if title_text.is_ascii() {
+        draw_banner_text_center(
+            q,
+            tex.hd.font,
+            vw * 0.5,
+            14.0 * s,
+            title_h,
+            title_text,
+            title_col,
+        );
+    } else {
+        draw_podium_text_center(
+            q,
+            tex.hd.ui_font,
+            vw * 0.5,
+            14.0 * s,
+            title_h * 0.88,
+            title_text,
+            title_col,
+            s,
+        );
+    }
 
     if podium.is_team_mode {
         let badge_w = 432.0 * s;
@@ -3783,18 +3801,20 @@ pub fn append_award_podium_overlay_quads(
         let mut r_buf = StackStr::<32>::new();
         let mut b_buf = StackStr::<32>::new();
         if podium.is_speed_team {
-            let _ = write!(r_buf, "RED TEAM  {} PT", podium.team_scores[0]);
-            let _ = write!(b_buf, "BLUE TEAM  {} PT", podium.team_scores[1]);
+            let r_score = podium.team_scores[0].to_string();
+            let b_score = podium.team_scores[1].to_string();
+            let _ = r_buf.write_str(&crate::ui_i18n::t_fmt(lang, "podium.red_pts", &[("score", &r_score)]));
+            let _ = b_buf.write_str(&crate::ui_i18n::t_fmt(lang, "podium.blue_pts", &[("score", &b_score)]));
         } else {
             let _ = r_buf.write_str(if podium.winning_team == TeamId::Red {
-                "RED TEAM - WIN!"
+                crate::ui_i18n::t(lang, "podium.red_win_short")
             } else {
-                "RED TEAM - LOSE"
+                crate::ui_i18n::t(lang, "podium.red_lose_short")
             });
             let _ = b_buf.write_str(if podium.winning_team == TeamId::Blue {
-                "BLUE TEAM - WIN!"
+                crate::ui_i18n::t(lang, "podium.blue_win_short")
             } else {
-                "BLUE TEAM - LOSE"
+                crate::ui_i18n::t(lang, "podium.blue_lose_short")
             });
         }
         draw_podium_text_center(

@@ -5003,7 +5003,7 @@ fn build_room_screen(
             vp.x(hero_x + hero_w * 0.5),
             vp.y(hero_y + 199.5),
             vp.l(12.5),
-            "READY",
+            t(lang, "menu.badge.ready"),
             [1.0, 1.0, 1.0, 1.0],
         );
     }
@@ -6326,7 +6326,7 @@ fn build_track_picker_modal(
                 vp.x(cx + cw * 0.5),
                 vp.y(cy + 34.0),
                 vp.l(24.0),
-                "ALL RANDOM",
+                t(lang, "ui.track.random"),
                 [1.0, 1.0, 1.0, 1.0],
             );
         }

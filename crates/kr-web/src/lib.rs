@@ -2948,6 +2948,7 @@ mod wasm_app {
             let mut emit_reconnect = false;
             let mut emit_open_campaign: Option<&'static str> = None;
             let mut emit_chat_submit = false;
+            let mut emit_lang_changed: Option<String> = None;
 
             if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                 match action {
@@ -3304,9 +3305,13 @@ mod wasm_app {
                             if !audio_enabled || sfx_muted { "true" } else { "false" }
                         ));
                     }
-                    MenuAction::SubmitLogin { .. }
-                    | MenuAction::ContinueOffline
-                    | MenuAction::SetLang(_) => {}
+                    MenuAction::SetLang(lang) => {
+                        let canon = kr_ui::ui_i18n::normalize_lang(&lang).to_string();
+                        kr_ui::ui_i18n::set_hud_lang(&canon);
+                        sess.menu.lang = canon.clone();
+                        emit_lang_changed = Some(canon);
+                    }
+                    MenuAction::SubmitLogin { .. } | MenuAction::ContinueOffline => {}
                 }
                 sess.ensure_menu_preview(gpu);
             }
@@ -3336,6 +3341,9 @@ mod wasm_app {
             }
             if emit_chat_submit {
                 emit_status(&self.on_status, "room_chat_submit", "");
+            }
+            if let Some(lang) = emit_lang_changed {
+                emit_status(&self.on_status, "lang_changed", &lang);
             }
             if let Some(payload) = emit_open_campaign {
                 self.campaign_overlay_open = true;

@@ -29,11 +29,11 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261207-obf55";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf55";
-import { i18n } from "./i18n.js?v=20261207-obf55";
+} from "./pkg/kr_web.js?v=20261207-obf56";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf56";
+import { i18n } from "./i18n.js?v=20261207-obf56";
 
-const BUILD_VERSION = "20261207-obf55";
+const BUILD_VERSION = "20261207-obf56";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -386,15 +386,25 @@ function applyLanguageToDom() {
   if (ui.loginLblPass) ui.loginLblPass.textContent = i18n.t("web.login.pass_label");
   if (ui.loginPassword) ui.loginPassword.placeholder = i18n.t("web.login.pass_placeholder");
   if (ui.loginSubmit) ui.loginSubmit.textContent = i18n.t("web.login.submit");
+  if (ui.roomChatInput) ui.roomChatInput.placeholder = i18n.t("web.chat.placeholder");
+  if (ui.statusLine && ui.loginProgress?.classList.contains("hidden")) {
+    ui.statusLine.textContent = i18n.t("web.connecting");
+  }
   if (ui.raceTransitionDockTitle) {
     ui.raceTransitionDockTitle.textContent = i18n.t("web.race_transition.loading");
   }
+  if (ui.raceTransitionMode && ui.raceTransition?.classList.contains("hidden")) {
+    ui.raceTransitionMode.textContent = i18n.t("ui.mode.speed_indi");
+  }
+  if (ui.raceTransitionStep && ui.raceTransition?.classList.contains("hidden")) {
+    ui.raceTransitionStep.textContent = i18n.t("web.step.preparing");
+  }
 }
 
-async function setLanguage(lang) {
+async function setLanguage(lang, syncEngine = true) {
   currentLang = await i18n.setLang(lang);
   applyLanguageToDom();
-  if (isEngineReady()) {
+  if (syncEngine && isEngineReady()) {
     try {
       engSetLang(currentLang);
     } catch (_) {}
@@ -1969,9 +1979,13 @@ function handleRustStatus(kind, payload) {
       stopLoadingLeaseHeartbeat();
       showToast(reason, true);
     }
+  } else if (kind === "lang_changed") {
+    setLanguage(String(payload || "zh-CN"), false);
   } else if (kind === "loading") {
-    const localizedPayload =
-      payload === "Entering Boom Hill..." ? i18n.t("web.entering_boom_hill") : payload;
+    const rawLoad = String(payload || "");
+    const localizedPayload = rawLoad.toLowerCase().includes("boom hill")
+      ? i18n.t("web.entering_boom_hill")
+      : rawLoad;
     if (ui.loginGate && !ui.loginGate.classList.contains("hidden")) {
       setBootStatus(localizedPayload, 98);
     } else {
@@ -2262,6 +2276,8 @@ async function bootGameWithProfile(profile) {
   sessionBlocked = false;
   sessionBlockedReason = "";
   tabByeSent = false;
+  // Ensure the active language bundle & theme names are loaded before displaying boot progress.
+  await i18n.load(currentLang);
   if (ui.loginGate) {
     ui.loginGate.classList.remove("hidden");
   }
