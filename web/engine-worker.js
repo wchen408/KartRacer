@@ -36,7 +36,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf66";
+} from "./pkg/kr_web.js?v=20261207-obf67";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -80,6 +80,10 @@ const diagState = {
   wbCalls: 0,
   subCalls: 0,
 };
+let gpuHealthStopped = false;
+let gpuProbeInFlight = false;
+let gpuHealthSamples = [];
+let gpuHealthTimer = null;
 
 function wasmMemory() {
   return wasmExports ? wasmExports[__KR_MEM_KEY] || wasmExports.memory : null;
@@ -419,7 +423,7 @@ function summarize(arr) {
   };
 }
 
-function installWorkerGpuDiag() {
+function installWorkerGpuProbe() {
   if (!self.navigator || !self.navigator.gpu) return;
   const origReq = self.navigator.gpu.requestAdapter.bind(self.navigator.gpu);
   self.navigator.gpu.requestAdapter = async (opts) => {
@@ -439,21 +443,35 @@ function installWorkerGpuDiag() {
       ad.requestDevice = async (d) => {
         const dev = await origDev(d);
         const origSub = dev.queue.submit.bind(dev.queue);
-        const origWb = dev.queue.writeBuffer.bind(dev.queue);
         let submitSeq = 0;
-        dev.queue.writeBuffer = (...args) => {
-          diagState.wbCalls += 1;
-          return origWb(...args);
-        };
+        if (diagEnabled) {
+          const origWb = dev.queue.writeBuffer.bind(dev.queue);
+          dev.queue.writeBuffer = (...args) => {
+            diagState.wbCalls += 1;
+            return origWb(...args);
+          };
+        }
         dev.queue.submit = (cbs) => {
-          diagState.subCalls += 1;
-          const sampleGpu = (submitSeq++ & 3) === 0;
-          const t0 = sampleGpu ? performance.now() : 0;
+          if (diagEnabled) diagState.subCalls += 1;
+          submitSeq += 1;
+          const sampleDiag = diagEnabled && (submitSeq & 3) === 0;
+          const sampleHealth =
+            !diagEnabled && !gpuHealthStopped && !gpuProbeInFlight && submitSeq % 30 === 0;
+          const t0 = sampleDiag || sampleHealth ? performance.now() : 0;
           origSub(cbs);
-          if (sampleGpu) {
-            dev.queue.onSubmittedWorkDone().then(() => {
-              diagState.gpuDoneMs.push(performance.now() - t0);
-            });
+          if (sampleDiag || sampleHealth) {
+            if (sampleHealth) gpuProbeInFlight = true;
+            dev.queue
+              .onSubmittedWorkDone()
+              .then(() => {
+                const dt = performance.now() - t0;
+                if (sampleDiag) diagState.gpuDoneMs.push(dt);
+                if (sampleHealth && !gpuHealthStopped) gpuHealthSamples.push(dt);
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (sampleHealth) gpuProbeInFlight = false;
+              });
           }
         };
         return dev;
@@ -492,6 +510,7 @@ async function bootWorker(msg) {
     originUrl = msg.origin;
     sessionToken = msg.sessionToken || "";
     diagEnabled = Boolean(msg.diagEnabled);
+    gpuHealthStopped = Boolean(msg.perfHintDismissed);
     audioRunning = Boolean(msg.audioRunning);
     audioSampleRate = msg.audioSampleRate || 48000;
     audioMuted = Boolean(msg.audioMuted);
@@ -502,8 +521,8 @@ async function bootWorker(msg) {
       audioRingR = new Float32Array(msg.audioSab, 32 + AUDIO_RING_CAPACITY * 4, AUDIO_RING_CAPACITY);
     }
 
-    if (diagEnabled) {
-      installWorkerGpuDiag();
+    if (diagEnabled || !gpuHealthStopped) {
+      installWorkerGpuProbe();
     }
 
     const wasmBytes = new Uint8Array(msg.wasmBuffer);
@@ -571,6 +590,30 @@ async function bootWorker(msg) {
         diagState.wbCalls = 0;
         diagState.subCalls = 0;
       }, 2500);
+    } else if (!gpuHealthStopped) {
+      gpuHealthTimer = setInterval(() => {
+        if (gpuHealthStopped || !wasmReady) return;
+        const samples = gpuHealthSamples;
+        gpuHealthSamples = [];
+        if (samples.length < 3) return;
+        let rust = null;
+        try {
+          const raw = kr_web_perf_snapshot();
+          if (raw) rust = JSON.parse(raw);
+        } catch (_) {}
+        if (!rust) return;
+        self.postMessage({
+          type: "gpu_health",
+          report: {
+            backend: rust.backend,
+            fps: rust.fps,
+            pacerHz: rust.pacerHz,
+            menuOpen: rust.menuOpen,
+            fallback: Boolean(diagState.gpuInfo && diagState.gpuInfo.fallback),
+            gpuDoneMs: summarize(samples),
+          },
+        });
+      }, 3000);
     }
 
     kr_web_set_lang(msg.lang || "zh");
@@ -805,6 +848,14 @@ self.onmessage = (ev) => {
         try {
           self.postMessage({ type: "sync_stats_resp", id: m.id, json: kr_web_room_sync_stats() });
         } catch (_) {}
+      }
+      break;
+    case "stop_gpu_health":
+      gpuHealthStopped = true;
+      gpuHealthSamples = [];
+      if (gpuHealthTimer !== null) {
+        clearInterval(gpuHealthTimer);
+        gpuHealthTimer = null;
       }
       break;
   }
