@@ -436,19 +436,10 @@ fn resolve_campaign_asset(
             if code.len() > 4 || file.is_empty() || file.contains('/') {
                 return None;
             }
-            // Map Korean slide filenames (both NFC & NFD) to pure-ASCII filenames under
-            // `web/assets/campaign_hd/challenge_img` for macOS APFS/HFS+ DMG compatibility.
-            let ascii_mapped = match (code, file) {
-                ("26", s) if s.contains("1.") => Some("l3_flag_1"),
-                ("26", s) if s.contains("2.") => Some("l3_flag_2"),
-                ("31", s) if s.contains("1.") => Some("l2_missile_1"),
-                ("31", s) if s.contains("2.") => Some("l2_missile_2"),
-                _ => None,
-            };
-            if let Some(stem) = ascii_mapped {
-                if let Some(hd) = read_campaign_hd(&["challenge_img", code, &format!("{stem}.jpg")])
-                    .or_else(|| read_campaign_hd(&["challenge_img", code, &format!("{stem}.png")]))
-                {
+            // Map Korean slide filenames & all 34 exam track minimaps (both NFC & NFD) to
+            // pure-ASCII filenames under `web/assets/campaign_hd/challenge_img` for macOS APFS/HFS+ compatibility.
+            if let Some(mapped) = crate::campaign_hd_map::map_challenge_img_ascii(code, file) {
+                if let Some(hd) = read_campaign_hd(&["challenge_img", code, mapped]) {
                     return Some(hd);
                 }
             }
@@ -554,15 +545,9 @@ fn resolve_campaign_asset(
             } else {
                 format!("{sub}.png")
             };
-            // Map Korean portrait names (NFC & NFD) to pure-ASCII filenames in `assets/campaign_hd`
+            // Map Korean portrait names (NFC & NFD) to pure-ASCII filenames in `web/assets/campaign_hd`
             // so macOS HFS+/APFS DMG packaging never hits Unicode normalization codesign mismatches.
-            let ascii_hd_name = match fname.as_str() {
-                "\u{B2E4}\u{C624}_02.png" | "\u{1103}\u{1161}\u{110B}\u{1169}_02.png" => {
-                    Some("dao_02.png")
-                }
-                _ => None,
-            };
-            if let Some(mapped) = ascii_hd_name {
+            if let Some(mapped) = crate::campaign_hd_map::map_scene_char_ascii(&fname) {
                 if let Some(hd) = read_campaign_hd(&["scene_char", mapped]) {
                     return Some(hd);
                 }
