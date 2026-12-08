@@ -350,5 +350,10 @@
   "web.step.waiting_racers": "Waiting for all racers ({progress})...",
   "web.toast.error": "Error: {msg}",
   "web.unable_to_start_game_please_refresh_and_tr": "Unable to start game. Please refresh and try again.",
-  "web.username_must_be_at_least_2_characters": "Username must be at least 2 characters."
+  "web.username_must_be_at_least_2_characters": "Username must be at least 2 characters.",
+  "hud.finish_rank_time": "RANK #{rank}   TIME {time}",
+  "hud.team_red_pts": "RED  {pts} PT",
+  "hud.team_blue_pts": "BLUE  {pts} PT",
+  "hud.team_red": "RED",
+  "hud.team_blue": "BLUE"
 }

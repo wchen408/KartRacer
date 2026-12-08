@@ -350,5 +350,10 @@
   "web.step.waiting_racers": "等待所有车手加载完成 ({progress})...",
   "web.toast.error": "提示: {msg}",
   "web.unable_to_start_game_please_refresh_and_tr": "启动失败，请刷新页面重试。",
-  "web.username_must_be_at_least_2_characters": "车手昵称至少需要 2 个字符。"
+  "web.username_must_be_at_least_2_characters": "车手昵称至少需要 2 个字符。",
+  "hud.finish_rank_time": "第 {rank} 名   用时 {time}",
+  "hud.team_red_pts": "红队 {pts} 分",
+  "hud.team_blue_pts": "蓝队 {pts} 分",
+  "hud.team_red": "红队",
+  "hud.team_blue": "蓝队"
 }
