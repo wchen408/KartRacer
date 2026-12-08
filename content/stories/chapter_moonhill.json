@@ -1,0 +1,5258 @@
+{
+  "schemaVersion": 1,
+  "id": 6,
+  "name": "chapter_moonhill",
+  "titleKey": "story.chapter_moonhill.title",
+  "subTitleKey": "story.chapter_moonhill.subTitle",
+  "descKey": "story.chapter_moonhill.desc",
+  "selectImage": "info_moonhill",
+  "bgmTheme": "moonhill",
+  "mapWidth": 1492,
+  "mapHeight": 502,
+  "startPos": [125, 353],
+  "mapTiles": [
+    {
+      "texture": "map_field_01",
+      "dstX": -20,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    },
+    {
+      "texture": "map_field_02",
+      "dstX": 492,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    },
+    {
+      "texture": "map_field_03",
+      "dstX": 1004,
+      "dstY": 0,
+      "srcW": 512,
+      "srcH": 502
+    }
+  ],
+  "roads": [
+    {
+      "from": null,
+      "to": 1,
+      "points": [[170,305]]
+    },
+    {
+      "from": null,
+      "to": 2,
+      "points": [[255,305]]
+    },
+    {
+      "from": null,
+      "to": 3,
+      "points": [[327,244]]
+    },
+    {
+      "from": null,
+      "to": 4,
+      "points": [[330,172]]
+    },
+    {
+      "from": null,
+      "to": 5,
+      "points": [[424,170]]
+    },
+    {
+      "from": null,
+      "to": 6,
+      "points": [[465,247]]
+    },
+    {
+      "from": null,
+      "to": 7,
+      "points": [[468,332]]
+    },
+    {
+      "from": null,
+      "to": 8,
+      "points": [[576,326]]
+    },
+    {
+      "from": null,
+      "to": 9,
+      "points": [[577,145]]
+    },
+    {
+      "from": null,
+      "to": 10,
+      "points": [[678,53]]
+    },
+    {
+      "from": 9,
+      "to": 11,
+      "points": [[681,148]]
+    },
+    {
+      "from": null,
+      "to": 12,
+      "points": [[732,145], [819,53]]
+    },
+    {
+      "from": 10,
+      "to": 12,
+      "points": [[820,54]]
+    },
+    {
+      "from": null,
+      "to": 13,
+      "points": [[826,162]]
+    },
+    {
+      "from": null,
+      "to": 14,
+      "points": [[909,159]]
+    },
+    {
+      "from": null,
+      "to": 15,
+      "points": [[994,158]]
+    },
+    {
+      "from": null,
+      "to": 16,
+      "points": [[1072,74]]
+    },
+    {
+      "from": null,
+      "to": 15,
+      "points": [[996,157]]
+    },
+    {
+      "from": 15,
+      "to": 17,
+      "points": [[1076,245]]
+    },
+    {
+      "from": null,
+      "to": 18,
+      "points": [[1156,151]]
+    },
+    {
+      "from": 16,
+      "to": 18,
+      "points": [[1156,156]]
+    },
+    {
+      "from": null,
+      "to": 19,
+      "points": [[1231,95]]
+    },
+    {
+      "from": null,
+      "to": 20,
+      "points": [[1365,90]]
+    }
+  ],
+  "steps": [
+    {
+      "stepId": 1,
+      "preConditionIds": [],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.1.title",
+      "synopsisKey": "story.chapter_moonhill.step.1.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.1.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.1.prizeLabel",
+      "mapX": 210,
+      "mapY": 345,
+      "visualScene": "scene",
+      "readyStage": "1-1",
+      "rewardLucci": 535,
+      "rewardRp": 124,
+      "mission": {
+        "kind": "drive_practice",
+        "trackId": "village_R01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.1.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "vill5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.1.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.1.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "vill5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.1.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.1.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            }
+          ]
+        },
+        {
+          "bg": "vill5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 800,
+          "speakerKey": "story.chapter_moonhill.step.1.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.1.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "vill5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.1.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.1.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "ani5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "vill5",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.1.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.1.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 2,
+      "preConditionIds": [1],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter_moonhill.step.2.title",
+      "synopsisKey": "story.chapter_moonhill.step.2.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.2.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.2.prizeLabel",
+      "mapX": 294,
+      "mapY": 342,
+      "visualScene": "scene01",
+      "readyStage": "1-2",
+      "rewardLucci": 550,
+      "rewardRp": 128,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "forest_I05",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 24,
+        "fixedKartFolder": null,
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter_moonhill.step.2.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.2.rival.0",
+            "charName": "bazzi",
+            "kartId": 24,
+            "difficultyPt": 80,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.2.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.2.cs.0.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 5,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "디지니_03"
+            },
+            {
+              "id": "bazzi",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "배찌_02"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.2.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.2.cs.1.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 300,
+          "speakerKey": "story.chapter_moonhill.step.2.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.2.cs.2.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "bazzi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.2.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.2.cs.3.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.2.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.2.cs.4.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "vill3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.2.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.2.cs.5.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 3,
+      "preConditionIds": [2],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.3.title",
+      "synopsisKey": "story.chapter_moonhill.step.3.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.3.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.3.prizeLabel",
+      "mapX": 365,
+      "mapY": 285,
+      "visualScene": "scene02",
+      "readyStage": "1-3",
+      "rewardLucci": 565,
+      "rewardRp": 132,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "tomb_I03",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 150000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 24,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.3.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.3.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.3.cs.0.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.3.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.3.cs.1.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.3.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.3.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.3.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.3.cs.3.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 13,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "tomb1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.3.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.3.cs.4.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 4,
+      "preConditionIds": [3],
+      "mode": "multi",
+      "stepType": 1,
+      "titleKey": "story.chapter_moonhill.step.4.title",
+      "synopsisKey": "story.chapter_moonhill.step.4.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.4.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.4.prizeLabel",
+      "mapX": 365,
+      "mapY": 211,
+      "visualScene": "scene03",
+      "readyStage": "1-4",
+      "rewardLucci": 580,
+      "rewardRp": 136,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "moonhill_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": null,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.4.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.4.rival.0",
+            "charName": "neo",
+            "kartId": 8,
+            "difficultyPt": 126,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.4.rival.1",
+            "charName": "dizni",
+            "kartId": 2,
+            "difficultyPt": 108,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.4.rival.2",
+            "charName": "mos",
+            "kartId": 3,
+            "difficultyPt": 98,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.4.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.4.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "다오_03"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.4.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.4.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "zipi",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zipi_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.4.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.4.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 1,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "다오_05"
+            },
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 6,
+              "posY": 0,
+              "emotion": "stop4",
+              "portrait": "배찌_05"
+            },
+            {
+              "id": "dizini",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.4.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.4.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "zipi",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.4.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.4.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "다오_02"
+            },
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "배찌_02"
+            },
+            {
+              "id": "dizini",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 5,
+      "preConditionIds": [4],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.5.title",
+      "synopsisKey": "story.chapter_moonhill.step.5.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.5.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.5.prizeLabel",
+      "mapX": 462,
+      "mapY": 209,
+      "visualScene": "scene04",
+      "readyStage": "1-5",
+      "rewardLucci": 595,
+      "rewardRp": 140,
+      "mission": {
+        "kind": "tracing",
+        "trackId": "moonhill_I04",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": 2000,
+        "fixedKartId": 19,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.5.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.5.rival.0",
+            "charName": "dizni",
+            "kartId": 24,
+            "difficultyPt": 120,
+            "team": 1,
+            "startLeadM": 16,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.5.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.5.cs.0.text",
+          "chars": [
+            {
+              "id": "reman3",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.5.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.5.cs.1.text",
+          "chars": [
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.5.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.5.cs.2.text",
+          "chars": [
+            {
+              "id": "reman3",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.5.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.5.cs.3.text",
+          "chars": [
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 6,
+      "preConditionIds": [5],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.6.title",
+      "synopsisKey": "story.chapter_moonhill.step.6.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.6.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.6.prizeLabel",
+      "mapX": 501,
+      "mapY": 291,
+      "visualScene": "scene05",
+      "readyStage": "1-6",
+      "rewardLucci": 610,
+      "rewardRp": 144,
+      "mission": {
+        "kind": "escape",
+        "trackId": "village_I05",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": -2000,
+        "fixedKartId": 25,
+        "fixedKartFolder": "cotton3",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.6.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.6.rival.0",
+            "charName": "dizni",
+            "kartId": 25,
+            "difficultyPt": 123,
+            "team": 1,
+            "startLeadM": -14,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.6.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.6.cs.0.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.6.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.6.cs.1.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 400,
+          "speakerKey": "story.chapter_moonhill.step.6.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.6.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.6.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.6.cs.3.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman2",
+              "posX": 6,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman1",
+              "posX": 9,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.6.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.6.cs.4.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.6.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.6.cs.5.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman1",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 7,
+      "preConditionIds": [6],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter_moonhill.step.7.title",
+      "synopsisKey": "story.chapter_moonhill.step.7.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.7.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.7.prizeLabel",
+      "mapX": 505,
+      "mapY": 373,
+      "visualScene": "scene06",
+      "readyStage": "1-7",
+      "rewardLucci": 625,
+      "rewardRp": 148,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "tomb_I03",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 25,
+        "fixedKartFolder": "cotton3",
+        "cubeItems": ["Rocket"],
+        "objectiveKey": "story.chapter_moonhill.step.7.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.7.rival.0",
+            "charName": "dizni",
+            "kartId": 25,
+            "difficultyPt": 80,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.7.rival.1",
+            "charName": "dizni",
+            "kartId": 20,
+            "difficultyPt": 70,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.7.rival.2",
+            "charName": "dizni",
+            "kartId": 24,
+            "difficultyPt": 70,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 800,
+          "speakerKey": "story.chapter_moonhill.step.7.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.7.cs.0.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.7.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.7.cs.1.text",
+          "chars": [
+            {
+              "id": "reman2",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman3",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman1",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.7.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.7.cs.2.text",
+          "chars": [
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "디지니_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.7.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.7.cs.3.text",
+          "chars": [
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "neo",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.7.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.7.cs.4.text",
+          "chars": [
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.7.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.7.cs.5.text",
+          "chars": [
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "reman1",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 8,
+      "preConditionIds": [7],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.8.title",
+      "synopsisKey": "story.chapter_moonhill.step.8.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.8.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.8.prizeLabel",
+      "mapX": 611,
+      "mapY": 370,
+      "visualScene": "scene07",
+      "readyStage": "1-8",
+      "rewardLucci": 640,
+      "rewardRp": 152,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "forest_I02",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 110000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 20,
+        "fixedKartFolder": "saber2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.8.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.0.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.1.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.2.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.3.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "zipi",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zipi_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.4.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "디지니_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.5.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "zipi",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "zipi_3"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.6.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.6.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "zipi",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.8.cs.7.speaker",
+          "textKey": "story.chapter_moonhill.step.8.cs.7.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 9,
+      "preConditionIds": [8],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.9.title",
+      "synopsisKey": "story.chapter_moonhill.step.9.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.9.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.9.prizeLabel",
+      "mapX": 616,
+      "mapY": 191,
+      "visualScene": "scene08",
+      "readyStage": "1-9",
+      "rewardLucci": 655,
+      "rewardRp": 156,
+      "mission": {
+        "kind": "tracing",
+        "trackId": "moonhill_R01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": 2000,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.9.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.9.rival.0",
+            "charName": "bazzi",
+            "kartId": 151,
+            "difficultyPt": 120,
+            "team": 1,
+            "startLeadM": 16,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.9.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.9.cs.0.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.9.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.9.cs.1.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.9.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.9.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.9.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.9.cs.3.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.9.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.9.cs.4.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 10,
+      "preConditionIds": [9],
+      "mode": "single",
+      "stepType": 31,
+      "titleKey": "story.chapter_moonhill.step.10.title",
+      "synopsisKey": "story.chapter_moonhill.step.10.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.10.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.10.prizeLabel",
+      "mapX": 716,
+      "mapY": 96,
+      "visualScene": "scene09",
+      "readyStage": "1-10",
+      "rewardLucci": 670,
+      "rewardRp": 160,
+      "mission": {
+        "kind": "knockout",
+        "trackId": "moonhill_I04",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.10.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.10.rival.0",
+            "charName": "dizni",
+            "kartId": 10,
+            "difficultyPt": 140,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.10.rival.1",
+            "charName": "dizni",
+            "kartId": 20,
+            "difficultyPt": 148,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.10.rival.2",
+            "charName": "dizni",
+            "kartId": 24,
+            "difficultyPt": 155,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.6.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.10.cs.7.speaker",
+          "textKey": "story.chapter_moonhill.step.10.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 11,
+      "preConditionIds": [9],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.11.title",
+      "synopsisKey": "story.chapter_moonhill.step.11.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.11.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.11.prizeLabel",
+      "mapX": 715,
+      "mapY": 190,
+      "visualScene": "scene10",
+      "readyStage": "1-11",
+      "rewardLucci": 685,
+      "rewardRp": 164,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "tomb_R01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 20,
+        "fixedKartFolder": "saber2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.11.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.11.rival.0",
+            "charName": "bazzi",
+            "kartId": 151,
+            "difficultyPt": 140,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.5.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.6.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.6.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.11.cs.7.speaker",
+          "textKey": "story.chapter_moonhill.step.11.cs.7.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 12,
+      "preConditionIds": [10, 11],
+      "mode": "single",
+      "stepType": 34,
+      "titleKey": "story.chapter_moonhill.step.12.title",
+      "synopsisKey": "story.chapter_moonhill.step.12.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.12.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.12.prizeLabel",
+      "mapX": 858,
+      "mapY": 101,
+      "visualScene": "scene11",
+      "readyStage": "1-12",
+      "rewardLucci": 700,
+      "rewardRp": 168,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "forest_I05",
+        "laps": 3,
+        "gameType": "item",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": ["Rocket", "WaterBomb", "Booster", "Magnet", "Angel", "WaterFly", "Ufo", "Shield"],
+        "objectiveKey": "story.chapter_moonhill.step.12.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.12.rival.0",
+            "charName": "dizni",
+            "kartId": 10,
+            "difficultyPt": 86,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.12.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.12.cs.0.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 6,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.12.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.12.cs.1.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.12.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.12.cs.2.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.12.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.12.cs.3.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "reman3",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.12.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.12.cs.4.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.12.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.12.cs.5.text",
+          "chars": [
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 13,
+      "preConditionIds": [12],
+      "mode": "multi",
+      "stepType": 15,
+      "titleKey": "story.chapter_moonhill.step.13.title",
+      "synopsisKey": "story.chapter_moonhill.step.13.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.13.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.13.prizeLabel",
+      "mapX": 862,
+      "mapY": 200,
+      "visualScene": "scene12",
+      "readyStage": "1-13",
+      "rewardLucci": 715,
+      "rewardRp": 172,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "moonhill_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": null,
+        "fixedKartFolder": null,
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.13.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.13.rival.0",
+            "charName": "neo",
+            "kartId": 8,
+            "difficultyPt": 126,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.13.rival.1",
+            "charName": "dizni",
+            "kartId": 2,
+            "difficultyPt": 108,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.13.rival.2",
+            "charName": "mos",
+            "kartId": 3,
+            "difficultyPt": 98,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.0.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "neo_2"
+            }
+          ]
+        },
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.1.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "neo_2"
+            },
+            {
+              "id": "dizini",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "디지니_06"
+            }
+          ]
+        },
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.2.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.3.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.4.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "bazzi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.5.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "bazzi",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            }
+          ]
+        },
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.6.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.6.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "for4",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.13.cs.7.speaker",
+          "textKey": "story.chapter_moonhill.step.13.cs.7.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 14,
+      "preConditionIds": [13],
+      "mode": "single",
+      "stepType": 31,
+      "titleKey": "story.chapter_moonhill.step.14.title",
+      "synopsisKey": "story.chapter_moonhill.step.14.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.14.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.14.prizeLabel",
+      "mapX": 948,
+      "mapY": 201,
+      "visualScene": "scene13",
+      "readyStage": "1-14",
+      "rewardLucci": 730,
+      "rewardRp": 176,
+      "mission": {
+        "kind": "knockout",
+        "trackId": "factory_I01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 25,
+        "fixedKartFolder": "cotton3",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.14.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.14.rival.0",
+            "charName": "dizni",
+            "kartId": 10,
+            "difficultyPt": 140,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.14.rival.1",
+            "charName": "dizni",
+            "kartId": 20,
+            "difficultyPt": 148,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "fac1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.14.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.14.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "다오_04"
+            }
+          ]
+        },
+        {
+          "bg": "fac1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.14.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.14.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "reman1",
+              "posX": 9,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "reman2",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_2"
+            }
+          ]
+        },
+        {
+          "bg": "fac1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.14.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.14.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "reman1",
+              "posX": 9,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "reman2",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            }
+          ]
+        },
+        {
+          "bg": "fac1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.14.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.14.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "reman1",
+              "posX": 10,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "fac1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.14.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.14.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "reman1",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 15,
+      "preConditionIds": [14],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.15.title",
+      "synopsisKey": "story.chapter_moonhill.step.15.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.15.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.15.prizeLabel",
+      "mapX": 1033,
+      "mapY": 202,
+      "visualScene": "scene14",
+      "readyStage": "1-15",
+      "rewardLucci": 745,
+      "rewardRp": 180,
+      "mission": {
+        "kind": "rival_duel",
+        "trackId": "factory_R02",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.15.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.15.rival.0",
+            "charName": "dizni",
+            "kartId": 151,
+            "difficultyPt": 140,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "fac3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.15.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.15.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "fac3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.15.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.15.cs.1.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "rex_1"
+            }
+          ]
+        },
+        {
+          "bg": "fac3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.15.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.15.cs.2.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "배찌_06"
+            },
+            {
+              "id": "dizini",
+              "posX": 5,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "디지니_07"
+            },
+            {
+              "id": "dao",
+              "posX": 2,
+              "posY": 0,
+              "emotion": "stop6",
+              "portrait": "다오_07"
+            }
+          ]
+        },
+        {
+          "bg": "fac3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.15.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.15.cs.3.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "fac3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.15.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.15.cs.4.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "rex",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            }
+          ]
+        },
+        {
+          "bg": "fac3",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.15.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.15.cs.5.text",
+          "chars": [
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "dao",
+              "posX": 5,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 16,
+      "preConditionIds": [15],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.16.title",
+      "synopsisKey": "story.chapter_moonhill.step.16.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.16.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.16.prizeLabel",
+      "mapX": 1110,
+      "mapY": 117,
+      "visualScene": "scene15",
+      "readyStage": "1-16",
+      "rewardLucci": 760,
+      "rewardRp": 184,
+      "mission": {
+        "kind": "escape",
+        "trackId": "factory_I05",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": -2000,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.16.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.16.rival.0",
+            "charName": "dizni",
+            "kartId": 10,
+            "difficultyPt": 123,
+            "team": 1,
+            "startLeadM": -14,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.16.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.16.cs.0.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.16.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.16.cs.1.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.16.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.16.cs.2.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "rex_3"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.16.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.16.cs.3.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.16.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.16.cs.4.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.16.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.16.cs.5.text",
+          "chars": [
+            {
+              "id": "reman1",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "rex_1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 17,
+      "preConditionIds": [15],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.17.title",
+      "synopsisKey": "story.chapter_moonhill.step.17.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.17.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.17.prizeLabel",
+      "mapX": 1113,
+      "mapY": 286,
+      "visualScene": "scene16",
+      "readyStage": "1-17",
+      "rewardLucci": 775,
+      "rewardRp": 188,
+      "mission": {
+        "kind": "tracing",
+        "trackId": "factory_I05",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 1,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 20,
+        "startOffsetMs": 2000,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.17.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.17.rival.0",
+            "charName": "dizni",
+            "kartId": 10,
+            "difficultyPt": 120,
+            "team": 1,
+            "startLeadM": 16,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.17.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.17.cs.0.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.17.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.17.cs.1.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.17.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.17.cs.2.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "rex_3"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.17.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.17.cs.3.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.17.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.17.cs.4.text",
+          "chars": [
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "fac2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.17.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.17.cs.5.text",
+          "chars": [
+            {
+              "id": "reman1",
+              "posX": 7,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_1"
+            },
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "rex_1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 18,
+      "preConditionIds": [16, 17],
+      "mode": "single",
+      "stepType": 30,
+      "titleKey": "story.chapter_moonhill.step.18.title",
+      "synopsisKey": "story.chapter_moonhill.step.18.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.18.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.18.prizeLabel",
+      "mapX": 1194,
+      "mapY": 196,
+      "visualScene": "scene17",
+      "readyStage": "1-18",
+      "rewardLucci": 790,
+      "rewardRp": 192,
+      "mission": {
+        "kind": "time_attack",
+        "trackId": "factory_I05",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 130000,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 25,
+        "fixedKartFolder": "cotton3",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.18.objective",
+        "rivals": []
+      },
+      "cutscene": [
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.18.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.18.cs.0.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.18.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.18.cs.1.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.18.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.18.cs.2.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.18.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.18.cs.3.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        },
+        {
+          "bg": "mh2",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.18.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.18.cs.4.text",
+          "chars": [
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "neo",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 19,
+      "preConditionIds": [18],
+      "mode": "single",
+      "stepType": 31,
+      "titleKey": "story.chapter_moonhill.step.19.title",
+      "synopsisKey": "story.chapter_moonhill.step.19.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.19.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.19.prizeLabel",
+      "mapX": 1266,
+      "mapY": 135,
+      "visualScene": "scene18",
+      "readyStage": "1-19",
+      "rewardLucci": 805,
+      "rewardRp": 196,
+      "mission": {
+        "kind": "knockout",
+        "trackId": "moonhill_I01",
+        "laps": 3,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.19.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.19.rival.0",
+            "charName": "dizni",
+            "kartId": 20,
+            "difficultyPt": 140,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.19.rival.1",
+            "charName": "dizni",
+            "kartId": 25,
+            "difficultyPt": 148,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.0.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zipi_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.1.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 4,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.2.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "neo_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.3.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "zipi_3"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "neo_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.4.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            },
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "neo_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.5.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.6.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.6.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.7.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.7.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.8.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.8.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "reman2",
+              "posX": 9,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman3",
+              "posX": 12,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "reman_3"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.19.cs.9.speaker",
+          "textKey": "story.chapter_moonhill.step.19.cs.9.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "reman2",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_2"
+            },
+            {
+              "id": "reman3",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "reman_3"
+            },
+            {
+              "id": "dizini",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "stepId": 20,
+      "preConditionIds": [19],
+      "mode": "single",
+      "stepType": 31,
+      "titleKey": "story.chapter_moonhill.step.20.title",
+      "synopsisKey": "story.chapter_moonhill.step.20.synopsis",
+      "howtoClearKey": "story.chapter_moonhill.step.20.howtoClear",
+      "prizeLabelKey": "story.chapter_moonhill.step.20.prizeLabel",
+      "mapX": 1402,
+      "mapY": 133,
+      "visualScene": "scene19",
+      "readyStage": "1-20",
+      "rewardLucci": 2400,
+      "rewardRp": 400,
+      "mission": {
+        "kind": "knockout",
+        "trackId": "moonhill_R01",
+        "laps": 2,
+        "gameType": "speed",
+        "speedType": 2,
+        "timeLimitMs": 0,
+        "checkpointBonusesMs": [],
+        "maxCollisions": 0,
+        "distanceM": 25,
+        "startOffsetMs": 0,
+        "fixedKartId": 10,
+        "fixedKartFolder": "burst2",
+        "cubeItems": [],
+        "objectiveKey": "story.chapter_moonhill.step.20.objective",
+        "rivals": [
+          {
+            "nameKey": "story.chapter_moonhill.step.20.rival.0",
+            "charName": "dizni",
+            "kartId": 10,
+            "difficultyPt": 140,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          },
+          {
+            "nameKey": "story.chapter_moonhill.step.20.rival.1",
+            "charName": "neo",
+            "kartId": 25,
+            "difficultyPt": 148,
+            "team": 1,
+            "startLeadM": 0,
+            "isTargetDummy": false,
+            "dummyName": null
+          }
+        ]
+      },
+      "cutscene": [
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.0.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.0.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "neo_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.1.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.1.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.2.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.2.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 3,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.3.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.3.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop2",
+              "portrait": "rex_2"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.4.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.4.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 9,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            },
+            {
+              "id": "dao",
+              "posX": 14,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.5.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.5.text",
+          "chars": [
+            {
+              "id": "neo",
+              "posX": 2,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "neo_1"
+            },
+            {
+              "id": "rex",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "rex_1"
+            },
+            {
+              "id": "bazzi",
+              "posX": 9,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "배찌_04"
+            },
+            {
+              "id": "dizini",
+              "posX": 11,
+              "posY": 0,
+              "emotion": "stop3",
+              "portrait": "디지니_04"
+            },
+            {
+              "id": "dao",
+              "posX": 14,
+              "posY": 0,
+              "emotion": "stop5",
+              "portrait": "다오_06"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.6.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.6.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 8,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "zipi_1"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.7.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.7.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 5,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.8.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.8.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "다오_01"
+            },
+            {
+              "id": "dizini",
+              "posX": 9,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "디지니_02"
+            },
+            {
+              "id": "bazzi",
+              "posX": 5,
+              "posY": 0,
+              "emotion": "stop1",
+              "portrait": "배찌_02"
+            }
+          ]
+        },
+        {
+          "bg": "mh1",
+          "bgmTheme": null,
+          "bgmFile": null,
+          "fxSound": null,
+          "shakeMs": 0,
+          "speakerKey": "story.chapter_moonhill.step.20.cs.9.speaker",
+          "textKey": "story.chapter_moonhill.step.20.cs.9.text",
+          "chars": [
+            {
+              "id": "zipi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "zipi_1"
+            },
+            {
+              "id": "dao",
+              "posX": 6,
+              "posY": 0,
+              "emotion": "stop7",
+              "portrait": "다오_08"
+            },
+            {
+              "id": "dizini",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "디지니_01"
+            },
+            {
+              "id": "bazzi",
+              "posX": 7.5,
+              "posY": 0,
+              "emotion": "normal",
+              "portrait": "배찌_01"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

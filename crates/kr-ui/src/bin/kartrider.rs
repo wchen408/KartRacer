@@ -1225,7 +1225,7 @@ impl App {
                 OnlineEvent::LoggedIn { token, profile } => {
                     self.saved_session.token = token.clone();
                     self.saved_session.username = profile.username.clone();
-                    self.saved_session.lang_zh = sess.menu.lang_zh;
+                    self.saved_session.lang = sess.menu.lang.clone();
                     if let Some(ref mut online) = self.online {
                         self.saved_session.server_url = online.server_url.clone();
                         online.token = Some(token.clone());
@@ -1393,12 +1393,7 @@ impl App {
                     });
                 } else {
                     sess.menu.status_error = Some(
-                        if sess.menu.lang_zh {
-                            "未连接到服务器，请点击重连或重新登录"
-                        } else {
-                            "NOT CONNECTED TO SERVER — CLICK RECONNECT OR SIGN IN"
-                        }
-                        .into(),
+                        kr_ui::ui_i18n::t(&sess.menu.lang, "ui.err.not_connected").into(),
                     );
                 }
             }
@@ -1695,8 +1690,10 @@ impl App {
                 sess.menu.screen = MenuScreen::Lobby;
                 sess.sync_bgm_for_stage();
             }
-            MenuAction::SetLang(zh) => {
-                self.saved_session.lang_zh = zh;
+            MenuAction::SetLang(lang) => {
+                let canon = kr_ui::ui_i18n::normalize_lang(&lang).to_string();
+                kr_ui::ui_i18n::set_hud_lang(&canon);
+                self.saved_session.lang = canon;
                 save_saved_session(&self.saved_session);
             }
             MenuAction::SetAudio {
@@ -1825,7 +1822,8 @@ impl ApplicationHandler for App {
         .expect("boot KartRiderSession");
         if self.start_in_room_ui {
             session.menu.open = true;
-            session.menu.lang_zh = self.saved_session.lang_zh;
+            session.menu.lang = self.saved_session.lang.clone();
+            kr_ui::ui_i18n::set_hud_lang(&session.menu.lang);
             if let Some(ref online) = self.online {
                 session.menu.login_server_label = server_host_label(&online.server_url);
                 session.menu.login_username = self.saved_session.username.clone();

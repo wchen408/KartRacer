@@ -2,6 +2,7 @@
 //! (`GoItem*`), AI spline racers (`GoAiKart` / `GoTrackAiKart`), and race stages (`TimeAttackStage`).
 
 pub mod ai;
+pub mod campaign_i18n;
 pub mod course;
 pub mod items;
 pub mod kart_catalog;
@@ -11,6 +12,7 @@ pub mod stage;
 pub mod story;
 
 pub use ai::AiKart;
+pub use campaign_i18n::campaign_locales;
 pub use course::{
     BlackPlane, CourseGraph, CourseSection, CourseStepEvents, KartCourseProgress, OutOfTrackTri,
     TrackCatalog, TrackMeta, WarpCameraRig, WarpConfig,
@@ -22,8 +24,8 @@ pub use items::{
 };
 pub use kart_catalog::{KartCatalog, KartEntry};
 pub use license::{
-    LICENSE_TIERS, LicenseCatalog, LicenseExamSpec, LicenseTierMeta, LicenseTipSlide,
-    license_tier_label_cn, license_tier_short_en,
+    LicenseCatalog, LicenseExamSpec, LicenseLevelMeta, LicenseRivalTemplate, LicenseTierMeta,
+    LicenseTipSlide, PracticeKartRules,
 };
 pub use mission::{
     ActiveMission, MissionConfig, MissionKind, MissionOutcome, MissionRivalSpec,
@@ -33,8 +35,8 @@ pub use stage::{
     RemoteKart, RemoteKartConfig, SPEED_TEAM_POINTS, TeamId, WarpPhase, speed_team_points_for_rank,
 };
 pub use story::{
-    CutsceneChar, CutsceneFrame, MapTileSpec, StoryCatalog, StoryChapterSpec, StoryRoadSegment,
-    StoryStepSpec,
+    CutsceneChar, CutsceneFrame, CutsceneFrameSpec, MapTileSpec, StoryCatalog, StoryChapterSpec,
+    StoryRivalTemplate, StoryRoadSegment, StoryStepSpec,
 };
 
 pub fn crate_ready() -> bool {

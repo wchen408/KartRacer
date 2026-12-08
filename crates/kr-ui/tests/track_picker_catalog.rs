@@ -90,9 +90,9 @@ fn track_picker_has_zero_duplicates_and_restores_classic_maps() {
         for &id in &ids {
             assert!(seen_ids.insert(id.to_ascii_lowercase()), "duplicate ID {id} in {mode:?}");
             if kr_ui::menu_ui::is_random_track_id(id) {
-                let zh = track_display_label(id, "", true);
+                let zh = track_display_label(id, "", "zh-CN");
                 assert_eq!(zh, "随机赛道");
-                assert_eq!(track_display_label(id, "", false), "ALL RANDOM");
+                assert_eq!(track_display_label(id, "", "en"), "ALL RANDOM");
                 continue;
             }
             let m = cat.get(id).expect("meta");
@@ -102,10 +102,10 @@ fn track_picker_has_zero_duplicates_and_restores_classic_maps() {
                 "track {id} has gameType={} in mode {mode:?}",
                 m.game_type
             );
-            let zh = track_display_label(id, &m.display_name, true);
+            let zh = track_display_label(id, &m.display_name, "zh-CN");
             let zh_norm: String = zh.chars().filter(|c| !c.is_whitespace()).collect();
             by_zh_norm.entry(zh_norm).or_default().push(format!("{id}({zh})"));
-            let en = track_display_label(id, &m.display_name, false);
+            let en = track_display_label(id, &m.display_name, "en");
             by_en.entry(en).or_default().push(id.to_string());
         }
         let zh_dups: Vec<_> = by_zh_norm.into_iter().filter(|(_, v)| v.len() > 1).collect();
@@ -190,7 +190,7 @@ fn track_picker_has_zero_duplicates_and_restores_classic_maps() {
         }
     }
     for &t in &speed_themes {
-        for ch in theme_tab_label(t, true).chars() {
+        for ch in theme_tab_label(t, "zh-CN").chars() {
             assert!(ch.is_ascii() || cjk_slot(ch).is_some());
         }
     }

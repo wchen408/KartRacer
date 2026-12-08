@@ -354,6 +354,13 @@ def main() -> None:
             f'from "{campaign_in.resolve()}"',
             app_patched,
         )
+    i18n_in = web_dir / "i18n.js"
+    if i18n_in.is_file():
+        app_patched = re.sub(
+            r'from\s+["\']\./i18n\.js(?:\?[^"\']*)?["\']',
+            f'from "{i18n_in.resolve()}"',
+            app_patched,
+        )
     if args.dev_debug_hooks:
         print("[WARN] Injecting LOCAL-ONLY dev_debug_hooks bridge into staged app & worker (DO NOT SHIP!)")
         app_patched = app_patched.replace(

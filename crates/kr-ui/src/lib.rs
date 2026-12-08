@@ -1405,7 +1405,7 @@ mod tests {
         };
 
         // 1) Classic EN (`cotton7`, `LAPS/TIME/BEST` + `LUCCI` + `km/h`)
-        super::ui_i18n::set_hud_lang_zh(false);
+        super::ui_i18n::set_hud_lang("en");
         let mut cfg = RaceConfig {
             track_id: "village_R01".into(),
             mode: GameMode::SpeedIndi,
@@ -1432,7 +1432,7 @@ mod tests {
         assert!(classic_en.exists());
 
         // 2) Classic CN (`cotton7`, `圈数/时间/最佳` + `金币` + `km/h`, boosting)
-        super::ui_i18n::set_hud_lang_zh(true);
+        super::ui_i18n::set_hud_lang("zh-CN");
         session.world.player.trigger_boost(3000, kr_physics::BoostKind::Normal);
         for _ in 0..25 {
             session.step_frame(16, gas, &gpu);
@@ -1457,7 +1457,7 @@ mod tests {
         assert!(cotton_png.exists());
 
         // 4) `Bike` (`bike1` — bolted black motorcycle cluster + electric cyan digits + 65% N2O C-arc)
-        super::ui_i18n::set_hud_lang_zh(false);
+        super::ui_i18n::set_hud_lang("en");
         cfg.kart_folder = Some("bike1".into());
         session.reload_race(&gpu, cfg.clone(), CLASSIC_ASPECT).expect("reload bike1");
         assert_eq!(session.player_tachometer_kind(), TachometerKind::Bike);
@@ -1471,7 +1471,7 @@ mod tests {
         assert!(bike_png.exists());
 
         // 5) `Pylon` + Z7 `zero5` Normal N2O (`lodi6_Z7ventus` — chrome flame cluster + Z7 supersonic plasma jets!)
-        super::ui_i18n::set_hud_lang_zh(true);
+        super::ui_i18n::set_hud_lang("zh-CN");
         cfg.kart_folder = Some("lodi6_Z7ventus".into());
         session.reload_race(&gpu, cfg.clone(), CLASSIC_ASPECT).expect("reload lodi6_Z7ventus");
         assert_eq!(session.player_tachometer_kind(), TachometerKind::Pylon);
@@ -1520,7 +1520,7 @@ mod tests {
         assert!(z7_team_png.exists());
 
         // Restore default CN HUD language
-        super::ui_i18n::set_hud_lang_zh(true);
+        super::ui_i18n::set_hud_lang("zh-CN");
     }
 
     #[test]
@@ -2524,7 +2524,7 @@ mod tests {
             KartRiderSession::boot(&gpu, vfs, data_dir.parent(), cfg, CLASSIC_ASPECT, false)
                 .expect("boot");
         session.menu.open = true;
-        session.menu.lang_zh = true;
+        session.menu.lang = "zh-CN".to_string();
         session.menu.screen = crate::menu_ui::MenuScreen::Login;
         session.menu.login_server_label = "play.popkart.top".to_string();
         session.menu.login_username = "皮蛋车手".to_string();

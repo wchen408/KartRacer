@@ -28,7 +28,7 @@ use crate::overlay_builder::UiTextures;
 use crate::ui_i18n::{
     char_display_name, char_store_desc, glove_rank_label, kart_display_name,
     kart_display_name_for_id, kart_store_desc,
-    license_short_label, theme_tab_label, tr, track_display_label,
+    is_cjk_lang, license_short_label, normalize_lang, t, t_fmt, theme_tab_label, track_display_label,
 };
 
 pub const RANDOM_TRACK_ID: &str = "random";
@@ -45,29 +45,6 @@ pub const MODES: [GameMode; 4] = [
     GameMode::ItemTeam,
 ];
 
-/// Shipped core characters (available immediately on both native & WASM without extra downloads).
-pub const CORE_CHARACTERS: [(&str, &str, [f32; 4]); 8] = [
-    ("dao", "DAO", [0.06, 0.52, 0.98, 1.0]),
-    ("bazzi", "BAZZI", [0.92, 0.16, 0.20, 1.0]),
-    ("dizni", "DIZNI", [0.96, 0.34, 0.66, 1.0]),
-    ("marid", "MARID", [0.88, 0.18, 0.44, 1.0]),
-    ("mos", "MOS", [0.16, 0.72, 0.28, 1.0]),
-    ("ethi", "ETHI", [0.10, 0.68, 0.88, 1.0]),
-    ("uni", "UNI", [0.96, 0.56, 0.10, 1.0]),
-    ("kaphae", "KAPHAE", [0.56, 0.32, 0.86, 1.0]),
-];
-
-pub const TRACK_THEMES: [&str; 34] = [
-    "ALL",
-    // Page 1 (classic favorites)
-    "VILLAGE", "FOREST", "DESERT", "ICE", "TOMB", "MINE", "NORTHEU", "FACTORY", "PIRATE", "CHINA",
-    // Page 2 (classic + world tour)
-    "CASTLE", "MOONHILL", "GOLD", "FAIRY", "NYMPH", "BEACH", "WKC", "WORLD", "JURASSIC", "NEMO",
-    // Page 3 (modern epic themes)
-    "SWORD", "ABYSS", "GOD", "OLYMPOS", "CAMELOT", "FENGSHEN", "MAPLE", "MABI", "BRODI", "MECHANIC",
-    // Page 4 (extra themes)
-    "STEAM", "TRANSFORMER", "PARK",
-];
 const THEMES_PER_PAGE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +144,7 @@ pub enum MenuAction {
         password: String,
     },
     ContinueOffline,
-    SetLang(bool),
+    SetLang(String),
     SetAudio {
         master_pct: u8,
         bgm_pct: u8,
@@ -183,7 +160,7 @@ enum MenuHitAction {
     // Native Login screen actions
     LoginFocusUser,
     LoginFocusPass,
-    LoginSetLang(bool),
+    LoginSetLang(String),
     LoginSubmit,
     LoginOffline,
     // Lobby actions
@@ -309,7 +286,7 @@ pub struct MenuState {
     pub race_pause_open: bool,
     pub race_pause_is_mp: bool,
     /// Global UI language: `true` = Simplified Chinese (default), `false` = English.
-    pub lang_zh: bool,
+    pub lang: String,
 
     // Control-plane network & stateful account data (populated by native or WASM client)
     pub server_connected: bool,
@@ -375,16 +352,17 @@ impl MenuState {
             .position(|k| k.kart_id == 114 || k.folder.eq_ignore_ascii_case("cotton7"))
             .unwrap_or(0);
 
-        let mut characters: Vec<String> = CORE_CHARACTERS
-            .iter()
-            .map(|(id, _, _)| (*id).to_string())
-            .collect();
+        let char_cat = kr_store::character_catalog();
+        let mut characters: Vec<String> = char_cat.core_ids().map(str::to_string).collect();
         if let Some(v) = vfs {
-            for extra in ["neo", "brodi", "lodumani", "taki"] {
-                if v.read(&format!("KartRider/character/{extra}/model.1s")).is_ok()
-                    && !characters.iter().any(|c| c.eq_ignore_ascii_case(extra))
+            for ch in &char_cat.characters {
+                if !ch.core
+                    && ch.preload_face
+                    && v.read(&format!("KartRider/character/{}/model.1s", ch.id))
+                        .is_ok()
+                    && !characters.iter().any(|c| c.eq_ignore_ascii_case(&ch.id))
                 {
-                    characters.push(extra.to_string());
+                    characters.push(ch.id.clone());
                 }
             }
         }
@@ -436,7 +414,7 @@ impl MenuState {
             race_loaded: true,
             race_pause_open: false,
             race_pause_is_mp: false,
-            lang_zh: true,
+            lang: "zh-CN".to_string(),
             server_connected: false,
             lobby_rooms: Vec::new(),
             room_snapshot: None,
@@ -544,49 +522,25 @@ impl MenuState {
         if req == 0 {
             return None;
         }
-        let zh = self.lang_zh;
+        let lang = self.lang.as_str();
         if !self.can_enter_speed_channel(canon) {
             return Some(match (canon, for_join) {
-                (SPEED_CHANNEL_L2, true) => tr(
-                    zh,
-                    "进入 L2 高速频道要求 L2 驾照，请考取驾照后加入",
-                    "L2 LICENSE REQUIRED TO JOIN L2 FAST CHANNEL - PASS EXAMS FIRST",
-                )
+                (SPEED_CHANNEL_L2, true) => t(lang, "menu.l2_license_required_to_join_l2_fast_channe")
                 .to_string(),
-                (SPEED_CHANNEL_L2, false) => tr(
-                    zh,
-                    "切换至 L2 高速频道要求 L2 驾照，请考取驾照",
-                    "L2 LICENSE REQUIRED TO SWITCH TO L2 FAST CHANNEL",
-                )
+                (SPEED_CHANNEL_L2, false) => t(lang, "menu.l2_license_required_to_switch_to_l2_fast_c")
                 .to_string(),
-                (_, true) => tr(
-                    zh,
-                    "进入 L1 极速频道要求 L1 驾照，请考取驾照后加入",
-                    "L1 LICENSE REQUIRED TO JOIN L1 PRO CHANNEL - PASS EXAMS FIRST",
-                )
+                (_, true) => t(lang, "menu.l1_license_required_to_join_l1_pro_channel")
                 .to_string(),
-                (_, false) => tr(
-                    zh,
-                    "切换至 L1 极速频道要求 L1 驾照，请考取驾照",
-                    "L1 LICENSE REQUIRED TO SWITCH TO L1 PRO CHANNEL",
-                )
+                (_, false) => t(lang, "menu.l1_license_required_to_switch_to_l1_pro_ch")
                 .to_string(),
             });
         }
         if !for_join && !self.room_unlicensed_members_for_channel(canon).is_empty() {
             return Some(if canon == SPEED_CHANNEL_L2 {
-                tr(
-                    zh,
-                    "房间内玩家未达 L2 驾照要求，不可切换至 L2 高速",
-                    "ROOM MEMBER(S) LACK L2 LICENSE FOR L2 FAST CHANNEL",
-                )
+                t(lang, "menu.room_member_s_lack_l2_license_for_l2_fast")
                 .to_string()
             } else {
-                tr(
-                    zh,
-                    "房间内玩家未达 L1 驾照要求，不可切换至 L1 极速",
-                    "ROOM MEMBER(S) LACK L1 LICENSE FOR L1 PRO CHANNEL",
-                )
+                t(lang, "menu.room_member_s_lack_l1_license_for_l1_pro_c")
                 .to_string()
             });
         }
@@ -939,7 +893,7 @@ impl MenuState {
     }
 
     /// Theme filter tabs available for the current room mode (`"ALL"` plus every theme in
-    /// `TRACK_THEMES` that has at least one track matching Speed vs Item mode).
+    /// `content/catalog/themes.json` that has at least one track matching Speed vs Item mode).
     pub fn active_track_themes(&self) -> Vec<&'static str> {
         let want_item = self.current_mode().is_item_mode();
         let has_mode_tracks = self
@@ -947,15 +901,17 @@ impl MenuState {
             .iter()
             .enumerate()
             .any(|(i, _)| self.is_track_item(i) == want_item);
-        let mut out = vec![TRACK_THEMES[0]];
-        for &theme in TRACK_THEMES.iter().skip(1) {
+        let theme_ids = &kr_store::theme_catalog().theme_ids;
+        let first = theme_ids.first().map(String::as_str).unwrap_or("ALL");
+        let mut out = vec![first];
+        for theme in theme_ids.iter().skip(1) {
             let prefix = format!("{}_", theme.to_ascii_lowercase());
             let any = self.track_ids.iter().enumerate().any(|(i, id)| {
                 (!has_mode_tracks || self.is_track_item(i) == want_item)
                     && id.to_ascii_lowercase().starts_with(&prefix)
             });
             if any {
-                out.push(theme);
+                out.push(theme.as_str());
             }
         }
         out
@@ -1009,10 +965,7 @@ impl MenuState {
             .enumerate()
             .any(|(i, _)| self.is_track_item(i) == want_item);
         let themes = self.active_track_themes();
-        let theme = themes
-            .get(self.track_theme_idx)
-            .copied()
-            .unwrap_or(TRACK_THEMES[0]);
+        let theme = themes.get(self.track_theme_idx).copied().unwrap_or("ALL");
         if theme == "ALL" {
             let mut out = Vec::with_capacity(self.track_ids.len() + 1);
             out.push(RANDOM_TRACK_ID);
@@ -1824,9 +1777,10 @@ impl MenuState {
                 self.chat_caret_s = 0.0;
                 None
             }
-            MenuHitAction::LoginSetLang(zh) => {
-                self.lang_zh = zh;
-                Some(MenuAction::SetLang(zh))
+            MenuHitAction::LoginSetLang(lang) => {
+                let canon = normalize_lang(&lang).to_string();
+                self.lang = canon.clone();
+                Some(MenuAction::SetLang(canon))
             }
             MenuHitAction::LoginSubmit => {
                 if self.login_busy {
@@ -1836,7 +1790,7 @@ impl MenuState {
                 if username.is_empty() {
                     self.login_focus_password = false;
                     self.login_error = Some(
-                        tr(self.lang_zh, "请输入车手昵称", "PLEASE ENTER A DRIVER NAME").into(),
+                        t(&self.lang, "menu.please_enter_a_driver_name").into(),
                     );
                     return None;
                 }
@@ -1891,7 +1845,7 @@ impl MenuState {
             MenuHitAction::RefreshRooms => Some(MenuAction::RefreshRooms),
             MenuHitAction::ReconnectServer => {
                 self.status_error = None;
-                self.status_notice = Some(tr(self.lang_zh, "正在重新连接服务器...", "RECONNECTING TO SERVER...").into());
+                self.status_notice = Some(t(&self.lang, "menu.reconnecting_to_server").into());
                 Some(MenuAction::ReconnectServer)
             }
             MenuHitAction::SignOut => {
@@ -1911,11 +1865,13 @@ impl MenuState {
                         return None;
                     }
                     if room.player_count >= room.max_players {
-                        self.status_error = Some(if self.lang_zh {
-                            format!("房间 {} 已满 ({}/{})", room.room_code, room.player_count, room.max_players)
-                        } else {
-                            format!("ROOM {} IS FULL ({}/{})", room.room_code, room.player_count, room.max_players)
-                        });
+                        let cur_s = room.player_count.to_string();
+                        let max_s = room.max_players.to_string();
+                        self.status_error = Some(t_fmt(
+                            &self.lang,
+                            "menu.fmt.room_full",
+                            &[("code", &room.room_code), ("cur", &cur_s), ("max", &max_s)],
+                        ));
                         return None;
                     }
                 }
@@ -1930,17 +1886,19 @@ impl MenuState {
                         .is_some_and(|s| s.phase != NetRoomPhase::Lobby)
                     {
                         self.status_error = Some(
-                            tr(self.lang_zh, "当前比赛进行中", "MATCH ALREADY IN PROGRESS").into(),
+                            t(&self.lang, "menu.match_already_in_progress").into(),
                         );
                         return None;
                     }
                     let (ready, total) = self.ready_guest_counts();
                     if ready < total {
-                        self.status_error = Some(if self.lang_zh {
-                            format!("请等待所有玩家准备就绪 ({ready}/{total})")
-                        } else {
-                            format!("ALL PLAYERS MUST PRESS READY FIRST ({ready}/{total} READY)")
-                        });
+                        let r_s = ready.to_string();
+                        let t_s = total.to_string();
+                        self.status_error = Some(t_fmt(
+                            &self.lang,
+                            "menu.fmt.wait_ready",
+                            &[("ready", &r_s), ("total", &t_s)],
+                        ));
                         None
                     } else {
                         Some(MenuAction::StartRace)
@@ -1960,7 +1918,7 @@ impl MenuState {
             MenuHitAction::OpenTrackPicker => {
                 if !self.is_room_owner() {
                     self.status_error = Some(
-                        tr(self.lang_zh, "仅房主可以更换赛道", "ONLY ROOM OWNER CAN CHANGE TRACK").into(),
+                        t(&self.lang, "menu.only_room_owner_can_change_track").into(),
                     );
                     return None;
                 }
@@ -1994,11 +1952,7 @@ impl MenuState {
             MenuHitAction::OpenChannelPicker => {
                 if !self.is_room_owner() {
                     self.status_error = Some(
-                        tr(
-                            self.lang_zh,
-                            "仅房主可以切换频道",
-                            "ONLY ROOM OWNER CAN CHANGE CHANNEL",
-                        )
+                        t(&self.lang, "menu.only_room_owner_can_change_channel")
                         .into(),
                     );
                     return None;
@@ -2163,11 +2117,7 @@ impl MenuState {
                 if let Some(k) = self.karts.get(idx).cloned() {
                     if !self.owns_kart(k.kart_id) {
                         self.status_error = Some(
-                            tr(
-                                self.lang_zh,
-                                "未拥有 · 点击购买解锁",
-                                "NOT OWNED · CLICK BUY TO UNLOCK",
-                            )
+                            t(&self.lang, "menu.not_owned_click_buy_to_unlock")
                             .into(),
                         );
                         return None;
@@ -2227,11 +2177,7 @@ impl MenuState {
             MenuHitAction::PickSpeedChannel(speed_type) => {
                 if !self.is_room_owner() {
                     self.status_error = Some(
-                        tr(
-                            self.lang_zh,
-                            "仅房主可以切换频道",
-                            "ONLY ROOM OWNER CAN CHANGE CHANNEL",
-                        )
+                        t(&self.lang, "menu.only_room_owner_can_change_channel")
                         .into(),
                     );
                     return None;
@@ -2538,34 +2484,23 @@ fn draw_speech_bubble(
 }
 
 fn char_sig_color(char_name: &str) -> [f32; 4] {
-    for &(id, _, col) in &CORE_CHARACTERS {
-        if id.eq_ignore_ascii_case(char_name) {
-            return col;
-        }
-    }
-    match char_name.to_ascii_lowercase().as_str() {
-        "neo" => [0.02, 0.54, 0.99, 1.0],
-        "brodi" => [0.22, 0.56, 0.34, 1.0],
-        "lodumani" => [0.84, 0.24, 0.14, 1.0],
-        "taki" => [0.36, 0.72, 0.96, 1.0],
-        _ => [0.10, 0.50, 0.95, 1.0],
-    }
+    kr_store::character_catalog().signature_color(char_name)
 }
 
-fn speed_label(speed_type: u8, zh: bool) -> &'static str {
+fn speed_label(speed_type: u8, lang: &str) -> &'static str {
     match canonical_speed_type(speed_type) {
-        SPEED_CHANNEL_ROOKIE => tr(zh, "初级频道", "S1 ROOKIE"),
-        SPEED_CHANNEL_L2 => tr(zh, "L2 高速", "L2 FAST"),
-        _ => tr(zh, "L1 极速", "L1 PRO"),
+        SPEED_CHANNEL_ROOKIE => t(lang, "menu.s1_rookie"),
+        SPEED_CHANNEL_L2 => t(lang, "menu.l2_fast"),
+        _ => t(lang, "menu.l1_pro"),
     }
 }
 
-fn mode_label(mode: &str, zh: bool) -> &'static str {
+fn mode_label(mode: &str, lang: &str) -> &'static str {
     match mode.trim().to_ascii_lowercase().as_str() {
-        "speedteam" | "speed_team" => tr(zh, "组队竞速", "SPEED TEAM"),
-        "item" | "itemindi" | "item_indi" => tr(zh, "个人道具", "ITEM SOLO"),
-        "itemteam" | "item_team" => tr(zh, "组队道具", "ITEM TEAM"),
-        _ => tr(zh, "个人竞速", "SPEED SOLO"),
+        "speedteam" | "speed_team" => t(lang, "menu.speed_team"),
+        "item" | "itemindi" | "item_indi" => t(lang, "menu.item_solo"),
+        "itemteam" | "item_team" => t(lang, "menu.item_team"),
+        _ => t(lang, "menu.speed_solo"),
     }
 }
 
@@ -2800,11 +2735,11 @@ pub fn append_race_pause_popup_quads(
         vp.l(8.0),
         [0.78, 0.78, 0.80, 1.0],
     );
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let dlg_title = if menu.race_pause_is_mp {
-        tr(zh, "比赛菜单", "RACE MENU")
+        t(lang, "menu.race_menu")
     } else {
-        tr(zh, "暂停菜单", "MENU")
+        t(lang, "menu.menu")
     };
     draw_hd_text_center(
         q,
@@ -2839,7 +2774,7 @@ pub fn append_race_pause_popup_quads(
             vp.x(px + pw * 0.5),
             vp.y(py + 44.0),
             vp.l(10.5),
-            tr(zh, "多人比赛实时进行中", "RACE CONTINUES LIVE"),
+            t(lang, "menu.race_continues_live"),
             [0.24, 0.30, 0.42, 1.0],
         );
         draw_pill_button(
@@ -2853,7 +2788,7 @@ pub fn append_race_pause_popup_quads(
             pw - 44.0,
             32.0,
             tex.hd.pill_blue,
-            tr(zh, "继续比赛", "RESUME RACE"),
+            t(lang, "menu.resume_race"),
             12.0,
             None,
             MenuHitAction::CloseRacePausePopup,
@@ -2869,7 +2804,7 @@ pub fn append_race_pause_popup_quads(
             pw - 44.0,
             32.0,
             tex.hd.pill_red,
-            tr(zh, "退出比赛", "LEAVE RACE"),
+            t(lang, "menu.leave_race"),
             12.0,
             None,
             MenuHitAction::RacePauseForfeit,
@@ -2883,13 +2818,13 @@ pub fn append_race_pause_popup_quads(
         (
             px + 20.0,
             tex.hd.icon_retry,
-            tr(zh, "重新挑战", "RETRY"),
+            t(lang, "menu.retry"),
             MenuHitAction::RacePauseRetry,
         ),
         (
             px + 120.0,
             tex.hd.icon_return_room,
-            tr(zh, "返回房间", "TO ROOM"),
+            t(lang, "menu.to_room"),
             MenuHitAction::RacePauseReturnToRoom,
         ),
     ];
@@ -2968,7 +2903,7 @@ fn build_login_screen(
     tex: &UiTextures,
     vp: &Vp,
 ) {
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
 
     // 1) Full-bleed aspect-cover Boom Hill login artwork (slight right-weighted crop keeps Dao
     //    unobstructed on the left while framing the right login-panel backdrop cleanly!)
@@ -3048,9 +2983,17 @@ fn build_login_screen(
         vp.l(10.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-    // Language toggle pills
-    for &(is_zh_opt, lbl, lx) in &[(true, "中文", cx + 16.0), (false, "EN", cx + 64.0)] {
-        let active = menu.lang_zh == is_zh_opt;
+    // Language toggle pills (driven by `content/locales/index.json`)
+    for (idx, meta) in crate::ui_i18n::ui_locales().locales().iter().enumerate() {
+        let lx = cx + 16.0 + (idx as f32) * 48.0;
+        let lbl = if meta.code == "zh-CN" {
+            "中文"
+        } else if meta.code == "en" {
+            "EN"
+        } else {
+            meta.code.as_str()
+        };
+        let active = normalize_lang(&menu.lang) == meta.code;
         let rect = vp.rect(lx, cy + 12.0, 42.0, 24.0);
         let hov = menu.is_rect_hovered(rect);
         let fill = if active {
@@ -3076,7 +3019,7 @@ fn build_login_screen(
         );
         hits.push(UiHitBox {
             rect,
-            action: MenuHitAction::LoginSetLang(is_zh_opt),
+            action: MenuHitAction::LoginSetLang(meta.code.clone()),
         });
     }
     // Right-aligned server host label
@@ -3107,7 +3050,7 @@ fn build_login_screen(
         vp.x(fx),
         vp.y(cy + 58.0),
         vp.l(12.0),
-        tr(zh, "车手昵称", "DRIVER NAME"),
+        t(lang, "menu.driver_name"),
         [0.08, 0.16, 0.30, 1.0],
     );
     let user_rect = vp.rect(fx, cy + 78.0, fw, 36.0);
@@ -3132,9 +3075,9 @@ fn build_login_screen(
     ));
     if menu.login_username.is_empty() {
         let ph = if user_focused && blink_on {
-            tr(zh, "| 请输入昵称", "| Enter nickname")
+            t(lang, "menu.enter_nickname")
         } else {
-            tr(zh, "请输入昵称", "Enter nickname")
+            t(lang, "menu.enter_nickname_2")
         };
         draw_hd_text(
             q,
@@ -3173,7 +3116,7 @@ fn build_login_screen(
         vp.x(fx),
         vp.y(cy + 128.0),
         vp.l(12.0),
-        tr(zh, "登录密码 (可选)", "PASSWORD (OPTIONAL)"),
+        t(lang, "menu.password_optional"),
         [0.08, 0.16, 0.30, 1.0],
     );
     let pass_rect = vp.rect(fx, cy + 148.0, fw, 36.0);
@@ -3198,9 +3141,9 @@ fn build_login_screen(
     ));
     if menu.login_password.is_empty() {
         let ph = if pass_focused && blink_on {
-            tr(zh, "| 可选", "| Optional")
+            t(lang, "menu.optional")
         } else {
-            tr(zh, "可选", "Optional")
+            t(lang, "menu.optional_2")
         };
         draw_hd_text(
             q,
@@ -3253,16 +3196,16 @@ fn build_login_screen(
             vp.x(cx + cw * 0.5),
             vp.y(cy + 195.0),
             vp.l(11.5),
-            tr(zh, "正在连接服务器...", "CONNECTING TO SERVER..."),
+            t(lang, "menu.connecting_to_server"),
             [0.10, 0.34, 0.72, 1.0],
         );
     }
 
     // 7) Primary Gold `进入游戏` button + Secondary Silver `离线单人` button
     let submit_lbl = if menu.login_busy {
-        tr(zh, "正在连接...", "CONNECTING...")
+        t(lang, "menu.connecting")
     } else {
-        tr(zh, "进入游戏", "ENTER GAME")
+        t(lang, "menu.enter_game")
     };
     draw_pill_button(
         q,
@@ -3291,7 +3234,7 @@ fn build_login_screen(
         fw,
         32.0,
         tex.hd.pill_silver,
-        tr(zh, "离线单人", "OFFLINE SOLO"),
+        t(lang, "menu.offline_solo"),
         12.5,
         None,
         MenuHitAction::LoginOffline,
@@ -3394,8 +3337,8 @@ fn draw_header_currency_chips(
     let chip_y = 16.0;
     let font_h = 10.5;
 
-    let zh = menu.lang_zh;
-    let rp_txt = format!("{} {}", tr(zh, "经验", "RP"), menu.rp);
+    let lang = menu.lang.as_str();
+    let rp_txt = format!("{} {}", t(lang, "menu.rp"), menu.rp);
     let rp_tw = measure_hd_text_for(tex.hd.ui_font, font_h, &rp_txt);
     let rp_w = (rp_tw + 20.0).max(50.0);
     let rp_x = 779.0 - rp_w;
@@ -3421,7 +3364,7 @@ fn draw_header_currency_chips(
         [0.95, 0.98, 1.0, 1.0],
     );
 
-    let lucci_txt = format!("{} {}", tr(zh, "金币", "LUCCI"), menu.lucci);
+    let lucci_txt = format!("{} {}", t(lang, "menu.lucci"), menu.lucci);
     let lucci_tw = measure_hd_text_for(tex.hd.ui_font, font_h, &lucci_txt);
     let coin_sz = 13.5;
     let lucci_w = (lucci_tw + coin_sz + 24.0).max(74.0);
@@ -3752,13 +3695,13 @@ fn build_lobby_screen(
     vp: &Vp,
 ) {
     // 1) Top Royal-Sapphire Header Bar (`y=12..42`) with centered title & glass LUCCI/RP chips
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let my_glove = menu.local_glove();
 
     let title = if menu.server_connected {
-        tr(zh, "游戏大厅", "MULTIPLAYER LOBBY")
+        t(lang, "menu.multiplayer_lobby")
     } else {
-        tr(zh, "游戏大厅 · 离线模式", "MULTIPLAYER LOBBY - OFFLINE")
+        t(lang, "menu.multiplayer_lobby_offline")
     };
     draw_hd_text_center(
         q,
@@ -3787,7 +3730,7 @@ fn build_lobby_screen(
         104.0,
         32.0,
         tex.hd.pill_gold,
-        tr(zh, "创建房间", "+ CREATE"),
+        t(lang, "menu.create"),
         10.6,
         None,
         MenuHitAction::CreateRoom,
@@ -3803,7 +3746,7 @@ fn build_lobby_screen(
         76.0,
         32.0,
         tex.hd.pill_blue,
-        tr(zh, "加入", "JOIN"),
+        t(lang, "menu.join"),
         10.6,
         None,
         MenuHitAction::OpenJoinCode,
@@ -3819,7 +3762,7 @@ fn build_lobby_screen(
         76.0,
         32.0,
         tex.hd.pill_blue,
-        tr(zh, "单人", "SOLO"),
+        t(lang, "menu.solo"),
         10.6,
         None,
         MenuHitAction::QuickSolo,
@@ -3835,7 +3778,7 @@ fn build_lobby_screen(
         104.0,
         32.0,
         tex.hd.pill_blue,
-        tr(zh, "故事模式", "STORY"),
+        t(lang, "menu.story"),
         10.8,
         Some(tex.hd.icon_flag),
         MenuHitAction::OpenStoryMode,
@@ -3851,7 +3794,7 @@ fn build_lobby_screen(
         106.0,
         32.0,
         tex.hd.pill_gold,
-        tr(zh, "驾照考试", "LICENSE"),
+        t(lang, "menu.license"),
         10.8,
         Some(tex.hd.icon_key),
         MenuHitAction::OpenLicenseExam,
@@ -3915,7 +3858,7 @@ fn build_lobby_screen(
         vp.l(9.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-    let room_hdr = format!("{} ({})", tr(zh, "房间列表", "ACTIVE ROOMS"), menu.lobby_rooms.len());
+    let room_hdr = format!("{} ({})", t(lang, "menu.active_rooms"), menu.lobby_rooms.len());
     draw_hd_text(
         q,
         tex.hd.ui_font,
@@ -3926,9 +3869,9 @@ fn build_lobby_screen(
         [1.0, 0.96, 0.70, 1.0],
     );
     let dir_hint = if menu.server_connected {
-        tr(zh, "点击房间即可加入", "CLICK A ROOM TO JOIN")
+        t(lang, "menu.click_a_room_to_join")
     } else {
-        tr(zh, "服务器未连接", "SERVER DISCONNECTED")
+        t(lang, "menu.server_disconnected")
     };
     draw_hd_text_right(
         q,
@@ -3986,17 +3929,13 @@ fn build_lobby_screen(
             vp.x(283.0),
             vp.y(224.0),
             vp.l(14.5),
-            tr(zh, "多人联机已断开", "MULTIPLAYER CONNECTION OFFLINE"),
+            t(lang, "menu.multiplayer_connection_offline"),
             [1.0, 0.88, 0.46, 1.0],
         );
         let sub = menu
             .status_error
             .as_deref()
-            .unwrap_or(tr(
-                zh,
-                "点击重新连接加入多人房间，或进入单人竞速。",
-                "CLICK RECONNECT TO REJOIN MULTIPLAYER, OR PLAY SOLO RACE.",
-            ));
+            .unwrap_or(t(lang, "menu.click_reconnect_to_rejoin_multiplayer_or_p"));
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
@@ -4017,7 +3956,7 @@ fn build_lobby_screen(
             140.0,
             34.0,
             tex.hd.pill_gold,
-            tr(zh, "重新连接", "RECONNECT"),
+            t(lang, "menu.reconnect"),
             12.0,
             None,
             MenuHitAction::ReconnectServer,
@@ -4033,7 +3972,7 @@ fn build_lobby_screen(
             140.0,
             34.0,
             tex.hd.pill_blue,
-            tr(zh, "单人竞速", "SOLO RACE"),
+            t(lang, "menu.solo_race"),
             12.0,
             Some(tex.hd.icon_flag),
             MenuHitAction::QuickSolo,
@@ -4073,7 +4012,7 @@ fn build_lobby_screen(
             vp.x(283.0),
             vp.y(236.0),
             vp.l(15.0),
-            tr(zh, "当前暂无公开房间", "NO OPEN ROOMS RIGHT NOW"),
+            t(lang, "menu.no_open_rooms_right_now"),
             [1.0, 1.0, 1.0, 1.0],
         );
         draw_hd_text_center(
@@ -4082,11 +4021,7 @@ fn build_lobby_screen(
             vp.x(283.0),
             vp.y(264.0),
             vp.l(10.5),
-            tr(
-                zh,
-                "创建房间邀请好友，或开启单人竞速练习",
-                "HOST A ROOM TO INVITE FRIENDS OR PRACTICE IN SOLO RACE",
-            ),
+            t(lang, "menu.host_a_room_to_invite_friends_or_practice"),
             [0.82, 0.93, 1.0, 0.96],
         );
         draw_pill_button(
@@ -4100,7 +4035,7 @@ fn build_lobby_screen(
             176.0,
             36.0,
             tex.hd.pill_gold,
-            tr(zh, "+ 创建新房间", "+ CREATE NEW ROOM"),
+            t(lang, "menu.create_new_room"),
             12.0,
             None,
             MenuHitAction::CreateRoom,
@@ -4163,7 +4098,7 @@ fn build_lobby_screen(
                     .get(&room.track_id)
                     .map(|m| m.display_name.as_str())
                     .unwrap_or("");
-                let track_lbl = track_display_label(&room.track_id, track_cn, zh);
+                let track_lbl = track_display_label(&room.track_id, track_cn, lang);
                 let top_line = format!("[{}] {}", room.room_code, trunc_str(&track_lbl, 11));
                 draw_hd_text(
                     q,
@@ -4176,9 +4111,9 @@ fn build_lobby_screen(
                 );
                 // Crisp glossy emerald `WAIT` or amber `RACE` pill badge on right of header strip
                 let (phase_txt, phase_pill) = match room.phase {
-                    NetRoomPhase::Lobby => (tr(zh, "等待中", "WAIT"), tex.hd.pill_emerald),
-                    NetRoomPhase::Loading => (tr(zh, "加载中", "LOAD"), tex.hd.pill_amber_tag),
-                    NetRoomPhase::Racing => (tr(zh, "比赛中", "RACE"), tex.hd.pill_amber_tag),
+                    NetRoomPhase::Lobby => (t(lang, "menu.wait"), tex.hd.pill_emerald),
+                    NetRoomPhase::Loading => (t(lang, "menu.load"), tex.hd.pill_amber_tag),
+                    NetRoomPhase::Racing => (t(lang, "menu.race"), tex.hd.pill_amber_tag),
                 };
                 draw_nine_slice(
                     q,
@@ -4205,7 +4140,7 @@ fn build_lobby_screen(
                 let bot_line = format!(
                     "{} | {} | {}/{}",
                     trunc_str(&room.owner_name.to_ascii_uppercase(), if can_enter_ch { 10 } else { 7 }),
-                    speed_label(room.speed_type, zh),
+                    speed_label(room.speed_type, lang),
                     room.player_count,
                     room.max_players
                 );
@@ -4224,9 +4159,9 @@ fn build_lobby_screen(
                 );
                 if !can_enter_ch {
                     let req_badge = if canonical_speed_type(room.speed_type) == SPEED_CHANNEL_L2 {
-                        tr(zh, "限 L2 驾照", "NEED L2")
+                        t(lang, "menu.need_l2")
                     } else {
-                        tr(zh, "限 L1 驾照", "NEED L1")
+                        t(lang, "menu.need_l1")
                     };
                     let bw = (measure_hd_text_for(tex.hd.ui_font, 8.6, req_badge) + 12.0).max(52.0);
                     let bx = sx + slot_w - bw - 10.0;
@@ -4252,7 +4187,7 @@ fn build_lobby_screen(
                         [1.0, 1.0, 1.0, 1.0],
                     );
                 } else if room.player_count >= room.max_players {
-                    let full_badge = tr(zh, "已满", "FULL");
+                    let full_badge = t(lang, "menu.full");
                     let bw = (measure_hd_text_for(tex.hd.ui_font, 8.6, full_badge) + 12.0).max(38.0);
                     let bx = sx + slot_w - bw - 10.0;
                     let by = sy + 47.0;
@@ -4319,7 +4254,7 @@ fn build_lobby_screen(
         vp.x(rx + rw * 0.5),
         vp.y(ry + 12.0),
         vp.l(12.2),
-        tr(zh, "我的车手与车库", "MY RIDER & GARAGE"),
+        t(lang, "menu.my_rider_garage"),
         [0.98, 0.99, 1.0, 1.0],
     );
 
@@ -4395,8 +4330,8 @@ fn build_lobby_screen(
         [1.0, 1.0, 1.0, 1.0],
     );
     let lic_lvl = menu.profile.as_ref().map(|p| p.license_level).unwrap_or(0);
-    let lic_short = license_short_label(lic_lvl, zh);
-    let glove_lbl = glove_rank_label(my_glove.label, zh);
+    let lic_short = license_short_label(lic_lvl, lang);
+    let glove_lbl = glove_rank_label(my_glove.label, lang);
     let rank_line = format!("LV.{} {} | {}", my_glove.level, trunc_str(&glove_lbl, 8), lic_short);
     draw_hd_text(
         q,
@@ -4453,8 +4388,8 @@ fn build_lobby_screen(
         ));
     }
     let rp_lbl = match my_glove.next_rp {
-        Some(next) => format!("{} {}/{}", tr(zh, "经验", "RP"), menu.rp, next),
-        None => format!("{} {} MAX", tr(zh, "经验", "RP"), menu.rp),
+        Some(next) => format!("{} {}/{}", t(lang, "menu.rp"), menu.rp, next),
+        None => format!("{} {} MAX", t(lang, "menu.rp"), menu.rp),
     };
     draw_hd_text(
         q,
@@ -4471,13 +4406,13 @@ fn build_lobby_screen(
         vp.x(st_x + st_w - 9.0),
         vp.y(st_y + 54.5),
         vp.l(9.5),
-        &format!("{} {}", tr(zh, "金币", "LUCCI"), menu.lucci),
+        &format!("{} {}", t(lang, "menu.lucci"), menu.lucci),
         [1.0, 0.88, 0.38, 1.0],
     );
     let loadout_line = format!(
         "{}  |  {}",
-        trunc_str(&char_display_name(&my_char, zh), 9),
-        trunc_str(&kart_display_name(&my_kart, zh), 12)
+        trunc_str(&char_display_name(&my_char, lang), 9),
+        trunc_str(&kart_display_name(&my_kart, lang), 12)
     );
     draw_hd_text_center(
         q,
@@ -4501,7 +4436,7 @@ fn build_lobby_screen(
         rw - 20.0,
         32.0,
         tex.hd.pill_blue,
-        tr(zh, "更换赛车", "CHANGE KART"),
+        t(lang, "menu.change_kart"),
         11.0,
         tex.icon_kart,
         MenuHitAction::OpenKartPicker,
@@ -4517,7 +4452,7 @@ fn build_lobby_screen(
         rw - 20.0,
         32.0,
         tex.hd.pill_blue,
-        tr(zh, "更换车手", "CHANGE RIDER"),
+        t(lang, "menu.change_rider"),
         11.0,
         tex.icon_char,
         MenuHitAction::OpenCharPicker,
@@ -4534,7 +4469,7 @@ fn build_lobby_screen(
             rw - 20.0,
             32.0,
             tex.hd.pill_gold,
-            tr(zh, "继续比赛", "RESUME RACE"),
+            t(lang, "menu.resume_race"),
             11.0,
             None,
             MenuHitAction::ResumeRace,
@@ -4551,7 +4486,7 @@ fn build_lobby_screen(
             rw - 20.0,
             32.0,
             tex.hd.pill_silver,
-            tr(zh, "修改昵称", "EDIT CALLSIGN"),
+            t(lang, "menu.edit_callsign"),
             10.5,
             None,
             MenuHitAction::OpenEditName,
@@ -4576,9 +4511,9 @@ fn build_lobby_screen(
             vp.y(ry + 424.0),
             vp.l(10.0),
             if menu.server_connected {
-                tr(zh, "在线 · 准备就绪", "ONLINE - READY TO RACE")
+                t(lang, "menu.online_ready_to_race")
             } else {
-                tr(zh, "离线 · 点击重连", "OFFLINE - CLICK RECONNECT")
+                t(lang, "menu.offline_click_reconnect")
             },
             if menu.server_connected {
                 [0.54, 1.0, 0.72, 1.0]
@@ -4605,11 +4540,7 @@ fn build_lobby_screen(
     } else if let Some(ref note) = menu.status_notice {
         note.clone()
     } else {
-        tr(
-            zh,
-            "创建房间联机对战，体验故事模式或考取驾照赢取金币与经验",
-            "HOST A ROOM, PLAY STORY MODE, OR EARN DRIVER LICENSES FOR LUCCI & RP",
-        )
+        t(lang, "menu.host_a_room_play_story_mode_or_earn_driver")
         .to_string()
     };
     let info_col = if menu.status_error.is_some() {
@@ -4636,7 +4567,7 @@ fn build_room_screen(
     tex: &UiTextures,
     vp: &Vp,
 ) {
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let is_owner = menu.is_room_owner();
     let is_ready = menu.local_is_ready();
 
@@ -4659,15 +4590,15 @@ fn build_room_screen(
     );
 
     let code_title = if let Some(ref snap) = menu.room_snapshot {
-        format!("{} [{}]", tr(zh, "房间", "ROOM"), snap.room_code)
+        format!("{} [{}]", t(lang, "menu.room"), snap.room_code)
     } else {
-        tr(zh, "单人房间", "SOLO ROOM").to_string()
+        t(lang, "menu.solo_room").to_string()
     };
     // Always display live `menu.current_mode_str()` and `menu.speed_type` (synced automatically on
     // every incoming `apply_room_snapshot` and updated immediately on frame 0 when the owner clicks
     // `CycleMode` / `PickSpeedChannel`, preventing any stale pill label desync!).
-    let mode_txt = mode_label(menu.current_mode_str(), zh);
-    let speed_txt = speed_label(menu.speed_type, zh);
+    let mode_txt = mode_label(menu.current_mode_str(), lang);
+    let speed_txt = speed_label(menu.speed_type, lang);
     let code_fh = 13.5;
     let tag_fh = 9.5;
     let code_w = measure_hd_text_for(tex.hd.ui_font, code_fh, &code_title);
@@ -4793,11 +4724,11 @@ fn build_room_screen(
 
     // 2) Left vertical KartRider labeled tool rail (`x=16..80`)
     let start_label = if is_owner {
-        tr(zh, "开始", "START")
+        t(lang, "menu.start")
     } else if is_ready {
-        tr(zh, "取消", "CANCEL")
+        t(lang, "menu.cancel")
     } else {
-        tr(zh, "准备", "READY")
+        t(lang, "menu.ready")
     };
     let start_icon = if is_owner {
         tex.icon_start
@@ -4835,7 +4766,7 @@ fn build_room_screen(
         tex,
         vp,
         124.0,
-        tr(zh, "赛道", "TRACK"),
+        t(lang, "menu.track"),
         tex.icon_track,
         RailPillStyle::Blue,
         MenuHitAction::OpenTrackPicker,
@@ -4847,7 +4778,7 @@ fn build_room_screen(
         tex,
         vp,
         198.0,
-        tr(zh, "赛车", "KART"),
+        t(lang, "menu.kart"),
         tex.icon_kart,
         RailPillStyle::Blue,
         MenuHitAction::OpenKartPicker,
@@ -4859,7 +4790,7 @@ fn build_room_screen(
         tex,
         vp,
         272.0,
-        tr(zh, "车手", "RIDER"),
+        t(lang, "menu.rider"),
         tex.icon_char,
         RailPillStyle::Blue,
         MenuHitAction::OpenCharPicker,
@@ -4871,7 +4802,7 @@ fn build_room_screen(
         tex,
         vp,
         346.0,
-        tr(zh, "模式", "MODE"),
+        t(lang, "menu.mode"),
         tex.icon_mode,
         RailPillStyle::Blue,
         MenuHitAction::CycleMode,
@@ -4914,9 +4845,9 @@ fn build_room_screen(
             vp.y(vy + 16.0),
             vp.l(13.0),
             if local_team == TeamId::Red {
-                tr(zh, "红队", "RED")
+                t(lang, "menu.red")
             } else {
-                tr(zh, "蓝队", "BLUE")
+                t(lang, "menu.blue")
             },
             [1.0, 1.0, 1.0, 1.0],
         );
@@ -4926,7 +4857,7 @@ fn build_room_screen(
             vp.x(vx + vw * 0.5),
             vp.y(vy + 35.0),
             vp.l(9.5),
-            tr(zh, "队伍", "TEAM"),
+            t(lang, "menu.team"),
             [1.0, 0.96, 0.78, 0.96],
         );
         draw_hd_text_center(
@@ -4935,7 +4866,7 @@ fn build_room_screen(
             vp.x(vx + vw * 0.5),
             vp.y(vy + 48.0),
             vp.l(8.0),
-            tr(zh, "点击切换", "SWITCH"),
+            t(lang, "menu.switch"),
             [0.92, 0.96, 1.0, 0.88],
         );
         hits.push(UiHitBox {
@@ -5168,7 +5099,7 @@ fn build_room_screen(
                 &peer.kart_folder,
                 true,
             );
-            let peer_kart_lbl = kart_display_name(&peer.kart_folder, zh);
+            let peer_kart_lbl = kart_display_name(&peer.kart_folder, lang);
             draw_hd_text_center(
                 q,
                 tex.hd.ui_font_clean,
@@ -5207,7 +5138,7 @@ fn build_room_screen(
                     vp.x(rx + rw * 0.5),
                     vp.y(ry + 201.0),
                     vp.l(10.0),
-                    tr(zh, "比赛中", "RACING"),
+                    t(lang, "menu.racing"),
                     [1.0, 1.0, 1.0, 1.0],
                 );
             } else if !peer.is_owner {
@@ -5229,7 +5160,7 @@ fn build_room_screen(
                         vp.x(rx + rw * 0.5),
                         vp.y(ry + 201.0),
                         vp.l(10.2),
-                        tr(zh, "已准备", "READY"),
+                        t(lang, "menu.ready_2"),
                         [1.0, 1.0, 1.0, 1.0],
                     );
                 } else {
@@ -5250,7 +5181,7 @@ fn build_room_screen(
                         vp.x(rx + rw * 0.5),
                         vp.y(ry + 201.0),
                         vp.l(9.5),
-                        tr(zh, "等待中", "WAITING"),
+                        t(lang, "menu.waiting"),
                         [0.24, 0.34, 0.50, 0.96],
                     );
                 }
@@ -5311,7 +5242,7 @@ fn build_room_screen(
             if is_owner && slot_hovered {
                 draw_hover_highlight_frame(q, vp, rx, ry, rw, rh, [0.24, 0.78, 1.0, 0.92]);
             }
-            let bot_name = format!("{} {}", tr(zh, "电脑", "AI BOT"), ai_seq + 1);
+            let bot_name = format!("{} {}", t(lang, "menu.ai_bot"), ai_seq + 1);
             let bot_nw = measure_hd_text_for(tex.hd.ui_font_clean, 11.2, &bot_name);
             let badge_w = 27.0;
             let total_w = bot_nw + 5.0 + badge_w;
@@ -5401,7 +5332,7 @@ fn build_room_screen(
                 vp.x(rx + rw * 0.5),
                 vp.y(ry + 34.0),
                 vp.l(11.8),
-                tr(zh, "空位", "OPEN"),
+                t(lang, "menu.open"),
                 [0.16, 0.28, 0.48, 1.0],
             );
             if is_owner {
@@ -5430,7 +5361,7 @@ fn build_room_screen(
                     vp.x(rx + rw * 0.5),
                     vp.y(btn_y + 4.4),
                     vp.l(10.2),
-                    tr(zh, "+ 添加电脑", "+ ADD AI"),
+                    t(lang, "menu.add_ai"),
                     [1.0, 1.0, 1.0, 1.0],
                 );
                 hits.push(UiHitBox {
@@ -5467,16 +5398,16 @@ fn build_room_screen(
     let track_label = track_display_label(
         cur_tid,
         meta.map(|m| m.display_name.as_str()).unwrap_or(""),
-        zh,
+        lang,
     );
     let track_hdr = if is_random {
         format!(
             "{}  |  {}",
             track_label,
             if menu.current_mode().is_item_mode() {
-                tr(zh, "全部道具赛道", "ALL ITEM TRACKS")
+                t(lang, "menu.all_item_tracks")
             } else {
-                tr(zh, "全部竞速赛道", "ALL SPEED TRACKS")
+                t(lang, "menu.all_speed_tracks")
             }
         )
     } else {
@@ -5487,7 +5418,7 @@ fn build_room_screen(
             "{}  |  {}{} {}",
             track_label,
             laps,
-            tr(zh, "圈", "L"),
+            t(lang, "menu.l"),
             stars
         )
     };
@@ -5553,7 +5484,7 @@ fn build_room_screen(
             vp.x(tx + tw * 0.5),
             vp.y(map_py + map_ph * 0.45),
             vp.l(14.0),
-            tr(zh, "点击选择赛道", "CLICK TO SELECT TRACK"),
+            t(lang, "menu.click_to_select_track"),
             [0.85, 0.94, 1.0, 1.0],
         );
     }
@@ -5571,15 +5502,15 @@ fn build_room_screen(
         let rec_line = match (pb_opt, top_opt) {
             (Some(pb), Some(top)) => format!(
                 "{} {} | #1 {} {}",
-                tr(zh, "个人", "PB"),
+                t(lang, "menu.pb"),
                 format_record_ms(pb),
                 format_record_ms(top.best_time_ms),
                 trunc_str(&top.username.to_ascii_uppercase(), 7)
             ),
-            (Some(pb), None) => format!("{}: {}", tr(zh, "我的最佳", "MY BEST"), format_record_ms(pb)),
+            (Some(pb), None) => format!("{}: {}", t(lang, "menu.my_best"), format_record_ms(pb)),
             (None, Some(top)) => format!(
                 "{}: {} ({})",
-                tr(zh, "全服纪录", "#1 RECORD"),
+                t(lang, "menu.1_record"),
                 format_record_ms(top.best_time_ms),
                 trunc_str(&top.username.to_ascii_uppercase(), 8)
             ),
@@ -5621,11 +5552,7 @@ fn build_room_screen(
             vp.l(1.4),
             [1.0, 0.78, 0.24, 0.94],
         ));
-        let wait_msg = tr(
-            zh,
-            "比赛进行中 · 完赛后加入下一轮",
-            "MATCH IN PROGRESS · WAITING FOR NEXT ROUND",
-        );
+        let wait_msg = t(lang, "menu.match_in_progress_waiting_for_next_round");
         let base_sz = 9.8f32;
         let est_w = measure_hd_text_for(tex.hd.ui_font, vp.l(base_sz), wait_msg);
         let max_w = vp.l(map_pw - 12.0);
@@ -5669,7 +5596,7 @@ fn build_room_screen(
             vp.x(ct_x + ct_w * 0.5),
             vp.y(ct_y + 5.0),
             vp.l(10.2),
-            tr(zh, "更换赛道", "CHANGE TRACK"),
+            t(lang, "menu.change_track"),
             [1.0, 1.0, 1.0, 1.0],
         );
         hits.push(UiHitBox {
@@ -5747,7 +5674,7 @@ fn build_room_screen(
             let placeholder = if let Some(ref err) = menu.status_error {
                 err.as_str()
             } else {
-                tr(zh, "输入聊天内容并按回车发送...", "TYPE A MESSAGE AND PRESS ENTER...")
+                t(lang, "menu.type_a_message_and_press_enter")
             };
             let ph_col = if menu.status_error.is_some() {
                 [0.78, 0.10, 0.14, 1.0]
@@ -5777,7 +5704,7 @@ fn build_room_screen(
         64.0,
         24.0,
         tex.hd.pill_blue,
-        tr(zh, "发送", "SEND"),
+        t(lang, "menu.send"),
         10.5,
         None,
         MenuHitAction::SendChatButton,
@@ -5875,7 +5802,7 @@ fn build_bottom_taskbar(
         [1.0, 1.0, 1.0, 1.0],
     ));
 
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     if menu.screen == MenuScreen::Room {
         draw_pill_button(
             q,
@@ -5888,7 +5815,7 @@ fn build_bottom_taskbar(
             78.0,
             24.0,
             tex.hd.pill_silver,
-            tr(zh, "< 返回大厅", "< LOBBY"),
+            t(lang, "menu.lobby"),
             10.2,
             None,
             MenuHitAction::LeaveToLobby,
@@ -5916,7 +5843,7 @@ fn build_bottom_taskbar(
             88.0,
             24.0,
             tex.hd.pill_red,
-            tr(zh, "退出登录", "SIGN OUT"),
+            t(lang, "menu.sign_out"),
             10.5,
             None,
             MenuHitAction::SignOut,
@@ -5924,11 +5851,11 @@ fn build_bottom_taskbar(
         let footer = if menu.server_connected {
             format!(
                 "{} {}",
-                tr(zh, "当前登录:", "SIGNED IN AS"),
+                t(lang, "menu.signed_in_as"),
                 menu.rider_name.to_ascii_uppercase()
             )
         } else {
-            tr(zh, "离线模式", "OFFLINE MODE").to_string()
+            t(lang, "menu.offline_mode").to_string()
         };
         draw_hd_text(
             q,
@@ -6001,14 +5928,14 @@ fn build_audio_popup(
         vp.l(8.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     draw_hd_text(
         q,
         tex.hd.ui_font,
         vp.x(px + 18.0),
         vp.y(py + 13.0),
         vp.l(11.5),
-        tr(zh, "音效设置", "SOUND ADJUSTMENT"),
+        t(lang, "menu.sound_adjustment"),
         [1.0, 1.0, 1.0, 1.0],
     );
     draw_pill_button(
@@ -6031,21 +5958,21 @@ fn build_audio_popup(
     let channels = [
         (
             0u8,
-            tr(zh, "总音量", "MASTER"),
+            t(lang, "menu.master"),
             menu.master_volume,
             !menu.audio_enabled,
             MenuHitAction::ToggleMasterMute,
         ),
         (
             1u8,
-            tr(zh, "音乐", "BGM"),
+            t(lang, "menu.bgm"),
             menu.bgm_volume,
             menu.bgm_muted || !menu.audio_enabled,
             MenuHitAction::ToggleBgmMute,
         ),
         (
             2u8,
-            tr(zh, "音效", "SFX"),
+            t(lang, "menu.sfx"),
             menu.sfx_volume,
             menu.sfx_muted || !menu.audio_enabled,
             MenuHitAction::ToggleSfxMute,
@@ -6120,9 +6047,9 @@ fn build_audio_popup(
         });
 
         let state_lbl = if muted {
-            tr(zh, "静音", "OFF")
+            t(lang, "menu.off")
         } else {
-            tr(zh, "开启", "ON")
+            t(lang, "menu.on")
         };
         draw_pill_button(
             q,
@@ -6187,38 +6114,26 @@ fn build_track_picker_modal(
         vp.l(10.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let active_themes = menu.active_track_themes();
     let theme_pages =
         ((active_themes.len().saturating_sub(1) + THEMES_PER_PAGE - 1) / THEMES_PER_PAGE).max(1);
     let cur_theme_page = menu.track_theme_page % theme_pages;
     let mode_count = menu.mode_track_count();
     let is_item_mode = menu.current_mode().is_item_mode();
-    let title_str = if zh {
-        format!(
-            "{} ({}) · 主题 {}/{}",
-            if is_item_mode {
-                "选择道具赛道"
-            } else {
-                "选择竞速赛道"
-            },
-            mode_count,
-            cur_theme_page + 1,
-            theme_pages
-        )
+    let mode_title = if is_item_mode {
+        t(lang, "menu.track_picker.item_mode")
     } else {
-        format!(
-            "{} ({}) · THEME {}/{}",
-            if is_item_mode {
-                "SELECT ITEM TRACK"
-            } else {
-                "SELECT SPEED TRACK"
-            },
-            mode_count,
-            cur_theme_page + 1,
-            theme_pages
-        )
+        t(lang, "menu.track_picker.speed_mode")
     };
+    let count_s = mode_count.to_string();
+    let page_s = (cur_theme_page + 1).to_string();
+    let pages_s = theme_pages.to_string();
+    let title_str = t_fmt(
+        lang,
+        "menu.fmt.track_picker_title",
+        &[("mode", mode_title), ("count", &count_s), ("page", &page_s), ("pages", &pages_s)],
+    );
     draw_hd_text_center(
         q,
         tex.hd.ui_font,
@@ -6252,7 +6167,7 @@ fn build_track_picker_modal(
             } else {
                 tex.hd.pill_silver
             },
-            theme_tab_label(active_themes[0], zh),
+            theme_tab_label(active_themes[0], lang),
             10.0,
             None,
             MenuHitAction::SelectTheme(0),
@@ -6285,7 +6200,7 @@ fn build_track_picker_modal(
             } else {
                 tex.hd.pill_silver
             },
-            theme_tab_label(active_themes[ti], zh),
+            theme_tab_label(active_themes[ti], lang),
             10.0,
             None,
             MenuHitAction::SelectTheme(ti),
@@ -6417,11 +6332,11 @@ fn build_track_picker_modal(
         }
         // Sleek top-right badge (`随机` for Random Map, laps + difficulty stars for concrete tracks)
         let badge = if is_rand_tile {
-            tr(zh, "随机", "RANDOM").to_string()
+            t(lang, "menu.random").to_string()
         } else {
             let laps = meta.map(|m| m.laps).unwrap_or(2);
             let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
-            format!("{}{} {}", laps, tr(zh, "圈", "L"), "*".repeat(diff as usize))
+            format!("{}{} {}", laps, t(lang, "menu.l"), "*".repeat(diff as usize))
         };
         let badge_sz = 8.6f32;
         let badge_tw_px = measure_hd_text_for(tex.hd.ui_font, vp.l(badge_sz), &badge);
@@ -6450,9 +6365,9 @@ fn build_track_picker_modal(
         let tname = track_display_label(
             tid,
             meta.map(|m| m.display_name.as_str()).unwrap_or(""),
-            zh,
+            lang,
         );
-        let base_sz = if zh { 10.6 } else { 10.0 };
+        let base_sz = if is_cjk_lang(lang) { 10.6 } else { 10.0 };
         let raw_w = measure_hd_text_for(tex.hd.ui_font, vp.l(base_sz), &tname);
         let max_w = vp.l(cw - 10.0);
         let fit_sz = if raw_w > max_w && raw_w > 1.0 {
@@ -6495,7 +6410,7 @@ fn build_track_picker_modal(
         } else {
             tex.hd.pill_emerald
         },
-        tr(zh, "随机赛道", "ALL RANDOM"),
+        t(lang, "menu.all_random"),
         11.2,
         None,
         MenuHitAction::PickTrack(RANDOM_TRACK_ID.to_string()),
@@ -6511,7 +6426,7 @@ fn build_track_picker_modal(
         88.0,
         28.0,
         tex.hd.pill_blue,
-        tr(zh, "< 上一页", "< PREV"),
+        t(lang, "menu.prev"),
         11.5,
         None,
         MenuHitAction::PrevPage,
@@ -6537,7 +6452,7 @@ fn build_track_picker_modal(
         88.0,
         28.0,
         tex.hd.pill_blue,
-        tr(zh, "下一页 >", "NEXT >"),
+        t(lang, "menu.next"),
         11.5,
         None,
         MenuHitAction::NextPage,
@@ -6553,7 +6468,7 @@ fn build_track_picker_modal(
         92.0,
         28.0,
         tex.hd.pill_red,
-        tr(zh, "关闭", "CLOSE"),
+        t(lang, "menu.close"),
         11.5,
         None,
         MenuHitAction::CloseModal,
@@ -6597,7 +6512,7 @@ fn build_kart_picker_modal(
         vp.l(10.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let sorted = menu.filtered_kart_indices();
     let owned_count = if menu.profile.is_some() {
         sorted
@@ -6614,21 +6529,21 @@ fn build_kart_picker_modal(
     let title = if menu.profile.is_some() {
         format!(
             "{}{} ({} {}/{}) · {} {}",
-            tr(zh, "赛车车库与商店", "MY GARAGE & SHOP"),
+            t(lang, "menu.my_garage_shop"),
             gen_tag,
-            tr(zh, "已拥有", "OWNED"),
+            t(lang, "menu.owned"),
             owned_count,
             sorted.len(),
-            tr(zh, "金币", "LUCCI"),
+            t(lang, "menu.lucci"),
             menu.lucci
         )
     } else {
         format!(
             "{}{} ({}) · {} {}",
-            tr(zh, "赛车车库与商店", "MY GARAGE & SHOP"),
+            t(lang, "menu.my_garage_shop"),
             gen_tag,
             sorted.len(),
-            tr(zh, "金币", "LUCCI"),
+            t(lang, "menu.lucci"),
             menu.lucci
         )
     };
@@ -6656,7 +6571,7 @@ fn build_kart_picker_modal(
         let gen_opt = if t_idx == 0 { None } else { Some(gens[t_idx - 1]) };
         let selected = menu.kart_gen_filter == gen_opt;
         let label = match gen_opt {
-            None => tr(zh, "全部", "ALL"),
+            None => t(lang, "menu.all"),
             Some(g) => kart_engine_gen_label(g),
         };
         let tx = bar_x + t_idx as f32 * (tab_w + tab_gap);
@@ -6730,7 +6645,7 @@ fn build_kart_picker_modal(
             [0.0, 0.0, 1.0, 1.0],
             card_tint,
         ));
-        let kname = kart_display_name_for_id(k.kart_id, &k.folder, zh);
+        let kname = kart_display_name_for_id(k.kart_id, &k.folder, lang);
         let name_cx = if owned { cx + cw * 0.5 } else { cx + cw * 0.5 - 6.0 };
         let name_tint = if owned {
             [1.0, 1.0, 1.0, 1.0]
@@ -6832,7 +6747,7 @@ fn build_kart_picker_modal(
             ));
         }
         // Bilingual Kart Store description line right under preview (uses resolved engine generation)
-        let kdesc = kart_store_desc(&k.folder, kgen, zh);
+        let kdesc = kart_store_desc(&k.folder, kgen, lang);
         draw_hd_text_center(
             q,
             tex.hd.ui_font_clean,
@@ -6869,7 +6784,7 @@ fn build_kart_picker_modal(
                 vp.x(cx + cw * 0.5),
                 vp.y(cy + 98.0),
                 vp.l(9.5),
-                tr(zh, "已装备", "EQUIPPED"),
+                t(lang, "menu.equipped"),
                 [1.0, 1.0, 1.0, 1.0],
             );
         } else if !owned {
@@ -6907,7 +6822,7 @@ fn build_kart_picker_modal(
                 vp.x(lock_x + 44.5),
                 vp.y(lock_y + 4.4),
                 vp.l(8.8),
-                tr(zh, "未拥有", "LOCKED"),
+                t(lang, "menu.locked"),
                 [0.86, 0.89, 0.94, 0.92],
             );
 
@@ -6948,11 +6863,8 @@ fn build_kart_picker_modal(
                 vp.l(7.0),
                 buy_tint,
             );
-            let buy_tag = if zh {
-                format!("购买 {price}")
-            } else {
-                format!("BUY {price}")
-            };
+            let price_s = price.to_string();
+            let buy_tag = t_fmt(lang, "menu.fmt.buy_price", &[("price", &price_s)]);
             let coin_sz = 12.5;
             let text_w = measure_hd_text_for(tex.hd.ui_font, 9.0, &buy_tag);
             let group_w = coin_sz + 4.0 + text_w;
@@ -7001,7 +6913,7 @@ fn build_kart_picker_modal(
                 vp.x(cx + cw * 0.5),
                 vp.y(cy + 98.0),
                 vp.l(9.2),
-                tr(zh, "已拥有", "OWNED"),
+                t(lang, "menu.owned"),
                 [1.0, 1.0, 1.0, 1.0],
             );
         }
@@ -7041,7 +6953,7 @@ fn build_kart_picker_modal(
         92.0,
         30.0,
         tex.hd.pill_blue,
-        tr(zh, "< 上一页", "< PREV"),
+        t(lang, "menu.prev"),
         12.0,
         None,
         MenuHitAction::PrevPage,
@@ -7067,7 +6979,7 @@ fn build_kart_picker_modal(
         92.0,
         30.0,
         tex.hd.pill_blue,
-        tr(zh, "下一页 >", "NEXT >"),
+        t(lang, "menu.next"),
         12.0,
         None,
         MenuHitAction::NextPage,
@@ -7083,7 +6995,7 @@ fn build_kart_picker_modal(
         98.0,
         30.0,
         tex.hd.pill_red,
-        tr(zh, "关闭", "CLOSE"),
+        t(lang, "menu.close"),
         12.0,
         None,
         MenuHitAction::CloseModal,
@@ -7128,11 +7040,11 @@ fn build_char_picker_modal(
         vp.l(10.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let ch_title = format!(
         "{} · {} {}",
-        tr(zh, "车手商店与选择", "RIDER SHOP & SELECT"),
-        tr(zh, "金币", "LUCCI"),
+        t(lang, "menu.rider_shop_select"),
+        t(lang, "menu.lucci"),
         menu.lucci
     );
     draw_hd_text_center(
@@ -7184,7 +7096,7 @@ fn build_char_picker_modal(
                 [1.0, 1.0, 1.0, 1.0]
             },
         ));
-        let cname = char_display_name(&ch_name, zh);
+        let cname = char_display_name(&ch_name, lang);
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
@@ -7227,7 +7139,7 @@ fn build_char_picker_modal(
             },
         );
         // Bilingual Character Store bio/tagline right below portrait
-        let cdesc = char_store_desc(&ch_name, zh);
+        let cdesc = char_store_desc(&ch_name, lang);
         draw_hd_text_center(
             q,
             tex.hd.ui_font_clean,
@@ -7259,17 +7171,14 @@ fn build_char_picker_modal(
                 vp.x(cx + cw * 0.5),
                 vp.y(cy + 150.5),
                 vp.l(9.5),
-                tr(zh, "已选择", "SELECTED"),
+                t(lang, "menu.selected"),
                 [1.0, 1.0, 1.0, 1.0],
             );
         } else if !ch_owned {
             let price = kr_store::char_shop_price(&ch_name);
             let can_afford = menu.lucci >= price;
-            let tag = if zh {
-                format!("购买 {price}")
-            } else {
-                format!("BUY {price}")
-            };
+            let price_s = price.to_string();
+            let tag = t_fmt(lang, "menu.fmt.buy_price", &[("price", &price_s)]);
             let btn_w = 96.0;
             let btn_x = cx + (cw - btn_w) * 0.5;
             let btn_y = cy + 147.5;
@@ -7335,7 +7244,7 @@ fn build_char_picker_modal(
                 vp.x(cx + cw * 0.5),
                 vp.y(cy + 151.0),
                 vp.l(9.0),
-                tr(zh, "已拥有", "OWNED"),
+                t(lang, "menu.owned"),
                 [1.0, 1.0, 1.0, 1.0],
             );
         }
@@ -7356,7 +7265,7 @@ fn build_char_picker_modal(
         112.0,
         28.0,
         tex.hd.pill_red,
-        tr(zh, "关闭", "CLOSE"),
+        t(lang, "menu.close"),
         12.0,
         None,
         MenuHitAction::CloseModal,
@@ -7370,7 +7279,7 @@ fn build_channel_picker_modal(
     tex: &UiTextures,
     vp: &Vp,
 ) {
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let mx = 152.0;
     let my = 112.0;
     let mw = 496.0;
@@ -7407,15 +7316,15 @@ fn build_channel_picker_modal(
         vp.x(mx + mw * 0.5),
         vp.y(my + 19.0),
         vp.l(13.5),
-        tr(zh, "选择速度频道", "SELECT SPEED CHANNEL"),
+        t(lang, "menu.select_speed_channel"),
         [1.0, 1.0, 1.0, 1.0],
     );
 
     let lic_lvl = menu.local_license_level();
     let lic_banner = format!(
         "{}: {}",
-        tr(zh, "当前驾照", "CURRENT LICENSE"),
-        license_short_label(lic_lvl, zh)
+        t(lang, "menu.current_license"),
+        license_short_label(lic_lvl, lang)
     );
     draw_hd_text_center(
         q,
@@ -7436,21 +7345,21 @@ fn build_channel_picker_modal(
     let rows: [(u8, &str, &str, &str); 3] = [
         (
             SPEED_CHANNEL_ROOKIE,
-            tr(zh, "初级频道", "S1 ROOKIE"),
-            tr(zh, "所有车手均可进入 · 标准初级速度", "OPEN TO ALL RIDERS - ROOKIE SPEED"),
-            tr(zh, "无驾照", "OPEN"),
+            t(lang, "menu.s1_rookie"),
+            t(lang, "menu.open_to_all_riders_rookie_speed"),
+            t(lang, "menu.open_2"),
         ),
         (
             SPEED_CHANNEL_L2,
-            tr(zh, "L2 高速", "L2 FAST"),
-            tr(zh, "要求 L2 驾照 · 经典高速竞速", "REQUIRES L2 LICENSE - CLASSIC FAST SPEED"),
-            tr(zh, "限 L2 驾照", "L2 LICENSE"),
+            t(lang, "menu.l2_fast"),
+            t(lang, "menu.requires_l2_license_classic_fast_speed"),
+            t(lang, "menu.l2_license"),
         ),
         (
             SPEED_CHANNEL_L1,
-            tr(zh, "L1 极速", "L1 PRO"),
-            tr(zh, "要求 L1 驾照 · 顶级极速竞速", "REQUIRES L1 LICENSE - TOP PRO SPEED"),
-            tr(zh, "限 L1 驾照", "L1 LICENSE"),
+            t(lang, "menu.l1_pro"),
+            t(lang, "menu.requires_l1_license_top_pro_speed"),
+            t(lang, "menu.l1_license"),
         ),
     ];
 
@@ -7524,7 +7433,7 @@ fn build_channel_picker_modal(
         );
 
         let sub_text = if self_ok && !members_ok {
-            tr(zh, "房间内玩家未达要求", "ROOM MEMBER LACKS LICENSE")
+            t(lang, "menu.room_member_lacks_license")
         } else {
             desc
         };
@@ -7583,7 +7492,7 @@ fn build_channel_picker_modal(
                 vp.x(btn_x + btn_w * 0.5),
                 vp.y(btn_y + 7.2),
                 vp.l(10.5),
-                tr(zh, "当前频道", "ACTIVE"),
+                t(lang, "menu.active"),
                 [1.0, 1.0, 1.0, 1.0],
             );
         } else if can_select {
@@ -7598,7 +7507,7 @@ fn build_channel_picker_modal(
                 btn_w,
                 btn_h,
                 tex.hd.pill_blue,
-                tr(zh, "点击切换", "SELECT"),
+                t(lang, "menu.select"),
                 10.5,
                 None,
                 pick_action.clone(),
@@ -7619,7 +7528,7 @@ fn build_channel_picker_modal(
                 btn_w,
                 btn_h,
                 tex.hd.pill_gold,
-                tr(zh, "考取驾照", "LICENSE"),
+                t(lang, "menu.license_2"),
                 10.5,
                 Some(tex.hd.icon_key),
                 MenuHitAction::OpenLicenseExam,
@@ -7646,7 +7555,7 @@ fn build_channel_picker_modal(
                 vp.x(btn_x + btn_w * 0.5),
                 vp.y(btn_y + 7.2),
                 vp.l(10.0),
-                tr(zh, "未达要求", "LOCKED"),
+                t(lang, "menu.locked_2"),
                 [0.32, 0.36, 0.44, 1.0],
             );
             hits.push(UiHitBox {
@@ -7667,7 +7576,7 @@ fn build_channel_picker_modal(
         120.0,
         30.0,
         tex.hd.pill_silver,
-        tr(zh, "关闭", "CLOSE"),
+        t(lang, "menu.close"),
         11.5,
         None,
         MenuHitAction::CloseModal,
@@ -7711,18 +7620,18 @@ fn build_text_input_modal(
         vp.l(10.0),
         [1.0, 1.0, 1.0, 1.0],
     );
-    let zh = menu.lang_zh;
+    let lang = menu.lang.as_str();
     let (title, prompt, ok_lbl) = if menu.modal == RoomModal::JoinCode {
         (
-            tr(zh, "输入房间代码加入", "JOIN ROOM BY CODE"),
-            tr(zh, "输入 5 位房间代码并按回车确认", "TYPE ROOM CODE AND PRESS ENTER"),
-            tr(zh, "加入", "JOIN"),
+            t(lang, "menu.join_room_by_code"),
+            t(lang, "menu.type_room_code_and_press_enter"),
+            t(lang, "menu.join"),
         )
     } else {
         (
-            tr(zh, "修改车手昵称", "RIDER NICKNAME"),
-            tr(zh, "输入新昵称并按回车保存", "TYPE YOUR RIDER NAME AND PRESS ENTER"),
-            tr(zh, "保存", "SAVE"),
+            t(lang, "menu.rider_nickname"),
+            t(lang, "menu.type_your_rider_name_and_press_enter"),
+            t(lang, "menu.save"),
         )
     };
     draw_hd_text_center(
@@ -7797,7 +7706,7 @@ fn build_text_input_modal(
         106.0,
         32.0,
         tex.hd.pill_silver,
-        tr(zh, "取消", "CANCEL"),
+        t(lang, "menu.cancel"),
         13.0,
         None,
         MenuHitAction::CloseModal,
@@ -8139,13 +8048,13 @@ mod tests {
             .as_deref()
             .is_some_and(|s| s.contains("准备") || s.contains("READY")));
         // Also verify English mode produces English ready warning!
-        menu.lang_zh = false;
+        menu.lang = "en".to_string();
         assert_eq!(menu.dispatch_hit(MenuHitAction::StartOrReady), None);
         assert!(menu
             .status_error
             .as_deref()
             .is_some_and(|s| s.contains("READY")));
-        menu.lang_zh = true;
+        menu.lang = "zh-CN".to_string();
 
         // 1b) Once EVERY guest presses READY, room owner sees bright `pill_gold` and START launches!
         menu.room_snapshot = Some(make_snap(0, true));
@@ -8601,8 +8510,8 @@ mod tests {
         menu.dispatch_hit(MenuHitAction::PickTrack(RANDOM_TRACK_ID.to_string()));
         assert!(menu.random_track_selected);
         assert_eq!(menu.current_track_id(), RANDOM_TRACK_ID);
-        assert_eq!(track_display_label(RANDOM_TRACK_ID, "", true), "随机赛道");
-        assert_eq!(track_display_label(RANDOM_TRACK_ID, "", false), "ALL RANDOM");
+        assert_eq!(track_display_label(RANDOM_TRACK_ID, "", "zh-CN"), "随机赛道");
+        assert_eq!(track_display_label(RANDOM_TRACK_ID, "", "en"), "ALL RANDOM");
         for ch in "随机赛道全部竞速道具随机".chars() {
             assert!(
                 crate::cjk_font::cjk_slot(ch).is_some(),

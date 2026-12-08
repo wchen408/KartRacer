@@ -1103,6 +1103,8 @@ async fn dispatch_api(
         || path.starts_with("/api/story/")
         || path.starts_with("/api/campaign_asset/")
         || path.starts_with("/api/campaign/")
+        || path.starts_with("/api/i18n/")
+        || path.starts_with("/api/content/")
     {
         let method_is_post = req.method == Method::Post;
         let method_is_get_or_head = matches!(req.method, Method::Get | Method::Head);
@@ -3670,6 +3672,31 @@ mod tests {
         )).unwrap();
         assert!(ep.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(ep.contains("初来乍到") && ep.contains("皮蛋") && ep.contains("\"bg\":\"vill5\""));
+
+        // 3b) Multi-language JSON-driven endpoints (`?lang=en` + `/api/i18n/ui?lang=en`)
+        let ui_en = String::from_utf8(raw_http_request(
+            addr,
+            "GET /api/i18n/ui?lang=en HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(ui_en.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(ui_en.contains("\"lang\":\"en\"") && ui_en.contains("\"ui.mode.speed_indi\":\"SPEED SOLO\"") && ui_en.contains("\"village\":\"Village\""));
+
+        let lic_en = String::from_utf8(raw_http_request(
+            addr,
+            &format!("GET /api/license/catalog?lang=en HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nConnection: close\r\n\r\n"),
+        ))
+        .unwrap();
+        assert!(lic_en.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(lic_en.contains("\"lang\":\"en\"") && lic_en.contains("Novice Driving Practice"));
+
+        let ep_en = String::from_utf8(raw_http_request(
+            addr,
+            &format!("GET /api/story/episode?chapter=chapter1&step=1&lang=en HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok}\r\nConnection: close\r\n\r\n"),
+        ))
+        .unwrap();
+        assert!(ep_en.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(ep_en.contains("\"lang\":\"en\"") && !ep_en.contains("初来乍到"));
 
         // 4) POST /api/story/complete
         let sc_body = r#"{"chapterId":1,"stepId":1,"cleared":true,"timeMs":64200}"#;

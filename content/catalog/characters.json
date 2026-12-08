@@ -1,0 +1,382 @@
+{
+  "schemaVersion": 1,
+  "defaultColor": [
+    0.1,
+    0.5,
+    0.95,
+    1.0
+  ],
+  "defaultBio": {
+    "zh-CN": "繁荣山丘人气车手",
+    "en": "Boom Hill racing star"
+  },
+  "characters": [
+    {
+      "id": "dao",
+      "bmlId": 1,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.06,
+        0.52,
+        0.98,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "皮蛋",
+        "en": "DAO"
+      },
+      "bio": {
+        "zh-CN": "繁荣山丘热血王牌车手",
+        "en": "Boom Hill's ace speedster"
+      }
+    },
+    {
+      "id": "bazzi",
+      "bmlId": 3,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.92,
+        0.16,
+        0.2,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "宝宝",
+        "en": "BAZZI"
+      },
+      "bio": {
+        "zh-CN": "慵懒却极具天赋的冲刺手",
+        "en": "Laid-back drift prodigy"
+      }
+    },
+    {
+      "id": "dizni",
+      "bmlId": 2,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.96,
+        0.34,
+        0.66,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "黑妞",
+        "en": "DIZNI"
+      },
+      "bio": {
+        "zh-CN": "冷静沉着的弯道操控达人",
+        "en": "Calm precision cornering"
+      }
+    },
+    {
+      "id": "marid",
+      "bmlId": 6,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.88,
+        0.18,
+        0.44,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "蓝蓝",
+        "en": "MARID"
+      },
+      "bio": {
+        "zh-CN": "自信闪耀的道具战术高手",
+        "en": "Stylish item tactician"
+      }
+    },
+    {
+      "id": "mos",
+      "bmlId": 5,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.16,
+        0.72,
+        0.28,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "小强",
+        "en": "MOS"
+      },
+      "bio": {
+        "zh-CN": "稳健耐撞的团队守护车手",
+        "en": "Steady heavyweight racer"
+      }
+    },
+    {
+      "id": "ethi",
+      "bmlId": 4,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.1,
+        0.68,
+        0.88,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "葱头",
+        "en": "ETHI"
+      },
+      "bio": {
+        "zh-CN": "热爱改装机械的天才技师",
+        "en": "Kart tuning genius"
+      }
+    },
+    {
+      "id": "uni",
+      "bmlId": 7,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.96,
+        0.56,
+        0.1,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "小乖",
+        "en": "UNI"
+      },
+      "bio": {
+        "zh-CN": "活泼敏捷的新锐竞速车手",
+        "en": "Agile rising star"
+      }
+    },
+    {
+      "id": "kaphae",
+      "bmlId": 9,
+      "core": true,
+      "preloadFace": true,
+      "color": [
+        0.56,
+        0.32,
+        0.86,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "卡帕",
+        "en": "KAPHAE"
+      },
+      "bio": {
+        "zh-CN": "神秘敏捷的夜行车手",
+        "en": "Mysterious night drifter"
+      }
+    },
+    {
+      "id": "kephi",
+      "bmlId": 8,
+      "core": false,
+      "preloadFace": false,
+      "color": [
+        0.56,
+        0.32,
+        0.86,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "胖墩",
+        "en": "KEPHI"
+      },
+      "bio": {
+        "zh-CN": "实力强劲的欢乐赛道伙伴",
+        "en": "Powerhouse track buddy"
+      }
+    },
+    {
+      "id": "lodumani",
+      "bmlId": 10,
+      "core": false,
+      "preloadFace": true,
+      "color": [
+        0.84,
+        0.24,
+        0.14,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "海盗船长",
+        "en": "LODUMANI"
+      },
+      "bio": {
+        "zh-CN": "横行赛场的海盗霸主",
+        "en": "Fearless pirate captain"
+      }
+    },
+    {
+      "id": "brodi",
+      "bmlId": 11,
+      "core": false,
+      "preloadFace": true,
+      "color": [
+        0.22,
+        0.56,
+        0.34,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "神秘工头",
+        "en": "BRODI"
+      },
+      "bio": {
+        "zh-CN": "工厂机械核心总设计师",
+        "en": "Factory chief engineer"
+      }
+    },
+    {
+      "id": "neo",
+      "bmlId": 12,
+      "core": false,
+      "preloadFace": true,
+      "color": [
+        0.02,
+        0.54,
+        0.99,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "尼欧",
+        "en": "NEO"
+      },
+      "bio": {
+        "zh-CN": "守护月光之城的蒙面英雄",
+        "en": "Moonhill masked hero"
+      }
+    },
+    {
+      "id": "taki",
+      "bmlId": 13,
+      "core": false,
+      "preloadFace": true,
+      "color": [
+        0.36,
+        0.72,
+        0.96,
+        1.0
+      ],
+      "names": {
+        "zh-CN": "奇奇",
+        "en": "TAKI"
+      }
+    },
+    {
+      "id": "mobi",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "阿菲",
+        "en": "MOBI"
+      }
+    },
+    {
+      "id": "erini",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "妮妮",
+        "en": "ERINI"
+      }
+    },
+    {
+      "id": "tiera",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "蒂雅",
+        "en": "TIERA"
+      }
+    },
+    {
+      "id": "drmad",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "R博士",
+        "en": "DR. R"
+      }
+    },
+    {
+      "id": "revaski",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "Q博士",
+        "en": "DR. Q"
+      }
+    },
+    {
+      "id": "devilkim",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "蓝魔",
+        "en": "DEVIL KIM"
+      }
+    },
+    {
+      "id": "tutu",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "图图",
+        "en": "TUTU"
+      }
+    },
+    {
+      "id": "kwanwoo",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "关羽",
+        "en": "GUAN YU"
+      }
+    },
+    {
+      "id": "ward",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "华德",
+        "en": "WARD"
+      }
+    },
+    {
+      "id": "sonogong",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "小悟空",
+        "en": "WUKONG"
+      }
+    },
+    {
+      "id": "wonwon",
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "雯雯",
+        "en": "WONWON"
+      }
+    },
+    {
+      "id": "santa",
+      "aliases": [
+        "summersanta"
+      ],
+      "core": false,
+      "preloadFace": false,
+      "names": {
+        "zh-CN": "圣诞老人",
+        "en": "SANTA"
+      }
+    }
+  ]
+}

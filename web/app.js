@@ -29,10 +29,11 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261206-obf53";
-import { initCampaignUi } from "./campaign.js?v=20261206-obf53";
+} from "./pkg/kr_web.js?v=20261207-obf54";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf54";
+import { i18n } from "./i18n.js?v=20261207-obf54";
 
-const BUILD_VERSION = "20261206-obf53";
+const BUILD_VERSION = "20261207-obf54";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -51,30 +52,9 @@ const RACE_TRANSITION_ARTS = [
 ];
 const CACHE_NAME = "kartrider-rho-v4";
 const TOKEN_STORAGE_KEY = "kr_session_token";
-const LANG_STORAGE_KEY = "kr_lang";
 const textEnc = new TextEncoder();
 
-let currentLang = (() => {
-  try {
-    const qp = new URLSearchParams(window.location.search).get("lang");
-    if (qp === "en" || qp === "zh") {
-      localStorage.setItem(LANG_STORAGE_KEY, qp);
-      return qp;
-    }
-    const saved = localStorage.getItem(LANG_STORAGE_KEY);
-    return saved === "en" ? "en" : "zh";
-  } catch (_) {
-    return "zh";
-  }
-})();
-
-function isZh() {
-  return currentLang !== "en";
-}
-
-function t(zh, en) {
-  return isZh() ? zh : en;
-}
+let currentLang = i18n.getLang();
 
 function wasmMemory() {
   return wasmExports ? wasmExports[__KR_MEM_KEY] || wasmExports.memory : null;
@@ -395,26 +375,24 @@ const ui = {
 };
 
 function applyLanguageToDom() {
-  const zh = isZh();
-  document.documentElement.lang = zh ? "zh-CN" : "en";
-  document.title = zh ? "跑跑卡丁车 · KartRider" : "KartRider · PopKart";
-  if (ui.langRadioZh) ui.langRadioZh.checked = zh;
-  if (ui.langRadioEn) ui.langRadioEn.checked = !zh;
-  if (ui.loginLblUser) ui.loginLblUser.textContent = zh ? "车手昵称" : "RIDER NAME";
-  if (ui.loginUsername) ui.loginUsername.placeholder = zh ? "请输入昵称" : "Name";
-  if (ui.loginLblPass) ui.loginLblPass.textContent = zh ? "登录密码" : "PASSWORD";
-  if (ui.loginPassword) ui.loginPassword.placeholder = zh ? "选填" : "Optional";
-  if (ui.loginSubmit) ui.loginSubmit.textContent = zh ? "进入游戏" : "PLAY";
+  const code = i18n.getLang();
+  const cjk = i18n.isCjk(code);
+  document.documentElement.lang = code;
+  document.title = i18n.t("web.doc_title");
+  if (ui.langRadioZh) ui.langRadioZh.checked = cjk;
+  if (ui.langRadioEn) ui.langRadioEn.checked = !cjk;
+  if (ui.loginLblUser) ui.loginLblUser.textContent = i18n.t("web.login.user_label");
+  if (ui.loginUsername) ui.loginUsername.placeholder = i18n.t("web.login.user_placeholder");
+  if (ui.loginLblPass) ui.loginLblPass.textContent = i18n.t("web.login.pass_label");
+  if (ui.loginPassword) ui.loginPassword.placeholder = i18n.t("web.login.pass_placeholder");
+  if (ui.loginSubmit) ui.loginSubmit.textContent = i18n.t("web.login.submit");
   if (ui.raceTransitionDockTitle) {
-    ui.raceTransitionDockTitle.textContent = zh ? "正在加载赛道" : "LOADING RACE CIRCUIT";
+    ui.raceTransitionDockTitle.textContent = i18n.t("web.race_transition.loading");
   }
 }
 
-function setLanguage(lang) {
-  currentLang = lang === "en" ? "en" : "zh";
-  try {
-    localStorage.setItem(LANG_STORAGE_KEY, currentLang);
-  } catch (_) {}
+async function setLanguage(lang) {
+  currentLang = await i18n.setLang(lang);
   applyLanguageToDom();
   if (isEngineReady()) {
     try {
@@ -434,6 +412,7 @@ for (const radio of [ui.langRadioZh, ui.langRadioEn]) {
   }
 }
 applyLanguageToDom();
+i18n.load(currentLang).then(() => applyLanguageToDom());
 
 // Quietly preload both NanoBanana race transition illustrations for zero-latency switching.
 for (const src of RACE_TRANSITION_ARTS) {
@@ -711,7 +690,7 @@ function ensureCampaignUi() {
         return true;
       } catch (err) {
         console.error("kr_web_start_mission failed:", err);
-        showToast(t("启动关卡失败，请重试", "Failed to start mission. Please retry."));
+        showToast(i18n.t("web.failed_to_start_mission_please_retry"));
         return false;
       }
     },
@@ -1593,7 +1572,7 @@ function toggleAudioMute() {
     audioPrefs.enabled = true;
     ensureWebAudio();
     campaignUi?.syncAudioPrefs?.({ ...audioPrefs, muted: audioMuted });
-    showToast(t("音效已开启", "Audio On"));
+    showToast(i18n.t("web.audio_on"));
     return;
   }
   audioMuted = !audioMuted;
@@ -1604,7 +1583,7 @@ function toggleAudioMute() {
   audioStats.muted = audioMuted;
   syncWorkerAudioState();
   campaignUi?.syncAudioPrefs?.({ ...audioPrefs, muted: audioMuted });
-  showToast(audioMuted ? t("音效已静音", "Audio Muted") : t("音效已开启", "Audio On"));
+  showToast(audioMuted ? i18n.t("web.audio_muted") : i18n.t("web.audio_on"));
 }
 
 async function fetchDataBytes(fileName) {
@@ -1671,109 +1650,33 @@ async function fetchPacksParallel(names, concurrency = 6, onProgress = null) {
 
 function friendlyAssetLabel(name) {
   const lower = String(name || "").toLowerCase();
-  const zh = isZh();
-  const themeMap = zh
-    ? {
-        village: "城镇",
-        forest: "森林",
-        desert: "沙漠",
-        ice: "冰河",
-        tomb: "墓地",
-        mine: "矿山",
-        northeu: "太空",
-        factory: "工厂",
-        pirate: "海盗",
-        fairy: "童话",
-        moonhill: "月光",
-        gold: "黄金",
-        china: "龙行华夏",
-        castle: "城堡",
-        nemo: "积木世界",
-        wkc: "WKC",
-        jurassic: "侏罗纪",
-        beach: "海滨",
-        korea: "韩国",
-        nymph: "精灵",
-        abyss: "深海之城",
-        brodi: "布罗帝",
-        camelot: "亚瑟传说",
-        fengshen: "封神传说",
-        god: "神之国度",
-        mabi: "洛奇",
-        maple: "冒险岛",
-        mechanic: "机械战场",
-        olympos: "奥林匹斯",
-        park: "游乐园",
-        steam: "蒸汽朋克",
-        sword: "刀剑",
-        transformer: "变形金刚",
-        world: "环游世界",
-        xyy: "喜羊羊",
-      }
-    : {
-        village: "Village",
-        forest: "Forest",
-        desert: "Desert",
-        ice: "Ice",
-        tomb: "Tomb",
-        mine: "Mine",
-        northeu: "Northeu",
-        factory: "Factory",
-        pirate: "Pirate",
-        fairy: "Fairyland",
-        moonhill: "Moonhill",
-        gold: "Golden",
-        china: "China",
-        castle: "Castle",
-        nemo: "Toy World",
-        wkc: "World Circuit",
-        jurassic: "Jurassic",
-        beach: "Beach",
-        korea: "Korea",
-        nymph: "Nymph",
-        abyss: "Abyss",
-        brodi: "Brodi",
-        camelot: "Camelot",
-        fengshen: "Fengshen",
-        god: "Mythology",
-        mabi: "Mabinogi",
-        maple: "MapleStory",
-        mechanic: "Mechanic",
-        olympos: "Olympus",
-        park: "Theme Park",
-        steam: "Steampunk",
-        sword: "Sword",
-        transformer: "Transformers",
-        world: "World Tour",
-        xyy: "Pleasant Goat",
-      };
-  const themeName = (key) => themeMap[key] || key.replace(/[_-]+/g, " ");
-  if (lower.startsWith("track_common")) return t("正在加载赛道数据...", "Loading tracks...");
+  const themeName = (key) => i18n.themeName(key) || key.replace(/[_-]+/g, " ");
+  if (lower.startsWith("track_common")) return i18n.t("web.loading_tracks");
   if (lower.startsWith("track_")) {
     const k = lower.slice(6).replace(/\.(rho|krp)$/, "").split("_")[0];
-    return zh ? `正在加载${themeName(k)}赛道...` : `Loading ${themeName(k)} track...`;
+    return i18n.t("web.asset.loading_track", { theme: themeName(k) });
   }
-  if (lower.startsWith("theme_common")) return t("正在加载主题资源...", "Loading themes...");
+  if (lower.startsWith("theme_common")) return i18n.t("web.loading_themes");
   if (lower.startsWith("theme_")) {
     const k = lower.slice(6).replace(/\.(rho|krp)$/, "").replace(/_p3587$/, "");
-    return zh ? `正在加载${themeName(k)}主题...` : `Loading ${themeName(k)} theme...`;
+    return i18n.t("web.asset.loading_theme", { theme: themeName(k) });
   }
   if (lower.startsWith("sound_bgm_")) {
     const k = lower.slice(10).replace(/\.(rho|krp)$/, "");
-    if (k === "main") return t("正在加载背景音乐...", "Loading soundtrack...");
-    return zh ? `正在加载${themeName(k)}音乐...` : `Loading ${themeName(k)} soundtrack...`;
+    if (k === "main") return i18n.t("web.loading_soundtrack");
+    return i18n.t("web.asset.loading_bgm", { theme: themeName(k) });
   }
-  if (lower.startsWith("sound_fx_")) return t("正在加载赛车音效...", "Loading sound effects...");
-  if (lower.startsWith("character_")) return t("正在加载车手角色...", "Loading riders...");
-  if (lower.startsWith("kart")) return t("正在加载卡丁车模型...", "Loading karts...");
-  if (lower.startsWith("gui_") || lower.startsWith("stage_")) return t("正在加载游戏界面...", "Loading interface...");
-  if (lower.startsWith("effect") || lower.startsWith("item")) return t("正在加载赛道道具...", "Loading race items...");
-  return t("正在加载游戏内容...", "Loading game content...");
+  if (lower.startsWith("sound_fx_")) return i18n.t("web.loading_sound_effects");
+  if (lower.startsWith("character_")) return i18n.t("web.loading_riders");
+  if (lower.startsWith("kart")) return i18n.t("web.loading_karts");
+  if (lower.startsWith("gui_") || lower.startsWith("stage_")) return i18n.t("web.loading_interface");
+  if (lower.startsWith("effect") || lower.startsWith("item")) return i18n.t("web.loading_race_items");
+  return i18n.t("web.loading_game_content");
 }
 
 // Bound privately to Rust WASM (`kr-web`) for Stage-2 lazy asset streaming on track select / race start.
 async function fetchPacksForWasm(names) {
-  showToast(t("正在加载赛道与主题资源...", "Loading track & theme..."), true);
+  showToast(i18n.t("web.loading_track_theme"), true);
   try {
     return await fetchPacksParallel(names, 4, (_done, _total, name) => {
       showToast(friendlyAssetLabel(name), true);
@@ -1948,39 +1851,40 @@ function sendTabByeBeacon() {
 }
 
 function localizeRaceTransitionMode(mode) {
-  if (!isZh()) return String(mode || "");
-  const map = {
-    "SPEED SOLO": "个人竞速",
-    "ITEM SOLO": "个人道具",
-    "SPEED TEAM": "组队竞速",
-    "ITEM TEAM": "组队道具",
-    "LICENSE EXAM": "驾照考试",
-    "STORY MODE": "故事模式",
+  const keyMap = {
+    "SPEED SOLO": "ui.mode.speed_indi",
+    "ITEM SOLO": "ui.mode.item_indi",
+    "SPEED TEAM": "ui.mode.speed_team",
+    "ITEM TEAM": "ui.mode.item_team",
+    "LICENSE EXAM": "campaign.driver_license",
+    "STORY MODE": "campaign.story_mode",
   };
-  return map[String(mode || "").toUpperCase()] || String(mode || "");
+  const key = keyMap[String(mode || "").toUpperCase()];
+  return key ? i18n.t(key) : String(mode || "");
 }
 
 function localizeRaceTransitionStep(step) {
   const s = String(step || "");
-  if (!isZh()) return s;
-  if (s.startsWith("Preparing race grid")) return "正在准备发车格与赛道缓存资源...";
-  if (s.startsWith("Fetching track ghost")) return "正在获取赛道影子与准备赛道资源...";
+  if (s.startsWith("Preparing race grid")) return i18n.t("web.step.preparing");
+  if (s.startsWith("Fetching track ghost")) return i18n.t("web.step.fetching_ghost");
   const dl = s.match(/^Downloading (\d+)/);
-  if (dl) return `正在下载 ${dl[1]} 个赛道与车手资源包...`;
-  if (s.startsWith("Compiling 3D circuit")) return "正在构建 3D 赛道模型、碰撞体与贴图...";
-  if (s.startsWith("Assembling karts")) return "正在装配卡丁车、角色骨骼与音效库...";
-  if (s.startsWith("Synchronizing starting grid")) return "正在同步发车格与倒计时信号灯...";
+  if (dl) return i18n.t("web.step.downloading", { count: dl[1] });
+  if (s.startsWith("Compiling 3D circuit")) return i18n.t("web.step.compiling");
+  if (s.startsWith("Assembling karts")) return i18n.t("web.step.assembling");
+  if (s.startsWith("Synchronizing starting grid")) return i18n.t("web.step.syncing");
   const wait = s.match(/\((\d+\/\d+)\)/);
-  if (s.startsWith("Waiting for all racers") && wait) return `等待所有车手加载完成 (${wait[1]})...`;
-  if (s.startsWith("All racers loaded")) return "全部车手就绪 — 3, 2, 1, GO!";
-  if (s.startsWith("Starting grid ready")) return "发车格已就绪 — 3, 2, 1, GO!";
+  if (s.startsWith("Waiting for all racers") && wait) {
+    return i18n.t("web.step.waiting_racers", { progress: wait[1] });
+  }
+  if (s.startsWith("All racers loaded")) return i18n.t("web.step.all_loaded");
+  if (s.startsWith("Starting grid ready")) return i18n.t("web.step.grid_ready");
   return s;
 }
 
 function updateRaceTransitionOverlay(st) {
   if (!ui.raceTransition) return;
   if (ui.raceTransitionDockTitle) {
-    ui.raceTransitionDockTitle.textContent = t("正在加载赛道", "LOADING RACE CIRCUIT");
+    ui.raceTransitionDockTitle.textContent = i18n.t("web.loading_race_circuit");
   }
   if (st.active) {
     clearTimeout(updateRaceTransitionOverlay._hideTimer);
@@ -2067,14 +1971,14 @@ function handleRustStatus(kind, payload) {
     }
   } else if (kind === "loading") {
     const localizedPayload =
-      payload === "Entering Boom Hill..." ? t("正在进入繁荣山丘...", "Entering Boom Hill...") : payload;
+      payload === "Entering Boom Hill..." ? i18n.t("web.entering_boom_hill") : payload;
     if (ui.loginGate && !ui.loginGate.classList.contains("hidden")) {
       setBootStatus(localizedPayload, 98);
     } else {
       showToast(localizedPayload, true);
     }
   } else if (kind === "error") {
-    showToast(isZh() ? `提示: ${payload}` : `Error: ${payload}`, false);
+    showToast(i18n.t("web.toast.error", { msg: payload }), false);
   } else if (kind === "toggle_audio") {
     toggleAudioMute();
   } else if (kind === "audio_state") {
@@ -2105,11 +2009,7 @@ function handleRustStatus(kind, payload) {
         .then(({ text, parsed }) => {
           activeProfile = parsed;
           engApplyProfileJson(text);
-          showToast(
-            isZh()
-              ? `购买成功！剩余金币：${parsed.lucci}`
-              : `Purchased! Remaining Lucci: ${parsed.lucci}`,
-          );
+          showToast(i18n.t("web.shop.purchased", { lucci: parsed.lucci }));
         })
         .catch((err) => {
           engShopError(String(err.message || err));
@@ -2145,7 +2045,7 @@ function handleRustStatus(kind, payload) {
       clearTimeout(showToast._timer);
       ui.toast.classList.add("hidden");
     }
-    showToast(t("正在重新连接...", "Reconnecting..."));
+    showToast(i18n.t("web.reconnecting"));
     connectRoomWebSocket("");
   } else if (kind === "sign_out") {
     performSignOut();
@@ -2171,15 +2071,11 @@ function handleRustStatus(kind, payload) {
           }
           refreshLeaderboard(req.trackId, req.speedType);
           const tag = parsed.isServerRecord
-            ? t("刷新全服第一纪录！", "NEW #1 RECORD!")
+            ? i18n.t("web.new_1_record")
             : parsed.isPb
-              ? t("刷新个人最佳纪录！", "NEW PERSONAL BEST!")
-              : t("完赛！", "RACE COMPLETE!");
-          showToast(
-            isZh()
-              ? `${tag} +${parsed.lucciEarned} 金币`
-              : `${tag} +${parsed.lucciEarned} LUCCI`,
-          );
+              ? i18n.t("web.new_personal_best")
+              : i18n.t("web.race_complete");
+          showToast(i18n.t("web.race.earned", { tag, lucci: parsed.lucciEarned }));
         })
         .catch((err) => {
           console.warn("run submit failed:", err);
@@ -2375,7 +2271,7 @@ async function bootGameWithProfile(profile) {
   if (ui.loginUsername && !ui.loginUsername.value) {
     ui.loginUsername.value = profile.username || "";
   }
-  setLoginLoading(true, isZh() ? `欢迎回来，${profile.username}！` : `Welcome, ${profile.username}!`, 8);
+  setLoginLoading(true, i18n.t("web.login.welcome", { name: profile.username }), 8);
   startLoadingLeaseHeartbeat();
 
   const params = new URLSearchParams(window.location.search);
@@ -2456,11 +2352,11 @@ async function bootGameWithProfile(profile) {
             break;
           case "boot_status":
             if (m.kind === "tracks") {
-              setBootStatus(t("正在加载赛道与主题...", "Loading tracks & themes..."), m.pct);
+              setBootStatus(i18n.t("web.loading_tracks_themes"), m.pct);
             } else if (m.kind === "pack") {
               setBootStatus(friendlyAssetLabel(m.name), m.pct);
             } else if (m.kind === "entering") {
-              setBootStatus(t("正在进入繁荣山丘...", "Entering Boom Hill..."), m.pct);
+              setBootStatus(i18n.t("web.entering_boom_hill"), m.pct);
               gameRunning = true;
               syncBackgroundWatchdog();
             }
@@ -2468,7 +2364,7 @@ async function bootGameWithProfile(profile) {
           case "pack_toast":
             if (m.show) {
               showToast(
-                m.name ? friendlyAssetLabel(m.name) : t("正在加载赛道与主题资源...", "Loading track & theme..."),
+                m.name ? friendlyAssetLabel(m.name) : i18n.t("web.loading_track_theme"),
                 true,
               );
             } else if (ui.toast) {
@@ -2483,7 +2379,7 @@ async function bootGameWithProfile(profile) {
             break;
           case "mission_start_error":
             console.error("kr_web_start_mission failed (worker):", m.err);
-            showToast(t("启动关卡失败，请重试", "Failed to start mission. Please retry."));
+            showToast(i18n.t("web.failed_to_start_mission_please_retry"));
             break;
           case "diag":
             if (window.__krOnWorkerDiag && m.workerDiag) {
@@ -2555,7 +2451,7 @@ async function bootGameWithProfile(profile) {
     // page, BEFORE downloading `.rho` packs!) so any duplicate session is blocked immediately!
     connectRoomWebSocket(initialRoom);
 
-    setBootStatus(t("正在加载赛道与主题...", "Loading tracks & themes..."), 16);
+    setBootStatus(i18n.t("web.loading_tracks_themes"), 16);
     const pkBytes = await fetchDataBytes("aaa.pk");
     if (sessionBlocked) return;
     const vfs = new KrWebVfs(pkBytes);
@@ -2587,7 +2483,7 @@ async function bootGameWithProfile(profile) {
     const allNeeded = [...new Set([...neededCore, ...neededTrack])];
 
     if (allNeeded.length > 0) {
-      setBootStatus(t("正在加载赛道与主题...", "Loading tracks & themes..."), 22);
+      setBootStatus(i18n.t("web.loading_tracks_themes"), 22);
       const loaded = await fetchPacksParallel(allNeeded, 6, (done, total, name) => {
         if (sessionBlocked) return;
         const pct = Math.round(22 + (done / total) * 70);
@@ -2637,7 +2533,7 @@ async function bootGameWithProfile(profile) {
     if (diagEnabled) {
       kr_web_set_diag_raf_hook(recordDiagRafSample);
     }
-    setBootStatus(t("正在进入繁荣山丘...", "Entering Boom Hill..."), 96);
+    setBootStatus(i18n.t("web.entering_boom_hill"), 96);
     gameRunning = true;
     syncBackgroundWatchdog();
     const initialLic = Number(activeProfile?.licenseLevel || 0);
@@ -2659,7 +2555,7 @@ async function bootGameWithProfile(profile) {
     stopLoadingLeaseHeartbeat();
     if (!sessionBlocked) {
       setBootStatus(
-        t("启动失败，请刷新页面重试。", "Unable to start game. Please refresh and try again."),
+        i18n.t("web.unable_to_start_game_please_refresh_and_tr"),
         100,
       );
       console.error(err);
@@ -2682,15 +2578,12 @@ async function initAuthGate() {
       const password = ui.loginPassword?.value || "";
       if (username.length < 2) {
         if (ui.loginError) {
-          ui.loginError.textContent = t(
-            "车手昵称至少需要 2 个字符。",
-            "Username must be at least 2 characters.",
-          );
+          ui.loginError.textContent = i18n.t("web.username_must_be_at_least_2_characters");
           ui.loginError.classList.remove("hidden");
         }
         return;
       }
-      setLoginLoading(true, t("正在连接...", "Connecting..."), 4);
+      setLoginLoading(true, i18n.t("web.connecting"), 4);
       try {
         const body = password
           ? { username, password, claimId: TAB_CLAIM_ID }
@@ -2842,12 +2735,12 @@ function applyRoomChatUiState(state) {
   }
   inp.classList.remove("hidden");
   layer.classList.remove("hidden");
-  const zh = state.langZh !== false;
+  const chatLang = state.lang || i18n.getLang();
   if (state.error) {
     inp.placeholder = String(state.error);
     inp.classList.add("has-error");
   } else {
-    inp.placeholder = zh ? "输入聊天内容并按回车发送..." : "TYPE A MESSAGE AND PRESS ENTER...";
+    inp.placeholder = i18n.t("web.chat.placeholder", null, chatLang);
     inp.classList.remove("has-error");
   }
   const activeBubbles = Array.isArray(state.bubbles) ? state.bubbles : [];

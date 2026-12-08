@@ -1,0 +1,17 @@
+{
+  "default": "zh-CN",
+  "locales": [
+    {
+      "code": "zh-CN",
+      "nativeName": "简体中文",
+      "aliases": ["zh", "cn", "zh-hans", "zh-cn"],
+      "fallback": "en"
+    },
+    {
+      "code": "en",
+      "nativeName": "English",
+      "aliases": ["en-us", "en-gb"],
+      "fallback": "zh-CN"
+    }
+  ]
+}
