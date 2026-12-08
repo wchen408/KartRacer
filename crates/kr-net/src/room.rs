@@ -158,6 +158,9 @@ pub struct RoomSnapshot {
     pub server_now_us: u64,
     pub server_race_start_us: u64,
     pub finish_countdown_end_us: u64,
+    /// Server-advertised maximum telemetry sync rate (Hz) based on current server load
+    /// (defaults to `60` when omitted by older servers; always bounded in `[20, 60]`).
+    pub sync_hz: u8,
     pub winner_slot: Option<u8>,
     pub settings: RoomSettings,
     pub members: Vec<RoomMember>,
@@ -362,6 +365,8 @@ impl RoomSnapshot {
         s.push_str(&self.server_race_start_us.to_string());
         s.push_str(",\"finishCountdownEndUs\":");
         s.push_str(&self.finish_countdown_end_us.to_string());
+        s.push_str(",\"syncHz\":");
+        s.push_str(&self.sync_hz.to_string());
         if let Some(ws) = self.winner_slot {
             s.push_str(",\"winnerSlot\":");
             s.push_str(&ws.to_string());
@@ -522,6 +527,13 @@ impl RoomServerMsg {
                     .get_i64("finishCountdownEndUs")
                     .map(|v| v.max(0) as u64)
                     .unwrap_or(0);
+                let sync_hz = obj
+                    .get_i64("syncHz")
+                    .unwrap_or(crate::sync::SYNC_MAX_HZ as i64)
+                    .clamp(
+                        crate::sync::SYNC_MIN_CLOSE_HZ as i64,
+                        crate::sync::SYNC_MAX_HZ as i64,
+                    ) as u8;
                 let winner_slot = obj.get_i64("winnerSlot").map(|v| v.clamp(0, 7) as u8);
                 Some(Self::Snapshot(RoomSnapshot {
                     room_code: obj.get_str("roomCode")?.to_string(),
@@ -539,6 +551,7 @@ impl RoomServerMsg {
                     server_now_us,
                     server_race_start_us,
                     finish_countdown_end_us,
+                    sync_hz,
                     winner_slot,
                     settings,
                     members,
@@ -1067,6 +1080,7 @@ mod tests {
             server_now_us: 12_345_678,
             server_race_start_us: 0,
             finish_countdown_end_us: 22_345_678,
+            sync_hz: 45,
             winner_slot: Some(0),
             settings: RoomSettings {
                 track_id: "ice_R01".into(),
@@ -1245,6 +1259,18 @@ mod tests {
                 assert!(!rooms[0].has_password);
             }
             _ => panic!("expected RoomList"),
+        }
+
+        // Legacy RoomSnapshot JSON without syncHz defaults cleanly to 60 Hz; low values clamp to 20 Hz.
+        let legacy_snap = r#"{"kind":"snapshot","roomCode":"KR1","youSlot":0,"ownerSlot":0,"phase":"racing","raceId":1,"serverNowMs":10,"serverRaceStartMs":5,"settings":{"trackId":"village_R01","mode":"speed","speedType":0,"aiCount":0},"members":[]}"#;
+        match RoomServerMsg::from_json(legacy_snap).unwrap() {
+            RoomServerMsg::Snapshot(s) => assert_eq!(s.sync_hz, crate::sync::SYNC_MAX_HZ),
+            _ => panic!("expected Snapshot"),
+        }
+        let low_sync_snap = r#"{"kind":"snapshot","roomCode":"KR1","youSlot":0,"ownerSlot":0,"phase":"racing","raceId":1,"serverNowMs":10,"serverRaceStartMs":5,"syncHz":5,"settings":{"trackId":"village_R01","mode":"speed","speedType":0,"aiCount":0},"members":[]}"#;
+        match RoomServerMsg::from_json(low_sync_snap).unwrap() {
+            RoomServerMsg::Snapshot(s) => assert_eq!(s.sync_hz, crate::sync::SYNC_MIN_CLOSE_HZ),
+            _ => panic!("expected Snapshot"),
         }
     }
 }

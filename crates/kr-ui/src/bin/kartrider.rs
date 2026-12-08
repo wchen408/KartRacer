@@ -961,7 +961,13 @@ impl NativeWsClient {
             }
         }
         let elapsed_ms = self.last_kart_tx_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
-        let Some(is_half) = self.tx_sched.poll(
+        let server_max_hz = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.sync_hz)
+            .unwrap_or(kr_net::SYNC_MAX_HZ);
+        let nearest_dist = world.nearest_remote_kart_distance_m();
+        let Some(is_half) = self.tx_sched.poll_adaptive(
             elapsed_ms,
             world.player.speed_kmh,
             world.player.is_drifting,
@@ -969,6 +975,8 @@ impl NativeWsClient {
             world.player_progress.lap.max(1) as u32,
             world.player_finished,
             force,
+            nearest_dist,
+            server_max_hz,
         ) else {
             return;
         };

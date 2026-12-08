@@ -603,6 +603,63 @@ impl GameKartBumpPacket {
     }
 }
 
+/// Lightweight metadata peeked from raw `GameKartPacket` / `GameKartHalfPacket` datagrams
+/// on the server relay hot path without decoding or heap allocation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KartRelayInfo {
+    pub pos: Vec3,
+    pub is_full: bool,
+    pub flags0: u8,
+    pub lap: u32,
+    pub finished: bool,
+}
+
+/// Zero-allocation header/tail inspection for raw `GameKartPacket` / `GameKartHalfPacket` payloads.
+///
+/// Returns `None` for non-kart packets (`GameKartBumpPacket`, `GameControlPacket`, time sync, etc.)
+/// or malformed/truncated frames so discrete gameplay events always bypass relay throttling.
+pub fn peek_kart_relay_info(bytes: &[u8]) -> Option<KartRelayInfo> {
+    // Wire layout (minimum 105 bytes):
+    // [0..4] opcode, [4..8] sim_time_ms, [8..11] flags[0..3], [11..23] pos (3 x LE f32),
+    // ..., [len-16..len] course_state ([lap, section, progress_bits, finish_word]).
+    if bytes.len() < 105 {
+        return None;
+    }
+    static OP_FULL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    static OP_HALF: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let op_full = *OP_FULL.get_or_init(opcode_game_kart);
+    let op_half = *OP_HALF.get_or_init(opcode_game_kart_half);
+
+    let opcode = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let is_full = if opcode == op_full {
+        true
+    } else if opcode == op_half {
+        false
+    } else {
+        return None;
+    };
+
+    let flags0 = bytes[8];
+    let x = f32::from_le_bytes(bytes[11..15].try_into().ok()?);
+    let y = f32::from_le_bytes(bytes[15..19].try_into().ok()?);
+    let z = f32::from_le_bytes(bytes[19..23].try_into().ok()?);
+    let pos = Vec3::new(x, y, z);
+    if !pos.is_finite() {
+        return None;
+    }
+    let len = bytes.len();
+    let lap = u32::from_le_bytes(bytes[len - 16..len - 12].try_into().ok()?);
+    let finish_word = u32::from_le_bytes(bytes[len - 4..len].try_into().ok()?);
+    let finished = (finish_word & 0x8000_0000) != 0;
+    Some(KartRelayInfo {
+        pos,
+        is_full,
+        flags0,
+        lap,
+        finished,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum NetPacket {
     Kart(GameKartPacket),

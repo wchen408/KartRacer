@@ -635,6 +635,7 @@ mod tests {
             server_now_us: 0,
             server_race_start_us: 0,
             finish_countdown_end_us: 0,
+            sync_hz: 60,
             winner_slot: None,
             settings: RoomSettings {
                 track_id: "village_R01".into(),

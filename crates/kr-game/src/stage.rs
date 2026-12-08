@@ -1139,6 +1139,25 @@ impl RaceWorld {
         }
     }
 
+    /// Euclidean distance (meters) from the local kart to the nearest connected human remote kart.
+    /// Returns `None` if there are no connected human remote karts in this race.
+    pub fn nearest_remote_kart_distance_m(&self) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for r in &self.remote_karts {
+            if r.disconnected {
+                continue;
+            }
+            let d = self.player.pos.distance(r.net.pos);
+            if d.is_finite() {
+                best = Some(match best {
+                    Some(cur) => cur.min(d),
+                    None => d,
+                });
+            }
+        }
+        best
+    }
+
     pub fn build_local_kart_packet(&self, is_half: bool) -> GameKartPacket {
         let mut pkt = GameKartPacket::from_go_play_kart(
             &self.player,
