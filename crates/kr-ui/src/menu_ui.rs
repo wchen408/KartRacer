@@ -758,6 +758,12 @@ impl MenuState {
             .unwrap_or(true)
     }
 
+    pub fn is_waiting_for_match(&self) -> bool {
+        self.room_snapshot
+            .as_ref()
+            .is_some_and(RoomSnapshot::is_waiting_for_match)
+    }
+
     pub fn local_is_ready(&self) -> bool {
         self.room_snapshot
             .as_ref()
@@ -1904,12 +1910,30 @@ impl MenuState {
                         self.status_error = Some(reason);
                         return None;
                     }
+                    if room.player_count >= room.max_players {
+                        self.status_error = Some(if self.lang_zh {
+                            format!("房间 {} 已满 ({}/{})", room.room_code, room.player_count, room.max_players)
+                        } else {
+                            format!("ROOM {} IS FULL ({}/{})", room.room_code, room.player_count, room.max_players)
+                        });
+                        return None;
+                    }
                 }
                 self.modal = RoomModal::None;
                 Some(MenuAction::JoinRoom(code))
             }
             MenuHitAction::StartOrReady => {
                 if self.is_room_owner() {
+                    if self
+                        .room_snapshot
+                        .as_ref()
+                        .is_some_and(|s| s.phase != NetRoomPhase::Lobby)
+                    {
+                        self.status_error = Some(
+                            tr(self.lang_zh, "当前比赛进行中", "MATCH ALREADY IN PROGRESS").into(),
+                        );
+                        return None;
+                    }
                     let (ready, total) = self.ready_guest_counts();
                     if ready < total {
                         self.status_error = Some(if self.lang_zh {
@@ -4227,6 +4251,31 @@ fn build_lobby_screen(
                         req_badge,
                         [1.0, 1.0, 1.0, 1.0],
                     );
+                } else if room.player_count >= room.max_players {
+                    let full_badge = tr(zh, "已满", "FULL");
+                    let bw = (measure_hd_text_for(tex.hd.ui_font, 8.6, full_badge) + 12.0).max(38.0);
+                    let bx = sx + slot_w - bw - 10.0;
+                    let by = sy + 47.0;
+                    draw_nine_slice(
+                        q,
+                        tex.hd.pill_red,
+                        vp.x(bx),
+                        vp.y(by),
+                        vp.l(bw),
+                        vp.l(18.0),
+                        vp.l(7.0),
+                        vp.l(7.0),
+                        [1.0, 1.0, 1.0, 0.94],
+                    );
+                    draw_hd_text_center(
+                        q,
+                        tex.hd.ui_font,
+                        vp.x(bx + bw * 0.5),
+                        vp.y(by + 3.6),
+                        vp.l(8.6),
+                        full_badge,
+                        [1.0, 1.0, 1.0, 1.0],
+                    );
                 }
                 hits.push(UiHitBox {
                     rect: vp.rect(sx, sy, slot_w, slot_h),
@@ -5139,13 +5188,14 @@ fn build_room_screen(
                     [0.0, 0.0, 1.0, 1.0],
                     [1.0, 1.0, 1.0, 1.0],
                 ));
-            } else if peer.ready {
+            }
+            if peer.in_race {
                 draw_nine_slice(
                     q,
-                    tex.hd.ready_badge,
-                    vp.x(rx + 22.0),
+                    tex.hd.pill_amber_tag,
+                    vp.x(rx + 21.0),
                     vp.y(ry + 196.0),
-                    vp.l(79.0),
+                    vp.l(81.0),
                     vp.l(21.0),
                     vp.l(9.0),
                     vp.l(8.0),
@@ -5156,31 +5206,54 @@ fn build_room_screen(
                     tex.hd.ui_font,
                     vp.x(rx + rw * 0.5),
                     vp.y(ry + 201.0),
-                    vp.l(10.2),
-                    tr(zh, "已准备", "READY"),
+                    vp.l(10.0),
+                    tr(zh, "比赛中", "RACING"),
                     [1.0, 1.0, 1.0, 1.0],
                 );
-            } else {
-                draw_nine_slice(
-                    q,
-                    tex.hd.pill_silver,
-                    vp.x(rx + 21.0),
-                    vp.y(ry + 196.0),
-                    vp.l(81.0),
-                    vp.l(21.0),
-                    vp.l(9.0),
-                    vp.l(8.0),
-                    [0.92, 0.95, 0.99, 0.96],
-                );
-                draw_hd_text_center(
-                    q,
-                    tex.hd.ui_font_clean,
-                    vp.x(rx + rw * 0.5),
-                    vp.y(ry + 201.0),
-                    vp.l(9.5),
-                    tr(zh, "等待中", "WAITING"),
-                    [0.24, 0.34, 0.50, 0.96],
-                );
+            } else if !peer.is_owner {
+                if peer.ready {
+                    draw_nine_slice(
+                        q,
+                        tex.hd.ready_badge,
+                        vp.x(rx + 22.0),
+                        vp.y(ry + 196.0),
+                        vp.l(79.0),
+                        vp.l(21.0),
+                        vp.l(9.0),
+                        vp.l(8.0),
+                        [1.0, 1.0, 1.0, 1.0],
+                    );
+                    draw_hd_text_center(
+                        q,
+                        tex.hd.ui_font,
+                        vp.x(rx + rw * 0.5),
+                        vp.y(ry + 201.0),
+                        vp.l(10.2),
+                        tr(zh, "已准备", "READY"),
+                        [1.0, 1.0, 1.0, 1.0],
+                    );
+                } else {
+                    draw_nine_slice(
+                        q,
+                        tex.hd.pill_silver,
+                        vp.x(rx + 21.0),
+                        vp.y(ry + 196.0),
+                        vp.l(81.0),
+                        vp.l(21.0),
+                        vp.l(9.0),
+                        vp.l(8.0),
+                        [0.92, 0.95, 0.99, 0.96],
+                    );
+                    draw_hd_text_center(
+                        q,
+                        tex.hd.ui_font_clean,
+                        vp.x(rx + rw * 0.5),
+                        vp.y(ry + 201.0),
+                        vp.l(9.5),
+                        tr(zh, "等待中", "WAITING"),
+                        [0.24, 0.34, 0.50, 0.96],
+                    );
+                }
             }
             if is_team_mode {
                 draw_team_card_accent(q, tex, vp, rx, ry, rw, rh, TeamId::from_u8(peer.team), false);
@@ -5531,7 +5604,46 @@ fn build_room_screen(
             );
         }
     }
-    if is_owner {
+    if menu.is_waiting_for_match() {
+        let ban_h = 24.0;
+        let ban_y = map_py + map_ph - ban_h;
+        q.push(UiQuad::rect(
+            vp.x(map_px),
+            vp.y(ban_y),
+            vp.l(map_pw),
+            vp.l(ban_h),
+            [0.20, 0.11, 0.02, 0.90],
+        ));
+        q.push(UiQuad::rect(
+            vp.x(map_px),
+            vp.y(ban_y),
+            vp.l(map_pw),
+            vp.l(1.4),
+            [1.0, 0.78, 0.24, 0.94],
+        ));
+        let wait_msg = tr(
+            zh,
+            "比赛进行中 · 完赛后加入下一轮",
+            "MATCH IN PROGRESS · WAITING FOR NEXT ROUND",
+        );
+        let base_sz = 9.8f32;
+        let est_w = measure_hd_text_for(tex.hd.ui_font, vp.l(base_sz), wait_msg);
+        let max_w = vp.l(map_pw - 12.0);
+        let sz = if est_w > max_w && est_w > 1.0 {
+            (base_sz * (max_w / est_w)).max(7.6)
+        } else {
+            base_sz
+        };
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(tx + tw * 0.5),
+            vp.y(ban_y + (ban_h - sz) * 0.5),
+            vp.l(sz),
+            wait_msg,
+            [1.0, 0.94, 0.72, 1.0],
+        );
+    } else if is_owner {
         let ct_w = 114.0;
         let ct_h = 23.0;
         let ct_x = tx + tw - ct_w - 11.0;
@@ -7756,6 +7868,14 @@ mod tests {
         UiTextures {
             white: tex_white,
             aw_01: None,
+            tacho_classic_en: None,
+            tacho_classic_cn: None,
+            tacho_cotton: None,
+            tacho_bike: None,
+            tacho_pylon: None,
+            tacho_angel: None,
+            hud_labels_en: None,
+            hud_labels_cn: None,
             aw_02: None,
             aw_05: None,
             nitro_frame: None,
@@ -7982,6 +8102,7 @@ mod tests {
                     is_owner: true,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
                 kr_net::room::RoomMember {
                     slot: 1,
@@ -7997,6 +8118,7 @@ mod tests {
                     is_owner: false,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
             ],
             notice: None,
@@ -8163,6 +8285,7 @@ mod tests {
                     is_owner: true,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
                 kr_net::room::RoomMember {
                     slot: 1,
@@ -8178,6 +8301,7 @@ mod tests {
                     is_owner: false,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
             ],
             notice: None,
@@ -8415,6 +8539,7 @@ mod tests {
                 loaded: false,
                 finished: false,
                 finish_time_ms: None,
+                in_race: false,
                 rp: 0,
                 license_level: 0,
             }],
@@ -8503,5 +8628,128 @@ mod tests {
         let i2 = menu.to_race_config().track_id;
         assert!(i1.contains("_I") && i2.contains("_I"));
         assert_ne!(i1, i2);
+    }
+
+    #[test]
+    fn late_joiner_lobby_and_waiting_room_ui_behavior() {
+        let mut menu = test_menu();
+        menu.screen = MenuScreen::Lobby;
+        menu.apply_room_list(vec![
+            RoomListing {
+                room_code: "OPEN1".into(),
+                owner_name: "Host".into(),
+                track_id: "village_R01".into(),
+                mode: "speed".into(),
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                player_count: 2,
+                max_players: 8,
+                phase: NetRoomPhase::Racing,
+            },
+            RoomListing {
+                room_code: "FULL8".into(),
+                owner_name: "FullHost".into(),
+                track_id: "village_R01".into(),
+                mode: "speed".into(),
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                player_count: 8,
+                max_players: 8,
+                phase: NetRoomPhase::Racing,
+            },
+        ]);
+
+        // Clicking an in-progress room with open slots MUST emit JoinRoom!
+        assert_eq!(
+            menu.dispatch_hit(MenuHitAction::JoinListedRoom("OPEN1".into())),
+            Some(MenuAction::JoinRoom("OPEN1".into()))
+        );
+        // Clicking a full (8/8) room is blocked immediately with a clear error.
+        assert_eq!(
+            menu.dispatch_hit(MenuHitAction::JoinListedRoom("FULL8".into())),
+            None
+        );
+        assert!(menu.status_error.is_some());
+
+        // Apply an in-progress RoomSnapshot where local player (slot 2) is waiting (`in_race = false`)
+        // while slot 0 & slot 1 are racing (`in_race = true`).
+        menu.apply_room_snapshot(RoomSnapshot {
+            room_code: "OPEN1".into(),
+            you_slot: 2,
+            owner_slot: 0,
+            phase: NetRoomPhase::Racing,
+            race_id: 1,
+            server_now_ms: 0,
+            server_race_start_ms: 0,
+            server_now_us: 0,
+            server_race_start_us: 0,
+            finish_countdown_end_us: 0,
+            winner_slot: None,
+            settings: RoomSettings::default(),
+            members: vec![
+                kr_net::room::RoomMember {
+                    slot: 0,
+                    name: "Host".into(),
+                    rp: 0,
+                    license_level: 0,
+                    team: 0,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                    ready: true,
+                    loaded: true,
+                    is_owner: true,
+                    finished: false,
+                    finish_time_ms: None,
+                    in_race: true,
+                },
+                kr_net::room::RoomMember {
+                    slot: 2,
+                    name: "Waiter".into(),
+                    rp: 0,
+                    license_level: 0,
+                    team: 1,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "bazzi".into(),
+                    ready: false,
+                    loaded: false,
+                    is_owner: false,
+                    finished: false,
+                    finish_time_ms: None,
+                    in_race: false,
+                },
+            ],
+            notice: Some("Waiter entered room OPEN1 (waiting for next round)".into()),
+        });
+        assert!(menu.is_waiting_for_match());
+        assert!(!menu.is_room_owner());
+        // Waiting late-joiner can pre-toggle READY for the next round!
+        assert!(matches!(
+            menu.dispatch_hit(MenuHitAction::StartOrReady),
+            Some(MenuAction::UpdateMember { ready: Some(true), .. })
+        ));
+        // Verify every Chinese character used in late-joiner banners/badges exists in the CJK atlas!
+        for ch in "比赛中已满比赛进行中完赛后加入下一轮当前".chars() {
+            assert!(
+                crate::cjk_font::cjk_slot(ch).is_some(),
+                "Missing CJK glyph '{ch}' in kart_ui_cjk_clean.png"
+            );
+        }
+        // Build room screen quads and confirm amber `RACING` badge renders on in-race peer card.
+        let tex_white = kr_render::overlay::UiTexMeta {
+            id: kr_render::overlay::UiTexId(1),
+            width: 4,
+            height: 4,
+        };
+        let mut tex = test_ui_textures(tex_white);
+        let amber_id = kr_render::overlay::UiTexId(777);
+        tex.hd.pill_amber_tag.id = amber_id;
+        let catalog = TrackCatalog::default();
+        let vp = Vp::new(1280.0, 720.0);
+        let (mut q, mut hits) = (Vec::new(), Vec::new());
+        build_room_screen(&mut q, &mut hits, &menu, &catalog, &tex, &vp);
+        assert!(
+            q.iter().any(|quad| quad.tex == amber_id),
+            "in-race peer card must render amber RACING pill badge"
+        );
     }
 }

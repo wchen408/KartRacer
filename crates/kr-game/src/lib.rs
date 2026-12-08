@@ -4454,4 +4454,134 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn ice_r01_downhill_slope_tree_reverse_parity() {
+        use glam::Vec3;
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).expect("vfs");
+        let world0 = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "ice_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                kart_folder: Some("cotton7".into()),
+                ai_count: 0,
+                skip_countdown: true,
+                ..Default::default()
+            },
+        )
+        .expect("ice_R01");
+        let mut ray_scratch = Vec::new();
+
+        // Locate real ski-slope tree obstacles on `ice_R01` main downhill runs:
+        // - `Object31@s0` near sec[49] (~20.8° main ski slope, F_slope ≈ 2088 N)
+        // - `Cylinder03@s0` near sec[75] (~17.5° lower ski slope, F_slope ≈ 1768 N)
+        let find_tree =
+            |tag: &str, hint: Vec3, scratch: &mut Vec<usize>| -> (Vec3, Vec3, f32) {
+                let mut sum = Vec3::ZERO;
+                let mut min_z = f32::INFINITY;
+                let mut cnt = 0usize;
+                for tri in &world0.track.wall_tris {
+                    if tri.tag == tag && (tri.centroid - hint).truncate().length() < 8.0 {
+                        sum += tri.centroid;
+                        min_z = min_z.min(tri.aabb_min.z);
+                        cnt += 1;
+                    }
+                }
+                assert!(cnt > 0, "expected {tag} near {hint:?} on ice_R01");
+                let ctr = sum / (cnt as f32);
+                let hit = world0
+                    .track
+                    .raycast_track_fast(
+                        Vec3::new(ctr.x, ctr.y, min_z + 4.0),
+                        -Vec3::Z * 15.0,
+                        false,
+                        scratch,
+                    )
+                    .expect("road under ski-slope tree");
+                let slope_deg = hit.normal.z.clamp(-1.0, 1.0).acos().to_degrees();
+                let down = (Vec3::new(0.0, 0.0, -1.0) - hit.normal * (-hit.normal.z)).normalize();
+                (hit.point, down, slope_deg)
+            };
+
+        let trees = [
+            ("Object31@s0", Vec3::new(1152.2, 548.7, 215.5)),
+            ("Cylinder03@s0", Vec3::new(868.3, 327.2, 60.6)),
+        ];
+
+        for (tag, hint) in trees {
+            let (obs_pt, down, slope_deg) = find_tree(tag, hint, &mut ray_scratch);
+            assert!(
+                slope_deg > 16.5 && slope_deg < 22.0,
+                "{tag} expected 16.5..22.0° ski slope, got {slope_deg:.1}°"
+            );
+            let sh = world0
+                .track
+                .raycast_track_fast(
+                    obs_pt - down * 7.5 + Vec3::Z * 6.0,
+                    -Vec3::Z * 18.0,
+                    false,
+                    &mut ray_scratch,
+                )
+                .expect("uphill spawn road");
+            let to_obs =
+                Vec3::new(obs_pt.x - sh.point.x, obs_pt.y - sh.point.y, 0.0).normalize_or(down);
+            let fwd = (to_obs - sh.normal * to_obs.dot(sh.normal)).normalize();
+            let up = sh.normal;
+            let right = fwd.cross(up).normalize_or(Vec3::X);
+            let pose = kr_physics::StartPose {
+                name: tag.into(),
+                pos: sh.point,
+                rot: glam::Mat3::from_cols(right, -fwd, up),
+                right,
+                forward: fwd,
+                up,
+            };
+
+            // In L2 (`speed_type = 3`, `backward_accel = 2200 N`) and L1/Pro (`speed_type = 5`,
+            // `backward_accel = 2275 N`), `backward_accel > 5880 * sin(slope)` so hitting Back
+            // after crashing into a ski-slope tree cleanly backs the kart uphill!
+            for speed_type in [3u8, 5u8] {
+                let spec = kr_physics::KartPhysSpec::from_kart_id(114, speed_type).unwrap();
+                let mut kart = kr_physics::GoPlayKart::new(spec);
+                kart.spawn_at(&pose, Some(&world0.track));
+                let gas = KartInput {
+                    throttle: 1.0,
+                    ..Default::default()
+                };
+                let mut hit_tree = false;
+                for _ in 0..70 {
+                    kart.update(20, gas, &world0.track);
+                    if kart.hit_wall_last_step {
+                        hit_tree = true;
+                        for _ in 0..10 {
+                            kart.update(20, gas, &world0.track);
+                        }
+                        break;
+                    }
+                }
+                assert!(hit_tree, "{tag} S{speed_type}: expected head-on tree impact");
+                let hit_pos = kart.pos;
+                let rev = KartInput {
+                    brake: 1.0,
+                    ..Default::default()
+                };
+                for _ in 0..100 {
+                    kart.update(20, rev, &world0.track);
+                }
+                let backed_up_m = (kart.pos - hit_pos).dot(-fwd);
+                assert!(
+                    backed_up_m > 1.2 && kart.v_fwd < -1.0,
+                    "{tag} ({slope_deg:.1}°) S{speed_type}: expected slow uphill reverse off tree, got up={backed_up_m:+.2}m v_fwd={:+.2}m/s",
+                    kart.v_fwd
+                );
+            }
+        }
+    }
 }

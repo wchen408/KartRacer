@@ -57,10 +57,55 @@ impl<const N: usize> std::fmt::Write for StackStr<N> {
     }
 }
 
+/// Per-kart speedometer/tachometer artwork family resolved directly from
+/// `KartRider/kart/<dir>/param.bml` (`TachometerType="Tacho1"`, `TachometerName`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TachometerKind {
+    /// Classic KartRider semi-translucent blue-to-red arc gauge (`aw_01@kr` / `aw_01@cn`).
+    #[default]
+    Classic,
+    /// Emerald metallic cowl + circular N2O sub-dial (`cotton6_b` — Cotton SR Aurora).
+    Cotton,
+    /// Matte black bolted motorcycle cluster + electric cyan LCD (`bike1..27`, `HelloKitty_S`).
+    Bike,
+    /// Brushed chrome + tribal flames cluster + fiery orange LCD (`lodi4`, `lodi5`, `lodi6_Z7ventus`).
+    Pylon,
+    /// Rose-gold + pink checkered Angel/Moto cluster + hot-pink LCD (`bike5`, `bike24`, `whiteAngel`).
+    Angel,
+}
+
+impl TachometerKind {
+    pub fn from_bml_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "cotton" => Self::Cotton,
+            "bike" => Self::Bike,
+            "pylon" => Self::Pylon,
+            "angel" => Self::Angel,
+            _ => Self::Classic,
+        }
+    }
+}
+
 pub struct UiTextures {
     pub white: UiTexMeta,
-    /// 4× edge-sharpened original `stage/common/aw_01@kr.png` (speedometer, needle, hub, km/h, LAPS/TIME/BEST).
+    /// 4× edge-sharpened original `stage/common/aw_01@kr.png` (fallback speedometer / misc sprites).
     pub aw_01: Option<UiTexMeta>,
+    /// Nano Banana HD remastered classic speedometer (English `LUCCI` + crisp numerals).
+    pub tacho_classic_en: Option<UiTexMeta>,
+    /// Nano Banana HD remastered classic speedometer (Simplified Chinese `金币` + crisp numerals).
+    pub tacho_classic_cn: Option<UiTexMeta>,
+    /// Nano Banana HD remastered `cotton` tachometer (`cotton6_b` Cotton SR Aurora).
+    pub tacho_cotton: Option<UiTexMeta>,
+    /// Nano Banana HD remastered `bike` tachometer (motorcycles & `HelloKitty_S`).
+    pub tacho_bike: Option<UiTexMeta>,
+    /// Nano Banana HD remastered `pylon` tachometer (`lodi4`, `lodi5`, `lodi6_Z7ventus`).
+    pub tacho_pylon: Option<UiTexMeta>,
+    /// Nano Banana HD remastered `angel` tachometer (`bike5`, `bike24`, `whiteAngel`).
+    pub tacho_angel: Option<UiTexMeta>,
+    /// Nano Banana HD remastered English HUD labels (`km/h`, `LAPS`, `TIME`, `BEST`).
+    pub hud_labels_en: Option<UiTexMeta>,
+    /// Nano Banana HD remastered Simplified Chinese HUD labels (`km/h`, `圈数`, `时间`, `最佳`).
+    pub hud_labels_cn: Option<UiTexMeta>,
     /// 4× edge-sharpened original `stage/common/aw_02.png` (7-seg speed digits, Lucci digits, 1st..8th, gold lap/time digits).
     pub aw_02: Option<UiTexMeta>,
     /// 4× edge-sharpened original `stage/common/aw_05@zz.png` (Award Results headers `ID`/`TIME`/`SCORE`/`RP`/`LUCCI`,
@@ -252,9 +297,68 @@ impl UiTextures {
         #[cfg(target_arch = "wasm32")]
         let login_bg = None;
 
+        // Embedded Nano Banana HD remastered speedometers (EN/CN classic + 4 special engine clusters)
+        // and razor-sharp EN/CN race telemetry labels (`LAPS/TIME/BEST` & `圈数/时间/最佳` + `km/h`).
+        let tacho_classic_en = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_tacho_classic_en__.png",
+            include_bytes!("../assets/hud_hd/tacho_classic_en.png"),
+        );
+        let tacho_classic_cn = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_tacho_classic_cn__.png",
+            include_bytes!("../assets/hud_hd/tacho_classic_cn.png"),
+        );
+        let tacho_cotton = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_tacho_cotton__.png",
+            include_bytes!("../assets/hud_hd/tacho_cotton.png"),
+        );
+        let tacho_bike = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_tacho_bike__.png",
+            include_bytes!("../assets/hud_hd/tacho_bike.png"),
+        );
+        let tacho_pylon = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_tacho_pylon__.png",
+            include_bytes!("../assets/hud_hd/tacho_pylon.png"),
+        );
+        let tacho_angel = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_tacho_angel__.png",
+            include_bytes!("../assets/hud_hd/tacho_angel.png"),
+        );
+        let hud_labels_en = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_labels_en__.png",
+            include_bytes!("../assets/hud_hd/hud_labels_en.png"),
+        );
+        let hud_labels_cn = ov.register_image_bytes(
+            dev,
+            q,
+            "__hud_hd_labels_cn__.png",
+            include_bytes!("../assets/hud_hd/hud_labels_cn.png"),
+        );
+
         Self {
             white: ov.white_tex(),
             aw_01,
+            tacho_classic_en,
+            tacho_classic_cn,
+            tacho_cotton,
+            tacho_bike,
+            tacho_pylon,
+            tacho_angel,
+            hud_labels_en,
+            hud_labels_cn,
             aw_02,
             aw_05,
             nitro_frame,
@@ -515,7 +619,218 @@ pub fn build_race_hud_quads_into(
     q: &mut Vec<UiQuad>,
 ) {
     let mut summaries = Vec::with_capacity(world.total_racers());
-    build_race_hud_quads_with_summaries(hud, world, tex, 0, None, vw, vh, &mut summaries, q);
+    build_race_hud_quads_with_summaries(
+        hud,
+        world,
+        tex,
+        0,
+        TachometerKind::Classic,
+        None,
+        vw,
+        vh,
+        &mut summaries,
+        q,
+    );
+}
+
+/// Draws right-aligned Retina neon LED speed digits from `HdHudAssets::tacho_fx`
+/// (Row 0 slanted 7-seg for `cotton`/`pylon`; Row 1 boxy sci-fi + Angel heart-`0` for `bike`/`angel`).
+#[allow(clippy::too_many_arguments)]
+fn draw_tacho_fx_digits(
+    q: &mut Vec<UiQuad>,
+    fx: UiTexMeta,
+    rect: [f32; 4],
+    digit_w: f32,
+    digit_h: f32,
+    is_boxy: bool,
+    heart_zero: bool,
+    text: &str,
+    tint: [f32; 4],
+    inner_core: Option<[f32; 4]>,
+) {
+    let count = text.len().max(1) as f32;
+    let step = digit_w.min(rect[2] / count);
+    let total_w = step * count;
+    let mut x = rect[0] + rect[2] - total_w;
+    let y = rect[1] + (rect[3] - digit_h) * 0.5;
+    let (py0, py1) = if is_boxy { (92.0, 168.0) } else { (0.0, 88.0) };
+    for ch in text.bytes() {
+        if ch.is_ascii_digit() {
+            let slot = if is_boxy && heart_zero && ch == b'0' {
+                10.0
+            } else {
+                (ch - b'0') as f32
+            };
+            let px0 = slot * 50.0;
+            let uv = fx.uv_px(px0, py0, px0 + 50.0, py1);
+            // Outer vivid neon LED layer
+            q.push(UiQuad::sprite(fx.id, x, y, step, digit_h, uv, tint));
+            // Optional bright white-hot inner filament highlight (authentic `bike` & `angel` look!)
+            if let Some(core_col) = inner_core {
+                let inset_x = step * 0.04;
+                let inset_y = digit_h * 0.04;
+                q.push(UiQuad::sprite(
+                    fx.id,
+                    x + inset_x,
+                    y + inset_y,
+                    step - inset_x * 2.0,
+                    digit_h - inset_y * 2.0,
+                    uv,
+                    core_col,
+                ));
+            }
+        }
+        x += step;
+    }
+}
+
+/// Draws the segmented curved C-arc N2O gauge inside `cotton`/`bike`/`pylon`/`angel` sub-dials.
+/// Sweeps counter-clockwise from `start_deg` (bottom-left) through `0°` (3 o'clock) to `end_deg` (top-left).
+#[allow(clippy::too_many_arguments)]
+fn draw_tacho_n2o_arc(
+    q: &mut Vec<UiQuad>,
+    white_id: kr_render::overlay::UiTexId,
+    cx: f32,
+    cy: f32,
+    r_in: f32,
+    r_out: f32,
+    start_deg: f32,
+    end_deg: f32,
+    fill: f32,
+    is_team: bool,
+    is_boosting: bool,
+    t_sec: f32,
+) {
+    let fill = fill.clamp(0.0, 1.0);
+    if fill <= 0.005 {
+        return;
+    }
+    const SEGMENTS: usize = 9;
+    const SUBS: usize = 3;
+    let total_sweep = end_deg - start_deg; // negative (counter-clockwise in +Y down screen space)
+    let gap_deg = 1.6f32;
+    let seg_span = total_sweep / SEGMENTS as f32;
+    let pulse = if is_boosting {
+        0.92 + 0.08 * (t_sec * 16.0).sin()
+    } else {
+        1.0
+    };
+    let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+
+    for seg in 0..SEGMENTS {
+        let seg_t0 = seg as f32 / SEGMENTS as f32;
+        let seg_t1 = (seg + 1) as f32 / SEGMENTS as f32;
+        if fill <= seg_t0 {
+            break;
+        }
+        let seg_fill = ((fill - seg_t0) / (seg_t1 - seg_t0)).clamp(0.0, 1.0);
+        let a_seg0 = start_deg + seg as f32 * seg_span + if seg > 0 { -gap_deg * 0.5 } else { 0.0 };
+        let a_seg1 = start_deg + (seg + 1) as f32 * seg_span + if seg + 1 < SEGMENTS { gap_deg * 0.5 } else { 0.0 };
+        let a_end = a_seg0 + (a_seg1 - a_seg0) * seg_fill;
+        let t_mid = (seg_t0 + seg_t1) * 0.5;
+        let col = if is_team {
+            // Sky-cyan -> bright azure -> deep electric cobalt
+            if t_mid < 0.5 {
+                let k = t_mid * 2.0;
+                [
+                    (0.32 + (0.14 - 0.32) * k) * pulse,
+                    (0.95 + (0.64 - 0.95) * k) * pulse,
+                    1.0 * pulse,
+                    0.96,
+                ]
+            } else {
+                let k = (t_mid - 0.5) * 2.0;
+                [
+                    (0.14 + (0.20 - 0.14) * k) * pulse,
+                    (0.64 + (0.30 - 0.64) * k) * pulse,
+                    1.0 * pulse,
+                    0.98,
+                ]
+            }
+        } else {
+            // Golden yellow -> vibrant tangerine -> blazing crimson-red (matches original KartRider C-arc!)
+            if t_mid < 0.48 {
+                let k = t_mid / 0.48;
+                [
+                    1.0 * pulse,
+                    (0.92 + (0.48 - 0.92) * k) * pulse,
+                    (0.10 + (0.04 - 0.10) * k) * pulse,
+                    0.96,
+                ]
+            } else {
+                let k = (t_mid - 0.48) / 0.52;
+                [
+                    (1.0 + (0.86 - 1.0) * k) * pulse,
+                    (0.48 + (0.07 - 0.48) * k) * pulse,
+                    (0.04 + (0.06 - 0.04) * k) * pulse,
+                    0.98,
+                ]
+            }
+        };
+
+        for s in 0..SUBS {
+            let f0 = s as f32 / SUBS as f32;
+            let f1 = (s + 1) as f32 / SUBS as f32;
+            let rad0 = (a_seg0 + (a_end - a_seg0) * f0).to_radians();
+            let rad1 = (a_seg0 + (a_end - a_seg0) * f1).to_radians();
+            let (s0, c0) = rad0.sin_cos();
+            let (s1, c1) = rad1.sin_cos();
+            let corners = [
+                [cx + c0 * r_in, cy + s0 * r_in],
+                [cx + c0 * r_out, cy + s0 * r_out],
+                [cx + c1 * r_out, cy + s1 * r_out],
+                [cx + c1 * r_in, cy + s1 * r_in],
+            ];
+            q.push(UiQuad::quad_4(white_id, corners, uvs, col));
+        }
+    }
+}
+
+/// Draws the 4x Retina tapered speedometer needle + optional glossy 3D center jewel dome.
+#[allow(clippy::too_many_arguments)]
+fn draw_tacho_needle_and_jewel(
+    q: &mut Vec<UiQuad>,
+    fx: UiTexMeta,
+    pivot_x: f32,
+    pivot_y: f32,
+    tip_radius_px: f32,
+    angle_rad: f32,
+    needle_tint: [f32; 4],
+    jewel_radius_px: f32,
+    jewel_tint: [f32; 4],
+) {
+    // Needle sprite in `tacho_fx` is at `x=320..548, y=188..244` (`228x56`), pointing LEFT.
+    // Tip sits at local `x=12`, pivot at local `x=202, y=28` -> `190` texels from pivot to tip!
+    let s = tip_radius_px / 190.0;
+    let nw = 228.0 * s;
+    let nh = 56.0 * s;
+    let px = 202.0 * s;
+    let py = 28.0 * s;
+    q.push(UiQuad::sprite_rotated(
+        fx.id,
+        pivot_x - px,
+        pivot_y - py,
+        nw,
+        nh,
+        fx.uv_px(320.0, 188.0, 548.0, 244.0),
+        needle_tint,
+        [px, py],
+        angle_rad,
+    ));
+
+    if jewel_radius_px > 0.5 {
+        // Glossy 3D spherical dome (`8..104, 264..360`, outer radius = 43 of 48 half-size)
+        let d = jewel_radius_px * (96.0 / 43.0);
+        q.push(UiQuad::sprite(
+            fx.id,
+            pivot_x - d * 0.5,
+            pivot_y - d * 0.5,
+            d,
+            d,
+            fx.uv_px(8.0, 264.0, 104.0, 360.0),
+            jewel_tint,
+        ));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -524,6 +839,7 @@ pub fn build_race_hud_quads_with_summaries(
     world: &RaceWorld,
     tex: &UiTextures,
     player_lucci: u32,
+    player_tacho: TachometerKind,
     cam_ctx: Option<&HudCameraContext>,
     vw: f32,
     vh: f32,
@@ -532,6 +848,7 @@ pub fn build_race_hud_quads_with_summaries(
 ) {
     q.clear();
     let scale = (vh / 600.0).max(0.1);
+    let zh = crate::ui_i18n::hud_lang_zh();
     world.racer_summaries_into(summaries);
     if world.player_warp.hide_hud() {
         append_warp_transition_quads(world, vw, vh, q);
@@ -539,36 +856,83 @@ pub fn build_race_hud_quads_with_summaries(
     }
     let player_sum = &summaries[0];
 
-    // 1) Top-right Lap / Time / Best telemetry — 100% original KartRider `aw_01` + `aw_02` typography
-    //    upscaled 4× with edge-directed SVG-crisp sharpening, drawn directly over the live scene
-    //    (zero semi-transparent backdrop box!).
-    if let (Some(t1), Some(t2)) = (tex.aw_01, tex.aw_02) {
+    // 1) Top-right Lap / Time / Best telemetry — Nano Banana HD remastered EN (`LAPS`/`TIME`/`BEST`)
+    //    and Simplified Chinese (`圈数`/`时间`/`最佳`) chrome typography + 4× HD `aw_02` gold digits,
+    //    drawn directly over the live scene (zero semi-transparent backdrop box!).
+    if let Some(t2) = tex.aw_02 {
         let white = [1.0, 1.0, 1.0, 1.0];
         let draw_panel = |q: &mut Vec<UiQuad>, t: UiTexMeta, r: VirtualRect, uv: [f32; 4]| {
             let [x, y, w, h] = project_rect(r, AnchorEdge::Right, vw, vh);
             q.push(UiQuad::sprite(t.id, x, y, w, h, uv, white));
         };
 
-        // Batch all 3 `aw_01` labels first (`LAPS`, `TIME`, `BEST`), then all `aw_02` digits/colons
-        // second so top-right telemetry renders in 2 draw calls instead of 6!
-        draw_panel(
-            q,
-            t1,
-            VirtualRect { x0: 568.0, y0: 31.0, x1: 644.0, y1: 50.0 },
-            t1.uv_px(158.0, 175.0, 234.0, 194.0),
-        );
-        draw_panel(
-            q,
-            t1,
-            VirtualRect { x0: 568.0, y0: 58.0, x1: 644.0, y1: 77.0 },
-            t1.uv_px(158.0, 194.0, 234.0, 213.0),
-        );
-        draw_panel(
-            q,
-            t1,
-            VirtualRect { x0: 568.0, y0: 85.0, x1: 644.0, y1: 104.0 },
-            t1.uv_px(158.0, 213.0, 234.0, 232.0),
-        );
+        // Batch all 3 top-right telemetry labels cleanly in 1 draw call using Nano Banana HD labels!
+        if zh {
+            if let Some(lbl_cn) = tex.hud_labels_cn {
+                // Tight `圈数`/`时间`/`最佳` bounds are `130x54` (`2.41` aspect -> `48x20` undistorted!).
+                draw_panel(
+                    q,
+                    lbl_cn,
+                    VirtualRect { x0: 593.0, y0: 30.5, x1: 641.0, y1: 50.5 },
+                    lbl_cn.uv_px(175.0, 3.0, 305.0, 57.0),
+                );
+                draw_panel(
+                    q,
+                    lbl_cn,
+                    VirtualRect { x0: 593.0, y0: 57.5, x1: 641.0, y1: 77.5 },
+                    lbl_cn.uv_px(175.0, 65.0, 305.0, 119.0),
+                );
+                draw_panel(
+                    q,
+                    lbl_cn,
+                    VirtualRect { x0: 593.0, y0: 84.5, x1: 641.0, y1: 104.5 },
+                    lbl_cn.uv_px(175.0, 127.0, 305.0, 181.0),
+                );
+            } else if let Some(t1) = tex.aw_01 {
+                draw_panel(q, t1, VirtualRect { x0: 568.0, y0: 31.0, x1: 644.0, y1: 50.0 }, t1.uv_px(158.0, 175.0, 234.0, 194.0));
+                draw_panel(q, t1, VirtualRect { x0: 568.0, y0: 58.0, x1: 644.0, y1: 77.0 }, t1.uv_px(158.0, 194.0, 234.0, 213.0));
+                draw_panel(q, t1, VirtualRect { x0: 568.0, y0: 85.0, x1: 644.0, y1: 104.0 }, t1.uv_px(158.0, 213.0, 234.0, 232.0));
+            }
+        } else if let Some(lbl_en) = tex.hud_labels_en {
+            // Tight `LAPS`/`TIME`/`BEST` bounds are `208x54` (`3.85` aspect -> `77x20` undistorted!).
+            draw_panel(
+                q,
+                lbl_en,
+                VirtualRect { x0: 565.0, y0: 30.5, x1: 642.0, y1: 50.5 },
+                lbl_en.uv_px(136.0, 3.0, 344.0, 57.0),
+            );
+            draw_panel(
+                q,
+                lbl_en,
+                VirtualRect { x0: 565.0, y0: 57.5, x1: 642.0, y1: 77.5 },
+                lbl_en.uv_px(136.0, 65.0, 344.0, 119.0),
+            );
+            draw_panel(
+                q,
+                lbl_en,
+                VirtualRect { x0: 565.0, y0: 84.5, x1: 642.0, y1: 104.5 },
+                lbl_en.uv_px(136.0, 127.0, 344.0, 181.0),
+            );
+        } else if let Some(t1) = tex.aw_01 {
+            draw_panel(
+                q,
+                t1,
+                VirtualRect { x0: 568.0, y0: 31.0, x1: 644.0, y1: 50.0 },
+                t1.uv_px(158.0, 175.0, 234.0, 194.0),
+            );
+            draw_panel(
+                q,
+                t1,
+                VirtualRect { x0: 568.0, y0: 58.0, x1: 644.0, y1: 77.0 },
+                t1.uv_px(158.0, 194.0, 234.0, 213.0),
+            );
+            draw_panel(
+                q,
+                t1,
+                VirtualRect { x0: 568.0, y0: 85.0, x1: 644.0, y1: 104.0 },
+                t1.uv_px(158.0, 213.0, 234.0, 232.0),
+            );
+        }
 
         let cur_lap = player_sum.lap.clamp(1, world.course.total_laps);
         let mut cur_s = StackStr::<4>::new();
@@ -806,119 +1170,411 @@ pub fn build_race_hud_quads_with_summaries(
         }
     }
 
-    // 3) Bottom-right Speedometer — 100% original KartRider `aw_01` + `aw_02` artwork upscaled 4×
-    //    with edge-directed SVG-crisp sharpening at exact `stage_window.bml` proportions!
-    if let (Some(t1), Some(t2)) = (tex.aw_01, tex.aw_02) {
+    // 3) Bottom-right Speedometer — authentic per-kart engine cluster (`Classic` EN/CN, `Cotton`,
+    //    `Bike`, `Pylon`, `Angel`), all Nano Banana HD remastered + 4x Retina SDF needles/digits/N2O arcs!
+    if let Some(t2) = tex.aw_02 {
         let bar_s = (vh / 1080.0).clamp(0.72, 1.15);
         let bar_h = 34.0 * bar_s;
-        let dash_r = hud
-            .widget("dashboard")
-            .map(|w| w.rect)
-            .unwrap_or(VirtualRect { x0: 571.0, y0: 409.0, x1: 796.0, y1: 584.0 });
-        let [dx, dy_raw, dw, dh] = project_rect(dash_r, AnchorEdge::Right, vw, vh);
-        // Lift cleanly above the bottom control hint bar so nothing overlaps or clips.
-        let lift = (dy_raw + dh - (vh - bar_h - 4.0 * scale)).max(0.0);
-        let dy = dy_raw - lift;
         let white = [1.0, 1.0, 1.0, 1.0];
-
-        // Main blue-to-red arc speedometer body + metallic wing + LUCCI bar (`aw_01`: 0,0..225,175)
-        q.push(UiQuad::sprite(
-            t1.id,
-            dx,
-            dy,
-            dw,
-            dh,
-            t1.uv_px(0.0, 0.0, 225.0, 175.0),
-            white,
-        ));
-
-        // Rotating red speedometer needle (`stage_window.bml`: `hand`, minDegree=-90, maxDegree=180, maxValue=360)
-        let hand_w = hud.widget("hand");
-        let hand_r = hand_w
-            .map(|w| w.rect)
-            .unwrap_or(VirtualRect { x0: 580.0, y0: 498.0, x1: 652.0, y1: 514.0 });
-        let [hx, hy_raw, hw, hh] = project_rect(hand_r, AnchorEdge::Right, vw, vh);
-        let axis = hand_w.map(|w| w.axis).unwrap_or([70.5, 8.0]);
-        let min_deg = hand_w.map(|w| w.min_degree).unwrap_or(-90.0);
-        let max_deg = hand_w.map(|w| w.max_degree).unwrap_or(180.0);
-        let min_val = hand_w.map(|w| w.min_value).unwrap_or(0.0);
-        let max_val = hand_w.map(|w| w.max_value).unwrap_or(360.0);
-        let t_spd = ((player_sum.speed_kmh - min_val) / (max_val - min_val).max(1.0)).clamp(0.0, 1.0);
-        let angle_rad = (min_deg + t_spd * (max_deg - min_deg)).to_radians();
-        q.push(UiQuad::sprite_rotated(
-            t1.id,
-            hx,
-            hy_raw - lift,
-            hw,
-            hh,
-            t1.uv_px(0.0, 176.0, 72.0, 192.0),
-            white,
-            [axis[0] * scale, axis[1] * scale],
-            angle_rad,
-        ));
-
-        // Center glossy red hub cap (`stage_window.bml`: `handMark`)
-        let hub_r = hud
-            .widget("handMark")
-            .map(|w| w.rect)
-            .unwrap_or(VirtualRect { x0: 637.0, y0: 493.0, x1: 663.0, y1: 518.0 });
-        let [mx, my_raw, mw, mh] = project_rect(hub_r, AnchorEdge::Right, vw, vh);
-        q.push(UiQuad::sprite(
-            t1.id,
-            mx,
-            my_raw - lift,
-            mw,
-            mh,
-            t1.uv_px(93.0, 175.0, 119.0, 200.0),
-            white,
-        ));
-
-        // `km/h` orange-gold badge (`aw_01`: 119,175..158,191) — sits cleanly to the left of the LCD window
-        let [ux, uy_raw, uw, uh] = project_rect(
-            VirtualRect { x0: 663.0, y0: 535.0, x1: 701.0, y1: 551.0 },
-            AnchorEdge::Right,
-            vw,
-            vh,
-        );
-        q.push(UiQuad::sprite(
-            t1.id,
-            ux,
-            uy_raw - lift,
-            uw,
-            uh,
-            t1.uv_px(119.0, 175.0, 158.0, 191.0),
-            white,
-        ));
-
-        // Slanted 7-segment LCD digital speed (`stage_window.bml`: `kmh`, `aw_02` 29x38)
+        let fx = tex.hd.tacho_fx;
         let kmh_i = (player_sum.speed_kmh.round() as i32).clamp(0, 999);
         let mut kmh_s = StackStr::<8>::new();
         let _ = write!(kmh_s, "{kmh_i}");
-        let mut kmh_rect = project_rect(
-            VirtualRect { x0: 707.0, y0: 514.0, x1: 794.0, y1: 552.0 },
-            AnchorEdge::Right,
-            vw,
-            vh,
-        );
-        kmh_rect[1] -= lift;
-        let spd_tint = if player_sum.is_boosting {
-            [1.0, 0.90, 0.45, 1.0]
-        } else {
-            white
-        };
-        draw_atlas_digits(q, t2, kmh_rect, [29.0, 38.0], [0.0, 0.0], scale, kmh_s.as_str(), true, spd_tint);
-
-        // Classic 10-slot Lucci readout (`stage_window.bml`: `LucciNum`, `aw_02` 10x15 at 345,0)
-        let mut lucci_rect = project_rect(
-            VirtualRect { x0: 705.0, y0: 562.0, x1: 794.0, y1: 577.0 },
-            AnchorEdge::Right,
-            vw,
-            vh,
-        );
-        lucci_rect[1] -= lift;
         let mut lucci_s = StackStr::<12>::new();
         let _ = write!(lucci_s, "{}", player_lucci.min(999_999_999));
-        draw_atlas_digits(q, t2, lucci_rect, [10.0, 15.0], [345.0, 0.0], scale, lucci_s.as_str(), true, white);
+
+        let special_body = match player_tacho {
+            TachometerKind::Cotton => tex.tacho_cotton,
+            TachometerKind::Bike => tex.tacho_bike,
+            TachometerKind::Pylon => tex.tacho_pylon,
+            TachometerKind::Angel => tex.tacho_angel,
+            TachometerKind::Classic => None,
+        };
+
+        if let Some(body_tex) = special_body {
+            struct SpecialSpec {
+                rect: VirtualRect,
+                pivot: [f32; 2],
+                tip_r: f32,
+                min_deg: f32,
+                max_deg: f32,
+                max_val: f32,
+                needle_col: [f32; 4],
+                jewel_r: f32,
+                jewel_col: [f32; 4],
+                n2o_center: [f32; 2],
+                n2o_r_in: f32,
+                n2o_r_out: f32,
+                n2o_start_deg: f32,
+                n2o_end_deg: f32,
+                n2o_badge_center: [f32; 2],
+                n2o_badge_size: [f32; 2],
+                n2o_col: [f32; 4],
+                boxy: bool,
+                heart_zero: bool,
+                kmh_box: [f32; 4],
+                kmh_digit_sz: [f32; 2],
+                kmh_col: [f32; 4],
+                kmh_boost_col: [f32; 4],
+                kmh_core: Option<[f32; 4]>,
+                lucci_box: [f32; 4],
+            }
+
+            let spec = match player_tacho {
+                TachometerKind::Cotton => SpecialSpec {
+                    rect: VirtualRect { x0: 544.0, y0: 424.0, x1: 793.0, y1: 584.0 },
+                    pivot: [79.5, 79.0],
+                    tip_r: 54.0,
+                    min_deg: -90.0,
+                    max_deg: 180.0,
+                    max_val: 375.0,
+                    needle_col: [1.0, 0.20, 0.10, 1.0],
+                    jewel_r: 10.0,
+                    jewel_col: [1.0, 0.16, 0.12, 1.0],
+                    n2o_center: [190.0, 35.0],
+                    n2o_r_in: 19.3,
+                    n2o_r_out: 24.7,
+                    n2o_start_deg: 126.5,
+                    n2o_end_deg: -115.5,
+                    n2o_badge_center: [185.0, 35.0],
+                    n2o_badge_size: [36.0, 13.5],
+                    n2o_col: [0.34, 1.0, 0.20, 1.0],
+                    boxy: false,
+                    heart_zero: false,
+                    kmh_box: [142.0, 91.0, 204.0, 123.0],
+                    kmh_digit_sz: [20.5, 32.0],
+                    kmh_col: [0.32, 1.0, 0.18, 1.0],
+                    kmh_boost_col: [0.68, 1.0, 0.36, 1.0],
+                    kmh_core: Some([0.82, 1.0, 0.72, 0.55]),
+                    lucci_box: [150.0, 141.0, 244.0, 156.0],
+                },
+                TachometerKind::Bike => SpecialSpec {
+                    rect: VirtualRect { x0: 553.0, y0: 412.0, x1: 793.0, y1: 584.0 },
+                    pivot: [136.0, 66.0],
+                    tip_r: 49.0,
+                    min_deg: -15.0,
+                    max_deg: 195.0,
+                    max_val: 375.0,
+                    needle_col: [1.0, 0.20, 0.10, 1.0],
+                    jewel_r: 8.4,
+                    jewel_col: [1.0, 0.16, 0.12, 1.0],
+                    n2o_center: [32.2, 98.2],
+                    n2o_r_in: 17.8,
+                    n2o_r_out: 21.5,
+                    n2o_start_deg: 115.5,
+                    n2o_end_deg: -132.5,
+                    n2o_badge_center: [27.5, 98.2],
+                    n2o_badge_size: [30.0, 11.5],
+                    n2o_col: [0.22, 0.84, 1.0, 1.0],
+                    boxy: true,
+                    heart_zero: false,
+                    kmh_box: [103.0, 88.0, 169.0, 109.0],
+                    kmh_digit_sz: [21.5, 21.0],
+                    kmh_col: [0.18, 0.74, 1.0, 1.0],
+                    kmh_boost_col: [0.52, 0.94, 1.0, 1.0],
+                    kmh_core: Some([0.84, 0.97, 1.0, 0.82]),
+                    lucci_box: [111.0, 140.0, 208.0, 155.0],
+                },
+                TachometerKind::Pylon => SpecialSpec {
+                    rect: VirtualRect { x0: 508.0, y0: 413.0, x1: 793.0, y1: 584.0 },
+                    pivot: [210.2, 68.2],
+                    tip_r: 55.0,
+                    min_deg: -70.0,
+                    max_deg: 150.0,
+                    max_val: 360.0,
+                    needle_col: [1.0, 0.20, 0.08, 1.0],
+                    jewel_r: 4.8,
+                    jewel_col: [0.92, 0.18, 0.12, 1.0],
+                    n2o_center: [99.5, 99.5],
+                    n2o_r_in: 19.3,
+                    n2o_r_out: 24.7,
+                    n2o_start_deg: 125.0,
+                    n2o_end_deg: -115.0,
+                    n2o_badge_center: [93.0, 99.5],
+                    n2o_badge_size: [36.0, 13.5],
+                    n2o_col: [1.0, 0.50, 0.08, 1.0],
+                    boxy: false,
+                    heart_zero: false,
+                    kmh_box: [204.0, 75.0, 265.0, 102.0],
+                    kmh_digit_sz: [19.5, 27.0],
+                    kmh_col: [1.0, 0.48, 0.08, 1.0],
+                    kmh_boost_col: [1.0, 0.80, 0.24, 1.0],
+                    kmh_core: Some([1.0, 0.90, 0.55, 0.68]),
+                    lucci_box: [183.0, 145.0, 270.0, 160.0],
+                },
+                TachometerKind::Angel | TachometerKind::Classic => SpecialSpec {
+                    rect: VirtualRect { x0: 550.0, y0: 407.0, x1: 793.0, y1: 584.0 },
+                    pivot: [136.0, 66.0],
+                    tip_r: 49.0,
+                    min_deg: -15.0,
+                    max_deg: 195.0,
+                    max_val: 375.0,
+                    needle_col: [1.0, 0.20, 0.64, 1.0],
+                    jewel_r: 8.0,
+                    jewel_col: [1.0, 0.22, 0.68, 1.0],
+                    n2o_center: [33.8, 97.8],
+                    n2o_r_in: 18.2,
+                    n2o_r_out: 21.5,
+                    n2o_start_deg: 115.5,
+                    n2o_end_deg: -132.5,
+                    n2o_badge_center: [29.0, 97.8],
+                    n2o_badge_size: [30.0, 11.5],
+                    n2o_col: [1.0, 0.34, 0.74, 1.0],
+                    boxy: true,
+                    heart_zero: true,
+                    kmh_box: [103.0, 88.0, 169.0, 109.0],
+                    kmh_digit_sz: [21.5, 21.0],
+                    kmh_col: [1.0, 0.28, 0.72, 1.0],
+                    kmh_boost_col: [1.0, 0.62, 0.86, 1.0],
+                    kmh_core: Some([1.0, 0.88, 0.96, 0.85]),
+                    lucci_box: [111.0, 140.0, 208.0, 155.0],
+                },
+            };
+
+            let [dx, dy_raw, dw, dh] = project_rect(spec.rect, AnchorEdge::Right, vw, vh);
+            let lift = (dy_raw + dh - (vh - bar_h - 4.0 * scale)).max(0.0);
+            let dy = dy_raw - lift;
+
+            // 1) Remastered Nano Banana cluster cowl & dial markings
+            q.push(UiQuad::sprite(body_tex.id, dx, dy, dw, dh, [0.0, 0.0, 1.0, 1.0], white));
+
+            // 2) Live circular N2O C-arc segmented gauge + glowing N2O badge
+            let is_team_boost = matches!(player_sum.boost_kind, BoostKind::Team)
+                || (world.config.mode.is_team_mode()
+                    && player_sum
+                        .n2o_slots
+                        .iter()
+                        .any(|s| matches!(s, N2oSlotKind::Team)));
+            let n2o_fill = if player_sum.is_boosting {
+                1.0
+            } else if world.config.mode.is_item_mode() {
+                (player_sum.speed_kmh / 300.0).clamp(0.0, 1.0)
+            } else {
+                (player_sum.drift_gauge + player_sum.drift_gauge_pending).clamp(0.0, 1.0)
+            };
+            draw_tacho_n2o_arc(
+                q,
+                tex.white.id,
+                dx + spec.n2o_center[0] * scale,
+                dy + spec.n2o_center[1] * scale,
+                spec.n2o_r_in * scale,
+                spec.n2o_r_out * scale,
+                spec.n2o_start_deg,
+                spec.n2o_end_deg,
+                n2o_fill,
+                is_team_boost && player_sum.is_boosting,
+                player_sum.is_boosting,
+                world.elapsed_race_ms() as f32 * 0.001,
+            );
+
+            // `N2O` off/on neon badge inside circular sub-dial
+            let n2o_lit = player_sum.is_boosting || player_sum.n2o_charges > 0;
+            let bcx = dx + spec.n2o_badge_center[0] * scale;
+            let bcy = dy + spec.n2o_badge_center[1] * scale;
+            let bw = spec.n2o_badge_size[0] * scale;
+            let bh = spec.n2o_badge_size[1] * scale;
+            let badge_col = if player_sum.is_boosting && is_team_boost {
+                [0.34, 0.90, 1.0, 1.0]
+            } else {
+                spec.n2o_col
+            };
+            if player_sum.is_boosting {
+                let glow_sz = bw * 1.45;
+                q.push(UiQuad::sprite(
+                    fx.id,
+                    bcx - glow_sz * 0.5,
+                    bcy - glow_sz * 0.5,
+                    glow_sz,
+                    glow_sz,
+                    fx.uv_px(112.0, 264.0, 208.0, 360.0),
+                    [badge_col[0], badge_col[1], badge_col[2], 0.42],
+                ));
+            }
+            let (bx0, bx1) = if spec.boxy { (152.0, 296.0) } else { (0.0, 144.0) };
+            let (by0, by1) = if n2o_lit { (216.0, 254.0) } else { (176.0, 214.0) };
+            q.push(UiQuad::sprite(
+                fx.id,
+                bcx - bw * 0.5,
+                bcy - bh * 0.5,
+                bw,
+                bh,
+                fx.uv_px(bx0, by0, bx1, by1),
+                badge_col,
+            ));
+
+            // 3) Rotating 4x Retina needle + glossy 3D center jewel cap
+            let angle_deg = if player_tacho == TachometerKind::Cotton {
+                // `tacho_cotton.png` compresses `0..150` into the lower-left 90° (`-90°..0°`)
+                // and spaces `150..350` evenly across `0°..+174°` (`250` at 12 o'clock = `+90°`!).
+                let v = player_sum.speed_kmh.clamp(0.0, spec.max_val);
+                if v <= 150.0 {
+                    -90.0 + (v / 150.0) * 90.0
+                } else if v <= 250.0 {
+                    ((v - 150.0) / 100.0) * 90.0
+                } else if v <= 350.0 {
+                    90.0 + ((v - 250.0) / 100.0) * 84.0
+                } else {
+                    174.0 + ((v - 350.0) / 25.0) * 6.0
+                }
+            } else {
+                let t_spd = (player_sum.speed_kmh / spec.max_val).clamp(0.0, 1.0);
+                spec.min_deg + t_spd * (spec.max_deg - spec.min_deg)
+            };
+            let angle_rad = angle_deg.to_radians();
+            draw_tacho_needle_and_jewel(
+                q,
+                fx,
+                dx + spec.pivot[0] * scale,
+                dy + spec.pivot[1] * scale,
+                spec.tip_r * scale,
+                angle_rad,
+                spec.needle_col,
+                spec.jewel_r * scale,
+                spec.jewel_col,
+            );
+
+            // 4) Themed neon digital speed readout
+            let kmh_rect = [
+                dx + spec.kmh_box[0] * scale,
+                dy + spec.kmh_box[1] * scale,
+                (spec.kmh_box[2] - spec.kmh_box[0]) * scale,
+                (spec.kmh_box[3] - spec.kmh_box[1]) * scale,
+            ];
+            let spd_col = if player_sum.is_boosting {
+                spec.kmh_boost_col
+            } else {
+                spec.kmh_col
+            };
+            draw_tacho_fx_digits(
+                q,
+                fx,
+                kmh_rect,
+                spec.kmh_digit_sz[0] * scale,
+                spec.kmh_digit_sz[1] * scale,
+                spec.boxy,
+                spec.heart_zero,
+                kmh_s.as_str(),
+                spd_col,
+                spec.kmh_core,
+            );
+
+            // 5) 10-slot Lucci readout aligned cleanly inside each cluster's trough
+            let lucci_rect = [
+                dx + spec.lucci_box[0] * scale,
+                dy + spec.lucci_box[1] * scale,
+                (spec.lucci_box[2] - spec.lucci_box[0]) * scale,
+                (spec.lucci_box[3] - spec.lucci_box[1]) * scale,
+            ];
+            draw_atlas_digits(q, t2, lucci_rect, [10.0, 15.0], [345.0, 0.0], scale, lucci_s.as_str(), true, white);
+        } else {
+            // Classic speedometer (`aw_01`): Nano Banana HD remastered EN (`LUCCI`) or CN (`金币`)
+            let dash_r = hud
+                .widget("dashboard")
+                .map(|w| w.rect)
+                .unwrap_or(VirtualRect { x0: 571.0, y0: 409.0, x1: 796.0, y1: 584.0 });
+            let [dx, dy_raw, dw, dh] = project_rect(dash_r, AnchorEdge::Right, vw, vh);
+            let lift = (dy_raw + dh - (vh - bar_h - 4.0 * scale)).max(0.0);
+            let dy = dy_raw - lift;
+
+            let classic_hd = if zh {
+                tex.tacho_classic_cn.or(tex.tacho_classic_en)
+            } else {
+                tex.tacho_classic_en
+            };
+            if let Some(hd_body) = classic_hd {
+                q.push(UiQuad::sprite(hd_body.id, dx, dy, dw, dh, [0.0, 0.0, 1.0, 1.0], white));
+            } else if let Some(t1) = tex.aw_01 {
+                q.push(UiQuad::sprite(
+                    t1.id,
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                    t1.uv_px(0.0, 0.0, 225.0, 175.0),
+                    white,
+                ));
+            }
+
+            // Rotating 4x Retina red speedometer needle + glossy ruby center hub (`stage_window.bml`:
+            // `hand` pivot = `(580+70.5, 498+8.0)` = `(650.5, 506.0)`, `minDeg=-90, maxDeg=180, maxVal=360`)
+            let hand_w = hud.widget("hand");
+            let hand_r = hand_w
+                .map(|w| w.rect)
+                .unwrap_or(VirtualRect { x0: 580.0, y0: 498.0, x1: 652.0, y1: 514.0 });
+            let [hx, hy_raw, _hw, _hh] = project_rect(hand_r, AnchorEdge::Right, vw, vh);
+            let axis = hand_w.map(|w| w.axis).unwrap_or([70.5, 8.0]);
+            let min_deg = hand_w.map(|w| w.min_degree).unwrap_or(-90.0);
+            let max_deg = hand_w.map(|w| w.max_degree).unwrap_or(180.0);
+            let min_val = hand_w.map(|w| w.min_value).unwrap_or(0.0);
+            let max_val = hand_w.map(|w| w.max_value).unwrap_or(360.0);
+            let t_spd = ((player_sum.speed_kmh - min_val) / (max_val - min_val).max(1.0)).clamp(0.0, 1.0);
+            let angle_rad = (min_deg + t_spd * (max_deg - min_deg)).to_radians();
+            draw_tacho_needle_and_jewel(
+                q,
+                fx,
+                hx + axis[0] * scale,
+                hy_raw - lift + axis[1] * scale,
+                67.5 * scale,
+                angle_rad,
+                [1.0, 0.22, 0.10, 1.0],
+                12.2 * scale,
+                [0.98, 0.16, 0.12, 1.0],
+            );
+
+            // Nano Banana HD `km/h` orange-gold badge cleanly to the left of the LCD window
+            let [ux, uy_raw, uw, uh] = project_rect(
+                VirtualRect { x0: 662.0, y0: 534.0, x1: 701.0, y1: 551.5 },
+                AnchorEdge::Right,
+                vw,
+                vh,
+            );
+            if let Some(lbl) = if zh { tex.hud_labels_cn.or(tex.hud_labels_en) } else { tex.hud_labels_en } {
+                q.push(UiQuad::sprite(
+                    lbl.id,
+                    ux,
+                    uy_raw - lift,
+                    uw,
+                    uh,
+                    lbl.uv_px(5.0, 2.0, 115.0, 52.0),
+                    white,
+                ));
+            } else if let Some(t1) = tex.aw_01 {
+                q.push(UiQuad::sprite(
+                    t1.id,
+                    ux,
+                    uy_raw - lift,
+                    uw,
+                    uh,
+                    t1.uv_px(119.0, 175.0, 158.0, 191.0),
+                    white,
+                ));
+            }
+
+            // Slanted 7-segment LCD digital speed (`stage_window.bml`: `kmh`, `aw_02` 29x38)
+            let mut kmh_rect = project_rect(
+                VirtualRect { x0: 707.0, y0: 514.0, x1: 794.0, y1: 552.0 },
+                AnchorEdge::Right,
+                vw,
+                vh,
+            );
+            kmh_rect[1] -= lift;
+            let spd_tint = if player_sum.is_boosting {
+                [1.0, 0.90, 0.45, 1.0]
+            } else {
+                white
+            };
+            draw_atlas_digits(q, t2, kmh_rect, [29.0, 38.0], [0.0, 0.0], scale, kmh_s.as_str(), true, spd_tint);
+
+            // Classic 10-slot Lucci readout (`stage_window.bml`: `LucciNum`, `aw_02` 10x15 at 345,0)
+            let mut lucci_rect = project_rect(
+                VirtualRect { x0: 705.0, y0: 562.0, x1: 794.0, y1: 577.0 },
+                AnchorEdge::Right,
+                vw,
+                vh,
+            );
+            lucci_rect[1] -= lift;
+            draw_atlas_digits(q, t2, lucci_rect, [10.0, 15.0], [345.0, 0.0], scale, lucci_s.as_str(), true, white);
+        }
     }
 
     // 4) Authentic Top-Left N2O / Item Slots (`0x8198c0`: `x = 24 + i*62, y = 12` on 800x600) +

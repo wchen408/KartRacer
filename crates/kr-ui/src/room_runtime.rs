@@ -388,29 +388,96 @@ struct RoomState {
 }
 
 impl RoomState {
+    fn active_racer_count(&self) -> usize {
+        self.members.iter().filter(|m| m.member.in_race).count()
+    }
+
     fn loaded_count(&self) -> usize {
-        self.members.iter().filter(|m| m.member.loaded).count()
+        self.members
+            .iter()
+            .filter(|m| m.member.in_race && m.member.loaded)
+            .count()
     }
 
     fn all_members_loaded(&self) -> bool {
-        !self.members.is_empty() && self.members.iter().all(|m| m.member.loaded)
+        let mut any = false;
+        for m in &self.members {
+            if m.member.in_race {
+                any = true;
+                if !m.member.loaded {
+                    return false;
+                }
+            }
+        }
+        any
     }
 
     fn all_members_finished(&self) -> bool {
-        !self.members.is_empty() && self.members.iter().all(|m| m.member.finished)
+        let mut any = false;
+        for m in &self.members {
+            if m.member.in_race {
+                any = true;
+                if !m.member.finished {
+                    return false;
+                }
+            }
+        }
+        any
+    }
+
+    fn abort_empty_race_to_lobby(&mut self) {
+        let owner_slot = self
+            .members
+            .iter()
+            .find(|m| m.member.slot == self.owner_slot)
+            .or_else(|| self.members.first())
+            .map(|m| m.member.slot)
+            .unwrap_or(self.owner_slot);
+        self.owner_slot = owner_slot;
+        self.phase = RoomPhase::Lobby;
+        if let Some(orig_track) = self.lobby_track_id.take() {
+            self.settings.track_id = orig_track;
+        }
+        self.loading_started_ms = 0;
+        self.race_start_server_us = 0;
+        self.finish_countdown_end_us = 0;
+        self.all_finished_return_us = None;
+        self.winner_slot = None;
+        for entry in &mut self.members {
+            let m = &mut entry.member;
+            let was_waiting = !m.in_race;
+            m.is_owner = m.slot == owner_slot;
+            m.in_race = false;
+            m.ready = if m.is_owner {
+                true
+            } else if was_waiting {
+                m.ready
+            } else {
+                false
+            };
+            m.loaded = false;
+            m.finished = false;
+            m.finish_time_ms = None;
+        }
+        self.notice = Some("All racers left — returned to room lobby".into());
     }
 
     fn finalize_race_to_lobby(&mut self) {
         let winner = self
             .members
             .iter()
-            .filter(|m| m.member.finished && m.member.finish_time_ms.is_some_and(|t| t < u32::MAX))
+            .filter(|m| {
+                m.member.in_race
+                    && m.member.finished
+                    && m.member.finish_time_ms.is_some_and(|t| t < u32::MAX)
+            })
             .min_by_key(|m| (m.member.finish_time_ms.unwrap_or(u32::MAX), m.member.slot))
             .map(|m| (m.member.slot, m.member.name.clone()));
         let (winner_slot, winner_name) = winner.unwrap_or_else(|| {
             self.members
                 .iter()
                 .find(|m| m.member.slot == self.owner_slot)
+                .or_else(|| self.members.iter().find(|m| m.member.in_race))
                 .or_else(|| self.members.first())
                 .map(|m| (m.member.slot, m.member.name.clone()))
                 .unwrap_or((self.owner_slot, "Racer".into()))
@@ -428,8 +495,16 @@ impl RoomState {
         self.winner_slot = Some(winner_slot);
         for entry in &mut self.members {
             let m = &mut entry.member;
+            let was_waiting = !m.in_race;
             m.is_owner = m.slot == winner_slot;
-            m.ready = m.is_owner;
+            m.in_race = false;
+            m.ready = if m.is_owner {
+                true
+            } else if was_waiting {
+                m.ready
+            } else {
+                false
+            };
             m.loaded = false;
             m.finished = false;
             m.finish_time_ms = None;
@@ -551,11 +626,22 @@ async fn run_room_actor(
                     break;
                 };
                 // Zero-copy fan-out: frame once into `Arc<Vec<u8>>` and non-blocking `try_send`
-                // to every other racer in this room! Lagging clients drop stale packets cleanly.
+                // to every other active racer in this room! While a match is in progress,
+                // late-joiners waiting for the next round neither inject nor receive live race
+                // telemetry frames.
+                let filter_active = room.phase != RoomPhase::Lobby;
+                if filter_active
+                    && !room
+                        .members
+                        .iter()
+                        .any(|m| m.cid == msg.sender_cid && m.member.in_race)
+                {
+                    continue;
+                }
                 let packed = pack_relay_frame(msg.sender_slot, &msg.payload);
                 let wire = Arc::new(encode_server_ws_frame(0x2, &packed));
                 for peer in &room.members {
-                    if peer.cid != msg.sender_cid {
+                    if peer.cid != msg.sender_cid && (!filter_active || peer.member.in_race) {
                         peer.sender.try_send_relay(Arc::clone(&wire));
                     }
                 }
@@ -620,13 +706,6 @@ async fn handle_room_cmd(
                 let _ = reply.send(JoinRoomResult::RoomClosed);
                 return false;
             }
-            if room.phase != RoomPhase::Lobby {
-                let _ = reply.send(JoinRoomResult::Rejected(format!(
-                    "Room {} race already in progress",
-                    room.code
-                )));
-                return true;
-            }
             if !can_enter_speed_channel(
                 auth_license_level,
                 auth_unlock_all,
@@ -675,9 +754,14 @@ async fn handle_room_cmd(
                     is_owner: false,
                     finished: false,
                     finish_time_ms: None,
+                    in_race: false,
                 },
             });
-            room.notice = Some(format!("{name} joined room {}", room.code));
+            room.notice = Some(if room.phase == RoomPhase::Lobby {
+                format!("{name} joined room {}", room.code)
+            } else {
+                format!("{name} entered room {} (waiting for next round)", room.code)
+            });
             registry
                 .set_client_room_and_listing(cid, Some(active), &room.code, room.instance_id, room.listing())
                 .await;
@@ -688,6 +772,7 @@ async fn handle_room_cmd(
         RoomCmdMsg::Leave { cid, reply } => {
             let mut removed_name = None;
             let mut was_owner = false;
+            let mut was_in_race = false;
             if let Some(idx) = room.members.iter().position(|m| m.cid == cid) {
                 let entry = room.members.remove(idx);
                 if let Ok(mut guard) = entry.active_room.write() {
@@ -696,6 +781,7 @@ async fn handle_room_cmd(
                     }
                 }
                 was_owner = entry.member.is_owner;
+                was_in_race = entry.member.in_race;
                 removed_name = Some(entry.member.name);
             }
             registry
@@ -711,8 +797,14 @@ async fn handle_room_cmd(
                 return false;
             }
             if was_owner {
-                if let Some(next_owner) = room.members.get_mut(0) {
+                let next_idx = room
+                    .members
+                    .iter()
+                    .position(|m| m.member.in_race)
+                    .unwrap_or(0);
+                if let Some(next_owner) = room.members.get_mut(next_idx) {
                     next_owner.member.is_owner = true;
+                    next_owner.member.ready = true;
                     room.owner_slot = next_owner.member.slot;
                     room.notice = Some(format!("Host migrated to {}", next_owner.member.name));
                 }
@@ -720,14 +812,16 @@ async fn handle_room_cmd(
                 room.notice = Some(format!("{name} left the room"));
             }
             let now_us = registry.now_us();
-            if room.phase == RoomPhase::Loading && room.all_members_loaded() {
+            if room.phase != RoomPhase::Lobby && room.active_racer_count() == 0 {
+                room.abort_empty_race_to_lobby();
+            } else if was_in_race && room.phase == RoomPhase::Loading && room.all_members_loaded() {
                 room.phase = RoomPhase::Racing;
                 room.race_start_server_us = now_us.saturating_add(SYNC_COUNTDOWN_LEAD_US);
                 room.notice = Some(format!(
                     "All {} remaining racer(s) loaded — 3-2-1 GO!",
-                    room.members.len()
+                    room.active_racer_count()
                 ));
-            } else if room.phase == RoomPhase::Racing && room.all_members_finished() {
+            } else if was_in_race && room.phase == RoomPhase::Racing && room.all_members_finished() {
                 if room.finish_countdown_end_us == 0 {
                     room.finish_countdown_end_us = now_us.saturating_add(FINISH_ALL_SETTLE_US);
                 }
@@ -739,6 +833,7 @@ async fn handle_room_cmd(
                 let all_crossed = room
                     .members
                     .iter()
+                    .filter(|m| m.member.in_race)
                     .all(|m| m.member.finish_time_ms.is_some_and(|t| t < u32::MAX));
                 room.notice = Some(if all_crossed {
                     "All remaining racer(s) finished! Returning to room...".into()
@@ -957,6 +1052,7 @@ async fn handle_room_cmd(
                 return true;
             };
             let kicked = room.members.remove(pos);
+            let kicked_in_race = kicked.member.in_race;
             if let Ok(mut guard) = kicked.active_room.write() {
                 if guard.as_ref().is_some_and(|a| a.handle.instance_id == room.instance_id) {
                     *guard = None;
@@ -964,13 +1060,25 @@ async fn handle_room_cmd(
             }
             room.notice = Some(format!("{} was removed by room owner", kicked.member.name));
             let now_us = registry.now_us();
-            if room.phase == RoomPhase::Loading && room.all_members_loaded() {
+            if room.phase != RoomPhase::Lobby && room.active_racer_count() == 0 {
+                room.abort_empty_race_to_lobby();
+            } else if kicked_in_race && room.phase == RoomPhase::Loading && room.all_members_loaded() {
                 room.phase = RoomPhase::Racing;
                 room.race_start_server_us = now_us.saturating_add(SYNC_COUNTDOWN_LEAD_US);
                 room.notice = Some(format!(
                     "All {} remaining racer(s) loaded — 3-2-1 GO!",
-                    room.members.len()
+                    room.active_racer_count()
                 ));
+            } else if kicked_in_race && room.phase == RoomPhase::Racing && room.all_members_finished() {
+                if room.finish_countdown_end_us == 0 {
+                    room.finish_countdown_end_us = now_us.saturating_add(FINISH_ALL_SETTLE_US);
+                }
+                room.all_finished_return_us = Some(
+                    now_us
+                        .saturating_add(FINISH_ALL_SETTLE_US)
+                        .min(room.finish_countdown_end_us),
+                );
+                room.notice = Some("Race over! Returning to room...".into());
             }
             registry
                 .clear_client_room_if(kicked.cid, &room.code, room.instance_id)
@@ -1000,7 +1108,9 @@ async fn handle_room_cmd(
                 return true;
             }
             if room.phase == RoomPhase::Loading
-                || (room.phase == RoomPhase::Racing && room.members.len() > 1)
+                || (room.phase == RoomPhase::Racing
+                    && room.active_racer_count() > 0
+                    && room.members.len() > 1)
             {
                 owner_tx.try_send_server_msg(&RoomServerMsg::Error {
                     message: "A race is already in progress in this room".into(),
@@ -1069,11 +1179,12 @@ async fn handle_room_cmd(
             room.all_finished_return_us = None;
             room.winner_slot = None;
             for entry in &mut room.members {
+                entry.member.in_race = true;
                 entry.member.loaded = false;
                 entry.member.finished = false;
                 entry.member.finish_time_ms = None;
             }
-            let total = room.members.len();
+            let total = room.active_racer_count();
             room.notice = Some(if total <= 1 {
                 "Loading track & audio...".into()
             } else {
@@ -1088,7 +1199,9 @@ async fn handle_room_cmd(
         RoomCmdMsg::ReportLoaded { cid, slot, race_id } => {
             if room.phase == RoomPhase::Loading && room.race_id == race_id {
                 let mut changed = false;
-                if let Some(entry) = room.members.iter_mut().find(|m| m.cid == cid && m.member.slot == slot) {
+                if let Some(entry) = room.members.iter_mut().find(|m| {
+                    m.cid == cid && m.member.slot == slot && m.member.in_race
+                }) {
                     if !entry.member.loaded {
                         entry.member.loaded = true;
                         changed = true;
@@ -1097,7 +1210,7 @@ async fn handle_room_cmd(
                 if changed {
                     let now_us = registry.now_us();
                     let loaded = room.loaded_count();
-                    let total = room.members.len();
+                    let total = room.active_racer_count();
                     if room.all_members_loaded() {
                         room.phase = RoomPhase::Racing;
                         room.race_start_server_us = now_us.saturating_add(SYNC_COUNTDOWN_LEAD_US);
@@ -1128,7 +1241,9 @@ async fn handle_room_cmd(
             if room.phase == RoomPhase::Racing && room.race_id == race_id {
                 let mut finisher_name = String::new();
                 let mut changed = false;
-                if let Some(entry) = room.members.iter_mut().find(|m| m.cid == cid && m.member.slot == slot) {
+                if let Some(entry) = room.members.iter_mut().find(|m| {
+                    m.cid == cid && m.member.slot == slot && m.member.in_race
+                }) {
                     if !entry.member.finished {
                         entry.member.finished = true;
                         entry.member.finish_time_ms = Some(finish_time_ms);
@@ -1151,11 +1266,12 @@ async fn handle_room_cmd(
                         let all_crossed = room
                             .members
                             .iter()
+                            .filter(|m| m.member.in_race)
                             .all(|m| m.member.finish_time_ms.is_some_and(|t| t < u32::MAX));
                         room.notice = Some(if all_crossed {
                             format!(
                                 "All {} racer(s) finished! Returning to room...",
-                                room.members.len()
+                                room.active_racer_count()
                             )
                         } else {
                             "Race over! Returning to room...".into()
@@ -1201,7 +1317,15 @@ async fn handle_room_cmd(
             room.finish_countdown_end_us = 0;
             room.all_finished_return_us = None;
             for entry in &mut room.members {
-                entry.member.ready = entry.member.is_owner;
+                let was_waiting = !entry.member.in_race;
+                entry.member.in_race = false;
+                entry.member.ready = if entry.member.is_owner {
+                    true
+                } else if was_waiting {
+                    entry.member.ready
+                } else {
+                    false
+                };
                 entry.member.loaded = false;
                 entry.member.finished = false;
                 entry.member.finish_time_ms = None;
@@ -1919,6 +2043,7 @@ impl ServerRegistry {
                                 is_owner: true,
                                 finished: false,
                                 finish_time_ms: None,
+                                in_race: false,
                             },
                         }],
                         notice: Some(format!("{clean_name} opened room {code}")),

@@ -32,7 +32,9 @@ use kr_rho::{BinXmlNode, ReObject, Vfs, parse_reobject};
 
 use crate::bml_hud::ParsedHud;
 use crate::menu_ui::{MenuScreen, MenuState, RoomModal, append_race_pause_popup_quads, build_menu_quads};
-pub use crate::overlay_builder::{AwardPodiumState, MissionHudAction, PodiumAction, PodiumEntry};
+pub use crate::overlay_builder::{
+    AwardPodiumState, MissionHudAction, PodiumAction, PodiumEntry, TachometerKind,
+};
 use crate::overlay_builder::{
     HudCameraContext, StackStr, UiTextures, append_award_podium_overlay_quads,
     build_race_hud_quads_with_summaries, mission_hud_hit_test,
@@ -548,11 +550,14 @@ struct HeartSprayParticle {
 /// Per-kart booster visual family resolved directly from `kart/<folder>/param.bml` `BoosterType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoosterStyle {
-    /// Classic KartRider flame / thermal-corona exhaust (`cotton6`, `default`, `zero5`, `plasma*`, etc.).
+    /// Classic KartRider flame / thermal-corona exhaust (`cotton6`, `default`, `plasma*`, etc.).
     Standard,
     /// Heart-spraying exhaust (`lovelove1`, `lovelove10`, `heart` — 摇篮车 `couple1` / `couple2` /
     /// `loveme_z7`, Valentine `lovelove1..12`, `whiteAngel`, `bike24`, `sweepi2`).
     HeartSpray,
+    /// Z7-generation supersonic plasma exhaust (`BoosterType="zero5"`, e.g. `Brutus_Z7`,
+    /// `cotton11`, `cotton12`, `justice_Z7`, `lodi6_Z7ventus`, `bike22..26`, `HelloKitty_S`).
+    ZeroZ7,
 }
 
 /// Classifies a kart's booster VFX family from its `param.bml` `BoosterType` / `BoosterType0..4`.
@@ -561,8 +566,11 @@ pub fn booster_style_for(booster_type: &str, all_types: &[String]) -> BoosterSty
         let low = s.trim().to_ascii_lowercase();
         low.starts_with("lovelove") || low == "heart"
     };
+    let is_zero_z7 = |s: &str| s.trim().to_ascii_lowercase().starts_with("zero");
     if is_heart(booster_type) || all_types.iter().any(|t| is_heart(t)) {
         BoosterStyle::HeartSpray
+    } else if is_zero_z7(booster_type) || all_types.iter().any(|t| is_zero_z7(t)) {
+        BoosterStyle::ZeroZ7
     } else {
         BoosterStyle::Standard
     }
@@ -587,22 +595,29 @@ pub struct KartVisualRig {
     pub transform_mods: Vec<TransformModInstance>,
     pub transform_duration_ms: f32,
     pub booster_style: BoosterStyle,
+    pub tachometer_kind: TachometerKind,
     pub char_group: Option<usize>,
     pub char_face_group: Option<usize>,
     pub char_face_win_group: Option<usize>,
     pub char_face_lose_group: Option<usize>,
     /// Mini / Start boost additive flame jets anchored at closed `Port0..1` (`mod1c`, `mod1d`).
     pub flame_mini_groups: Vec<FlamePortInstance>,
-    /// Transformed N2O booster blazing torch plumes anchored at `FirePort0..4` (`mod1a1..3`, `mod2a..b`).
+    /// Transformed N2O booster blazing torch / Z7 plasma plumes anchored at `FirePort0..4`.
     pub flame_fire_groups: Vec<FlamePortInstance>,
-    /// True camera-facing incandescent nozzle flare billboards (`6buster001.png`) on `FirePort0..4`.
+    /// True camera-facing incandescent nozzle flare billboards (`6buster001.png` / `nova_red.png`) on `FirePort0..4`.
     pub flame_flare_groups: Vec<FlamePortInstance>,
+    /// Z7 Team N2O electric cyan-blue plasma plumes (`effect/booster/zero5/booster_line_blue.png`).
+    pub flame_fire_team_groups: Vec<FlamePortInstance>,
+    /// Z7 Team N2O electric cyan-blue plasma ring flares (`effect/boosterFlare/zero5/buster_blue.png`).
+    pub flame_flare_team_groups: Vec<FlamePortInstance>,
     /// Iconic Cotton SR-X9 central 3D blazing heart-shaped torch uniting the 3 center exhausts.
     pub flame_heart_group: Option<usize>,
     /// Large camera-facing incandescent central bloom at the heart-torch mouth.
     pub flame_heart_flare_group: Option<usize>,
-    /// Expanding Nitro ignition shockwave ring (`effect/boosterWave/부스터링01.png`).
+    /// Expanding Nitro ignition shockwave ring (`부스터링01.png` or Z7 `boosterwave_red.png`).
     pub boost_ring_group: Option<usize>,
+    /// Z7 Team N2O electric blue shockwave ring (`effect/boosterWave/boosterwave3.png`).
+    pub boost_ring_team_group: Option<usize>,
     pub spark_group: usize,
     pub seat_pos: Vec3,
     pub rear_wheel_ground: [Vec3; 2],
@@ -1648,7 +1663,7 @@ impl KartRiderSession {
                 return;
             }
         }
-        let Ok((mut parts, _, _, _)) = load_kart_parts(&self.vfs, kart_dir) else {
+        let Ok((mut parts, _, _, _, _)) = load_kart_parts(&self.vfs, kart_dir) else {
             return;
         };
         parts.body.merge_static_batches();
@@ -2003,8 +2018,10 @@ impl KartRiderSession {
                                 Vec<String>,
                             )>|
          -> Result<(KartVisualRig, Option<LiveCharacterRig>), String> {
-            let (mut parts, booster_type, all_booster_types, engine_sound) = load_kart_parts(vfs, kdir)?;
+            let (mut parts, booster_type, all_booster_types, engine_sound, tachometer_name) =
+                load_kart_parts(vfs, kdir)?;
             let booster_style = booster_style_for(&booster_type, &all_booster_types);
+            let tachometer_kind = TachometerKind::from_bml_name(&tachometer_name);
             parts.body.merge_static_batches();
             for tm in &mut parts.transform_modules {
                 tm.scene.merge_static_batches();
@@ -2163,12 +2180,14 @@ impl KartRiderSession {
             // - `Standard`: blazing multi-layered torch plumes + sun-core flares + Cotton SR-X9 thermal corona
             // - `HeartSpray` (`lovelove1` / `lovelove10` / `heart` — 摇篮车 `couple1`/`couple2`/`loveme_z7` etc.):
             //   rosy-magenta nozzle glow + glowing heart flares (`heart_f1@zz.png`) + cascading 3D sprayed hearts!
+            // - `ZeroZ7` (`zero5` — `Brutus_Z7`, `cotton11`, `cotton12`, `justice_Z7`, `lodi6_Z7ventus`, etc.):
+            //   supersonic streaked plasma jets (`booster_line*.png`) + solar/plasma nova rings (`nova_red.png` / `buster_blue.png`)!
             let (flame_scene_n2o, flame_extra) =
-                build_native_booster_flame_scene(vfs, &booster_type, booster_style, true);
+                build_native_booster_flame_scene(vfs, &booster_type, booster_style, true, false);
             let (flame_scene_mini, flame_mini_extra) =
-                build_native_booster_flame_scene(vfs, &booster_type, booster_style, false);
+                build_native_booster_flame_scene(vfs, &booster_type, booster_style, false, false);
             let (flare_scene, flare_extra) =
-                build_booster_flare_billboard_scene(&booster_type, booster_style);
+                build_booster_flare_billboard_scene(&booster_type, booster_style, false);
 
             let mut flame_mini_groups = Vec::with_capacity(parts.exhaust_ports.len());
             for anchor in &parts.exhaust_ports {
@@ -2187,6 +2206,16 @@ impl KartRiderSession {
             };
             let mut flame_fire_groups = Vec::with_capacity(fire_anchors.len());
             let mut flame_flare_groups = Vec::with_capacity(fire_anchors.len());
+            let mut flame_fire_team_groups = Vec::new();
+            let mut flame_flare_team_groups = Vec::new();
+            let z7_team_scenes = if booster_style == BoosterStyle::ZeroZ7 {
+                Some((
+                    build_native_booster_flame_scene(vfs, &booster_type, booster_style, true, true),
+                    build_booster_flare_billboard_scene(&booster_type, booster_style, true),
+                ))
+            } else {
+                None
+            };
             for anchor in fire_anchors {
                 let fgrp = owned.len();
                 owned.push((flame_scene_n2o.clone(), None, None, flame_extra.clone()));
@@ -2197,13 +2226,29 @@ impl KartRiderSession {
                 let flgrp = owned.len();
                 owned.push((flare_scene.clone(), None, None, flare_extra.clone()));
                 flame_flare_groups.push(FlamePortInstance {
-                    anchor,
+                    anchor: anchor.clone(),
                     group: flgrp,
                 });
+                if let Some(((ref tf_scene, ref tf_extra), (ref tfl_scene, ref tfl_extra))) =
+                    z7_team_scenes
+                {
+                    let tfgrp = owned.len();
+                    owned.push((tf_scene.clone(), None, None, tf_extra.clone()));
+                    flame_fire_team_groups.push(FlamePortInstance {
+                        anchor: anchor.clone(),
+                        group: tfgrp,
+                    });
+                    let tflgrp = owned.len();
+                    owned.push((tfl_scene.clone(), None, None, tfl_extra.clone()));
+                    flame_flare_team_groups.push(FlamePortInstance {
+                        anchor,
+                        group: tflgrp,
+                    });
+                }
             }
 
             // Iconic SR-X9 / multi-port blazing 3D Heart-Shaped Central Torch (Standard flame karts only;
-            // HeartSpray karts spray real 3D glossy pink hearts instead of orange fire!).
+            // HeartSpray sprays real 3D hearts, and ZeroZ7 fires sleek supersonic plasma jets!).
             let has_heart_torch = booster_style == BoosterStyle::Standard
                 && (is_player
                     || kdir.to_ascii_lowercase().starts_with("cotton")
@@ -2218,13 +2263,22 @@ impl KartRiderSession {
             } else {
                 (None, None)
             };
-            let boost_ring_group = if is_player {
-                let (ring_scene, ring_extra) = build_booster_wave_ring_scene();
+            let (boost_ring_group, boost_ring_team_group) = if is_player {
+                let (ring_scene, ring_extra) =
+                    build_booster_wave_ring_scene(booster_style, false);
                 let rg = owned.len();
                 owned.push((ring_scene, None, None, ring_extra));
-                Some(rg)
+                let rgt = if booster_style == BoosterStyle::ZeroZ7 {
+                    let (t_scene, t_extra) = build_booster_wave_ring_scene(booster_style, true);
+                    let id = owned.len();
+                    owned.push((t_scene, None, None, t_extra));
+                    Some(id)
+                } else {
+                    None
+                };
+                (Some(rg), rgt)
             } else {
-                None
+                (None, None)
             };
 
             let spark_group = owned.len();
@@ -2245,6 +2299,7 @@ impl KartRiderSession {
                     transform_mods,
                     transform_duration_ms,
                     booster_style,
+                    tachometer_kind,
                     char_group,
                     char_face_group,
                     char_face_win_group,
@@ -2252,9 +2307,12 @@ impl KartRiderSession {
                     flame_mini_groups,
                     flame_fire_groups,
                     flame_flare_groups,
+                    flame_fire_team_groups,
+                    flame_flare_team_groups,
                     flame_heart_group,
                     flame_heart_flare_group,
                     boost_ring_group,
+                    boost_ring_team_group,
                     spark_group,
                     seat_pos: parts.seat_pos,
                     rear_wheel_ground: parts.rear_wheel_ground,
@@ -2818,7 +2876,7 @@ impl KartRiderSession {
                 .menu
                 .room_snapshot
                 .as_ref()
-                .is_none_or(|s| s.members.len() <= 1)
+                .is_none_or(|s| s.active_racer_count() <= 1)
     }
 
     fn snapshot_prev_render_poses(&mut self) {
@@ -5073,9 +5131,17 @@ impl KartRiderSession {
         }
     }
 
-    /// Returns the active player kart's data-driven booster VFX family (`Standard` vs `HeartSpray`).
+    /// Returns the active player kart's data-driven booster VFX family (`Standard`, `HeartSpray`, or `ZeroZ7`).
     pub fn player_booster_style(&self) -> Option<BoosterStyle> {
         self.player_rig.as_ref().map(|r| r.booster_style)
+    }
+
+    /// Returns the active player kart's data-driven speedometer family (`Classic`, `Cotton`, `Bike`, `Pylon`, or `Angel`).
+    pub fn player_tachometer_kind(&self) -> TachometerKind {
+        self.player_rig
+            .as_ref()
+            .map(|r| r.tachometer_kind)
+            .unwrap_or(TachometerKind::Classic)
     }
 
     /// Returns the number of live sprayed 3D heart particles currently billowing behind karts.
@@ -5413,6 +5479,8 @@ impl KartRiderSession {
         let is_mini = boosting && matches!(boost_kind, BoostKind::Mini | BoostKind::Start);
         let is_team = matches!(boost_kind, BoostKind::Team);
         let is_heart_spray = rig.booster_style == BoosterStyle::HeartSpray;
+        let is_zero_z7 = rig.booster_style == BoosterStyle::ZeroZ7;
+        let use_z7_team = is_zero_z7 && is_team && !rig.flame_fire_team_groups.is_empty();
         let has_transform = !rig.transform_mods.is_empty();
         let phase_t = t_sec + seed_offset;
 
@@ -5492,21 +5560,35 @@ impl KartRiderSession {
         //    - Standard karts: superheated white-hot nozzle cores + sun-core radiation orbs (`6buster001.png`).
         //    - HeartSpray karts: soft rosy-magenta mist + upright pulsing neon heart flares (`heart_f1@zz.png`)
         //      (or sparkling cyan-blue hearts on Team N2O!) + dense billowing 3D glossy hearts!
-        let n2o_tint = if is_team {
+        //    - ZeroZ7 karts: sleek supersonic plasma speed-lances (`booster_line*.png`) + blazing
+        //      solar/plasma nova rings (`nova_red.png` / `buster_blue.png`)!
+        let n2o_tint = if use_z7_team {
+            [1.18, 1.24, 1.38, 1.0]
+        } else if is_zero_z7 {
+            [1.34, 1.16, 1.04, 1.0]
+        } else if is_team {
             [0.52, 1.05, 1.55, 1.0]
         } else if is_heart_spray {
             [1.26, 0.64, 1.08, 0.90]
         } else {
             [1.35, 1.22, 0.96, 1.0]
         };
-        let center_flare_tint = if is_team {
+        let center_flare_tint = if use_z7_team {
+            [1.14, 1.28, 1.45, 1.0]
+        } else if is_zero_z7 {
+            [1.42, 1.24, 1.08, 1.0]
+        } else if is_team {
             [0.62, 1.12, 1.60, 1.0]
         } else if is_heart_spray {
             [1.26, 0.94, 1.14, 0.98]
         } else {
             [1.52, 1.38, 1.14, 1.0]
         };
-        let wing_flare_tint = if is_team {
+        let wing_flare_tint = if use_z7_team {
+            [1.06, 1.20, 1.38, 1.0]
+        } else if is_zero_z7 {
+            [1.30, 1.14, 0.98, 1.0]
+        } else if is_team {
             [0.52, 1.00, 1.44, 1.0]
         } else if is_heart_spray {
             [1.20, 0.86, 1.08, 0.96]
@@ -5514,11 +5596,41 @@ impl KartRiderSession {
             [1.32, 1.18, 0.92, 1.0]
         };
 
+        // Hide the inactive Z7 variant groups cleanly so Normal & Team N2O never double-draw!
+        if is_zero_z7 {
+            let inactive_flames = if use_z7_team {
+                &rig.flame_fire_groups
+            } else {
+                &rig.flame_fire_team_groups
+            };
+            let inactive_flares = if use_z7_team {
+                &rig.flame_flare_groups
+            } else {
+                &rig.flame_flare_team_groups
+            };
+            for f in inactive_flames {
+                gpu_scene.set_group_visible(f.group, false);
+            }
+            for f in inactive_flares {
+                gpu_scene.set_group_visible(f.group, false);
+            }
+        }
+        let active_fire_groups = if use_z7_team {
+            &rig.flame_fire_team_groups
+        } else {
+            &rig.flame_fire_groups
+        };
+        let active_flare_groups = if use_z7_team {
+            &rig.flame_flare_team_groups
+        } else {
+            &rig.flame_flare_groups
+        };
+
         let mut center_ports_sum = Vec3::ZERO;
         let mut center_ports_cnt = 0usize;
         let mut any_port_open = false;
 
-        for (idx, port) in rig.flame_fire_groups.iter().enumerate() {
+        for (idx, port) in active_fire_groups.iter().enumerate() {
             let (parent_m, parent_vis) = match port.anchor.parent_mod {
                 Some(pi) if pi < mod_states.len() => mod_states[pi],
                 _ => (Mat4::IDENTITY, true),
@@ -5535,7 +5647,7 @@ impl KartRiderSession {
             let show = is_n2o && parent_vis && port_open;
             let show_mini_heart_flare = is_heart_spray && is_mini && !has_transform && parent_vis;
             gpu_scene.set_group_visible(port.group, show);
-            if let Some(flare) = rig.flame_flare_groups.get(idx) {
+            if let Some(flare) = active_flare_groups.get(idx) {
                 gpu_scene.set_group_visible(flare.group, show || show_mini_heart_flare);
             }
             if show {
@@ -5549,9 +5661,11 @@ impl KartRiderSession {
                 }
                 let is_wing = anchor_pos_chassis.x.abs() >= 0.35;
                 let phase = idx as f32 * 1.47;
-                let pulse = (phase_t * 72.0 + phase).sin();
+                let pulse = (phase_t * if is_zero_z7 { 94.0 } else { 72.0 } + phase).sin();
                 let flick_len = if is_heart_spray {
                     0.72 + 0.08 * pulse
+                } else if is_zero_z7 {
+                    (if is_wing { 0.92 } else { 1.05 }) + 0.14 * pulse
                 } else if is_wing {
                     0.94 + 0.08 * pulse
                 } else {
@@ -5559,13 +5673,21 @@ impl KartRiderSession {
                 };
                 let flick_rad = if is_heart_spray {
                     0.84 + 0.06 * (phase_t * 68.0 + phase).cos()
+                } else if is_zero_z7 {
+                    0.96 + 0.07 * (phase_t * 84.0 + phase).cos()
                 } else if is_wing {
                     0.96 + 0.06 * (phase_t * 95.0 + phase).cos()
                 } else {
                     0.92 + 0.06 * (phase_t * 88.0 + phase).cos()
                 };
+                let z7_spin = if is_zero_z7 {
+                    Mat4::from_rotation_y((phase_t * 16.0 + phase) * if idx % 2 == 0 { 1.0 } else { -1.0 })
+                } else {
+                    Mat4::IDENTITY
+                };
                 let port_world = chassis_world
                     * anchor_chassis
+                    * z7_spin
                     * Mat4::from_scale(Vec3::new(flick_rad, flick_len, flick_rad));
                 gpu_scene.set_group_transform(queue, port.group, port_world);
                 if is_heart_spray {
@@ -5584,10 +5706,14 @@ impl KartRiderSession {
                 // Camera-facing nozzle flare:
                 // - Standard: spinning sun-core radiation orb (`6buster001.png`).
                 // - HeartSpray: upright gently rocking neon heart flare (`heart_f1@zz.png`)!
-                if let Some(flare) = rig.flame_flare_groups.get(idx) {
+                // - ZeroZ7: radiant Z7 solar/plasma nova ring (`nova_red.png` / `buster_blue.png`)!
+                if let Some(flare) = active_flare_groups.get(idx) {
                     let (base_r, spin) = if is_heart_spray {
                         let br = if is_wing { 0.28 } else { 0.34 };
                         (br, (phase_t * 6.5 + phase).sin() * 0.14)
+                    } else if is_zero_z7 {
+                        let br = if is_wing { 0.34 } else { 0.44 };
+                        (br, phase_t * 2.2 + phase)
                     } else {
                         let br = if is_wing { 0.31 } else { 0.415 };
                         (br, phase_t * 1.2 + phase)
@@ -5602,7 +5728,7 @@ impl KartRiderSession {
                     );
                 }
             } else if show_mini_heart_flare {
-                if let Some(flare) = rig.flame_flare_groups.get(idx) {
+                if let Some(flare) = active_flare_groups.get(idx) {
                     let anchor_chassis = parent_m * port.anchor.local_xf;
                     let nozzle_world = (chassis_world * anchor_chassis)
                         .transform_point3(Vec3::new(0.0, -0.055, 0.0));
@@ -5822,22 +5948,32 @@ impl KartRiderSession {
             }
         }
 
-        // 4) Expanding Nitro ignition heat shockwave ring (`effect/boosterWave/부스터링01.png`)!
-        if let Some(rgrp) = rig.boost_ring_group {
+        // 4) Expanding Nitro ignition heat shockwave ring (`부스터링01.png` or Z7 `boosterwave_red/3.png`)!
+        let (active_ring, inactive_ring) = if is_zero_z7 && is_team && rig.boost_ring_team_group.is_some() {
+            (rig.boost_ring_team_group, rig.boost_ring_group)
+        } else {
+            (rig.boost_ring_group, rig.boost_ring_team_group)
+        };
+        if let Some(igrp) = inactive_ring {
+            gpu_scene.set_group_visible(igrp, false);
+        }
+        if let Some(rgrp) = active_ring {
             let age = t_sec - n2o_ignite_s;
             let show_ring = is_n2o && age >= 0.0 && age < 0.36;
             gpu_scene.set_group_visible(rgrp, show_ring);
             if show_ring {
                 let u = (age / 0.36).clamp(0.0, 1.0);
                 let ease = 1.0 - (1.0 - u) * (1.0 - u);
-                let ring_s = 0.55 + ease * 1.65;
+                let ring_s = 0.55 + ease * if is_zero_z7 { 1.85 } else { 1.65 };
                 let ring_y = 1.15 + ease * 1.10;
                 let rmat = chassis_world
                     * Mat4::from_translation(Vec3::new(0.0, ring_y, 0.56))
                     * Mat4::from_scale(Vec3::new(ring_s, 1.0, ring_s));
                 gpu_scene.set_group_transform(queue, rgrp, rmat);
-                let a = (1.0 - u) * (1.0 - u) * 0.85;
-                let rtint = if is_team {
+                let a = (1.0 - u) * (1.0 - u) * 0.88;
+                let rtint = if is_zero_z7 {
+                    [1.25, 1.25, 1.25, a]
+                } else if is_team {
                     [0.45, 0.90, 1.35, a]
                 } else if is_heart_spray {
                     [1.45, 0.42, 0.98, a]
@@ -6597,6 +6733,7 @@ impl KartRiderSession {
             &self.world,
             &self.ui_tex,
             self.menu.lucci,
+            self.player_tachometer_kind(),
             cam_ctx.as_ref(),
             vw,
             vh,
@@ -6779,12 +6916,13 @@ fn build_ai_kart_palette(all: &[String], exclude: &str) -> Vec<String> {
 
 fn extract_kart_bml_visuals(
     root: &BinXmlNode,
-) -> (Vec<String>, Vec<String>, String, Vec<String>, String) {
+) -> (Vec<String>, Vec<String>, String, Vec<String>, String, String) {
     let mut ports = Vec::new();
     let mut fire_ports = Vec::new();
     let mut booster_type = String::new();
     let mut all_booster_types = Vec::new();
     let mut engine_sound = String::new();
+    let mut tachometer_name = String::new();
     fn walk(
         n: &BinXmlNode,
         ports: &mut Vec<String>,
@@ -6792,6 +6930,7 @@ fn extract_kart_bml_visuals(
         booster_type: &mut String,
         all_booster_types: &mut Vec<String>,
         engine_sound: &mut String,
+        tachometer_name: &mut String,
     ) {
         for (k, v) in &n.attrs {
             let kl = k.to_ascii_lowercase();
@@ -6808,6 +6947,8 @@ fn extract_kart_bml_visuals(
                 all_booster_types.push(val.to_string());
             } else if kl == "enginesound" && engine_sound.is_empty() {
                 *engine_sound = val.to_string();
+            } else if kl == "tachometername" && tachometer_name.is_empty() {
+                *tachometer_name = val.to_string();
             } else if kl.starts_with("fireport") {
                 fire_ports.push(val.to_string());
             } else if kl.starts_with("port") {
@@ -6815,7 +6956,15 @@ fn extract_kart_bml_visuals(
             }
         }
         for c in &n.children {
-            walk(c, ports, fire_ports, booster_type, all_booster_types, engine_sound);
+            walk(
+                c,
+                ports,
+                fire_ports,
+                booster_type,
+                all_booster_types,
+                engine_sound,
+                tachometer_name,
+            );
         }
     }
     walk(
@@ -6825,33 +6974,62 @@ fn extract_kart_bml_visuals(
         &mut booster_type,
         &mut all_booster_types,
         &mut engine_sound,
+        &mut tachometer_name,
     );
     if booster_type.is_empty() {
         booster_type = "cotton6".to_string();
     }
-    (ports, fire_ports, booster_type, all_booster_types, engine_sound)
+    (
+        ports,
+        fire_ports,
+        booster_type,
+        all_booster_types,
+        engine_sound,
+        tachometer_name,
+    )
 }
 
 fn load_kart_parts(
     vfs: &Vfs,
     kart_dir: &str,
-) -> Result<(CompiledKartParts, String, Vec<String>, String), String> {
+) -> Result<(CompiledKartParts, String, Vec<String>, String, String), String> {
     let path = format!("KartRider/kart/{kart_dir}/model.1s");
     let bytes = vfs.read(&path).map_err(|e| format!("read {path}: {e}"))?;
     let obj = parse_reobject(&bytes).map_err(|e| format!("parse {path}: {e}"))?;
-    let (port_names, fire_port_names, booster_type, all_booster_types, engine_sound) = vfs
+    let cn_bml = vfs
         .read_bml(&format!("KartRider/kart/{kart_dir}/param@cn.bml"))
-        .or_else(|_| vfs.read_bml(&format!("KartRider/kart/{kart_dir}/param.bml")))
-        .map(|bml| extract_kart_bml_visuals(&bml))
-        .unwrap_or_else(|_| {
+        .ok();
+    let base_bml = vfs
+        .read_bml(&format!("KartRider/kart/{kart_dir}/param.bml"))
+        .ok();
+    let (
+        port_names,
+        fire_port_names,
+        booster_type,
+        all_booster_types,
+        engine_sound,
+        mut tachometer_name,
+    ) = cn_bml
+        .as_ref()
+        .or(base_bml.as_ref())
+        .map(extract_kart_bml_visuals)
+        .unwrap_or_else(|| {
             (
                 Vec::new(),
                 Vec::new(),
                 "cotton6".to_string(),
                 Vec::new(),
                 String::new(),
+                String::new(),
             )
         });
+    // If `param@cn.bml` omitted `TachometerName`, inherit it cleanly from `param.bml`.
+    if tachometer_name.is_empty() {
+        if let Some(ref bml) = base_bml {
+            let (_, _, _, _, _, base_tacho) = extract_kart_bml_visuals(bml);
+            tachometer_name = base_tacho;
+        }
+    }
     let idle_seq = vfs
         .read(&format!("KartRider/kart/{kart_dir}/f00.1s"))
         .ok()
@@ -6867,7 +7045,13 @@ fn load_kart_parts(
         idle_seq.as_ref(),
         open_seq.as_ref(),
     );
-    Ok((parts, booster_type, all_booster_types, engine_sound))
+    Ok((
+        parts,
+        booster_type,
+        all_booster_types,
+        engine_sound,
+        tachometer_name,
+    ))
 }
 
 fn load_live_character_parts(
@@ -7150,11 +7334,101 @@ fn build_native_booster_flame_scene(
     booster_type: &str,
     booster_style: BoosterStyle,
     is_n2o: bool,
+    is_team_variant: bool,
 ) -> (CompiledScene, Vec<String>) {
     let chosen_dir = if booster_type.is_empty() { "cotton6" } else { booster_type };
     let mut batches: Vec<DrawBatch> = Vec::new();
     let mut bmin = Vec3::splat(f32::INFINITY);
     let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+
+    let add_z7_plasma_fins = |batches: &mut Vec<DrawBatch>,
+                              bmin: &mut Vec3,
+                              bmax: &mut Vec3,
+                              name: &str,
+                              tex_name: &str,
+                              half_w: f32,
+                              length: f32,
+                              col_nozzle: [f32; 4],
+                              col_mid: [f32; 4],
+                              col_tip: [f32; 4]| {
+        // 3 crossed longitudinal speed-line fins (`0°, 60°, 120°`) textured with `zero5/booster_line*.png`
+        // (`v = 0.98` hot nozzle mouth -> `v = 0.04` fading supersonic streak tip!).
+        const RINGS: [(f32, f32, f32); 5] = [
+            (0.00, 0.85, 0.98),
+            (0.16, 1.15, 0.84),
+            (0.42, 0.96, 0.56),
+            (0.74, 0.58, 0.26),
+            (1.00, 0.16, 0.03),
+        ];
+        let mut verts = Vec::with_capacity(3 * RINGS.len() * 2);
+        let mut idx = Vec::with_capacity(3 * (RINGS.len() - 1) * 6);
+        for fin in 0..3usize {
+            let ang = (fin as f32) * (std::f32::consts::PI / 3.0);
+            let (sa, ca) = ang.sin_cos();
+            let base_v = verts.len() as u32;
+            for &(t, wm, v_coord) in &RINGS {
+                let y = -t * length;
+                let w = half_w * wm;
+                let col = if t < 0.40 {
+                    let k = t / 0.40;
+                    [
+                        col_nozzle[0] + (col_mid[0] - col_nozzle[0]) * k,
+                        col_nozzle[1] + (col_mid[1] - col_nozzle[1]) * k,
+                        col_nozzle[2] + (col_mid[2] - col_nozzle[2]) * k,
+                        col_nozzle[3] + (col_mid[3] - col_nozzle[3]) * k,
+                    ]
+                } else {
+                    let k = (t - 0.40) / 0.60;
+                    [
+                        col_mid[0] + (col_tip[0] - col_mid[0]) * k,
+                        col_mid[1] + (col_tip[1] - col_mid[1]) * k,
+                        col_mid[2] + (col_tip[2] - col_mid[2]) * k,
+                        col_mid[3] + (col_tip[3] - col_mid[3]) * k,
+                    ]
+                };
+                let p0 = Vec3::new(-ca * w, y, -sa * w);
+                let p1 = Vec3::new(ca * w, y, sa * w);
+                *bmin = bmin.min(p0).min(p1);
+                *bmax = bmax.max(p0).max(p1);
+                verts.push(MeshVertex {
+                    pos: p0.to_array(),
+                    normal: [-sa, 0.0, ca],
+                    uv: [0.06, v_coord],
+                    color: col,
+                });
+                verts.push(MeshVertex {
+                    pos: p1.to_array(),
+                    normal: [-sa, 0.0, ca],
+                    uv: [0.94, v_coord],
+                    color: col,
+                });
+            }
+            for ri in 0..(RINGS.len() - 1) as u32 {
+                let a = base_v + ri * 2;
+                let b = a + 1;
+                let c = a + 2;
+                let d = a + 3;
+                idx.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        let mut mat = MaterialState::default();
+        mat.texture_name = Some(tex_name.to_string());
+        mat.alpha_blend = true;
+        mat.src_blend = 5;
+        mat.dst_blend = 2; // Additive plasma streak
+        mat.z_write = false;
+        mat.cull_mode = 1;
+        batches.push(DrawBatch {
+            name: name.to_string(),
+            vertices: verts,
+            indices: idx,
+            hull_indices: Vec::new(),
+            material: mat,
+            billboard_mode: false,
+            is_toon: false,
+            center: Vec3::new(0.0, -length * 0.45, 0.0),
+        });
+    };
 
     let add_torch_shell = |batches: &mut Vec<DrawBatch>,
                            bmin: &mut Vec3,
@@ -7280,6 +7554,69 @@ fn build_native_booster_flame_scene(
             [1.16, 0.20, 0.74, 0.22],
             [0.95, 0.08, 0.56, 0.0],
         );
+    } else if booster_style == BoosterStyle::ZeroZ7 {
+        // Z7 supersonic plasma jets (`effect/booster/zero5/booster_line.png` / `booster_line_blue.png`)
+        // paired with tight white-hot core cone (`2.png`)!
+        let (line_tex, len, half_w, core_r, core_len, c0, c1, c2) = if is_team_variant {
+            (
+                "booster_line_blue.png",
+                1.18,
+                0.22,
+                0.095,
+                0.44,
+                [1.55, 1.75, 1.90, 0.98],
+                [0.45, 1.18, 1.78, 0.84],
+                [0.12, 0.45, 1.30, 0.0],
+            )
+        } else if is_n2o {
+            (
+                "booster_line.png",
+                1.12,
+                0.21,
+                0.090,
+                0.40,
+                [1.75, 1.52, 1.24, 0.98],
+                [1.56, 0.64, 0.18, 0.80],
+                [1.12, 0.14, 0.04, 0.0],
+            )
+        } else {
+            (
+                "booster_line.png",
+                0.50,
+                0.105,
+                0.062,
+                0.24,
+                [1.68, 1.48, 1.12, 0.92],
+                [1.45, 0.72, 0.16, 0.68],
+                [1.05, 0.20, 0.02, 0.0],
+            )
+        };
+        add_torch_shell(
+            &mut batches,
+            &mut bmin,
+            &mut bmax,
+            "fx_z7_core",
+            "2.png",
+            core_r,
+            core_len,
+            0.0,
+            1.0,
+            c0,
+            c1,
+            c2,
+        );
+        add_z7_plasma_fins(
+            &mut batches,
+            &mut bmin,
+            &mut bmax,
+            "fx_z7_plasma_fins",
+            line_tex,
+            half_w,
+            len,
+            c0,
+            c1,
+            c2,
+        );
     } else if is_n2o {
         // Superheated nozzle interior plasma (tight ~0.18..0.24m glow seated inside the thruster cup;
         // outer heat glow comes from the `6buster001.png` camera-facing thermal radiation orbs).
@@ -7351,6 +7688,12 @@ fn build_native_booster_flame_scene(
             format!("KartRider/effect/booster/{chosen_dir}"),
             "KartRider/effect/booster/lovelove1".to_string(),
         ]
+    } else if booster_style == BoosterStyle::ZeroZ7 {
+        vec![
+            format!("KartRider/effect/booster/{chosen_dir}"),
+            "KartRider/effect/booster/zero5".to_string(),
+            "KartRider/effect/booster/default".to_string(),
+        ]
     } else {
         vec![
             format!("KartRider/effect/booster/{chosen_dir}"),
@@ -7373,9 +7716,11 @@ fn build_native_booster_flame_scene(
 /// True camera-facing unit quad (`[-1..+1]` in XY) textured with KartRider's nozzle flare:
 /// - `Standard`: blazing sun-core nozzle flare (`effect/boosterFlare/cotton6/6buster001.png`)
 /// - `HeartSpray`: glowing neon-pink white-core heart flare (`effect/boosterFlare/heart/heart_f1@zz.png`)!
+/// - `ZeroZ7`: Z7 solar/plasma nova ring (`effect/boosterFlare/zero5/nova_red.png` / `buster_blue.png`)!
 fn build_booster_flare_billboard_scene(
     booster_type: &str,
     booster_style: BoosterStyle,
+    is_team_variant: bool,
 ) -> (CompiledScene, Vec<String>) {
     let chosen_dir = if booster_type.is_empty() { "cotton6" } else { booster_type };
     let vertices = vec![
@@ -7386,10 +7731,11 @@ fn build_booster_flare_billboard_scene(
     ];
     let mut mat = MaterialState::default();
     mat.texture_name = Some(
-        if booster_style == BoosterStyle::HeartSpray {
-            "heart_f1@zz.png"
-        } else {
-            "6buster001.png"
+        match booster_style {
+            BoosterStyle::HeartSpray => "heart_f1@zz.png",
+            BoosterStyle::ZeroZ7 if is_team_variant => "buster_blue.png",
+            BoosterStyle::ZeroZ7 => "nova_red.png",
+            BoosterStyle::Standard => "6buster001.png",
         }
         .to_string(),
     );
@@ -7420,6 +7766,12 @@ fn build_booster_flare_billboard_scene(
         vec![
             "KartRider/effect/boosterFlare/heart".to_string(),
             format!("KartRider/effect/boosterFlare/{chosen_dir}"),
+        ]
+    } else if booster_style == BoosterStyle::ZeroZ7 {
+        vec![
+            format!("KartRider/effect/boosterFlare/{chosen_dir}"),
+            "KartRider/effect/boosterFlare/zero5".to_string(),
+            "KartRider/effect/boosterFlare/cotton6".to_string(),
         ]
     } else {
         vec![
@@ -7584,8 +7936,12 @@ fn build_heart_torch_scene(booster_type: &str) -> (CompiledScene, Vec<String>) {
     (scene, extra_dirs)
 }
 
-/// Builds an expanding additive shockwave ring (`effect/boosterWave/부스터링01.png`) triggered on Nitro ignition.
-fn build_booster_wave_ring_scene() -> (CompiledScene, Vec<String>) {
+/// Builds an expanding additive shockwave ring (`부스터링01.png` or Z7 `boosterwave_red.png` /
+/// `boosterwave3.png`) triggered on Nitro ignition.
+fn build_booster_wave_ring_scene(
+    booster_style: BoosterStyle,
+    is_team_variant: bool,
+) -> (CompiledScene, Vec<String>) {
     const SIDES: usize = 24;
     let r_in = 0.58f32;
     let r_out = 1.00f32;
@@ -7613,7 +7969,14 @@ fn build_booster_wave_ring_scene() -> (CompiledScene, Vec<String>) {
         idx.extend_from_slice(&[a, a + 1, a + 2, a + 2, a + 1, a + 3]);
     }
     let mut mat = MaterialState::default();
-    mat.texture_name = Some("부스터링01.png".to_string());
+    mat.texture_name = Some(
+        match booster_style {
+            BoosterStyle::ZeroZ7 if is_team_variant => "boosterwave3.png",
+            BoosterStyle::ZeroZ7 => "boosterwave_red.png",
+            _ => "부스터링01.png",
+        }
+        .to_string(),
+    );
     mat.alpha_blend = true;
     mat.src_blend = 5;
     mat.dst_blend = 2; // Additive shockwave
@@ -7985,6 +8348,12 @@ fn set_rig_visible(gpu_scene: &mut GpuScene, rig: &KartVisualRig, visible: bool)
         for f in &rig.flame_flare_groups {
             gpu_scene.set_group_visible(f.group, false);
         }
+        for f in &rig.flame_fire_team_groups {
+            gpu_scene.set_group_visible(f.group, false);
+        }
+        for f in &rig.flame_flare_team_groups {
+            gpu_scene.set_group_visible(f.group, false);
+        }
         if let Some(grp) = rig.flame_heart_group {
             gpu_scene.set_group_visible(grp, false);
         }
@@ -7992,6 +8361,9 @@ fn set_rig_visible(gpu_scene: &mut GpuScene, rig: &KartVisualRig, visible: bool)
             gpu_scene.set_group_visible(grp, false);
         }
         if let Some(grp) = rig.boost_ring_group {
+            gpu_scene.set_group_visible(grp, false);
+        }
+        if let Some(grp) = rig.boost_ring_team_group {
             gpu_scene.set_group_visible(grp, false);
         }
         gpu_scene.set_group_visible(rig.spark_group, false);

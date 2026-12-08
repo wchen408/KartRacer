@@ -190,6 +190,10 @@ pub struct HdHudAssets {
     pub icon_flag: UiTexMeta,
     pub icon_refresh: UiTexMeta,
     pub icon_crown: UiTexMeta,
+    /// Procedural 4x Retina tachometer sub-element atlas (`560x384`):
+    /// slanted 7-seg digits, boxy sci-fi LCD digits + Angel heart-0, `N2O` off/on badges,
+    /// tapered glossy 3D speedometer needle, glossy 3D center jewel dome, and radial neon glow.
+    pub tacho_fx: UiTexMeta,
 }
 
 impl HdHudAssets {
@@ -246,6 +250,7 @@ impl HdHudAssets {
             icon_flag: meta,
             icon_refresh: meta,
             icon_crown: meta,
+            tacho_fx: meta,
         }
     }
 
@@ -692,6 +697,16 @@ impl HdHudAssets {
         let icon_crown =
             ov.register_rgba_texture(dev, q, "__hd_icon_crown__", 64, 64, &crown_rgba);
 
+        let tacho_fx_rgba = rasterize_tacho_fx_atlas();
+        let tacho_fx = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_tacho_fx__",
+            TACHO_FX_W,
+            TACHO_FX_H,
+            &tacho_fx_rgba,
+        );
+
         Self {
             font,
             ui_font,
@@ -743,6 +758,7 @@ impl HdHudAssets {
             icon_flag,
             icon_refresh,
             icon_crown,
+            tacho_fx,
         }
     }
 }
@@ -3777,4 +3793,289 @@ pub fn draw_nine_slice(
             ));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 4x Retina Tachometer Sub-Element Atlas (digits, N2O badges, needle, jewel)
+// ---------------------------------------------------------------------------
+
+pub const TACHO_FX_W: u32 = 560;
+pub const TACHO_FX_H: u32 = 384;
+
+fn rasterize_tacho_fx_atlas() -> Vec<u8> {
+    let w = TACHO_FX_W;
+    let h = TACHO_FX_H;
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+
+    // 7-segment bitmasks: bit0=A(top), 1=B(UR), 2=C(LR), 3=D(bot), 4=E(LL), 5=F(UL), 6=G(mid)
+    const SEG7: [u8; 10] = [
+        0b011_1111, // 0
+        0b000_0110, // 1
+        0b101_1011, // 2
+        0b100_1111, // 3
+        0b110_0110, // 4
+        0b110_1101, // 5
+        0b111_1101, // 6
+        0b000_0111, // 7
+        0b111_1111, // 8
+        0b110_1111, // 9
+    ];
+
+    let paint_led_sdf = |buf: &mut [u8], px: u32, py: u32, dist: f32, stroke_r: f32, glow_r: f32, alpha_scale: f32| {
+        let core = 1.0 - smoothstep(stroke_r - 0.7, stroke_r + 0.7, dist);
+        let glow_t = (1.0 - ((dist - stroke_r) / glow_r).clamp(0.0, 1.0)).max(0.0);
+        let glow = glow_t * glow_t * 0.62;
+        let a = core.max(glow) * alpha_scale;
+        if a > 0.002 {
+            // Bright incandescent core + luminous outer aura (tintable via UiQuad::color)
+            let bright = lerp(0.88, 1.0, core);
+            write_px(buf, w, px, py, [bright, bright, bright, a]);
+        }
+    };
+
+    // Row 0 (`y = 0..88`, 10 cells of `50x88`): Slanted 7-segment LED digits `0..9` (`cotton` & `pylon`)
+    for d in 0..10u32 {
+        let mask = SEG7[d as usize];
+        let ox = d * 50;
+        for ly in 0..88u32 {
+            for lx in 0..50u32 {
+                let y = ly as f32 + 0.5;
+                // Italic slant rightwards at top
+                let sx = (lx as f32 + 0.5) + (y - 44.0) * 0.14;
+                let mut md = f32::MAX;
+                if (mask & (1 << 0)) != 0 {
+                    md = md.min(dist_segment(sx, y, 15.0, 14.5, 35.0, 14.5)); // A
+                }
+                if (mask & (1 << 1)) != 0 {
+                    md = md.min(dist_segment(sx, y, 38.0, 18.0, 38.0, 40.5)); // B
+                }
+                if (mask & (1 << 2)) != 0 {
+                    md = md.min(dist_segment(sx, y, 38.0, 47.5, 38.0, 70.0)); // C
+                }
+                if (mask & (1 << 3)) != 0 {
+                    md = md.min(dist_segment(sx, y, 15.0, 73.5, 35.0, 73.5)); // D
+                }
+                if (mask & (1 << 4)) != 0 {
+                    md = md.min(dist_segment(sx, y, 12.0, 47.5, 12.0, 70.0)); // E
+                }
+                if (mask & (1 << 5)) != 0 {
+                    md = md.min(dist_segment(sx, y, 12.0, 18.0, 12.0, 40.5)); // F
+                }
+                if (mask & (1 << 6)) != 0 {
+                    md = md.min(dist_segment(sx, y, 15.0, 44.0, 35.0, 44.0)); // G
+                }
+                paint_led_sdf(&mut buf, ox + lx, ly, md, 3.2, 6.5, 1.0);
+            }
+        }
+    }
+
+    // Row 1 (`y = 92..168`, 11 cells of `50x76`): Wide boxy sci-fi LCD digits `0..9` (`bike` & `angel`)
+    // + cell 10 (`x = 500..550`) = Angel's signature heart-inside-`0`!
+    for d in 0..11u32 {
+        let mask = if d == 10 { SEG7[0] } else { SEG7[d as usize] };
+        let ox = d * 50;
+        let oy = 92u32;
+        for ly in 0..76u32 {
+            for lx in 0..50u32 {
+                let x = lx as f32 + 0.5;
+                let y = ly as f32 + 0.5;
+                let mut md = f32::MAX;
+                if d == 1 {
+                    // Clean centered boxy `1` with top serif (matches original bike/angel `1`)
+                    md = md.min(dist_segment(x, y, 29.0, 14.0, 29.0, 62.0));
+                    md = md.min(dist_segment(x, y, 20.0, 14.0, 29.0, 14.0));
+                } else {
+                    // Connected rounded-square futuristic segments (no gaps between corners!)
+                    if (mask & (1 << 0)) != 0 {
+                        md = md.min(dist_segment(x, y, 10.5, 14.0, 39.5, 14.0)); // A
+                    }
+                    if (mask & (1 << 1)) != 0 {
+                        md = md.min(dist_segment(x, y, 39.5, 14.0, 39.5, 38.0)); // B
+                    }
+                    if (mask & (1 << 2)) != 0 {
+                        md = md.min(dist_segment(x, y, 39.5, 38.0, 39.5, 62.0)); // C
+                    }
+                    if (mask & (1 << 3)) != 0 {
+                        md = md.min(dist_segment(x, y, 10.5, 62.0, 39.5, 62.0)); // D
+                    }
+                    if (mask & (1 << 4)) != 0 {
+                        md = md.min(dist_segment(x, y, 10.5, 38.0, 10.5, 62.0)); // E
+                    }
+                    if (mask & (1 << 5)) != 0 {
+                        md = md.min(dist_segment(x, y, 10.5, 14.0, 10.5, 38.0)); // F
+                    }
+                    if (mask & (1 << 6)) != 0 {
+                        md = md.min(dist_segment(x, y, 10.5, 38.0, 39.5, 38.0)); // G
+                    }
+                    if d == 7 {
+                        md = md.min(dist_segment(x, y, 10.5, 14.0, 10.5, 25.0)); // short hook on 7
+                    }
+                    if d == 10 {
+                        // Cute tiny heart inside Angel's `0` (`cx = 25, cy = 38`)
+                        let hx = (x - 25.0) / 7.2;
+                        let hy = -(y - 39.5) / 7.2;
+                        let a = hx * hx + hy * hy - 0.68;
+                        let h_imp = a * a * a - hx * hx * hy * hy * hy;
+                        if h_imp < 0.08 {
+                            md = md.min((h_imp.max(0.0) * 6.0).min(2.2));
+                        }
+                    }
+                }
+                paint_led_sdf(&mut buf, ox + lx, oy + ly, md, 3.6, 6.2, 1.0);
+            }
+        }
+    }
+
+    // Row 2 (`y = 176..256`): Slanted & Boxy `N2O` off/on badges
+    let draw_n2o_badge = |buf: &mut [u8], ox: u32, oy: u32, slanted: bool, lit: bool| {
+        let bw = 144u32;
+        let bh = 38u32;
+        let stroke = if lit { 3.1 } else { 1.9 };
+        let glow = if lit { 6.5 } else { 2.5 };
+        let a_scale = if lit { 1.0 } else { 0.62 };
+        for ly in 0..bh {
+            for lx in 0..bw {
+                let y = ly as f32 + 0.5;
+                let x = (lx as f32 + 0.5) + if slanted { (y - 19.0) * 0.16 } else { 0.0 };
+                let mut md = f32::MAX;
+                // Letter 'N' (`x = 16..46, y = 7..31`)
+                md = md.min(dist_segment(x, y, 16.0, 7.5, 16.0, 30.5));
+                md = md.min(dist_segment(x, y, 45.0, 7.5, 45.0, 30.5));
+                if slanted {
+                    md = md.min(dist_segment(x, y, 16.0, 7.5, 45.0, 30.5));
+                } else {
+                    md = md.min(dist_segment(x, y, 16.0, 7.5, 45.0, 7.5));
+                }
+                // Digit '2' (`x = 58..86, y = 11..31`)
+                md = md.min(dist_segment(x, y, 59.0, 12.0, 84.0, 12.0));
+                md = md.min(dist_segment(x, y, 84.0, 12.0, 84.0, 21.0));
+                md = md.min(dist_segment(x, y, 59.0, 21.0, 84.0, 21.0));
+                md = md.min(dist_segment(x, y, 59.0, 21.0, 59.0, 30.5));
+                md = md.min(dist_segment(x, y, 59.0, 30.5, 84.0, 30.5));
+                // Letter 'O' (`x = 98..126, y = 7.5..30.5`)
+                md = md.min(dist_segment(x, y, 99.0, 7.5, 125.0, 7.5));
+                md = md.min(dist_segment(x, y, 125.0, 7.5, 125.0, 30.5));
+                md = md.min(dist_segment(x, y, 99.0, 30.5, 125.0, 30.5));
+                md = md.min(dist_segment(x, y, 99.0, 7.5, 99.0, 30.5));
+
+                paint_led_sdf(buf, ox + lx, oy + ly, md, stroke, glow, a_scale);
+            }
+        }
+    };
+    draw_n2o_badge(&mut buf, 0, 176, true, false);
+    draw_n2o_badge(&mut buf, 0, 216, true, true);
+    draw_n2o_badge(&mut buf, 152, 176, false, false);
+    draw_n2o_badge(&mut buf, 152, 216, false, true);
+
+    // Row 2 right (`x = 320..548, y = 188..244`, `228x56`): Glossy tapered 3D needle pointing LEFT.
+    // Pivot sits at `(202, 28)` inside the `228x56` rect (`u_pivot = 202/228`, `v_pivot = 0.5`).
+    {
+        let ox = 320u32;
+        let oy = 188u32;
+        let nw = 228u32;
+        let nh = 56u32;
+        let tip_x = 12.0f32;
+        let butt_x = 216.0f32;
+        let cy = 28.0f32;
+        for ly in 0..nh {
+            for lx in 0..nw {
+                let x = lx as f32 + 0.5;
+                let y = ly as f32 + 0.5;
+                let t = ((x - tip_x) / (butt_x - tip_x)).clamp(0.0, 1.0);
+                // Smoothly tapered half-thickness: 2.2px at tip -> 10.5px at hub butt
+                let half_h = lerp(2.2, 10.5, t.powf(0.82));
+                // Distance from tapered capsule
+                let dx_end = if x < tip_x {
+                    tip_x - x
+                } else if x > butt_x {
+                    x - butt_x
+                } else {
+                    0.0
+                };
+                let dy = (y - cy).abs();
+                let sd = if dx_end > 0.0 {
+                    (dx_end * dx_end + (dy - half_h).max(0.0).powi(2)).sqrt() - 0.5
+                } else {
+                    dy - half_h
+                };
+                let edge_a = 1.0 - smoothstep(1.8, 3.2, sd);
+                if edge_a > 0.002 {
+                    // Outer dark metallic contour (`sd in [0.0..2.2]`)
+                    let rim_k = smoothstep(-0.6, 1.4, sd);
+                    // 3D beveled shading across thickness (`ny = -1` top highlight .. `+1` bottom shadow)
+                    let ny = ((y - cy) / half_h.max(1.0)).clamp(-1.0, 1.0);
+                    let spec = (-((ny + 0.35) * 2.6).powi(2)).exp();
+                    let base_l = lerp(0.95, 0.52, (ny + 1.0) * 0.5);
+                    let lum = (base_l + spec * 0.42).min(1.0);
+                    let r = lerp(lum, 0.08, rim_k);
+                    let g = lerp(lum, 0.06, rim_k);
+                    let b = lerp(lum, 0.07, rim_k);
+                    write_px(&mut buf, w, ox + lx, oy + ly, [r, g, b, edge_a]);
+                }
+            }
+        }
+    }
+
+    // Row 3 left (`x = 8..104, y = 264..360`, `96x96`): Glossy 3D spherical center jewel cap
+    {
+        let ox = 8u32;
+        let oy = 264u32;
+        let sz = 96u32;
+        let c = 48.0f32;
+        let r_outer = 43.0f32;
+        for ly in 0..sz {
+            for lx in 0..sz {
+                let dx = (lx as f32 + 0.5) - c;
+                let dy = (ly as f32 + 0.5) - c;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let a = 1.0 - smoothstep(r_outer - 1.2, r_outer + 1.0, dist);
+                if a > 0.002 {
+                    let rn = (dist / r_outer).clamp(0.0, 1.0);
+                    // Dark chrome bezel rim (`rn > 0.84`), smooth 3D shaded dome inside
+                    let rim = smoothstep(0.80, 0.92, rn);
+                    let shade = (1.0 - rn * rn * 0.58).max(0.22);
+                    // Upper-left crisp glassy specular oval
+                    let sx = (dx + 12.0) / 14.0;
+                    let sy = (dy + 14.0) / 10.0;
+                    let spec = (-(sx * sx + sy * sy) * 1.4).exp() * 0.88;
+                    // Subtle lower crescent bounce light
+                    let bx = dx / 22.0;
+                    let by = (dy - 19.0) / 10.0;
+                    let bounce = (-(bx * bx + by * by) * 1.6).exp() * 0.28;
+                    let body_l = (shade + bounce).min(1.0);
+                    let mut rgb = [
+                        lerp(body_l, 0.14, rim),
+                        lerp(body_l, 0.14, rim),
+                        lerp(body_l, 0.16, rim),
+                    ];
+                    // Add pure white glass specular on top (slightly tintable so red/pink jewel shines)
+                    for ch in &mut rgb {
+                        *ch = (*ch + spec * (1.0 - rim)).min(1.0);
+                    }
+                    write_px(&mut buf, w, ox + lx, oy + ly, [rgb[0], rgb[1], rgb[2], a]);
+                }
+            }
+        }
+    }
+
+    // Row 3 mid (`x = 112..208, y = 264..360`, `96x96`): Soft radial neon glow bloom
+    {
+        let ox = 112u32;
+        let oy = 264u32;
+        let sz = 96u32;
+        let c = 48.0f32;
+        for ly in 0..sz {
+            for lx in 0..sz {
+                let dx = ((lx as f32 + 0.5) - c) / 44.0;
+                let dy = ((ly as f32 + 0.5) - c) / 44.0;
+                let r2 = dx * dx + dy * dy;
+                if r2 < 1.0 {
+                    let g = (-4.2 * r2).exp() * (1.0 - r2);
+                    write_px(&mut buf, w, ox + lx, oy + ly, [1.0, 1.0, 1.0, g]);
+                }
+            }
+        }
+    }
+
+    buf
 }
