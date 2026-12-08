@@ -61,6 +61,11 @@ body {
   transition: opacity 0.22s ease;
 }
 
+.login-gate.fading {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .login-gate.hidden {
   opacity: 0;
   pointer-events: none;
@@ -413,7 +418,7 @@ body {
   background: #081326;
   container-type: inline-size;
   opacity: 1;
-  transition: opacity 0.24s ease;
+  transition: opacity 0.12s ease;
   pointer-events: auto;
 }
 
@@ -423,9 +428,14 @@ body {
 }
 
 .race-transition.hidden {
-  display: none;
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
+  z-index: -1;
+}
+
+.race-transition.hidden .progress-fill {
+  animation: none;
 }
 
 .race-transition-img {

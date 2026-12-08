@@ -27,7 +27,8 @@ use kr_net::room::{
     MAX_ROOM_SLOTS, RoomCmd, RoomListing, RoomMember, RoomPhase, RoomServerMsg, RoomSettings,
     RoomSnapshot, SERVER_SENDER_SLOT, SPEED_CHANNEL_L2, SPEED_CHANNEL_ROOKIE,
     can_enter_speed_channel, canonical_speed_type, default_speed_channel_for_license,
-    normalize_room_code, pack_relay_frame, required_license_for_speed_channel,
+    normalize_room_code, normalize_room_name, normalize_room_password, pack_relay_frame,
+    required_license_for_speed_channel,
 };
 use kr_net::ws::{WsMessage, decode_one_frame, encode_server_ws_frame};
 
@@ -48,10 +49,11 @@ const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const LOADING_LEASE_TTL_SECS: u64 = 15;
 const MAX_WS_RX_BUF: usize = 1024 * 1024;
 
-const LOAD_BARRIER_TIMEOUT_MS: u32 = 25_000;
-/// 600 ms settle buffer + exact 3.000000 s `3-2-1-GO!` countdown so all clients receive the
-/// `Racing` epoch well before `3` triggers and schedule exact sample-locked audio tones.
-const SYNC_COUNTDOWN_LEAD_US: u64 = 3_600_000;
+const LOAD_BARRIER_TIMEOUT_MS: u32 = 45_000;
+/// 1.5 s starting-grid settle buffer + exact 3.000000 s `3-2-1-GO!` countdown so even high-latency
+/// clients receive the `Racing` epoch, dismiss their loading overlay, and see the full `3-2-1-GO!`
+/// countdown in synchronized hardware audio/visual lockstep.
+const SYNC_COUNTDOWN_LEAD_US: u64 = 4_500_000;
 /// Once the first racer crosses the finish line, give remaining players 10 seconds to finish
 /// before returning the room to the Waiting Lobby with the race winner promoted to Room Owner.
 const FINISH_RETURN_WAIT_US: u64 = 10_000_000;
@@ -291,6 +293,7 @@ enum RoomCmdMsg {
         kart_id: i16,
         kart_folder: String,
         char_name: String,
+        password: Option<String>,
         auth_license_level: u8,
         auth_unlock_all: bool,
         sender: ClientSender,
@@ -315,6 +318,12 @@ enum RoomCmdMsg {
         cid: u64,
         slot: u8,
         settings: RoomSettings,
+    },
+    UpdateRoomMeta {
+        cid: u64,
+        slot: u8,
+        room_name: Option<String>,
+        password: Option<String>,
     },
     TransferOwner {
         cid: u64,
@@ -369,6 +378,8 @@ struct RoomActorMember {
 
 struct RoomState {
     code: String,
+    room_name: String,
+    password: Option<String>,
     instance_id: u64,
     owner_slot: u8,
     phase: RoomPhase,
@@ -517,6 +528,8 @@ impl RoomState {
     fn snapshot_for(&self, you_slot: u8, server_now_us: u64) -> RoomSnapshot {
         RoomSnapshot {
             room_code: self.code.clone(),
+            room_name: self.room_name.clone(),
+            has_password: self.password.is_some(),
             you_slot,
             owner_slot: self.owner_slot,
             phase: self.phase,
@@ -543,6 +556,8 @@ impl RoomState {
             .unwrap_or_else(|| "Host".into());
         RoomListing {
             room_code: self.code.clone(),
+            room_name: self.room_name.clone(),
+            has_password: self.password.is_some(),
             owner_name,
             track_id: self.settings.track_id.clone(),
             mode: self.settings.mode.clone(),
@@ -696,6 +711,7 @@ async fn handle_room_cmd(
             kart_id,
             kart_folder,
             char_name,
+            password,
             auth_license_level,
             auth_unlock_all,
             sender,
@@ -723,6 +739,17 @@ async fn handle_room_cmd(
                 )));
                 return true;
             };
+            if let Some(ref expected) = room.password {
+                let provided = password.as_deref().and_then(normalize_room_password);
+                if provided.is_none() {
+                    let _ = reply.send(JoinRoomResult::Rejected("Room password required".into()));
+                    return true;
+                }
+                if provided.as_deref() != Some(expected.as_str()) {
+                    let _ = reply.send(JoinRoomResult::Rejected("Incorrect room password".into()));
+                    return true;
+                }
+            }
             let red_cnt = room.members.iter().filter(|m| m.member.team == 0).count();
             let blue_cnt = room.members.iter().filter(|m| m.member.team == 1).count();
             let balanced_team = if red_cnt <= blue_cnt { 0 } else { 1 };
@@ -980,6 +1007,61 @@ async fn handle_room_cmd(
             registry
                 .update_room_listing(&room.code, room.instance_id, room.listing())
                 .await;
+            true
+        }
+        RoomCmdMsg::UpdateRoomMeta {
+            cid,
+            slot,
+            room_name,
+            password,
+        } => {
+            let Some(owner_tx) = room
+                .members
+                .iter()
+                .find(|m| m.cid == cid && m.member.slot == slot)
+                .map(|m| m.sender.clone())
+            else {
+                return true;
+            };
+            if room.owner_slot != slot {
+                owner_tx.try_send_server_msg(&RoomServerMsg::Error {
+                    message: "Only the room owner can modify room name or password".into(),
+                });
+                return true;
+            }
+            let mut name_changed = false;
+            if let Some(rn) = room_name {
+                let clean = normalize_room_name(&rn);
+                if clean != room.room_name {
+                    room.room_name = clean;
+                    name_changed = true;
+                }
+            }
+            let mut pw_changed: Option<bool> = None;
+            if let Some(pw) = password {
+                let next_pw = normalize_room_password(&pw);
+                if next_pw != room.password {
+                    pw_changed = Some(next_pw.is_some());
+                    room.password = next_pw;
+                }
+            }
+            if name_changed || pw_changed.is_some() {
+                room.notice = Some(
+                    match (name_changed, pw_changed) {
+                        (true, Some(true)) => "Room name and password updated",
+                        (true, Some(false)) => "Room name updated · password removed",
+                        (true, None) => "Room name updated",
+                        (false, Some(true)) => "Room password updated",
+                        (false, Some(false)) => "Room password removed",
+                        (false, None) => "Room settings updated",
+                    }
+                    .into(),
+                );
+                room.broadcast_snapshot(registry.now_us());
+                registry
+                    .update_room_listing(&room.code, room.instance_id, room.listing())
+                    .await;
+            }
             true
         }
         RoomCmdMsg::TransferOwner {
@@ -1913,9 +1995,17 @@ impl ServerRegistry {
         kart_id: i16,
         kart_folder: String,
         char_name: String,
+        room_name: Option<String>,
+        password: Option<String>,
     ) {
         // 1) Leave any existing room first so host migration completes cleanly.
         self.leave_current_room(cid).await;
+
+        let clean_room_name = room_name
+            .as_deref()
+            .map(normalize_room_name)
+            .unwrap_or_default();
+        let clean_password = password.as_deref().and_then(normalize_room_password);
 
         let clean_folder = if kart_folder.trim().is_empty() {
             "cotton7".to_string()
@@ -2011,6 +2101,8 @@ impl ServerRegistry {
                         default_speed_channel_for_license(member_lic, member_unlock_all);
                     let room_state = RoomState {
                         code: code.clone(),
+                        room_name: clean_room_name.clone(),
+                        password: clean_password.clone(),
                         instance_id,
                         owner_slot: 0,
                         phase: RoomPhase::Lobby,
@@ -2078,6 +2170,7 @@ impl ServerRegistry {
                         kart_id,
                         kart_folder: clean_folder.clone(),
                         char_name: clean_char.clone(),
+                        password: clean_password.clone(),
                         auth_license_level: member_lic,
                         auth_unlock_all: member_unlock_all,
                         sender: sender.clone(),
@@ -2388,9 +2481,20 @@ async fn handle_room_ws_cmd(
             kart_id,
             kart_folder,
             char_name,
+            room_name,
+            password,
         } => {
             registry
-                .create_or_join_room(cid, room_code, name, kart_id, kart_folder, char_name)
+                .create_or_join_room(
+                    cid,
+                    room_code,
+                    name,
+                    kart_id,
+                    kart_folder,
+                    char_name,
+                    room_name,
+                    password,
+                )
                 .await;
         }
         RoomCmd::UpdateMember {
@@ -2439,6 +2543,23 @@ async fn handle_room_ws_cmd(
                         cid,
                         slot: room.slot,
                         settings,
+                    })
+                    .await;
+            }
+        }
+        RoomCmd::UpdateRoomMeta {
+            room_name,
+            password,
+        } => {
+            if let Some(room) = active_room.read().ok().and_then(|g| g.clone()) {
+                let _ = room
+                    .handle
+                    .cmd_tx
+                    .send(RoomCmdMsg::UpdateRoomMeta {
+                        cid,
+                        slot: room.slot,
+                        room_name,
+                        password,
                     })
                     .await;
             }

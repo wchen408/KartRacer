@@ -134,6 +134,46 @@ mod tests {
     }
 
     #[test]
+    fn clock_sync_high_latency_wan_locks_cleanly_and_preserves_baseline() {
+        let mut clock = ClockSync::default();
+        let true_off: i64 = 12_345_678;
+
+        // Pre-race Waiting Room establishes a clean baseline on a 260ms WAN link.
+        for i in 0..4u64 {
+            let send = 5_000_000 + i * 400_000;
+            let rtt = 260_000 + i * 2_000;
+            let server = (send as i64 + (rtt / 2) as i64 + true_off) as u64;
+            clock.record_reply_us(send, server, send + rtt);
+        }
+        assert!(clock.is_calibrated(), "4 probes on >=80ms WAN should calibrate");
+        assert!(clock.has_offset());
+        let pre_err = (clock.local_to_server_us(20_000_000) - (20_000_000 + true_off)).abs();
+        assert!(pre_err < 1_000, "pre-race WAN offset err={pre_err}us");
+
+        // Resetting for post-load calibration preserves baseline offset while fresh probes fly!
+        clock.reset_for_calibration();
+        assert!(!clock.is_calibrated());
+        assert!(clock.has_offset());
+        let fallback_err = (clock.local_to_server_us(25_000_000) - (25_000_000 + true_off)).abs();
+        assert!(fallback_err < 1_000, "preserved baseline err={fallback_err}us");
+
+        // Fresh post-load probes with one big asymmetric download-tail spike (650ms) + 3 clean ~260ms probes.
+        let rtts = [650_000u64, 268_000, 258_000, 262_000];
+        for (i, &rtt) in rtts.iter().enumerate() {
+            let send = 30_000_000 + (i as u64) * 100_000;
+            let one_way_in = if rtt > 400_000 { rtt / 8 } else { rtt / 2 };
+            let server = (send as i64 + (rtt - one_way_in) as i64 + true_off) as u64;
+            clock.record_reply_us(send, server, send + rtt);
+        }
+        assert!(clock.is_calibrated());
+        let post_err = (clock.offset_us - true_off as f64).abs();
+        assert!(
+            post_err < 15_000.0,
+            "high-latency WAN should converge within 15ms even with 650ms spike, got {post_err:.1}us"
+        );
+    }
+
+    #[test]
     fn clock_sync_and_udp_dead_reckoning_loopback_with_goplaykart() {
         let mut clock = ClockSync::default();
         // True server offset = +125ms, RTT = 24ms -> server timestamp on arrival = send + 12 + 125

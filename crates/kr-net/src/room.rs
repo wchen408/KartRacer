@@ -147,6 +147,8 @@ pub struct RoomMember {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomSnapshot {
     pub room_code: String,
+    pub room_name: String,
+    pub has_password: bool,
     pub you_slot: u8,
     pub owner_slot: u8,
     pub phase: RoomPhase,
@@ -191,6 +193,8 @@ impl RoomSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomListing {
     pub room_code: String,
+    pub room_name: String,
+    pub has_password: bool,
     pub owner_name: String,
     pub track_id: String,
     pub mode: String,
@@ -210,6 +214,8 @@ pub enum RoomCmd {
         kart_id: i16,
         kart_folder: String,
         char_name: String,
+        room_name: Option<String>,
+        password: Option<String>,
     },
     UpdateMember {
         name: Option<String>,
@@ -220,6 +226,11 @@ pub enum RoomCmd {
         team: Option<u8>,
     },
     UpdateSettings(RoomSettings),
+    UpdateRoomMeta {
+        room_name: Option<String>,
+        /// `None` keeps existing password; `Some("")` removes password; `Some(pw)` sets password.
+        password: Option<String>,
+    },
     TransferOwner {
         target_slot: u8,
     },
@@ -279,6 +290,30 @@ pub fn normalize_room_code(raw: &str) -> String {
         .collect()
 }
 
+/// Normalizes a custom room title (trimmed, no control chars, <= 24 Unicode chars).
+pub fn normalize_room_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect()
+}
+
+/// Normalizes an optional room password (trimmed, no control chars, <= 24 chars; empty -> `None`).
+pub fn normalize_room_password(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
 pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -305,6 +340,10 @@ impl RoomSnapshot {
         let mut s = String::with_capacity(512);
         s.push_str("{\"kind\":\"snapshot\",\"roomCode\":");
         s.push_str(&json_escape(&self.room_code));
+        s.push_str(",\"roomName\":");
+        s.push_str(&json_escape(&self.room_name));
+        s.push_str(",\"hasPassword\":");
+        s.push_str(if self.has_password { "true" } else { "false" });
         s.push_str(",\"youSlot\":");
         s.push_str(&self.you_slot.to_string());
         s.push_str(",\"ownerSlot\":");
@@ -395,6 +434,10 @@ impl RoomServerMsg {
                     }
                     s.push_str("{\"roomCode\":");
                     s.push_str(&json_escape(&r.room_code));
+                    s.push_str(",\"roomName\":");
+                    s.push_str(&json_escape(&r.room_name));
+                    s.push_str(",\"hasPassword\":");
+                    s.push_str(if r.has_password { "true" } else { "false" });
                     s.push_str(",\"ownerName\":");
                     s.push_str(&json_escape(&r.owner_name));
                     s.push_str(",\"trackId\":");
@@ -482,6 +525,11 @@ impl RoomServerMsg {
                 let winner_slot = obj.get_i64("winnerSlot").map(|v| v.clamp(0, 7) as u8);
                 Some(Self::Snapshot(RoomSnapshot {
                     room_code: obj.get_str("roomCode")?.to_string(),
+                    room_name: obj
+                        .get_str("roomName")
+                        .map(normalize_room_name)
+                        .unwrap_or_default(),
+                    has_password: obj.get_bool("hasPassword").unwrap_or(false),
                     you_slot: obj.get_i64("youSlot")?.clamp(0, 7) as u8,
                     owner_slot: obj.get_i64("ownerSlot")?.clamp(0, 7) as u8,
                     phase,
@@ -503,6 +551,11 @@ impl RoomServerMsg {
                 for rv in arr {
                     rooms.push(RoomListing {
                         room_code: rv.get_str("roomCode")?.to_string(),
+                        room_name: rv
+                            .get_str("roomName")
+                            .map(normalize_room_name)
+                            .unwrap_or_default(),
+                        has_password: rv.get_bool("hasPassword").unwrap_or(false),
                         owner_name: rv.get_str("ownerName").unwrap_or("Host").to_string(),
                         track_id: rv.get_str("trackId").unwrap_or("village_R01").to_string(),
                         mode: rv.get_str("mode").unwrap_or("speed").to_string(),
@@ -544,17 +597,30 @@ impl RoomCmd {
                 kart_id,
                 kart_folder,
                 char_name,
+                room_name,
+                password,
             } => {
                 let rc = room_code
                     .as_deref()
                     .map(json_escape)
                     .unwrap_or_else(|| "null".to_string());
-                format!(
-                    "{{\"cmd\":\"join\",\"roomCode\":{rc},\"name\":{},\"kartId\":{kart_id},\"kartFolder\":{},\"charName\":{}}}",
-                    json_escape(name),
-                    json_escape(kart_folder),
-                    json_escape(char_name),
-                )
+                let mut parts = vec![
+                    "\"cmd\":\"join\"".to_string(),
+                    format!("\"roomCode\":{rc}"),
+                    format!("\"name\":{}", json_escape(name)),
+                    format!("\"kartId\":{kart_id}"),
+                    format!("\"kartFolder\":{}", json_escape(kart_folder)),
+                    format!("\"charName\":{}", json_escape(char_name)),
+                ];
+                if let Some(rn) = room_name.as_deref().map(normalize_room_name) {
+                    if !rn.is_empty() {
+                        parts.push(format!("\"roomName\":{}", json_escape(&rn)));
+                    }
+                }
+                if let Some(pw) = password.as_deref().and_then(normalize_room_password) {
+                    parts.push(format!("\"password\":{}", json_escape(&pw)));
+                }
+                format!("{{{}}}", parts.join(","))
             }
             Self::UpdateMember {
                 name,
@@ -592,6 +658,23 @@ impl RoomCmd {
                 s.speed_type,
                 s.ai_count,
             ),
+            Self::UpdateRoomMeta {
+                room_name,
+                password,
+            } => {
+                let mut parts = vec!["\"cmd\":\"roomMeta\"".to_string()];
+                if let Some(rn) = room_name {
+                    parts.push(format!(
+                        "\"roomName\":{}",
+                        json_escape(&normalize_room_name(rn))
+                    ));
+                }
+                if let Some(pw) = password {
+                    let clean_pw = normalize_room_password(pw).unwrap_or_default();
+                    parts.push(format!("\"password\":{}", json_escape(&clean_pw)));
+                }
+                format!("{{{}}}", parts.join(","))
+            }
             Self::TransferOwner { target_slot } => {
                 format!("{{\"cmd\":\"transfer\",\"targetSlot\":{target_slot}}}")
             }
@@ -637,6 +720,11 @@ impl RoomCmd {
                     kart_id: obj.get_i64("kartId").unwrap_or(114).clamp(0, 2000) as i16,
                     kart_folder: obj.get_str("kartFolder").unwrap_or("cotton7").to_string(),
                     char_name: obj.get_str("charName").unwrap_or("dao").to_string(),
+                    room_name: obj
+                        .get_str("roomName")
+                        .map(normalize_room_name)
+                        .filter(|s| !s.is_empty()),
+                    password: obj.get_str("password").and_then(normalize_room_password),
                 })
             }
             "member" => Some(Self::UpdateMember {
@@ -661,6 +749,12 @@ impl RoomCmd {
                     .clamp(0, 5) as u8,
                 ai_count: obj.get_i64("aiCount").unwrap_or(0).clamp(0, 7) as usize,
             })),
+            "roomMeta" => Some(Self::UpdateRoomMeta {
+                room_name: obj.get_str("roomName").map(normalize_room_name),
+                password: obj
+                    .get_str("password")
+                    .map(|s| normalize_room_password(s).unwrap_or_default()),
+            }),
             "transfer" => Some(Self::TransferOwner {
                 target_slot: obj.get_i64("targetSlot")?.clamp(0, 7) as u8,
             }),
@@ -942,6 +1036,8 @@ mod tests {
             kart_id: 114,
             kart_folder: "cotton7".into(),
             char_name: "dao".into(),
+            room_name: Some("  Drift Club 房间  ".into()),
+            password: Some("  secret99 ".into()),
         };
         let encoded = cmd.to_json();
         let decoded = RoomCmd::from_json(&encoded).unwrap();
@@ -953,11 +1049,15 @@ mod tests {
                 kart_id: 114,
                 kart_folder: "cotton7".into(),
                 char_name: "dao".into(),
+                room_name: Some("Drift Club 房间".into()),
+                password: Some("secret99".into()),
             }
         );
 
         let snap = RoomSnapshot {
             room_code: "KART1".into(),
+            room_name: "Town Speed Lobby".into(),
+            has_password: true,
             you_slot: 1,
             owner_slot: 0,
             phase: RoomPhase::Loading,
@@ -1094,5 +1194,57 @@ mod tests {
                 text: "你好😂".into()
             })
         );
+    }
+
+    #[test]
+    fn room_meta_and_listing_roundtrip_with_backwards_compat() {
+        let meta_set = RoomCmd::UpdateRoomMeta {
+            room_name: Some("城镇高速漂移房".into()),
+            password: Some("1234".into()),
+        };
+        assert_eq!(RoomCmd::from_json(&meta_set.to_json()), Some(meta_set));
+
+        let meta_clear = RoomCmd::UpdateRoomMeta {
+            room_name: Some("".into()),
+            password: Some("".into()),
+        };
+        assert_eq!(RoomCmd::from_json(&meta_clear.to_json()), Some(meta_clear));
+
+        let meta_keep_pw = RoomCmd::UpdateRoomMeta {
+            room_name: Some("Pro Room".into()),
+            password: None,
+        };
+        assert_eq!(
+            RoomCmd::from_json(&meta_keep_pw.to_json()),
+            Some(meta_keep_pw)
+        );
+
+        let list = RoomServerMsg::RoomList {
+            rooms: vec![RoomListing {
+                room_code: "KR1001".into(),
+                room_name: "城镇高速漂移房".into(),
+                has_password: true,
+                owner_name: "Dao".into(),
+                track_id: "village_R01".into(),
+                mode: "speed".into(),
+                speed_type: SPEED_CHANNEL_ROOKIE,
+                player_count: 2,
+                max_players: 8,
+                phase: RoomPhase::Lobby,
+            }],
+        };
+        assert_eq!(RoomServerMsg::from_json(&list.to_json()), Some(list));
+
+        // Legacy RoomList JSON without roomName/hasPassword still decodes cleanly!
+        let legacy = r#"{"kind":"roomList","rooms":[{"roomCode":"KR9999","ownerName":"Host","trackId":"ice_R01","mode":"speed","speedType":1,"playerCount":1,"maxPlayers":8,"phase":"lobby"}]}"#;
+        let parsed = RoomServerMsg::from_json(legacy).unwrap();
+        match parsed {
+            RoomServerMsg::RoomList { rooms } => {
+                assert_eq!(rooms.len(), 1);
+                assert_eq!(rooms[0].room_name, "");
+                assert!(!rooms[0].has_password);
+            }
+            _ => panic!("expected RoomList"),
+        }
     }
 }

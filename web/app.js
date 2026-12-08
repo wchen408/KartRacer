@@ -29,11 +29,11 @@ import init, {
   kr_web_set_msaa,
   kr_web_shop_error,
   kr_web_start_mission,
-} from "./pkg/kr_web.js?v=20261207-obf62";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf62";
-import { i18n } from "./i18n.js?v=20261207-obf62";
+} from "./pkg/kr_web.js?v=20261207-obf64";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf64";
+import { i18n } from "./i18n.js?v=20261207-obf64";
 
-const BUILD_VERSION = "20261207-obf62";
+const BUILD_VERSION = "20261207-obf64";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -424,11 +424,111 @@ for (const radio of [ui.langRadioZh, ui.langRadioEn]) {
 applyLanguageToDom();
 i18n.load(currentLang).then(() => applyLanguageToDom());
 
-// Quietly preload both NanoBanana race transition illustrations for zero-latency switching.
-for (const src of RACE_TRANSITION_ARTS) {
-  const pre = new Image();
-  pre.decoding = "async";
-  pre.src = src;
+// Persistent decoded image cache so HD race loading illustrations stay raster-decoded in memory
+// and paint instantaneously on frame 0 without re-fetching or stalling during 3D track streaming.
+const decodedImageCache = new Map();
+
+function preloadDecodedImage(src) {
+  if (!src) return Promise.resolve();
+  const cached = decodedImageCache.get(src);
+  if (cached) return cached.promise;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = src;
+  const promise = (
+    typeof img.decode === "function"
+      ? img.decode().catch(() => {})
+      : new Promise((resolve) => {
+          if (img.complete) resolve();
+          else {
+            img.onload = () => resolve();
+            img.onerror = () => resolve();
+          }
+        })
+  ).then(() => {
+    entry.ready = true;
+  });
+  const entry = { img, ready: false, promise };
+  decodedImageCache.set(src, entry);
+  return promise;
+}
+
+function pickRaceTransitionArtIndex(trackId, fallbackArtIdx = 0) {
+  const low = String(trackId || "")
+    .trim()
+    .toLowerCase();
+  const prefix = low.split("_")[0] || "";
+  if (
+    prefix === "desert" ||
+    prefix === "mine" ||
+    prefix === "factory" ||
+    prefix === "northeu" ||
+    prefix === "china" ||
+    prefix === "gold" ||
+    prefix === "moonhill" ||
+    prefix === "tomb" ||
+    prefix === "pirate" ||
+    prefix === "castle" ||
+    prefix === "camelot" ||
+    prefix === "jurassic" ||
+    prefix === "wkc" ||
+    prefix === "olympus" ||
+    prefix === "abyss" ||
+    prefix === "sword"
+  ) {
+    return 1;
+  }
+  if (
+    prefix === "village" ||
+    prefix === "forest" ||
+    prefix === "ice" ||
+    prefix === "fairy" ||
+    prefix === "beach" ||
+    prefix === "nemo" ||
+    prefix === "mabi" ||
+    prefix === "maple" ||
+    prefix === "world" ||
+    prefix === "korea" ||
+    prefix === "brodi" ||
+    prefix === "mechanic"
+  ) {
+    return 0;
+  }
+  return Math.abs(Number(fallbackArtIdx || 0)) % RACE_TRANSITION_ARTS.length;
+}
+
+function preloadRaceArtForTrack(trackId, fallbackArtIdx = 0) {
+  const artIdx = pickRaceTransitionArtIndex(trackId, fallbackArtIdx);
+  const artSrc = RACE_TRANSITION_ARTS[artIdx];
+  preloadDecodedImage(artSrc).then(() => {
+    // Pre-stage the hidden <img> element to the selected track's loading illustration so the
+    // compositor already holds the decoded bitmap BEFORE Start is clicked!
+    if (
+      ui.raceTransition &&
+      ui.raceTransition.classList.contains("hidden") &&
+      ui.raceTransitionImg &&
+      ui.raceTransitionImg.dataset.art !== String(artIdx)
+    ) {
+      ui.raceTransitionImg.dataset.art = String(artIdx);
+      ui.raceTransitionImg.src = artSrc;
+      if (typeof ui.raceTransitionImg.decode === "function") {
+        ui.raceTransitionImg.decode().catch(() => {});
+      }
+    }
+  });
+}
+
+function warmAllRaceTransitionArtsIdle() {
+  const warm = () => {
+    for (const src of RACE_TRANSITION_ARTS) {
+      preloadDecodedImage(src);
+    }
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(warm, { timeout: 1500 });
+  } else {
+    setTimeout(warm, 350);
+  }
 }
 
 // Unique per-tab session claim ID (kept strictly in memory so two tabs in the same browser
@@ -686,6 +786,7 @@ function ensureCampaignUi() {
     getProfile: () => activeProfile,
     getLang: () => currentLang,
     setLang: (lang) => setLanguage(lang),
+    preloadTrackArt: (trackId) => preloadRaceArtForTrack(trackId),
     isAudioMuted: () => audioMuted || !audioPrefs.enabled,
     getAudioPrefs: () => ({ ...audioPrefs, muted: audioMuted }),
     apiPostJson: (url, body) => apiPostJson(url, body),
@@ -1169,7 +1270,8 @@ function showLoginBlocked(reason, usernameHint = "") {
   } catch (_) {}
   setLoginLoading(false);
   if (ui.loginGate) {
-    ui.loginGate.classList.remove("hidden");
+    clearTimeout(hideLoginGateSmoothly._timer);
+    ui.loginGate.classList.remove("hidden", "fading");
   }
   if (ui.loginUsername && !ui.loginUsername.value && usernameHint) {
     ui.loginUsername.value = usernameHint;
@@ -1891,6 +1993,27 @@ function localizeRaceTransitionStep(step) {
   return s;
 }
 
+function hideLoginGateSmoothly() {
+  if (!ui.loginGate || ui.loginGate.classList.contains("hidden")) return;
+  if (ui.loginGate.classList.contains("fading")) return;
+  clearTimeout(hideLoginGateSmoothly._timer);
+  // Wait 2 compositor ticks after the WebGPU worker presents its initial Lobby frames so the
+  // painted Lobby is guaranteed on-screen before fading `#login-gate` out (zero blackout!).
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (!ui.loginGate || sessionBlocked || ui.loginGate.classList.contains("hidden")) return;
+      ui.loginGate.classList.add("fading");
+      hideLoginGateSmoothly._timer = setTimeout(() => {
+        if (ui.loginGate && !sessionBlocked) {
+          ui.loginGate.classList.add("hidden");
+          ui.loginGate.classList.remove("fading");
+        }
+        focusCanvas();
+      }, 220);
+    });
+  });
+}
+
 function updateRaceTransitionOverlay(st) {
   if (!ui.raceTransition) return;
   if (ui.raceTransitionDockTitle) {
@@ -1898,7 +2021,7 @@ function updateRaceTransitionOverlay(st) {
   }
   if (st.active) {
     clearTimeout(updateRaceTransitionOverlay._hideTimer);
-    const artIdx = Math.abs(Number(st.art || 0)) % RACE_TRANSITION_ARTS.length;
+    const artIdx = pickRaceTransitionArtIndex(st.track, st.art);
     const artSrc = RACE_TRANSITION_ARTS[artIdx];
     if (ui.raceTransitionImg && ui.raceTransitionImg.dataset.art !== String(artIdx)) {
       ui.raceTransitionImg.dataset.art = String(artIdx);
@@ -1940,7 +2063,7 @@ function updateRaceTransitionOverlay(st) {
           ui.raceTransition.classList.remove("fading");
         }
         focusCanvas();
-      }, 240);
+      }, 130);
     }
   }
 }
@@ -1956,13 +2079,18 @@ function handleRustStatus(kind, payload) {
       return;
     }
     stopLoadingLeaseHeartbeat();
-    if (ui.loginGate) {
-      ui.loginGate.classList.add("hidden");
-    }
+    hideLoginGateSmoothly();
     if (ui.toast && !sessionBlocked) {
       clearTimeout(showToast._timer);
       ui.toast.classList.add("hidden");
     }
+    try {
+      const info = JSON.parse(payload || "{}");
+      if (info && info.track) {
+        preloadRaceArtForTrack(info.track);
+      }
+    } catch (_) {}
+    warmAllRaceTransitionArtsIdle();
     if (!audioMuted) {
       ensureWebAudio();
       pumpAudioRing();
@@ -2043,6 +2171,7 @@ function handleRustStatus(kind, payload) {
   } else if (kind === "track_selected") {
     try {
       const req = JSON.parse(payload);
+      preloadRaceArtForTrack(req.trackId);
       refreshLeaderboard(req.trackId, req.speedType);
     } catch (_) {}
   } else if (kind === "room_left") {
@@ -2126,6 +2255,7 @@ function handleRoomSocketEvent(kind, payload) {
           window.history.replaceState({}, "", url.toString());
         }
         if (msg.settings && msg.settings.trackId) {
+          preloadRaceArtForTrack(msg.settings.trackId);
           refreshLeaderboard(msg.settings.trackId, msg.settings.speedType ?? 0);
         }
       }
@@ -2279,7 +2409,8 @@ async function bootGameWithProfile(profile) {
   // Ensure the active language bundle & theme names are loaded before displaying boot progress.
   await i18n.load(currentLang);
   if (ui.loginGate) {
-    ui.loginGate.classList.remove("hidden");
+    clearTimeout(hideLoginGateSmoothly._timer);
+    ui.loginGate.classList.remove("hidden", "fading");
   }
   if (ui.loginError) {
     ui.loginError.classList.add("hidden");
@@ -2693,7 +2824,8 @@ async function initAuthGate() {
 
   // 3) Show ultra-thin username (+ optional password) login card — zero `.rho` packs downloaded yet!
   if (ui.loginGate) {
-    ui.loginGate.classList.remove("hidden");
+    clearTimeout(hideLoginGateSmoothly._timer);
+    ui.loginGate.classList.remove("hidden", "fading");
   }
   if (ui.loginUsername) {
     ui.loginUsername.focus();

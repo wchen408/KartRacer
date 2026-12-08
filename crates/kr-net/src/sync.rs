@@ -28,6 +28,10 @@ pub struct ClockSync {
     pub best_rtt_us: u64,
     pub offset_us: f64,
     pub samples: u32,
+    /// Preserved clean clock offset from prior Waiting Room / Lobby probes so high-latency
+    /// networks never fall back to uncalibrated snapshot timestamps if post-load calibration
+    /// probes are still in flight.
+    baseline_offset_us: Option<f64>,
     window: [(u64, f64); 16],
     window_len: usize,
     window_head: usize,
@@ -43,6 +47,7 @@ impl Default for ClockSync {
             best_rtt_us: 0,
             offset_us: 0.0,
             samples: 0,
+            baseline_offset_us: None,
             window: [(0, 0.0); 16],
             window_len: 0,
             window_head: 0,
@@ -51,9 +56,13 @@ impl Default for ClockSync {
 }
 
 impl ClockSync {
-    /// Clears stale samples captured during heavy asset downloads before running a clean
-    /// post-load idle calibration burst.
+    /// Clears noisy samples captured during heavy asset downloads before running a clean
+    /// post-load idle calibration burst, while preserving the prior clean offset as a fallback
+    /// baseline if the link has high latency.
     pub fn reset_for_calibration(&mut self) {
+        if self.samples > 0 {
+            self.baseline_offset_us = Some(self.offset_us);
+        }
         self.window_len = 0;
         self.window_head = 0;
         self.samples = 0;
@@ -61,6 +70,22 @@ impl ClockSync {
         self.best_rtt_us = 0;
         self.rtt_ms = 0;
         self.best_rtt_ms = 0;
+    }
+
+    /// True whenever we have either fresh calibration samples OR a preserved clean baseline
+    /// offset from earlier in the session.
+    pub fn has_offset(&self) -> bool {
+        self.samples > 0 || self.baseline_offset_us.is_some()
+    }
+
+    /// Adaptive post-load calibration probe spacing (ms): fast on LAN (30 ms), gentler on
+    /// high-latency WAN links (up to 140 ms) so probes never self-congest TCP queues.
+    pub fn calibration_probe_gap_ms(&self) -> u64 {
+        if self.best_rtt_ms == 0 {
+            45
+        } else {
+            (self.best_rtt_ms as u64 / 3).clamp(30, 140)
+        }
     }
 
     /// Record a high-precision microsecond (1 us = 0.001 ms) round-trip time sync reply.
@@ -74,6 +99,10 @@ impl ClockSync {
             return;
         }
         let rtt_us = client_recv_us - client_send_us;
+        // Ignore obviously stalled/paused-tab replies (> 10 s RTT) when we already have samples.
+        if rtt_us > 10_000_000 && self.has_offset() {
+            return;
+        }
         let measured_offset_us =
             (server_time_us as f64) + (rtt_us as f64) * 0.5 - (client_recv_us as f64);
 
@@ -89,9 +118,10 @@ impl ClockSync {
 
         let best_rtt = sorted[0].0;
         // Take the lowest-RTT quartile (1..=4 cleanest uncongested probes) and average their
-        // offsets; any probe > best_rtt + 1500 us is discarded when cleaner samples exist.
+        // offsets; jitter tolerance scales smoothly from 1.5 ms on LAN up to 25 ms on high-RTT WAN.
         let max_keep = (self.window_len / 4).clamp(1, 4);
-        let rtt_cap = best_rtt.saturating_add(1_500);
+        let jitter_slack = (best_rtt / 10).clamp(1_500, 25_000);
+        let rtt_cap = best_rtt.saturating_add(jitter_slack);
         let mut sum_offset = 0.0f64;
         let mut kept = 0usize;
         for &(r, off) in &sorted[..max_keep] {
@@ -115,6 +145,7 @@ impl ClockSync {
             self.offset_us += (filtered_offset_us - self.offset_us) * alpha;
         }
         self.samples = self.samples.saturating_add(1);
+        self.baseline_offset_us = Some(self.offset_us);
 
         self.rtt_ms = ((self.rtt_us + 500) / 1000).min(u32::MAX as u64) as u32;
         self.best_rtt_ms = ((self.best_rtt_us + 500) / 1000).min(u32::MAX as u64) as u32;
@@ -130,21 +161,35 @@ impl ClockSync {
         );
     }
 
-    /// Returns true once enough clean post-load probes have locked the sub-millisecond offset.
+    /// Returns true once enough clean post-load probes have locked the offset.
+    /// Uses 6 probes on fast LAN (< 80 ms RTT) and 4 probes on higher-latency WAN (>= 80 ms RTT)
+    /// so intercontinental links lock accurately without stalling at the loading barrier.
     pub fn is_calibrated(&self) -> bool {
-        self.samples >= 6
+        if self.best_rtt_us >= 80_000 {
+            self.samples >= 4
+        } else {
+            self.samples >= 6
+        }
+    }
+
+    fn effective_offset_us(&self) -> f64 {
+        if self.samples > 0 {
+            self.offset_us
+        } else {
+            self.baseline_offset_us.unwrap_or(self.offset_us)
+        }
     }
 
     pub fn local_to_server_us(&self, local_us: u64) -> i64 {
-        (local_us as f64 + self.offset_us).round() as i64
+        (local_us as f64 + self.effective_offset_us()).round() as i64
     }
 
     pub fn server_to_local_us(&self, server_us: u64) -> i64 {
-        (server_us as f64 - self.offset_us).round() as i64
+        (server_us as f64 - self.effective_offset_us()).round() as i64
     }
 
     pub fn local_to_server_ms(&self, local_ms: u32) -> i64 {
-        ((local_ms as f64 * 1000.0 + self.offset_us) / 1000.0).round() as i64
+        ((local_ms as f64 * 1000.0 + self.effective_offset_us()) / 1000.0).round() as i64
     }
 }
 
