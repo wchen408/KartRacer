@@ -20,6 +20,7 @@ use kr_render::camera::{
 };
 use kr_render::renderer::KrGpu;
 use kr_rho::Vfs;
+use kr_ui::display_clock::{DisplayClock, SubstepAccumulator};
 use kr_ui::menu_ui::{MenuAction, MenuScreen, RoomModal};
 use kr_ui::native_online::{
     DEFAULT_SERVER_URL, NativeOnlineClient, OnlineCmd, OnlineEvent, SavedSession,
@@ -479,7 +480,10 @@ struct App {
     input: InputState,
     last_tick: Instant,
     next_frame_at: Instant,
-    accum_us: u64,
+    clock_epoch: Instant,
+    display_clock: DisplayClock,
+    substep_accum: SubstepAccumulator,
+    last_monitor_mhz: Option<u32>,
     fps_window_start: Instant,
     fps_window_frames: u32,
     ema_work_ms: f32,
@@ -1449,6 +1453,9 @@ impl App {
                     let aspect = sess.camera.aspect;
                     sess.menu.open = false;
                     let _ = sess.reload_race(gpu, cfg, aspect);
+                    self.display_clock.reanchor();
+                    self.substep_accum.reset();
+                    self.last_tick = Instant::now();
                 }
             }
             MenuAction::OpenLicenseExam => {
@@ -1458,6 +1465,9 @@ impl App {
                     let aspect = sess.camera.aspect;
                     sess.menu.open = false;
                     let _ = sess.reload_race(gpu, cfg, aspect);
+                    self.display_clock.reanchor();
+                    self.substep_accum.reset();
+                    self.last_tick = Instant::now();
                 }
             }
             MenuAction::UpdateSettings(settings) => {
@@ -1573,6 +1583,9 @@ impl App {
                         sess.menu.race_loaded = true;
                         sess.menu.status_error = None;
                         sess.sync_bgm_for_stage();
+                        self.display_clock.reanchor();
+                        self.substep_accum.reset();
+                        self.last_tick = Instant::now();
                     }
                     Err(err) => {
                         sess.menu.status_error = Some(err);
@@ -1610,6 +1623,9 @@ impl App {
                         sess.menu.race_loaded = true;
                         sess.menu.status_error = None;
                         sess.sync_bgm_for_stage();
+                        self.display_clock.reanchor();
+                        self.substep_accum.reset();
+                        self.last_tick = Instant::now();
                     }
                     Err(err) => {
                         sess.menu.status_error = Some(err);
@@ -1883,6 +1899,16 @@ impl ApplicationHandler for App {
         gpu.ensure_blur_target(w, h);
 
         let now = Instant::now();
+        let mon_mhz = window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz());
+        self.last_monitor_mhz = mon_mhz;
+        if let Some(mhz) = mon_mhz.filter(|&v| v >= 24_000 && v <= 360_000) {
+            self.display_clock.seed_period_ms(1_000_000.0 / mhz as f64);
+        }
+        self.clock_epoch = now;
+        self.display_clock.reanchor();
+        self.substep_accum.reset();
         self.gpu = Some(gpu);
         self.session = Some(session);
         self.surface = Some(surface);
@@ -1894,7 +1920,6 @@ impl ApplicationHandler for App {
         self.fps_window_start = now;
         self.fps_window_frames = 0;
         self.ema_work_ms = 2.0;
-        self.accum_us = 0;
         if let Some(ref mut b) = self.bench {
             b.start = now;
         }
@@ -1918,6 +1943,19 @@ impl ApplicationHandler for App {
                     online.send_bye_sync();
                 }
                 event_loop.exit();
+            }
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(win) = &self.window {
+                    let mon_mhz = win
+                        .current_monitor()
+                        .and_then(|m| m.refresh_rate_millihertz());
+                    if mon_mhz != self.last_monitor_mhz {
+                        self.last_monitor_mhz = mon_mhz;
+                        if let Some(mhz) = mon_mhz.filter(|&v| v >= 24_000 && v <= 360_000) {
+                            self.display_clock.seed_period_ms(1_000_000.0 / mhz as f64);
+                        }
+                    }
+                }
             }
             WindowEvent::Resized(new_size) => {
                 if let (Some(gpu), Some(surface), Some(cfg), Some(sess)) =
@@ -2265,11 +2303,21 @@ impl ApplicationHandler for App {
                         | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                             let acq_dt_us = t_acq0.elapsed().as_micros() as u64;
                             let tick_now = Instant::now();
-                            let elapsed_us = (tick_now - self.last_tick).as_micros().min(50_000) as u64;
+                            let elapsed_us = (tick_now - self.last_tick).as_micros().min(100_000) as u64;
                             self.last_tick = tick_now;
-                            self.accum_us = self.accum_us.saturating_add(elapsed_us);
-                            let dt_ms = (self.accum_us / 1000) as u32;
-                            self.accum_us %= 1000;
+                            let is_hardware_vsync = matches!(
+                                self.active_present_mode,
+                                wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
+                            );
+                            let use_display_clock = is_hardware_vsync
+                                && (self.target_fps == 0 || self.target_fps >= 58);
+                            let paced_us = if use_display_clock {
+                                let ts_ms = (tick_now - self.clock_epoch).as_secs_f64() * 1000.0;
+                                let tick = self.display_clock.tick(ts_ms);
+                                (tick.refreshes > 0).then_some(tick.elapsed_us)
+                            } else {
+                                Some(elapsed_us.clamp(500, 50_000))
+                            };
 
                             let ws_reload = self
                                 .ws_client
@@ -2366,10 +2414,16 @@ impl ApplicationHandler for App {
                                         }
                                         ws.report_loaded();
                                     }
+                                    self.display_clock.reanchor();
+                                    self.substep_accum.reset();
+                                    self.last_tick = Instant::now();
                                 }
                             }
                             let t_step0 = Instant::now();
-                            if dt_ms > 0 {
+                            let mut stepped_sim_ms = 0u32;
+                            if let Some(step_us) = paced_us {
+                                let paced = self.substep_accum.advance(step_us);
+                                stepped_sim_ms = paced.sim_dt_ms;
                                 let drive = if self.auto_drive {
                                     let bi = bot_input_for_world(&sess.world, self.collide_peer);
                                     InputState {
@@ -2388,12 +2442,18 @@ impl ApplicationHandler for App {
                                     }
                                 } else {
                                     let snap = self.input;
-                                    self.input.clear_events();
+                                    if paced.sim_dt_ms > 0 {
+                                        self.input.clear_events();
+                                    }
                                     snap
                                 };
-                                sess.step_frame(dt_ms, drive, gpu);
-                            } else if elapsed_us > 150 {
-                                sess.sync_transforms_and_camera(&gpu.queue, elapsed_us as f32 * 1e-6);
+                                sess.step_frame_paced(
+                                    paced.sim_dt_ms,
+                                    paced.render_dt_s,
+                                    paced.interp_alpha,
+                                    drive,
+                                    gpu,
+                                );
                             }
                             if sess.is_award_podium_open() {
                                 if sess.podium_auto_return_ready() {
@@ -2453,7 +2513,7 @@ impl ApplicationHandler for App {
                                     b.warmed_up = true;
                                     b.start = tick_now;
                                 } else {
-                                    if dt_ms == 0 {
+                                    if stepped_sim_ms == 0 {
                                         b.zero_dt_frames += 1;
                                     }
                                     b.frame_deltas_us.push(elapsed_us);
@@ -2882,7 +2942,10 @@ fn main() {
         input: InputState::default(),
         last_tick: now,
         next_frame_at: now,
-        accum_us: 0,
+        clock_epoch: now,
+        display_clock: DisplayClock::new(),
+        substep_accum: SubstepAccumulator::new(),
+        last_monitor_mhz: None,
         fps_window_start: now,
         fps_window_frames: 0,
         ema_work_ms: 2.0,
