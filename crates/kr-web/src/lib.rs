@@ -3,6 +3,84 @@
 
 mod display_clock;
 
+/// Resolves the effective MSAA sample count for the web client.
+///
+/// `requested` encoding passed from JS via `kr_web_set_msaa`:
+/// - `1`: explicit 1x MSAA (`?aa=1`, `?aa=0`, `?aa=off`, or macOS Retina auto-1x)
+/// - `0`: macOS non-Retina auto-detect (`auto-mac`) — drops to 1x MSAA on AMD GPUs
+///   (whose macOS DPM power states downclock during VSync idle gaps and spike 4x MSAA
+///   resolves), while keeping 4x MSAA on Apple Silicon 1x external displays
+/// - `>= 2` (typically `4`): explicit 4x MSAA (`?aa=4`, `?aa=4x`, `?aa=on`) or
+///   non-macOS default
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn resolve_web_msaa_samples(
+    requested: u32,
+    vendor_id: u32,
+    adapter_name: &str,
+    adapter_driver: &str,
+    adapter_driver_info: &str,
+    extra_gpu_info: Option<&str>,
+) -> u32 {
+    if requested == 1 {
+        return 1;
+    }
+    if requested == 0 {
+        let is_amd_str = |s: &str| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains("amd")
+                || lower.contains("radeon")
+                || lower.contains("ati technologies")
+                || lower.contains("gcn-")
+                || lower.contains("rdna")
+        };
+        let is_amd = vendor_id == 0x1002
+            || is_amd_str(adapter_name)
+            || is_amd_str(adapter_driver)
+            || is_amd_str(adapter_driver_info)
+            || extra_gpu_info.is_some_and(is_amd_str);
+        return if is_amd { 1 } else { 4 };
+    }
+    4
+}
+
+#[cfg(test)]
+mod msaa_tests {
+    use super::resolve_web_msaa_samples;
+
+    #[test]
+    fn explicit_overrides_always_win() {
+        assert_eq!(resolve_web_msaa_samples(4, 0x1002, "AMD Radeon Pro 5500M", "", "", None), 4);
+        assert_eq!(resolve_web_msaa_samples(1, 0x106b, "Apple M3 Max", "", "", None), 1);
+    }
+
+    #[test]
+    fn auto_mac_drops_to_1x_on_amd_webgpu_and_webgl2() {
+        // PCI vendor ID
+        assert_eq!(resolve_web_msaa_samples(0, 0x1002, "", "", "", None), 1);
+        // WebGPU JS adapter.info probe (Chrome often blanks description, exposes vendor/arch)
+        assert_eq!(resolve_web_msaa_samples(0, 0, "", "", "", Some("amd gcn-5")), 1);
+        assert_eq!(resolve_web_msaa_samples(0, 0, "", "", "", Some("rdna-2")), 1);
+        // WebGL2 unmasked renderer JSON
+        assert_eq!(
+            resolve_web_msaa_samples(
+                0,
+                0,
+                "",
+                "",
+                "",
+                Some(r#"{"unmaskedVendor":"ATI Technologies Inc.","unmaskedRenderer":"AMD Radeon Pro 5500M OpenGL Engine"}"#),
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn auto_mac_keeps_4x_on_apple_silicon_1x_display() {
+        assert_eq!(resolve_web_msaa_samples(0, 0x106b, "Apple M2 Pro", "", "", Some("apple metal-3")), 4);
+        assert_eq!(resolve_web_msaa_samples(0, 0, "", "", "", Some("apple common-3")), 4);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn crate_ready() -> bool {
     true
@@ -690,7 +768,12 @@ mod wasm_app {
 
     #[wasm_bindgen]
     pub fn kr_web_set_msaa(max_samples: u32) {
-        REQUESTED_MAX_MSAA.with(|c| c.set(if max_samples >= 4 { 4 } else { 1 }));
+        let normalized = match max_samples {
+            0 => 0,
+            1 => 1,
+            _ => 4,
+        };
+        REQUESTED_MAX_MSAA.with(|c| c.set(normalized));
     }
 
     #[wasm_bindgen]
@@ -2612,6 +2695,59 @@ mod wasm_app {
         Some((surface, adapter, gl_diag))
     }
 
+    /// Reads `navigator.gpu.requestAdapter({ powerPreference: "high-performance" }).info`
+    /// directly via JS reflection because `wgpu` 30's `BrowserWebGpu` `Adapter::get_info()`
+    /// only maps `description` (which Chrome often blanks) and drops `vendor` and `architecture`.
+    async fn probe_webgpu_adapter_info_hint() -> Option<String> {
+        let g = js_sys::global();
+        let nav = js_sys::Reflect::get(&g, &JsValue::from_str("navigator")).ok()?;
+        if nav.is_null() || nav.is_undefined() {
+            return None;
+        }
+        let gpu = js_sys::Reflect::get(&nav, &JsValue::from_str("gpu")).ok()?;
+        if gpu.is_null() || gpu.is_undefined() {
+            return None;
+        }
+        let req_fn = js_sys::Reflect::get(&gpu, &JsValue::from_str("requestAdapter"))
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        let opts = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(
+            &opts,
+            &JsValue::from_str("powerPreference"),
+            &JsValue::from_str("high-performance"),
+        );
+        let promise: js_sys::Promise = req_fn.call1(&gpu, &opts).ok()?.dyn_into().ok()?;
+        let adapter = JsFuture::from(promise).await.ok()?;
+        if adapter.is_null() || adapter.is_undefined() {
+            return None;
+        }
+        let info = js_sys::Reflect::get(&adapter, &JsValue::from_str("info")).ok()?;
+        if info.is_null() || info.is_undefined() {
+            return None;
+        }
+        let read_str = |k: &str| {
+            js_sys::Reflect::get(&info, &JsValue::from_str(k))
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+        };
+        let combined = format!(
+            "{} {} {} {}",
+            read_str("vendor"),
+            read_str("architecture"),
+            read_str("device"),
+            read_str("description")
+        );
+        let trimmed = combined.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
     async fn create_web_gpu_and_session(
         canvas_target: CanvasSurfaceTarget,
         vfs: Vfs,
@@ -2656,7 +2792,19 @@ mod wasm_app {
             h,
             wgpu::PresentMode::AutoVsync,
         );
-        let max_msaa = REQUESTED_MAX_MSAA.with(|c| c.get());
+        let requested_msaa = REQUESTED_MAX_MSAA.with(|c| c.get());
+        let mut extra_gpu_info = gl_diag_json.clone();
+        if requested_msaa == 0 && backend_name == "WebGPU" && extra_gpu_info.is_none() {
+            extra_gpu_info = probe_webgpu_adapter_info_hint().await;
+        }
+        let max_msaa = super::resolve_web_msaa_samples(
+            requested_msaa,
+            adapter_info.vendor,
+            &adapter_info.name,
+            &adapter_info.driver,
+            &adapter_info.driver_info,
+            extra_gpu_info.as_deref(),
+        );
         let gpu =
             KrGpu::from_adapter_async_with_msaa(&adapter, target_format, false, max_msaa).await?;
         gpu.device.on_uncaptured_error(Arc::new(|err| {

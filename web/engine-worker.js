@@ -36,7 +36,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf71";
+} from "./pkg/kr_web.js?v=20261207-obf72";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -664,7 +664,16 @@ async function bootWorker(msg) {
       hasExpansionManifest = true;
     } catch (_) {}
 
-    kr_web_set_msaa(msg.initialAa === "off" || msg.initialAa === "0" || msg.initialAa === "1" ? 1 : 4);
+    kr_web_set_msaa(
+      msg.initialAa === "auto-mac"
+        ? 0
+        : msg.initialAa === "off" ||
+            msg.initialAa === "0" ||
+            msg.initialAa === "1" ||
+            msg.initialAa === "1x"
+          ? 1
+          : 4,
+    );
     const equippedChar = (msg.profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = msg.profile.equippedKartFolder || "practice0";
 

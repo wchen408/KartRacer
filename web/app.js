@@ -32,11 +32,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf71";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf71";
-import { i18n } from "./i18n.js?v=20261207-obf71";
+} from "./pkg/kr_web.js?v=20261207-obf72";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf72";
+import { i18n } from "./i18n.js?v=20261207-obf72";
 
-const BUILD_VERSION = "20261207-obf71";
+const BUILD_VERSION = "20261207-obf72";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -3229,7 +3229,31 @@ async function bootGameWithProfile(profile) {
   const rawFpsParam = params.get("fps");
   const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
   const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
-  const initialAa = (params.get("aa") || "4").trim().toLowerCase();
+  const rawAaParam = (params.get("aa") || "auto").trim().toLowerCase();
+  const isMacHost =
+    /Macintosh|Mac OS X/i.test(navigator.userAgent || "") ||
+    navigator.platform === "MacIntel";
+  const initialAa = (() => {
+    if (
+      rawAaParam === "off" ||
+      rawAaParam === "0" ||
+      rawAaParam === "1" ||
+      rawAaParam === "1x"
+    ) {
+      return "1";
+    }
+    if (rawAaParam === "4" || rawAaParam === "4x" || rawAaParam === "on") {
+      return "4";
+    }
+    // Default (`auto`): on macOS Retina (dpr >= 1.5) default to crisp 1x MSAA (the 2x
+    // backing store already provides 4x native pixel density and cuts GPU cost ~5x);
+    // on 1x external macOS monitors pass `auto-mac` so the engine drops to 1x on AMD GPUs
+    // while keeping 4x on Apple Silicon. Windows/Linux stay on 4x MSAA.
+    if (isMacHost) {
+      return (window.devicePixelRatio || 1) >= 1.5 ? "1" : "auto-mac";
+    }
+    return "4";
+  })();
 
   const scaleCaps = {
     fast: [1200, 900],
@@ -3418,7 +3442,13 @@ async function bootGameWithProfile(profile) {
     } catch (_) {
       // Optional P3587 expansion manifest not present on server.
     }
-    kr_web_set_msaa(initialAa === "off" || initialAa === "0" || initialAa === "1" ? 1 : 4);
+    kr_web_set_msaa(
+      initialAa === "auto-mac"
+        ? 0
+        : initialAa === "off" || initialAa === "0" || initialAa === "1" || initialAa === "1x"
+          ? 1
+          : 4,
+    );
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "practice0";
 
