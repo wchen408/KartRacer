@@ -32,11 +32,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf70";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf70";
-import { i18n } from "./i18n.js?v=20261207-obf70";
+} from "./pkg/kr_web.js?v=20261207-obf71";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf71";
+import { i18n } from "./i18n.js?v=20261207-obf71";
 
-const BUILD_VERSION = "20261207-obf70";
+const BUILD_VERSION = "20261207-obf71";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -811,6 +811,9 @@ function engOnBlur() {
 }
 
 function syncWorkerAudioState() {
+  if (typeof syncMainThreadAudioRefillTimer === "function") {
+    syncMainThreadAudioRefillTimer();
+  }
   if (!workerActive || !engineWorker) return;
   const running = Boolean(audioCtx && audioCtx.state === "running" && audioMode === "worklet");
   postWorkerMsg({
@@ -2112,7 +2115,6 @@ function pumpAudioRing() {
     !audioCtx ||
     audioCtx.state !== "running"
   ) {
-    lastRafTickMs = performance.now();
     return;
   }
   const r = Atomics.load(audioRingCtrl, 0);
@@ -2133,7 +2135,6 @@ function pumpAudioRing() {
     return;
   }
   const now = performance.now();
-  lastRafTickMs = now;
   const cb = Atomics.load(audioRingCtrl, 3) >>> 0;
   if (cb !== audioWorkletLastCb) {
     audioWorkletLastCb = cb;
@@ -4069,13 +4070,33 @@ window.addEventListener("pageshow", () => {
   tabByeSent = false;
 });
 
-// Visibility-aware watchdog: completely DISARM the 25 ms timer during active foreground racing
-// so zero JS timers contend with the VSync rAF frame loop! Only arm a 50 ms background keep-alive
-// before rAF starts or when the tab is hidden (`visibilitychange`), plus a quiet 1000 ms safety net.
+// Dedicated 20 ms audio refill timer for Main-Thread Worklet mode (`!workerActive`).
+// Decouples audio buffer refills from rAF cadence so audio never underruns in the lobby, during
+// track loading, or under capped/slow frame rates (Worker mode runs its own 20 ms timer).
+let mtAudioRefillTimer = null;
+function syncMainThreadAudioRefillTimer() {
+  const needTimer =
+    !workerActive &&
+    audioMode === "worklet" &&
+    Boolean(audioCtx) &&
+    audioCtx.state === "running";
+  if (needTimer && !mtAudioRefillTimer) {
+    mtAudioRefillTimer = setInterval(() => {
+      if (!workerActive && wasmReady && audioMode === "worklet") {
+        pumpAudioRing();
+      }
+    }, 20);
+  } else if (!needTimer && mtAudioRefillTimer) {
+    clearInterval(mtAudioRefillTimer);
+    mtAudioRefillTimer = null;
+  }
+}
+
+// Visibility-aware watchdog: only arm a 50 ms WS keep-alive before rAF starts or when hidden.
 let bgWatchdogTimer = null;
 function runWatchdogTick() {
+  syncMainThreadAudioRefillTimer();
   if (workerActive) {
-    // Worker owns its own quiet safety-net watchdog for WS ping & SAB audio ring!
     checkWorkletHealth();
     return;
   }
@@ -4086,11 +4107,9 @@ function runWatchdogTick() {
     } catch (_) {}
   }
   checkWorkletHealth();
-  if (audioMode === "worklet" && now - lastAudioPumpMs > 25) {
-    pumpAudioRing();
-  }
 }
 function syncBackgroundWatchdog() {
+  syncMainThreadAudioRefillTimer();
   const needFastKeepAlive = !workerActive && (document.hidden || !gameRunning);
   if (needFastKeepAlive && !bgWatchdogTimer) {
     bgWatchdogTimer = setInterval(runWatchdogTick, 50);
@@ -4102,6 +4121,7 @@ function syncBackgroundWatchdog() {
 document.addEventListener("visibilitychange", syncBackgroundWatchdog);
 syncBackgroundWatchdog();
 setInterval(() => {
+  syncMainThreadAudioRefillTimer();
   if (workerActive) {
     if (audioMode === "worklet" && audioCtx && audioCtx.state === "running") {
       checkWorkletHealth();
@@ -4110,7 +4130,7 @@ setInterval(() => {
   }
   if (!bgWatchdogTimer) {
     const now = performance.now();
-    if (now - lastRafTickMs > 500 || (audioMode === "worklet" && now - lastAudioPumpMs > 500)) {
+    if (now - lastRafTickMs > 500) {
       runWatchdogTick();
     } else if (audioMode === "worklet" && audioCtx && audioCtx.state === "running") {
       checkWorkletHealth();

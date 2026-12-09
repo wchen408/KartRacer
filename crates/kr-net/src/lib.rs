@@ -410,6 +410,68 @@ mod tests {
     }
 
     #[test]
+    fn remote_kart_per_packet_age_eliminates_jitter_error_steps() {
+        let mut nk = GoNetKart::default();
+        let vel = Vec3::new(0.0, 50.0, 0.0); // 180 km/h constant speed
+        let base_one_way_ms = 20u32;
+
+        // First uncongested packet establishes the baseline (`recv - sim = 20 ms`).
+        let pkt0 = GameKartPacket {
+            sim_time_ms: 5000,
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            vel,
+            quat: Quat::IDENTITY,
+            ..Default::default()
+        };
+        nk.apply_packet_with_latency(&pkt0, 5020, base_one_way_ms);
+        nk.update(5020);
+        let mut cur_t = 5020u32;
+
+        // Replay packets spaced 30 ms apart in sender sim time but arriving with 0..22 ms of
+        // variable network + rAF-wait jitter. With per-packet age lead, every packet aligns to the
+        // dead-reckoned trajectory within < 0.5 mm instead of 14–112+ mm error jumps!
+        let jitters_ms: [u32; 8] = [14, 2, 22, 6, 18, 1, 12, 0];
+        for (idx, &jit) in jitters_ms.iter().enumerate() {
+            let sim_t = 5000 + ((idx as u32) + 1) * 30;
+            let recv_t = sim_t + base_one_way_ms + jit;
+            while cur_t < recv_t {
+                cur_t = (cur_t + 2).min(recv_t);
+                nk.update(cur_t);
+            }
+            let pos_before = nk.pos;
+            let true_sender_y = ((sim_t - 5000) as f32 * 0.001) * vel.y;
+            let pkt = GameKartPacket {
+                sim_time_ms: sim_t,
+                pos: Vec3::new(0.0, true_sender_y, 0.0),
+                vel,
+                quat: Quat::IDENTITY,
+                ..Default::default()
+            };
+            nk.apply_packet_with_latency(&pkt, recv_t, base_one_way_ms);
+            let target_err_m = (nk.target_pos - pos_before).length();
+            assert!(
+                target_err_m < 0.0005,
+                "packet {idx} (jit={jit}ms) induced {target_err_m:.4} m target error step (expected < 0.5 mm)"
+            );
+        }
+
+        // Race restart where sender `sim_time_ms` jumps back > 2000 ms resets clock baseline cleanly.
+        let restart_pkt = GameKartPacket {
+            sim_time_ms: 100,
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            vel,
+            quat: Quat::IDENTITY,
+            ..Default::default()
+        };
+        nk.apply_packet_with_latency(&restart_pkt, 6000, base_one_way_ms);
+        assert!(
+            (nk.target_pos.y - vel.y * (base_one_way_ms as f32 * 0.001)).abs() < 0.01,
+            "race restart should reset baseline without stale age bias: {:?}",
+            nk.target_pos
+        );
+    }
+
+    #[test]
     fn item_control_msg_roundtrips_through_game_control_packet() {
         let msgs = [
             ItemControlMsg::CubeBroken {

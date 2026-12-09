@@ -815,7 +815,12 @@ impl NativeWsClient {
                                 NetPacket::Kart(kp) => {
                                     if let Some(ref mut w) = world {
                                         let one_way_ms = if self.clock.samples > 0 {
-                                            (self.clock.rtt_ms / 2).min(75)
+                                            let base_rtt = if self.clock.best_rtt_ms > 0 {
+                                                self.clock.best_rtt_ms
+                                            } else {
+                                                self.clock.rtt_ms
+                                            };
+                                            (base_rtt / 2).min(75)
                                         } else {
                                             0
                                         };

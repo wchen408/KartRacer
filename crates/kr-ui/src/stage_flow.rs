@@ -762,6 +762,7 @@ pub struct KartRiderSession {
     prev_player_pose: Option<KartRenderPose>,
     prev_ai_poses: Vec<KartRenderPose>,
     prev_remote_poses: Vec<KartRenderPose>,
+    prev_ghost_pose: Option<KartRenderPose>,
     render_interp_alpha: f32,
     // Smooth character & kart transformation animation state
     player_transform_t: f32,
@@ -1054,6 +1055,7 @@ impl KartRiderSession {
             prev_player_pose: None,
             prev_ai_poses: Vec::with_capacity(8),
             prev_remote_poses: Vec::with_capacity(8),
+            prev_ghost_pose: None,
             render_interp_alpha: 1.0,
             player_transform_t: 0.0,
             char_steer_smooth: 0.0,
@@ -2862,6 +2864,7 @@ impl KartRiderSession {
         self.prev_player_pose = None;
         self.prev_ai_poses.clear();
         self.prev_remote_poses.clear();
+        self.prev_ghost_pose = None;
         self.render_interp_alpha = 1.0;
         self.player_transform_t = 0.0;
         self.char_steer_smooth = 0.0;
@@ -2932,6 +2935,14 @@ impl KartRiderSession {
                 up: r.net.up,
             });
         }
+        self.prev_ghost_pose = self.world.ghost_pose.map(|gp| {
+            let g_mat = Mat3::from_quat(gp.rot);
+            KartRenderPose {
+                pos: gp.pos,
+                forward: (-g_mat.y_axis).normalize_or(Vec3::Y),
+                up: g_mat.z_axis.normalize_or(Vec3::Z),
+            }
+        });
     }
 
     pub fn step_frame(&mut self, dt_ms: u32, input_state: InputState, gpu: &KrGpu) {
@@ -2977,7 +2988,7 @@ impl KartRiderSession {
             self.mixer.stop_aim_loop();
             return;
         }
-        let clamped_ms = sim_dt_ms.min(50);
+        let clamped_ms = sim_dt_ms.min(100);
         if clamped_ms > 0 {
             let item_edge =
                 input_state.item_press_pending || (input_state.item_or_boost && !self.prev_item_pressed);
@@ -3288,6 +3299,7 @@ impl KartRiderSession {
             ref prev_player_pose,
             ref prev_ai_poses,
             ref prev_remote_poses,
+            ref prev_ghost_pose,
             ref mut render_opts,
             ref remote_rigs,
             ref ai_rigs,
@@ -4019,11 +4031,17 @@ impl KartRiderSession {
 
         // 2b) Time Attack translucent holographic Shadow / Ghost racer!
         // `GoPlayKart::rot` stores `(right, -forward, up)` (`self.forward = -self.rot.y_axis`),
-        // so negate `y_axis` when unpacking `gp.rot` to match the kart's true forward heading!
+        // so negate `y_axis` when unpacking `gp.rot` to match the kart's true forward heading,
+        // and blend `prev_ghost_pose -> curr` with `alpha` just like the player/AI/remote karts!
         if let (Some(rig), Some(gp)) = (ghost_rig.as_ref(), world.ghost_pose) {
             let g_mat = Mat3::from_quat(gp.rot);
-            let fwd = (-g_mat.y_axis).normalize_or(Vec3::Y);
-            let up = g_mat.z_axis.normalize_or(Vec3::Z);
+            let curr = KartRenderPose {
+                pos: gp.pos,
+                forward: (-g_mat.y_axis).normalize_or(Vec3::Y),
+                up: g_mat.z_axis.normalize_or(Vec3::Z),
+            };
+            let pose = prev_ghost_pose
+                .map_or(curr, |prev| KartRenderPose::lerp_guarded(prev, curr, alpha));
             let speed_mps = gp.speed_kmh / 3.6;
             let bkind = if gp.transformed {
                 BoostKind::Normal
@@ -4044,9 +4062,9 @@ impl KartRiderSession {
                 skid_dirty,
                 smoke_puffs,
                 heart_particles,
-                gp.pos,
-                fwd,
-                up,
+                pose.pos,
+                pose.forward,
+                pose.up,
                 speed_mps,
                 gp.steer,
                 0.0,
@@ -4921,9 +4939,6 @@ impl KartRiderSession {
         }
         if let Some(sgrp) = self.skid_mark_group {
             let need_clear = self.skid_quads.is_empty() && self.skid_uploaded_nonempty;
-            #[cfg(target_arch = "wasm32")]
-            let (fade_interval, dirty_interval) = (0.10f32, 1.0 / 45.0);
-            #[cfg(not(target_arch = "wasm32"))]
             let (fade_interval, dirty_interval) = (0.05f32, 0.0f32);
             let since_skid = t_sec - self.last_skid_upload_s;
             let time_reset = t_sec < self.last_skid_upload_s || !self.skid_uploaded_nonempty;
@@ -4990,14 +5005,7 @@ impl KartRiderSession {
         });
         if let Some(dgrp) = self.drift_smoke_group {
             let need_clear = self.smoke_puffs.is_empty() && self.smoke_uploaded_nonempty;
-            #[cfg(target_arch = "wasm32")]
-            let smoke_interval = 1.0 / 60.0;
-            #[cfg(not(target_arch = "wasm32"))]
-            let smoke_interval = 0.0f32;
-            let smoke_due = !self.smoke_puffs.is_empty()
-                && (!self.smoke_uploaded_nonempty
-                    || t_sec < self.last_smoke_upload_s
-                    || (t_sec - self.last_smoke_upload_s) >= smoke_interval);
+            let smoke_due = !self.smoke_puffs.is_empty();
             if smoke_due || need_clear {
                 self.last_smoke_upload_s = t_sec;
                 self.smoke_verts_scratch.clear();
@@ -5057,14 +5065,7 @@ impl KartRiderSession {
             && (self.heart_uploaded_nonempty
                 || self.heart_glow_uploaded_nonempty
                 || self.heart_team_uploaded_nonempty);
-        #[cfg(target_arch = "wasm32")]
-        let heart_interval = 1.0 / 60.0;
-        #[cfg(not(target_arch = "wasm32"))]
-        let heart_interval = 0.0f32;
-        let heart_due = !self.heart_particles.is_empty()
-            && (!self.heart_uploaded_nonempty
-                || t_sec < self.last_heart_upload_s
-                || (t_sec - self.last_heart_upload_s) >= heart_interval);
+        let heart_due = !self.heart_particles.is_empty();
         if heart_due || need_heart_clear {
             self.last_heart_upload_s = t_sec;
             self.heart_verts_scratch.clear();

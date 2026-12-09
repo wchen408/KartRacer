@@ -37,8 +37,7 @@ mod wasm_app {
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::{JsFuture, spawn_local};
     use web_sys::{
-        BinaryType, CloseEvent, ErrorEvent, HtmlCanvasElement, MessageEvent, OffscreenCanvas,
-        WebSocket,
+        BinaryType, CloseEvent, HtmlCanvasElement, MessageEvent, OffscreenCanvas, WebSocket,
     };
     use web_time::Instant;
 
@@ -779,6 +778,7 @@ mod wasm_app {
         FETCH_GHOST_FN.with(|c| *c.borrow_mut() = Some(fetch_ghost));
     }
 
+    #[allow(dead_code)]
     fn pump_web_audio() {
         AUDIO_PUMP_FN.with(|cell| {
             if let Some(ref func) = *cell.borrow() {
@@ -817,7 +817,7 @@ mod wasm_app {
         _on_open: Closure<dyn FnMut()>,
         _on_message: Closure<dyn FnMut(MessageEvent)>,
         _on_close: Closure<dyn FnMut(CloseEvent)>,
-        _on_error: Closure<dyn FnMut(ErrorEvent)>,
+        _on_error: Closure<dyn FnMut(JsValue)>,
     }
 
     impl WasmRoomClient {
@@ -925,7 +925,12 @@ mod wasm_app {
             };
             let one_way_ms = if rc.clock.samples > 0 {
                 sess.world.local_ping_ms = rc.clock.rtt_ms.min(4095) as u16;
-                (rc.clock.rtt_ms / 2).min(75)
+                let base_rtt = if rc.clock.best_rtt_ms > 0 {
+                    rc.clock.best_rtt_ms
+                } else {
+                    rc.clock.rtt_ms
+                };
+                (base_rtt / 2).min(75)
             } else {
                 0
             };
@@ -1948,10 +1953,18 @@ mod wasm_app {
         });
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
 
-        let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |ev: ErrorEvent| {
+        // Per WHATWG WebSocket spec, `onerror` dispatches a plain `Event` (not `ErrorEvent`).
+        // Typing it as `ErrorEvent` and calling `ev.message()` throws `TypeError: Illegal invocation`
+        // inside the Dedicated Worker, triggering `worker.onerror` -> permanent main-thread fallback!
+        let on_error = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+            let msg = js_sys::Reflect::get(&ev, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "websocket connection error".to_string());
             let cb_out = ROOM_CLIENT.with(|cell| cell.borrow().as_ref().map(|rc| rc.on_room_msg.clone()));
             if let Some(cb) = cb_out {
-                emit_status(&cb, "ws_error", &ev.message());
+                emit_status(&cb, "ws_error", &msg);
             }
         });
         ws.set_onerror(Some(on_error.as_ref().unchecked_ref()));
@@ -4121,7 +4134,7 @@ mod wasm_app {
             let paced_us = if self.fps_mode == FpsMode::Unlocked {
                 let since_last_frame_ms = (frame_start - self.last_tick).as_secs_f64() * 1000.0;
                 self.last_tick = frame_start;
-                (since_last_frame_ms.clamp(0.5, 50.0) * 1000.0).round() as u64
+                (since_last_frame_ms.clamp(0.5, 100.0) * 1000.0).round() as u64
             } else {
                 let tick = self.display_clock.tick(ts_ms);
                 if let Some(cap_ms) = self.fps_mode.effective_cap_period_ms(self.backend_name) {
@@ -4139,10 +4152,10 @@ mod wasm_app {
             };
             self.accum_us = self.accum_us.saturating_add(paced_us);
             let sim_steps = self.accum_us / 2_000;
-            let sim_dt_ms = (sim_steps * 2).min(50) as u32;
+            let sim_dt_ms = (sim_steps * 2).min(100) as u32;
             self.accum_us %= 2_000;
             let interp_alpha = (self.accum_us as f32 / 2_000.0).clamp(0.0, 1.0);
-            let render_dt_s = paced_us.min(50_000) as f32 * 1e-6;
+            let render_dt_s = paced_us.min(100_000) as f32 * 1e-6;
 
             self.step_race_transition();
             let hold_transition = self.race_transition.is_some();
@@ -4352,11 +4365,9 @@ mod wasm_app {
                         )));
                     }
                 }
-                // Top up the off-thread AudioWorklet SharedArrayBuffer ring right after submitting
-                // GPU commands so CPU audio mixing overlaps GPU rasterization cleanly.
-                let t_pump0 = Instant::now();
-                pump_web_audio();
-                let pump_us = t_pump0.elapsed().as_micros() as u64;
+                // Audio ring refills are driven by a dedicated 20 ms timer in JS/Worker so audio
+                // never underruns during lobby/loading/frame-skips and adds zero overhead to rAF!
+                let pump_us = 0u64;
                 let clock_stats = self.display_clock.stats();
                 let (ws_connected, ws_rtt_ms, ws_sync_hz) = ROOM_CLIENT.with(|cell| {
                     cell.borrow()
