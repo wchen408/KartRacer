@@ -655,8 +655,23 @@ impl KrGpu {
         target_format: wgpu::TextureFormat,
         front_face_cw: bool,
     ) -> Self {
-        pollster::block_on(Self::from_adapter_async(adapter, target_format, front_face_cw))
-            .expect("failed to open GPU device")
+        Self::from_adapter_with_msaa(adapter, target_format, front_face_cw, 4)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_adapter_with_msaa(
+        adapter: &wgpu::Adapter,
+        target_format: wgpu::TextureFormat,
+        front_face_cw: bool,
+        max_msaa: u32,
+    ) -> Self {
+        pollster::block_on(Self::from_adapter_async_with_msaa(
+            adapter,
+            target_format,
+            front_face_cw,
+            max_msaa,
+        ))
+        .expect("failed to open GPU device")
     }
 
     pub async fn from_adapter_async(

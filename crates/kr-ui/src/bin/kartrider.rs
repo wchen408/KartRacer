@@ -73,6 +73,7 @@ struct CliArgs {
     speed_type: u8,
     target_fps: u32,
     present: PresentPref,
+    msaa: Option<u32>,
     kart_config: Option<PathBuf>,
     dump_kart_config: Option<PathBuf>,
     list_karts: bool,
@@ -139,6 +140,7 @@ fn print_help() {
            --present <vsync|immediate>          Presentation sync (default: vsync, tear-free)\n\
            --uncapped                           Alias for --present immediate (benchmark / stress test)\n\
            --fps <N>                            Optional frame rate cap (default: display VSync)\n\
+           --msaa <auto|1|4>                    Antialiasing samples (default: auto; 1x on macOS Retina/AMD)\n\
            --list-karts                         List karts and exit\n\
            --headless-capture <PNG>             Render one frame offscreen and exit\n\
            -h, --help                           Print this help message"
@@ -156,6 +158,7 @@ fn parse_args() -> CliArgs {
         speed_type: 3,                     // S2 classic speed channel (`L2`)
         target_fps: 0,                     // 0 = follow display VSync when `--present vsync`
         present: PresentPref::Vsync,       // Tear-free 1-frame-latency hardware sync by default
+        msaa: None,                        // Auto: 1x on macOS Retina/AMD to prevent DPM VBlank misses
         kart_config: None,
         dump_kart_config: None,
         list_karts: false,
@@ -281,6 +284,15 @@ fn parse_args() -> CliArgs {
                 cli.present = PresentPref::Immediate;
                 cli.target_fps = 0;
                 i += 1;
+            }
+            "--msaa" if i + 1 < args.len() => {
+                cli.msaa = match args[i + 1].to_ascii_lowercase().as_str() {
+                    "auto" => None,
+                    "1" | "off" | "none" | "0" => Some(1),
+                    "4" | "4x" => Some(4),
+                    other => other.parse::<u32>().ok().map(|v| if v <= 1 { 1 } else { 4 }),
+                };
+                i += 2;
             }
             "--kart-config" if i + 1 < args.len() => {
                 cli.kart_config = Some(PathBuf::from(&args[i + 1]));
@@ -460,6 +472,7 @@ struct App {
     kart_config_table: KartConfigTable,
     target_fps: u32,
     present_pref: PresentPref,
+    msaa_pref: Option<u32>,
     active_present_mode: wgpu::PresentMode,
     ws_client: Option<NativeWsClient>,
     online: Option<NativeOnlineClient>,
@@ -493,6 +506,29 @@ struct App {
     left_mouse_down: bool,
     start_in_room_ui: bool,
     ime_allowed: bool,
+}
+
+fn resolve_native_msaa_samples(
+    msaa_pref: Option<u32>,
+    is_macos: bool,
+    scale_factor: f64,
+    vendor_id: u32,
+    adapter_name: &str,
+) -> u32 {
+    if let Some(m) = msaa_pref {
+        return if m <= 1 { 1 } else { 4 };
+    }
+    if is_macos {
+        let lower = adapter_name.to_ascii_lowercase();
+        let is_amd = vendor_id == 0x1002 || lower.contains("amd") || lower.contains("radeon");
+        // On macOS Retina (2x backing store = 4x native pixel density) or discrete AMD GPUs
+        // (whose AMDRadeonX6000 DPM power states downclock during VSync idle gaps, turning 4x MSAA
+        // + CbResolve into 12-15ms spikes that miss VBlank), default to crisp 1x native rendering.
+        if scale_factor >= 1.5 || is_amd {
+            return 1;
+        }
+    }
+    4
 }
 
 fn parse_mode_str(s: &str) -> GameMode {
@@ -1806,7 +1842,15 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
         let w = size.width.max(1);
         let h = size.height.max(1);
-        let gpu = KrGpu::from_adapter(&adapter, format, false);
+        let adapter_info = adapter.get_info();
+        let target_msaa = resolve_native_msaa_samples(
+            self.msaa_pref,
+            cfg!(target_os = "macos"),
+            window.scale_factor(),
+            adapter_info.vendor,
+            &adapter_info.name,
+        );
+        let gpu = KrGpu::from_adapter_with_msaa(&adapter, format, false, target_msaa);
         // Hardware display sync (`AutoVsync` / `Fifo` — or `Mailbox` when exposed by GPU driver)
         // eliminates rolling-shutter scanline tearing and macOS CAMetalLayer 15ms drawable stalls.
         // Only select `Immediate` when explicitly requested via `--uncapped` / `--present immediate`.
@@ -1834,10 +1878,12 @@ impl ApplicationHandler for App {
         self.active_present_mode = present_mode;
         if self.bench.is_some() {
             println!(
-                "[bench] adapter='{}' size={}x{} caps.present_modes={:?} chosen={:?} latency=2",
-                adapter.get_info().name,
+                "[bench] adapter='{}' size={}x{} scale={:.2} msaa={} caps.present_modes={:?} chosen={:?} latency=2",
+                adapter_info.name,
                 w,
                 h,
+                window.scale_factor(),
+                gpu.msaa_samples,
                 caps.present_modes,
                 present_mode
             );
@@ -2922,6 +2968,7 @@ fn main() {
         kart_config_table,
         target_fps: cli.target_fps,
         present_pref: cli.present,
+        msaa_pref: cli.msaa,
         active_present_mode: wgpu::PresentMode::AutoVsync,
         ws_client,
         online,
@@ -2957,4 +3004,24 @@ fn main() {
         ime_allowed: false,
     };
     event_loop.run_app(&mut app).expect("run app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_native_msaa_samples;
+
+    #[test]
+    fn native_msaa_auto_disables_4x_on_macos_retina_and_amd_but_respects_override() {
+        // macOS Retina (Apple Silicon or Intel): auto -> 1x
+        assert_eq!(resolve_native_msaa_samples(None, true, 2.0, 0x106b, "Apple M3 Pro"), 1);
+        // macOS non-Retina external monitor on AMD Radeon Pro: auto -> 1x
+        assert_eq!(resolve_native_msaa_samples(None, true, 1.0, 0x1002, "AMD Radeon Pro 5500M"), 1);
+        // macOS non-Retina 1x external monitor on Apple Silicon: auto -> 4x
+        assert_eq!(resolve_native_msaa_samples(None, true, 1.0, 0x106b, "Apple M3 Pro"), 4);
+        // Non-macOS (Windows/Linux): auto -> 4x
+        assert_eq!(resolve_native_msaa_samples(None, false, 2.0, 0x1002, "AMD Radeon RX 7800 XT"), 4);
+        // Explicit CLI overrides always win
+        assert_eq!(resolve_native_msaa_samples(Some(4), true, 2.0, 0x1002, "AMD Radeon Pro 5500M"), 4);
+        assert_eq!(resolve_native_msaa_samples(Some(1), false, 1.0, 0x10de, "NVIDIA RTX 4080"), 1);
+    }
 }
