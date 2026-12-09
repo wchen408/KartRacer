@@ -36,7 +36,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf70";
+} from "./pkg/kr_web.js?v=20261207-obf71";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -334,7 +334,6 @@ async function fetchTrackGhostForWasm(trackId, speedType, target) {
 // Allocation-free direct AudioWorklet SharedArrayBuffer ring pump inside the Worker thread!
 function pumpAudioRing() {
   if (!audioRunning || !audioRingCtrl || !wasmReady) {
-    lastRafTickMs = performance.now();
     return;
   }
   const r = Atomics.load(audioRingCtrl, 0);
@@ -346,7 +345,6 @@ function pumpAudioRing() {
     return;
   }
   const now = performance.now();
-  lastRafTickMs = now;
   const frames = Math.min(targetNeed, freeSpace) & ~63;
   if (frames <= 0) return;
   lastAudioPumpMs = now;
@@ -738,18 +736,21 @@ async function bootWorker(msg) {
   }
 }
 
-// Quiet safety-net watchdog inside Worker (only runs when tab hidden / before rAF starts)
+// Dedicated 20 ms audio refill timer inside Worker (independent of rAF cadence, lobby & track loading).
+// Keeps the 2048-sample (~42.7 ms @ 48 kHz) AudioWorklet ring buffer topped up with zero underruns
+// while keeping audio mixing completely off the frame-render critical path.
 setInterval(() => {
-  if (!wasmReady) return;
-  const now = performance.now();
-  if (wsConnected && (!gameRunning || now - lastRafTickMs > 150)) {
-    try {
-      kr_web_room_ping_clock();
-    } catch (_) {}
-  }
-  if (audioRunning && now - lastAudioPumpMs > 60) {
+  if (wasmReady && audioRunning) {
     pumpAudioRing();
   }
+}, 20);
+
+// Quiet WS time-sync keepalive inside Worker (for lobby, loading, and backgrounded tabs).
+setInterval(() => {
+  if (!wasmReady || !wsConnected) return;
+  try {
+    kr_web_room_ping_clock();
+  } catch (_) {}
 }, 250);
 
 self.onmessage = (ev) => {

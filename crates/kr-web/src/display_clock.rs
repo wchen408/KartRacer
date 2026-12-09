@@ -23,7 +23,9 @@ pub(crate) struct ClockTick {
 const MIN_PERIOD_MS: f64 = 1000.0 / 360.0;
 /// Maximum supported display refresh period (`24 Hz`, ~41.667 ms).
 const MAX_PERIOD_MS: f64 = 1000.0 / 24.0;
-/// Gaps above this threshold are treated as stalls (tab switch, load, debugger) and re-anchored.
+/// Single unified hitch/stall threshold in milliseconds (`100 ms`).
+/// Gaps or clock-behind offsets above this threshold re-anchor cleanly at every refresh rate
+/// without dropping game time on 2–4 refresh hitches (e.g. a 66.7 ms 4-refresh frame at 60 Hz).
 const STALL_GAP_MS: f64 = 100.0;
 /// Callbacks separated by less than this raw interval (or `< 0.25 * period`) are duplicates.
 const MIN_VALID_DT_MS: f64 = 0.25;
@@ -37,8 +39,6 @@ const PLL_PHASE_GAIN: f64 = 0.05;
 const PLL_PERIOD_GAIN: f64 = 0.00125;
 /// Hysteresis threshold for treating a delayed single-refresh wakeup as `1` refresh.
 const SINGLE_REFRESH_HYST: f64 = 1.80;
-/// Re-anchor threshold when the display clock jumps far away from the game clock.
-const MAX_REANCHOR_REFRESHES: f64 = 6.0;
 /// Default warm-up step when no prior interval is available yet (60 Hz).
 const FALLBACK_PERIOD_MS: f64 = 1000.0 / 60.0;
 /// Safety ceiling on a single `ClockTick` duration in microseconds (`100 ms`).
@@ -256,8 +256,9 @@ impl DisplayClock {
             };
         }
 
-        // Far out of lock (> 6 refreshes away): re-anchor cleanly.
-        if behind.abs() > MAX_REANCHOR_REFRESHES * self.period_ms {
+        // Far out of lock (> STALL_GAP_MS away): re-anchor cleanly using the single millisecond
+        // hitch threshold across all refresh rates (60/120/144/240 Hz).
+        if behind.abs() > STALL_GAP_MS {
             self.stats.reanchors = self.stats.reanchors.saturating_add(1);
             self.game_clock_ms = ts_ms;
             self.frac_us = 0.0;
@@ -269,10 +270,11 @@ impl DisplayClock {
 
         // Whole-refresh step count with 1.80x hysteresis on single refreshes so transient
         // callback scheduling delays never falsely jump to 2 refreshes.
+        let max_refreshes = (STALL_GAP_MS / self.period_ms).ceil().max(1.0);
         let refreshes: u32 = if behind < SINGLE_REFRESH_HYST * self.period_ms {
             1
         } else {
-            (behind / self.period_ms).round().clamp(1.0, 6.0) as u32
+            (behind / self.period_ms).round().clamp(1.0, max_refreshes) as u32
         };
         if refreshes > 1 {
             self.stats.multi_refresh_ticks = self.stats.multi_refresh_ticks.saturating_add(1);
@@ -1018,5 +1020,57 @@ mod tests {
         clock.reset();
         assert_eq!(clock.display_hz(), 0);
         assert!(clock.period_ms().is_none());
+    }
+
+    #[test]
+    fn unified_ms_hitch_threshold_preserves_game_time_on_long_frames() {
+        // 1) At 60 Hz, a 4-refresh hitch (66.67 ms < 100 ms) hands out all 4 refreshes (no lost 16.7 ms).
+        let mut c60 = DisplayClock::new();
+        let p60 = 1000.0 / 60.0;
+        let mut ts = 1000.0;
+        for _ in 0..40 {
+            ts += p60;
+            c60.tick(ts);
+        }
+        ts += 4.0 * p60;
+        let t4 = c60.tick(ts);
+        assert_eq!(t4.refreshes, 4);
+        assert!((t4.elapsed_us as f64 - 4.0 * p60 * 1000.0).abs() < 50.0);
+        assert_eq!(c60.stats().reanchors, 0);
+
+        // 2) At 144 Hz, an 8-refresh hitch (55.56 ms < 100 ms) preserves all 8 refreshes instead of
+        //    re-anchoring at the old 6-refresh limit (41.7 ms).
+        let mut c144 = DisplayClock::new();
+        let p144 = 1000.0 / 144.0;
+        ts = 1000.0;
+        for _ in 0..40 {
+            ts += p144;
+            c144.tick(ts);
+        }
+        ts += 8.0 * p144;
+        let t8 = c144.tick(ts);
+        assert_eq!(t8.refreshes, 8);
+        assert!((t8.elapsed_us as f64 - 8.0 * p144 * 1000.0).abs() < 50.0);
+        assert_eq!(c144.stats().reanchors, 0);
+
+        // 3) At 240 Hz, a 10-refresh hitch (41.67 ms < 100 ms) preserves all 10 refreshes.
+        let mut c240 = DisplayClock::new();
+        let p240 = 1000.0 / 240.0;
+        ts = 1000.0;
+        for _ in 0..40 {
+            ts += p240;
+            c240.tick(ts);
+        }
+        ts += 10.0 * p240;
+        let t10 = c240.tick(ts);
+        assert_eq!(t10.refreshes, 10);
+        assert!((t10.elapsed_us as f64 - 10.0 * p240 * 1000.0).abs() < 50.0);
+        assert_eq!(c240.stats().reanchors, 0);
+
+        // 4) True stalls (> 100 ms) still re-anchor cleanly to 1 refresh across all rates.
+        ts += 120.0;
+        let stall = c240.tick(ts);
+        assert_eq!(stall.refreshes, 1);
+        assert_eq!(c240.stats().stalls, 1);
     }
 }

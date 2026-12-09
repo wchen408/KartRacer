@@ -235,6 +235,12 @@ pub struct GoNetKart {
     visual_recoil_yaw_vel: f32,
     recoil_hold_s: f32,
     extrap_s: f32,
+    /// Rolling 32-packet window of `(recv_ms as i64 - pkt.sim_time_ms as i64)` so each packet is
+    /// led by its own measured queuing/jitter age above the uncongested minimum, rather than a
+    /// fixed half-RTT scalar.
+    clock_diff_window: [i64; 32],
+    clock_diff_len: usize,
+    clock_diff_pos: usize,
 }
 
 impl Default for GoNetKart {
@@ -273,6 +279,9 @@ impl Default for GoNetKart {
             visual_recoil_yaw_vel: 0.0,
             recoil_hold_s: 0.0,
             extrap_s: 0.0,
+            clock_diff_window: [0; 32],
+            clock_diff_len: 0,
+            clock_diff_pos: 0,
         }
     }
 }
@@ -326,9 +335,40 @@ impl GoNetKart {
             self.target_quat
         };
 
-        // Clamp latency lead cleanly (`<= 75ms`) and disable when stationary so idle karts never creep.
+        // Compute this packet's own age relative to the uncongested sliding-minimum baseline
+        // (`raw_diff - min_diff`) so transit jitter and rAF queue wait (0..16.7 ms) do not inject
+        // frame-to-frame position error steps. Reset the baseline cleanly on race restarts.
+        let extra_age_ms: f32 = if pkt.sim_time_ms > 0 && recv_ms > 0 {
+            let raw_diff = recv_ms as i64 - pkt.sim_time_ms as i64;
+            if self.clock_diff_len > 0 {
+                let prev_min = self.clock_diff_window[..self.clock_diff_len]
+                    .iter()
+                    .copied()
+                    .min()
+                    .unwrap_or(raw_diff);
+                if (raw_diff - prev_min).abs() > 500 {
+                    self.clock_diff_len = 0;
+                    self.clock_diff_pos = 0;
+                }
+            }
+            self.clock_diff_window[self.clock_diff_pos] = raw_diff;
+            self.clock_diff_pos = (self.clock_diff_pos + 1) % self.clock_diff_window.len();
+            if self.clock_diff_len < self.clock_diff_window.len() {
+                self.clock_diff_len += 1;
+            }
+            let min_diff = self.clock_diff_window[..self.clock_diff_len]
+                .iter()
+                .copied()
+                .min()
+                .unwrap_or(raw_diff);
+            (raw_diff - min_diff).clamp(0, 100) as f32
+        } else {
+            0.0
+        };
+
+        // Clamp total lead cleanly (`<= 125ms`) and disable when stationary so idle karts never creep.
         let lead_s = if pkt.vel.length_squared() > 0.25 {
-            (one_way_ms as f32 * 0.001).clamp(0.0, 0.075)
+            ((one_way_ms.min(75) as f32 + extra_age_ms) * 0.001).clamp(0.0, 0.125)
         } else {
             0.0
         };
