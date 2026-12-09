@@ -819,6 +819,7 @@ struct OpponentAnimState {
     steer_smooth: f32,
     boost_smooth: f32,
     last_skin_s: f32,
+    skin_stagger_slot: u8,
     pose_initialized: bool,
     last_head_local: Mat4,
     prev_skid_pair: Option<[Vec3; 2]>,
@@ -828,7 +829,7 @@ struct OpponentAnimState {
 }
 
 impl OpponentAnimState {
-    fn new(char_rig: Option<LiveCharacterRig>) -> Self {
+    fn new(char_rig: Option<LiveCharacterRig>, skin_stagger_slot: u8) -> Self {
         Self {
             wheel_spin: 0.0,
             transform_t: 0.0,
@@ -836,6 +837,7 @@ impl OpponentAnimState {
             steer_smooth: 0.0,
             boost_smooth: 0.0,
             last_skin_s: -1.0,
+            skin_stagger_slot,
             pose_initialized: false,
             last_head_local: Mat4::IDENTITY,
             prev_skid_pair: None,
@@ -1079,7 +1081,7 @@ impl KartRiderSession {
             finish_cam_elapsed_ms: 0.0,
             remote_anim: Vec::new(),
             ai_anim: Vec::new(),
-            ghost_anim: OpponentAnimState::new(None),
+            ghost_anim: OpponentAnimState::new(None, 0),
             menu_anim_s: 0.0,
             menu_anim_last_s: -1.0,
             menu_anim_rr_cursor: 0,
@@ -2389,7 +2391,7 @@ impl KartRiderSession {
             self.kart_z_lifts.push(rig.z_lift);
             remote_groups.push(rig.body_group);
             remote_rigs.push(rig);
-            remote_anim.push(OpponentAnimState::new(crig));
+            remote_anim.push(OpponentAnimState::new(crig, remote_anim.len() as u8));
         }
 
         let mut ai_rigs = Vec::with_capacity(self.world.ai_karts.len());
@@ -2408,7 +2410,10 @@ impl KartRiderSession {
             self.kart_z_lifts.push(rig.z_lift);
             ai_groups.push(rig.body_group);
             ai_rigs.push(rig);
-            ai_anim.push(OpponentAnimState::new(crig));
+            ai_anim.push(OpponentAnimState::new(
+                crig,
+                (remote_anim.len() + ai_anim.len()) as u8,
+            ));
         }
 
         // Time Attack (`计时赛`) translucent holographic Shadow / Ghost racer rig!
@@ -2798,7 +2803,7 @@ impl KartRiderSession {
         self.remote_rigs = remote_rigs;
         self.ai_rigs = ai_rigs;
         self.ghost_rig = ghost_rig;
-        self.ghost_anim = OpponentAnimState::new(None);
+        self.ghost_anim = OpponentAnimState::new(None, 0);
         self.cube_groups = cube_groups;
         self.lucci_groups = lucci_groups;
         self.missile_groups = missile_groups;
@@ -5324,16 +5329,28 @@ impl KartRiderSession {
                     1.0 / 16.0
                 };
                 #[cfg(not(target_arch = "wasm32"))]
-                let skin_interval = 1.0 / 60.0;
+                let skin_interval = if dist_sq_cam < 35.0 * 35.0 {
+                    1.0 / 30.0
+                } else {
+                    1.0 / 20.0
+                };
 
                 let near_cam = !behind_camera && dist_sq_cam < 130.0 * 130.0;
-                let need_skin = !anim.pose_initialized
+                let first_pose = !anim.pose_initialized;
+                let need_skin = first_pose
                     || (near_cam
                         && (t_sec < anim.last_skin_s
                             || (t_sec - anim.last_skin_s) >= skin_interval));
                 if need_skin {
                     anim.pose_initialized = true;
-                    anim.last_skin_s = t_sec;
+                    // Stagger opponent skinning across 3 frame buckets so 7 AI racers never
+                    // evaluate CPU skinning and upload `dyn_vbuf` in lockstep on the same frame.
+                    anim.last_skin_s = if first_pose {
+                        let bucket = (anim.skin_stagger_slot % 3) as f32;
+                        t_sec - bucket * (skin_interval / 3.0)
+                    } else {
+                        t_sec
+                    };
                     let drift_slip_signed = if is_drifting {
                         drift_slip_angle.clamp(-1.0, 1.0)
                     } else {

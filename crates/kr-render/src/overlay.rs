@@ -816,6 +816,23 @@ impl OverlayRenderer {
         vp_w: u32,
         vp_h: u32,
     ) -> Option<(u64, u64)> {
+        self.prepare_quads_with(device, queue, quads, vp_w, vp_h, |buf, data| {
+            queue.write_buffer(buf, 0, data);
+        })
+    }
+
+    /// Like [`OverlayRenderer::prepare_quads`], but delegates the vertex buffer upload to
+    /// `write_vbuf` so native callers can stream through a reused [`wgpu::util::StagingBelt`]
+    /// without allocating a transient staging buffer every frame.
+    pub fn prepare_quads_with(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        quads: &[UiQuad],
+        vp_w: u32,
+        vp_h: u32,
+        mut write_vbuf: impl FnMut(&wgpu::Buffer, &[u8]),
+    ) -> Option<(u64, u64)> {
         let vw = vp_w as f32;
         let vh = vp_h as f32;
         if quads.is_empty() || vw <= 1.0 || vh <= 1.0 {
@@ -925,7 +942,7 @@ impl OverlayRenderer {
         }
         let v_byte_len = (v_len * std::mem::size_of::<UiVertex>()) as u64;
         let i_byte_len = (i_len * std::mem::size_of::<u32>()) as u64;
-        queue.write_buffer(&bufs_ref.vbuf, 0, bytemuck::cast_slice(&bufs_ref.verts));
+        write_vbuf(&bufs_ref.vbuf, bytemuck::cast_slice(&bufs_ref.verts));
         Some((v_byte_len, i_byte_len))
     }
 

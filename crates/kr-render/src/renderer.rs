@@ -394,7 +394,12 @@ impl GpuScene {
         );
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn flush_draw_uniforms(&self, queue: &wgpu::Queue) {
+        self.flush_draw_uniforms_with(|buf, offset, data| queue.write_buffer(buf, offset, data));
+    }
+
+    fn flush_draw_uniforms_with(&self, mut write_fn: impl FnMut(&wgpu::Buffer, u64, &[u8])) {
         let mut pool = self.draw_u_pool.lock().expect("draw_u_pool mutex");
         if !pool.any_dirty {
             return;
@@ -415,13 +420,18 @@ impl GpuScene {
             let start = start_b * DRAW_U_BLOCK_BYTES;
             let end = (i * DRAW_U_BLOCK_BYTES).min(cpu_len);
             if start < end {
-                queue.write_buffer(&self.draw_u_buf, start as u64, &pool.cpu[start..end]);
+                write_fn(&self.draw_u_buf, start as u64, &pool.cpu[start..end]);
             }
         }
         pool.any_dirty = false;
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn flush_dynamic_vertices(&self, queue: &wgpu::Queue) {
+        self.flush_dynamic_vertices_with(|buf, offset, data| queue.write_buffer(buf, offset, data));
+    }
+
+    fn flush_dynamic_vertices_with(&self, mut write_fn: impl FnMut(&wgpu::Buffer, u64, &[u8])) {
         let mut pool_guard = self.dyn_vbuf_pool.lock().expect("dyn_vbuf_pool mutex");
         let DynamicVertexPool { cpu, dirty_ranges } = &mut *pool_guard;
         if dirty_ranges.is_empty() {
@@ -441,14 +451,14 @@ impl GpuScene {
                 cur_e = cur_e.max(ne);
             } else {
                 if cur_s < cur_e {
-                    queue.write_buffer(&self.dyn_vbuf, cur_s as u64, &raw_bytes[cur_s..cur_e]);
+                    write_fn(&self.dyn_vbuf, cur_s as u64, &raw_bytes[cur_s..cur_e]);
                 }
                 cur_s = ns;
                 cur_e = ne;
             }
         }
         if cur_s < cur_e {
-            queue.write_buffer(&self.dyn_vbuf, cur_s as u64, &raw_bytes[cur_s..cur_e]);
+            write_fn(&self.dyn_vbuf, cur_s as u64, &raw_bytes[cur_s..cur_e]);
         }
         dirty_ranges.clear();
     }
@@ -583,7 +593,33 @@ pub struct KrGpu {
     post_sampler: wgpu::Sampler,
     blur_post: Mutex<BlurPostState>,
     msaa_targets: Mutex<HashMap<(u32, u32), (wgpu::Texture, wgpu::TextureView)>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    staging_belt: Mutex<wgpu::util::StagingBelt>,
     pub upscaler: GpuVillageUpscaler,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn belt_write_bytes(
+    belt: &mut wgpu::util::StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    queue: &wgpu::Queue,
+    target: &wgpu::Buffer,
+    offset: u64,
+    bytes: &[u8],
+) {
+    if bytes.is_empty() {
+        return;
+    }
+    let align = wgpu::COPY_BUFFER_ALIGNMENT;
+    if offset % align == 0 && (bytes.len() as u64) % align == 0 {
+        if let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) {
+            belt.write_buffer(encoder, target, offset, size)
+                .copy_from_slice(bytes);
+            return;
+        }
+    }
+    queue.write_buffer(target, offset, bytes);
 }
 
 impl KrGpu {
@@ -1145,6 +1181,8 @@ impl KrGpu {
         );
         let mask_view = mask_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let upscaler = GpuVillageUpscaler::new(&adapter, &device, uniform_align);
+        #[cfg(not(target_arch = "wasm32"))]
+        let staging_belt = Mutex::new(wgpu::util::StagingBelt::new(device.clone(), 512 * 1024));
 
         Ok(Self {
             device,
@@ -1186,6 +1224,8 @@ impl KrGpu {
                 offscreen: None,
             }),
             msaa_targets: Mutex::new(HashMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            staging_belt,
             upscaler,
         })
     }
@@ -2297,18 +2337,49 @@ impl KrGpu {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("kr-overlay-only-enc"),
         });
-        overlay.render_pass_in_rect_with_clear(
-            &self.device,
-            &self.queue,
-            &mut encoder,
-            color_view,
-            quads,
-            vx,
-            vy,
-            vw,
-            vh,
-            Some(wgpu::Color::BLACK),
-        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut belt = self.staging_belt.lock().expect("staging_belt mutex");
+            let prepared = overlay.prepare_quads_with(&self.device, &self.queue, quads, vw, vh, |buf, data| {
+                belt_write_bytes(&mut belt, &mut encoder, &self.queue, buf, 0, data);
+            });
+            belt.finish_and_recall_on_submit(&encoder);
+            drop(belt);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("kr-ui-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some((v_bytes, i_bytes)) = prepared {
+                overlay.draw_prepared_into_pass(&mut pass, vx, vy, vw, vh, v_bytes, i_bytes, false);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            overlay.render_pass_in_rect_with_clear(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                color_view,
+                quads,
+                vx,
+                vy,
+                vw,
+                vh,
+                Some(wgpu::Color::BLACK),
+            );
+        }
         self.queue.submit(Some(encoder.finish()));
     }
 
@@ -2708,9 +2779,6 @@ impl KrGpu {
             fog_color: [0.64, 0.80, 0.96, 0.0],
             fog_params: [180.0, 1400.0, 1.0, camera.aspect.max(0.25)],
         };
-        self.queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
-        scene.flush_draw_uniforms(&self.queue);
-        scene.flush_dynamic_vertices(&self.queue);
 
         // Compute centered classic 4:3 sub-viewport inside the surface so fullscreen/maximized
         // widescreen displays preserve exact 4:3 proportions with crisp black pillarboxes!
@@ -2722,15 +2790,6 @@ impl KrGpu {
             }
             None => (None, false),
         };
-
-        // Upload 2D overlay vertex buffer upfront (before opening any render pass) so the HUD
-        // can be drawn inline at the end of `kr-main-pass` or `kr-post-blur-pass` with zero
-        // extra swapchain render pass or TBDR `LoadOp::Load` readback!
-        let prepared_overlay = overlay.and_then(|(ov, quads, sw, sh)| {
-            let (vx, vy, vw, vh) = vp_rect.unwrap_or((0, 0, sw, sh));
-            ov.prepare_quads(&self.device, &self.queue, quads, vw, vh)
-                .map(|(vb, ib)| (ov, vx, vy, vw, vh, vb, ib))
-        });
 
         // Decide whether to render the 3D world into an offscreen buffer for radial boost blur (`0x7e2080`).
         let blur_strength = opts.boost_blur_strength.clamp(0.0, 1.0);
@@ -2752,6 +2811,72 @@ impl KrGpu {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("kr-render-enc"),
         });
+
+        // Upload frame uniforms, dirty draw uniforms, dynamic vertices, overlay vertices, and
+        // optional blur uniforms upfront before opening any render pass. On native Metal/Vulkan/DX12,
+        // stream everything through the persistent `StagingBelt` directly into `encoder` to eliminate
+        // per-frame `MTLBuffer` (`IOAccelResourceCreate`/`Finalize`) allocations and separate
+        // `(wgpu internal) PendingWrites` command buffers!
+        #[cfg(not(target_arch = "wasm32"))]
+        let prepared_overlay = {
+            let mut belt = self.staging_belt.lock().expect("staging_belt mutex");
+            belt_write_bytes(
+                &mut belt,
+                &mut encoder,
+                &self.queue,
+                &self.frame_buf,
+                0,
+                bytemuck::bytes_of(&frame_u),
+            );
+            scene.flush_draw_uniforms_with(|buf, offset, data| {
+                belt_write_bytes(&mut belt, &mut encoder, &self.queue, buf, offset, data);
+            });
+            scene.flush_dynamic_vertices_with(|buf, offset, data| {
+                belt_write_bytes(&mut belt, &mut encoder, &self.queue, buf, offset, data);
+            });
+            let ov_res = overlay.and_then(|(ov, quads, sw, sh)| {
+                let (vx, vy, vw, vh) = vp_rect.unwrap_or((0, 0, sw, sh));
+                ov.prepare_quads_with(&self.device, &self.queue, quads, vw, vh, |buf, data| {
+                    belt_write_bytes(&mut belt, &mut encoder, &self.queue, buf, 0, data);
+                })
+                .map(|(vb, ib)| (ov, vx, vy, vw, vh, vb, ib))
+            });
+            if use_blur_pass {
+                let post_u = PostUniforms {
+                    params: [blur_strength, 0.5, 0.52, 0.0],
+                };
+                belt_write_bytes(
+                    &mut belt,
+                    &mut encoder,
+                    &self.queue,
+                    &self.post_ubuf,
+                    0,
+                    bytemuck::bytes_of(&post_u),
+                );
+            }
+            belt.finish_and_recall_on_submit(&encoder);
+            ov_res
+        };
+        #[cfg(target_arch = "wasm32")]
+        let prepared_overlay = {
+            self.queue
+                .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
+            scene.flush_draw_uniforms(&self.queue);
+            scene.flush_dynamic_vertices(&self.queue);
+            let ov_res = overlay.and_then(|(ov, quads, sw, sh)| {
+                let (vx, vy, vw, vh) = vp_rect.unwrap_or((0, 0, sw, sh));
+                ov.prepare_quads(&self.device, &self.queue, quads, vw, vh)
+                    .map(|(vb, ib)| (ov, vx, vy, vw, vh, vb, ib))
+            });
+            if use_blur_pass {
+                let post_u = PostUniforms {
+                    params: [blur_strength, 0.5, 0.52, 0.0],
+                };
+                self.queue
+                    .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
+            }
+            ov_res
+        };
 
         let scene_target_view: &wgpu::TextureView = if use_blur_pass {
             blur_guard
@@ -2797,11 +2922,6 @@ impl KrGpu {
                 .as_ref()
                 .and_then(|st| st.offscreen.as_ref().map(|o| &o.4))
             {
-                let post_u = PostUniforms {
-                    params: [blur_strength, 0.5, 0.52, 0.0],
-                };
-                self.queue
-                    .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
                 let mut post_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("kr-post-blur-pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
