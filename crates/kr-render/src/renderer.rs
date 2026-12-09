@@ -883,6 +883,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_opaque",
             target_format,
             front_face,
             Some(wgpu::Face::Back),
@@ -896,6 +897,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_opaque",
             target_format,
             other_front,
             Some(wgpu::Face::Back),
@@ -909,6 +911,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_opaque",
             target_format,
             front_face,
             None,
@@ -918,10 +921,12 @@ impl KrGpu {
             false,
             no_bias,
         );
+        let cutout_frag = if msaa_samples > 1 { "fs_cutout" } else { "fs_main" };
         let pipe_cutout_cw = create_mesh_pipeline(
             &device,
             &pipeline_layout,
             &shader,
+            cutout_frag,
             target_format,
             front_face,
             Some(wgpu::Face::Back),
@@ -935,6 +940,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            cutout_frag,
             target_format,
             other_front,
             Some(wgpu::Face::Back),
@@ -948,6 +954,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            cutout_frag,
             target_format,
             front_face,
             None,
@@ -961,6 +968,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_main",
             target_format,
             front_face,
             Some(wgpu::Face::Back),
@@ -974,6 +982,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_main",
             target_format,
             other_front,
             Some(wgpu::Face::Back),
@@ -987,6 +996,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_main",
             target_format,
             front_face,
             None,
@@ -1000,6 +1010,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_main",
             target_format,
             front_face,
             Some(wgpu::Face::Back),
@@ -1013,6 +1024,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_main",
             target_format,
             other_front,
             Some(wgpu::Face::Back),
@@ -1026,6 +1038,7 @@ impl KrGpu {
             &device,
             &pipeline_layout,
             &shader,
+            "fs_main",
             target_format,
             front_face,
             None,
@@ -1955,7 +1968,10 @@ impl KrGpu {
             } else {
                 0
             };
-            if alpha_test && self.msaa_samples > 1 {
+            // Always route alpha-test cutouts to `pipe_cutout_*` (uses `fs_cutout` + A2C at 4x MSAA,
+            // `fs_main` discard at 1x MSAA) so `pipe_opaque_*` (`fs_opaque`, zero `discard`) keeps
+            // hardware Early-Z / Hi-Z rejection enabled across all non-cutout opaque meshes!
+            if alpha_test {
                 base + 3
             } else {
                 base
@@ -3212,6 +3228,7 @@ fn create_mesh_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    frag_entry: &str,
     format: wgpu::TextureFormat,
     front_face: wgpu::FrontFace,
     cull_mode: Option<wgpu::Face>,
@@ -3235,7 +3252,6 @@ fn create_mesh_pipeline(
     } else {
         Some(wgpu::BlendState::REPLACE)
     };
-    let frag_entry = if alpha_to_coverage { "fs_cutout" } else { "fs_main" };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("kr-mesh-pipe"),
         layout: Some(layout),

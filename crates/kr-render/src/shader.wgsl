@@ -104,6 +104,19 @@ fn shade_surface(in: VsOut, base_rgb: vec3<f32>, is_sky: bool) -> vec3<f32> {
     return rgb;
 }
 
+// Pure opaque fragment shader with NO `discard` statement so Metal / Dawn / D3D12 / Vulkan
+// enable hardware Early-Z / Hi-Z depth rejection across the entire track, buildings, and karts.
+@fragment
+fn fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
+    let sampled = textureSample(tex_diffuse, tex_sampler, in.uv);
+    let ignore_tex_a = draw_u.flags.z >= 3.5;
+    let z_rem = draw_u.flags.z - select(0.0, 4.0, ignore_tex_a);
+    let is_sky = z_rem > 0.5;
+    let base_rgb = sampled.rgb * in.color.rgb * draw_u.tint.rgb;
+    let rgb = shade_surface(in, base_rgb, is_sky);
+    return vec4<f32>(rgb, 1.0);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sampled = textureSample(tex_diffuse, tex_sampler, in.uv);
