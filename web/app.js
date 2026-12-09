@@ -33,11 +33,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf75";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf75";
-import { i18n } from "./i18n.js?v=20261207-obf75";
+} from "./pkg/kr_web.js?v=20261207-obf76";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf76";
+import { i18n } from "./i18n.js?v=20261207-obf76";
 
-const BUILD_VERSION = "20261207-obf75";
+const BUILD_VERSION = "20261207-obf76";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");

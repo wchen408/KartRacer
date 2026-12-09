@@ -127,6 +127,7 @@ struct GpuMesh {
     bind_group: wgpu::BindGroup,
     transparent: bool,
     draw_hull_outline: bool,
+    is_sky_dome: bool,
     pipe_id: u8,
     tex_sort_id: u32,
     z_write: bool,
@@ -265,12 +266,18 @@ pub struct GpuScene {
     dyn_vbuf_pool: Mutex<DynamicVertexPool>,
     /// Shared static index buffer (base-vertex baked into `u32` indices for full WebGL2/WebGPU parity).
     mega_ibuf: wgpu::Buffer,
-    /// Pre-recorded WebGPU/Metal render bundle for immutable static world opaque batches & outlines.
+    /// Pre-recorded WebGPU/Metal render bundle for immutable static world opaque batches,
+    /// static outlines, and static skybox (ordered non-sky track -> cutouts -> outlines -> skybox
+    /// so hardware Early-Z rejects occluded cutouts and sky pixels).
     static_opaque_bundle: Option<wgpu::RenderBundle>,
     /// First index in `outlines` that is NOT already recorded in `static_opaque_bundle`.
     outline_draw_start: usize,
-    /// Pre-sorted dynamic opaque mesh draw order (excludes batches already in `static_opaque_bundle`).
+    /// Pre-sorted dynamic non-sky opaque mesh draw order (karts, riders, animated props;
+    /// drawn BEFORE `static_opaque_bundle` so foreground karts populate Z for Early-Z rejection).
     opaque_draw_order: Vec<usize>,
+    /// Pre-sorted dynamic skybox opaque mesh draw order (animated skydomes, or all sky meshes
+    /// when `static_opaque_bundle` is `None`; drawn LAST after all opaque world geometry).
+    sky_draw_order: Vec<usize>,
     /// Pre-filtered list of opaque toon meshes that draw an inverted-hull outline.
     hull_draw_order: Vec<usize>,
     /// Reusable scratch buffer for back-to-front transparent mesh sorting (zero per-frame allocs).
@@ -1328,6 +1335,20 @@ impl KrGpu {
         scenes: &[(&CompiledScene, Option<&str>, Option<&str>, Vec<&str>)],
         static_world_groups: usize,
     ) -> GpuScene {
+        self.upload_scenes_with_static_world_and_sky(vfs, scenes, static_world_groups, &[])
+    }
+
+    /// Like [`Self::upload_scenes_with_static_world`], additionally marking the specified scene
+    /// group indices (`sky_group_indices`, e.g. `skydome.1s` static + animated groups) as sky
+    /// geometry drawn LAST among opaque passes so hardware Early-Z skips occluded sky pixels even
+    /// when a track's skydome textures/nodes do not contain `"sky"` (e.g. `V_backs`, `night_bg`).
+    pub fn upload_scenes_with_static_world_and_sky(
+        &self,
+        vfs: &Vfs,
+        scenes: &[(&CompiledScene, Option<&str>, Option<&str>, Vec<&str>)],
+        static_world_groups: usize,
+        sky_group_indices: &[usize],
+    ) -> GpuScene {
         let mut resolver = TextureResolver::new(vfs);
         let fallback_dec = DecodedTexture {
             width: 2,
@@ -1403,7 +1424,8 @@ impl KrGpu {
         }
         let mut upscale_batch: Option<UpscaleBatch> = None;
 
-        for (scene, track_id, theme, extra_dirs) in scenes {
+        for (scene_idx, (scene, track_id, theme, extra_dirs)) in scenes.iter().enumerate() {
+            let explicit_sky_group = sky_group_indices.contains(&scene_idx);
             let op_start = opaque.len();
             let tr_start = transparent.len();
             let ol_start = outlines.len();
@@ -1503,6 +1525,17 @@ impl KrGpu {
                     || batch.name == "fx_award_confetti_star"
                     || batch.name == "fx_award_confetti_tri";
 
+                let is_sky_dome = explicit_sky_group
+                    || scene.name.to_ascii_lowercase().contains("sky")
+                    || batch.name.to_ascii_lowercase().contains("sky")
+                    || mat.texture_name.as_deref().is_some_and(|t| {
+                        let tl = t.to_ascii_lowercase();
+                        tl.contains("skydome") || tl.starts_with("sky")
+                    });
+                let is_sky = scene.name.contains("sky")
+                    || batch.name.contains("sky")
+                    || batch.name.starts_with("fx_");
+
                 let slot_offset = (next_slot * stride) as u32;
                 next_slot += 1;
                 let mut gpu_mesh = self.create_gpu_mesh(
@@ -1511,9 +1544,7 @@ impl KrGpu {
                     view_ref,
                     sampler,
                     tex_has_alpha,
-                    scene.name.contains("sky")
-                        || batch.name.contains("sky")
-                        || batch.name.starts_with("fx_"),
+                    is_sky,
                     is_dynamic_mesh,
                     &draw_u_buf,
                     slot_offset,
@@ -1522,6 +1553,7 @@ impl KrGpu {
                     &mut dyn_verts,
                     &mut mega_indices,
                 );
+                gpu_mesh.is_sky_dome = is_sky_dome;
                 gpu_mesh.tex_sort_id = tex_sort_id;
                 if gpu_mesh.transparent {
                     transparent.push(gpu_mesh);
@@ -1612,13 +1644,31 @@ impl KrGpu {
         } else {
             0
         };
-        let mut static_bundle_indices: Vec<usize> = (0..static_opaque_end)
-            .filter(|&i| opaque[i].dyn_vert_offset.is_none() && opaque[i].index_count > 0)
+        // Partition static world opaque batches into non-sky world geometry (drawn first: solid
+        // `fs_opaque` 0..=2 then cutouts 3..=5) and static skybox meshes (drawn LAST inside the
+        // same pre-recorded bundle so hardware Early-Z rejects occluded cutouts & sky pixels).
+        let mut static_world_indices: Vec<usize> = (0..static_opaque_end)
+            .filter(|&i| {
+                opaque[i].dyn_vert_offset.is_none()
+                    && opaque[i].index_count > 0
+                    && !opaque[i].is_sky_dome
+            })
             .collect();
-        static_bundle_indices.sort_by_key(|&i| (opaque[i].pipe_id, opaque[i].tex_sort_id));
+        static_world_indices.sort_by_key(|&i| (opaque[i].pipe_id, opaque[i].tex_sort_id));
+        let mut static_sky_indices: Vec<usize> = (0..static_opaque_end)
+            .filter(|&i| {
+                opaque[i].dyn_vert_offset.is_none()
+                    && opaque[i].index_count > 0
+                    && opaque[i].is_sky_dome
+            })
+            .collect();
+        static_sky_indices.sort_by_key(|&i| (opaque[i].pipe_id, opaque[i].tex_sort_id));
         let has_static_outlines = (0..static_outline_end).any(|i| outlines[i].index_count > 0);
 
-        let static_opaque_bundle = if !static_bundle_indices.is_empty() || has_static_outlines {
+        let static_opaque_bundle = if !static_world_indices.is_empty()
+            || !static_sky_indices.is_empty()
+            || has_static_outlines
+        {
             let mut b_enc = self
                 .device
                 .create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
@@ -1638,7 +1688,7 @@ impl KrGpu {
             b_enc.set_vertex_buffer(0, mega_vbuf.slice(..));
             b_enc.set_index_buffer(mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
             let mut last_pipe = u8::MAX;
-            for &idx in &static_bundle_indices {
+            for &idx in &static_world_indices {
                 let mesh = &opaque[idx];
                 if mesh.pipe_id != last_pipe {
                     b_enc.set_pipeline(self.opaque_pipeline(mesh.pipe_id));
@@ -1660,6 +1710,20 @@ impl KrGpu {
                     b_enc.set_bind_group(1, &ol.bind_group, &[]);
                     b_enc.draw_indexed(ol.index_first..ol.index_first + ol.index_count, 0, 0..1);
                 }
+                last_pipe = u8::MAX;
+            }
+            for &idx in &static_sky_indices {
+                let mesh = &opaque[idx];
+                if mesh.pipe_id != last_pipe {
+                    b_enc.set_pipeline(self.opaque_pipeline(mesh.pipe_id));
+                    last_pipe = mesh.pipe_id;
+                }
+                b_enc.set_bind_group(1, &mesh.bind_group, &[]);
+                b_enc.draw_indexed(
+                    mesh.index_first..mesh.index_first + mesh.index_count,
+                    0,
+                    0..1,
+                );
             }
             Some(b_enc.finish(&wgpu::RenderBundleDescriptor {
                 label: Some("kr-static-opaque-bundle"),
@@ -1675,12 +1739,36 @@ impl KrGpu {
 
         let mut opaque_draw_order: Vec<usize> = if static_opaque_bundle.is_some() {
             (0..opaque.len())
-                .filter(|&i| i >= static_opaque_end || opaque[i].dyn_vert_offset.is_some())
+                .filter(|&i| {
+                    (i >= static_opaque_end || opaque[i].dyn_vert_offset.is_some())
+                        && !opaque[i].is_sky_dome
+                })
                 .collect()
         } else {
-            (0..opaque.len()).collect()
+            (0..opaque.len())
+                .filter(|&i| !opaque[i].is_sky_dome)
+                .collect()
         };
         opaque_draw_order.sort_by_key(|&i| {
+            (
+                opaque[i].pipe_id,
+                opaque[i].dyn_vert_offset.is_some() as u8,
+                opaque[i].tex_sort_id,
+            )
+        });
+        let mut sky_draw_order: Vec<usize> = if static_opaque_bundle.is_some() {
+            (0..opaque.len())
+                .filter(|&i| {
+                    (i >= static_opaque_end || opaque[i].dyn_vert_offset.is_some())
+                        && opaque[i].is_sky_dome
+                })
+                .collect()
+        } else {
+            (0..opaque.len())
+                .filter(|&i| opaque[i].is_sky_dome)
+                .collect()
+        };
+        sky_draw_order.sort_by_key(|&i| {
             (
                 opaque[i].pipe_id,
                 opaque[i].dyn_vert_offset.is_some() as u8,
@@ -1704,6 +1792,7 @@ impl KrGpu {
             static_opaque_bundle,
             outline_draw_start,
             opaque_draw_order,
+            sky_draw_order,
             hull_draw_order,
             alpha_order_scratch: Mutex::new(Vec::with_capacity(alpha_cap)),
             groups,
@@ -1992,6 +2081,7 @@ impl KrGpu {
             bind_group,
             transparent,
             draw_hull_outline,
+            is_sky_dome: false,
             pipe_id,
             tex_sort_id: 0,
             z_write: mat.z_write,
@@ -2554,53 +2644,70 @@ impl KrGpu {
             pass.set_scissor_rect(vx, vy, vw, vh);
         }
 
-        // Execute pre-recorded static world (sky + track) opaque render bundle in ONE GPU call!
-        // Per WebGPU spec, `execute_bundles` inherits viewport/scissor and resets pipeline/BGs/VBs/IB
-        // afterwards, so we bind `frame_bg` and mega buffers right after it.
-        if let Some(bundle) = &scene.static_opaque_bundle {
-            pass.execute_bundles(std::iter::once(bundle));
-        }
-
-        pass.set_bind_group(0, &self.frame_bg, &[]);
+        // Early-Z front-to-back opaque ordering:
+        // 1) Dynamic foreground opaque meshes FIRST (player kart, rival karts, drivers, animated
+        //    props) so hardware Early-Z skips shading track/buildings/sky hidden behind karts.
+        // 2) Pre-recorded static world bundle SECOND (solid track/buildings -> cutouts -> static
+        //    outlines -> static skybox LAST, all in ONE GPU bundle call).
+        // 3) Toon silhouettes, dynamic outlines, animated skybox (LAST opaque), then transparents.
         // 0 = unbound, 1 = scene.mega_vbuf, 2 = scene.dyn_vbuf
+        let mut frame_bg_bound = false;
         let mut bound_vb: u8 = 0;
         let mut bound_mega_ib = false;
 
-        let mut last_opaque_pipe = u8::MAX;
-        for &idx in &scene.opaque_draw_order {
-            let mesh = &scene.opaque[idx];
-            if !mesh.visible
-                || mesh.index_count == 0
-                || !frustum.intersects_sphere(mesh.center, mesh.radius)
-            {
-                continue;
-            }
-            if mesh.pipe_id != last_opaque_pipe {
-                pass.set_pipeline(self.opaque_pipeline(mesh.pipe_id));
-                last_opaque_pipe = mesh.pipe_id;
-            }
-            pass.set_bind_group(1, &mesh.bind_group, &[]);
-            if mesh.dyn_vert_offset.is_some() {
-                if bound_vb != 2 {
-                    pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
-                    bound_vb = 2;
+        if !scene.opaque_draw_order.is_empty() {
+            pass.set_bind_group(0, &self.frame_bg, &[]);
+            frame_bg_bound = true;
+            let mut last_opaque_pipe = u8::MAX;
+            for &idx in &scene.opaque_draw_order {
+                let mesh = &scene.opaque[idx];
+                if !mesh.visible
+                    || mesh.index_count == 0
+                    || !frustum.intersects_sphere(mesh.center, mesh.radius)
+                {
+                    continue;
                 }
-            } else if bound_vb != 1 {
-                pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
-                bound_vb = 1;
+                if mesh.pipe_id != last_opaque_pipe {
+                    pass.set_pipeline(self.opaque_pipeline(mesh.pipe_id));
+                    last_opaque_pipe = mesh.pipe_id;
+                }
+                pass.set_bind_group(1, &mesh.bind_group, &[]);
+                if mesh.dyn_vert_offset.is_some() {
+                    if bound_vb != 2 {
+                        pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
+                        bound_vb = 2;
+                    }
+                } else if bound_vb != 1 {
+                    pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                    bound_vb = 1;
+                }
+                if let Some(ib) = &mesh.own_ibuf {
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = false;
+                } else if !bound_mega_ib {
+                    pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = true;
+                }
+                pass.draw_indexed(
+                    mesh.index_first..mesh.index_first + mesh.index_count,
+                    0,
+                    0..1,
+                );
             }
-            if let Some(ib) = &mesh.own_ibuf {
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                bound_mega_ib = false;
-            } else if !bound_mega_ib {
-                pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                bound_mega_ib = true;
-            }
-            pass.draw_indexed(
-                mesh.index_first..mesh.index_first + mesh.index_count,
-                0,
-                0..1,
-            );
+        }
+
+        // Execute pre-recorded static world (track -> cutouts -> static outlines -> skybox)
+        // opaque render bundle in ONE GPU call. Per WebGPU spec, `execute_bundles` inherits
+        // viewport/scissor and resets pipeline/BGs/VBs/IB afterwards.
+        if let Some(bundle) = &scene.static_opaque_bundle {
+            pass.execute_bundles(std::iter::once(bundle));
+            frame_bg_bound = false;
+            bound_vb = 0;
+            bound_mega_ib = false;
+        }
+
+        if !frame_bg_bound {
+            pass.set_bind_group(0, &self.frame_bg, &[]);
         }
 
         // Smooth inverted-hull silhouette outlines on single-sided toon faces (`0x8a4340`).
@@ -2656,6 +2763,47 @@ impl KrGpu {
                     bound_mega_ib = true;
                 }
                 pass.draw_indexed(ol.index_first..ol.index_first + ol.index_count, 0, 0..1);
+            }
+        }
+
+        // Dynamic/animated skydome meshes (or unbundled sky) draw LAST among opaque geometry so
+        // Early-Z rejects every sky pixel covered by foreground karts, track, and buildings.
+        if !scene.sky_draw_order.is_empty() {
+            let mut last_sky_pipe = u8::MAX;
+            for &idx in &scene.sky_draw_order {
+                let mesh = &scene.opaque[idx];
+                if !mesh.visible
+                    || mesh.index_count == 0
+                    || !frustum.intersects_sphere(mesh.center, mesh.radius)
+                {
+                    continue;
+                }
+                if mesh.pipe_id != last_sky_pipe {
+                    pass.set_pipeline(self.opaque_pipeline(mesh.pipe_id));
+                    last_sky_pipe = mesh.pipe_id;
+                }
+                pass.set_bind_group(1, &mesh.bind_group, &[]);
+                if mesh.dyn_vert_offset.is_some() {
+                    if bound_vb != 2 {
+                        pass.set_vertex_buffer(0, scene.dyn_vbuf.slice(..));
+                        bound_vb = 2;
+                    }
+                } else if bound_vb != 1 {
+                    pass.set_vertex_buffer(0, scene.mega_vbuf.slice(..));
+                    bound_vb = 1;
+                }
+                if let Some(ib) = &mesh.own_ibuf {
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = false;
+                } else if !bound_mega_ib {
+                    pass.set_index_buffer(scene.mega_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_mega_ib = true;
+                }
+                pass.draw_indexed(
+                    mesh.index_first..mesh.index_first + mesh.index_count,
+                    0,
+                    0..1,
+                );
             }
         }
 
@@ -3782,5 +3930,97 @@ mod tests {
             let _ = gpu.device.poll(wgpu::PollType::Poll);
         }
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    #[test]
+    fn early_z_draw_order_separates_sky_and_matches_static_bundle_output() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
+        let gpu = KrGpu::new_headless();
+        let kart_bytes = vfs.read("KartRider/kart/Brutus_Z7/model.1s").expect("kart");
+        let kart_obj = parse_reobject(&kart_bytes).expect("parse kart");
+        let w = 320u32;
+        let h = 180u32;
+
+        for (track_id, theme, track_file) in [
+            ("village_R01", "village", "track_cn.1s"),
+            ("castle_S01", "castle", "track.1s"),
+        ] {
+            let track_bytes = vfs
+                .read(&format!("KartRider/track/{track_id}/{track_file}"))
+                .expect("track");
+            let track_scene =
+                compile_scene(&parse_reobject(&track_bytes).expect("parse"), Mat4::IDENTITY);
+            let sky_scene = ["skydome.1s", "skydome_cn.1s"]
+                .iter()
+                .find_map(|f| vfs.read(&format!("KartRider/track/{track_id}/{f}")).ok())
+                .and_then(|b| parse_reobject(&b).ok())
+                .map(|o| compile_scene(&o, Mat4::IDENTITY))
+                .expect("skydome");
+
+            let start = track_scene
+                .dummies
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case("start"))
+                .expect("start dummy");
+            let r = start.rot_3x3;
+            let kart_rot = [-r[0], -r[1], r[2], -r[3], -r[4], r[5], r[6], r[7], r[8]];
+            let kart_scene =
+                compile_scene(&kart_obj, local_matrix(kart_rot, start.pos, [1.0, 1.0, 1.0]));
+            let cam = Camera::behind_kart(start.pos, kart_rot, w as f32 / h as f32);
+
+            let list = vec![
+                (&sky_scene, Some(track_id), Some(theme), vec![]),
+                (&track_scene, Some(track_id), Some(theme), vec![]),
+                (
+                    &kart_scene,
+                    Some(track_id),
+                    Some(theme),
+                    vec!["KartRider/kart/Brutus_Z7"],
+                ),
+            ];
+
+            let unbundled = gpu.upload_scenes(&vfs, &list);
+            assert!(
+                !unbundled.sky_draw_order.is_empty(),
+                "{track_id}: sky_scene batches should be routed to sky_draw_order (sky scene.name={:?})",
+                sky_scene.name
+            );
+            assert!(
+                unbundled
+                    .opaque_draw_order
+                    .iter()
+                    .all(|&i| !unbundled.opaque[i].is_sky_dome),
+                "{track_id}: opaque_draw_order must exclude sky dome meshes"
+            );
+
+            let bundled = gpu.upload_scenes_with_static_world_and_sky(&vfs, &list, 2, &[0]);
+            assert!(bundled.static_opaque_bundle.is_some());
+            assert!(
+                bundled.groups[0]
+                    .opaque
+                    .clone()
+                    .all(|i| bundled.opaque[i].is_sky_dome),
+                "{track_id}: every batch in explicit sky group 0 must be tagged is_sky_dome"
+            );
+            assert!(
+                !bundled.opaque_draw_order.is_empty(),
+                "{track_id}: dynamic kart must stay in foreground opaque_draw_order"
+            );
+            assert!(
+                bundled.sky_draw_order.is_empty(),
+                "{track_id}: static sky should live inside static_opaque_bundle"
+            );
+
+            let rgba_unbundled = gpu.capture_rgba(&unbundled, &cam, &RenderOptions::default(), w, h);
+            let rgba_bundled = gpu.capture_rgba(&bundled, &cam, &RenderOptions::default(), w, h);
+            assert_eq!(
+                rgba_unbundled, rgba_bundled,
+                "{track_id}: foreground-kart + sky-last bundled render must match unbundled render"
+            );
+        }
     }
 }

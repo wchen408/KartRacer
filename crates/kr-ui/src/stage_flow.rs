@@ -2736,7 +2736,17 @@ impl KartRiderSession {
             })
             .collect();
 
-        self.gpu_scene = gpu.upload_scenes_with_static_world(&self.vfs, &refs, static_world_groups);
+        let mut sky_groups: Vec<usize> = Vec::new();
+        if let Some(sg) = sky_group {
+            sky_groups.push(sg);
+        }
+        sky_groups.extend(sky_anim_base..track_anim_base);
+        self.gpu_scene = gpu.upload_scenes_with_static_world_and_sky(
+            &self.vfs,
+            &refs,
+            static_world_groups,
+            &sky_groups,
+        );
         if let Some(ref g_range) = ghost_group_range {
             let spectral_tint = if self.world.ghost_is_server_record {
                 [1.0, 0.92, 0.52, 0.50] // Golden translucent tint for #1 Server/Friend Record
