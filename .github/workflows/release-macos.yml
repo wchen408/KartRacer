@@ -2,8 +2,9 @@ name: Release macOS Native Metal DMGs
 
 on:
   push:
-    branches:
-      - main
+    tags:
+      - "v*"
+      - "macos-*"
   workflow_dispatch:
 
 concurrency:
