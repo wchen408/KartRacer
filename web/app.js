@@ -32,11 +32,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf69";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf69";
-import { i18n } from "./i18n.js?v=20261207-obf69";
+} from "./pkg/kr_web.js?v=20261207-obf70";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf70";
+import { i18n } from "./i18n.js?v=20261207-obf70";
 
-const BUILD_VERSION = "20261207-obf69";
+const BUILD_VERSION = "20261207-obf70";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -948,6 +948,7 @@ const diagState = {
   lastWall: 0,
   rafDts: [],
   wallDts: [],
+  rafLateMs: [],
   workMs: [],
   gpuDoneMs: [],
   longTasks: 0,
@@ -955,12 +956,36 @@ const diagState = {
   wbCalls: 0,
   subCalls: 0,
   domMut: 0,
+  startedAtIso: new Date().toISOString(),
+  startedPerfMs: performance.now(),
+  uaHighEntropy: null,
+  history: [],
+  errors: [],
+  workerFallbackReason: "",
+  lastFullReport: null,
+  paused: false,
+  expanded: false,
+  sessionPeaks: {
+    windows: 0,
+    minFps: null,
+    maxRafDtMs: 0,
+    maxRafLateP95Ms: 0,
+    maxWorkMs: 0,
+    maxGpuDoneP95Ms: 0,
+    maxLongTaskMs: 0,
+    totalLongTasks: 0,
+    totalOutdated: 0,
+    totalTimeouts: 0,
+  },
 };
 
 function recordDiagRafSample(ts, t0, work) {
   if (diagState.lastRafTs > 0) {
     diagState.rafDts.push(ts - diagState.lastRafTs);
     diagState.wallDts.push(t0 - diagState.lastWall);
+  }
+  if (ts > 0 && t0 >= ts && t0 - ts < 500) {
+    diagState.rafLateMs.push(t0 - ts);
   }
   diagState.lastRafTs = ts;
   diagState.lastWall = t0;
@@ -971,11 +996,16 @@ function summarizeSamples(arr) {
   if (!arr.length) return null;
   const s = arr.slice().sort((a, b) => a - b);
   const p = (q) => s[Math.min(s.length - 1, Math.floor(s.length * q))];
+  let sum = 0;
+  for (let i = 0; i < s.length; i++) sum += s[i];
   return {
     n: s.length,
+    min: +s[0].toFixed(2),
     p50: +p(0.5).toFixed(2),
     p95: +p(0.95).toFixed(2),
+    p99: +p(0.99).toFixed(2),
     max: +s[s.length - 1].toFixed(2),
+    mean: +(sum / s.length).toFixed(2),
     gt20: s.filter((x) => x > 20).length,
     gt30: s.filter((x) => x > 30).length,
   };
@@ -1116,12 +1146,19 @@ if (navigator.gpu && (diagEnabled || !perfHintDismissed)) {
     if (ad) {
       try {
         const info = ad.info || {};
+        const lim = ad.limits || {};
         diagState.gpuInfo = {
           vendor: info.vendor || "",
           arch: info.architecture || "",
           device: info.device || "",
           desc: info.description || "",
-          fallback: Boolean(ad.isFallbackAdapter),
+          fallback: Boolean(ad.isFallbackAdapter || info.isFallbackAdapter),
+          features: ad.features ? ad.features.size : 0,
+          maxTex2d: lim.maxTextureDimension2D || 0,
+          preferredFormat:
+            typeof navigator.gpu.getPreferredCanvasFormat === "function"
+              ? navigator.gpu.getPreferredCanvasFormat()
+              : "",
         };
       } catch (_) {}
       const origDev = ad.requestDevice.bind(ad);
@@ -1191,6 +1228,24 @@ if (!diagEnabled && !perfHintDismissed) {
 
 if (diagEnabled) {
   try {
+    if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === "function") {
+      navigator.userAgentData
+        .getHighEntropyValues([
+          "architecture",
+          "bitness",
+          "model",
+          "platform",
+          "platformVersion",
+          "fullVersionList",
+        ])
+        .then((vals) => {
+          diagState.uaHighEntropy = vals || null;
+        })
+        .catch(() => {});
+    }
+  } catch (_) {}
+
+  try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
         diagState.longTasks += 1;
@@ -1201,12 +1256,441 @@ if (diagEnabled) {
     }).observe({ entryTypes: ["longtask"] });
   } catch (_) {}
 
+  const detectBrowserAndDevice = () => {
+    const ua = navigator.userAgent || "";
+    const uaData = navigator.userAgentData || null;
+    const he = diagState.uaHighEntropy || null;
+    const maxTouch = Number(navigator.maxTouchPoints) || 0;
+    const coarsePtr = Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
+    const anyFinePtr = Boolean(window.matchMedia?.("(any-pointer: fine)")?.matches);
+
+    let browserName = "Unknown";
+    let browserVersion = "";
+    let engine = "Unknown";
+    const matchVer = (re) => {
+      const m = ua.match(re);
+      return m ? m[1] : "";
+    };
+    if (/\bEdg(?:A|iOS)?\/([\d.]+)/.test(ua)) {
+      browserName = "Edge";
+      browserVersion = matchVer(/\bEdg(?:A|iOS)?\/([\d.]+)/);
+      engine = /\bEdgiOS\//.test(ua) ? "WebKit" : "Blink";
+    } else if (/\bOPR\/([\d.]+)/.test(ua)) {
+      browserName = "Opera";
+      browserVersion = matchVer(/\bOPR\/([\d.]+)/);
+      engine = "Blink";
+    } else if (/\bSamsungBrowser\/([\d.]+)/.test(ua)) {
+      browserName = "Samsung Internet";
+      browserVersion = matchVer(/\bSamsungBrowser\/([\d.]+)/);
+      engine = "Blink";
+    } else if (/\bFirefox\/([\d.]+)/.test(ua) || /\bFxiOS\/([\d.]+)/.test(ua)) {
+      browserName = "Firefox";
+      browserVersion = matchVer(/\b(?:Firefox|FxiOS)\/([\d.]+)/);
+      engine = /\bFxiOS\//.test(ua) ? "WebKit" : "Gecko";
+    } else if (/\bCriOS\/([\d.]+)/.test(ua)) {
+      browserName = "Chrome (iOS)";
+      browserVersion = matchVer(/\bCriOS\/([\d.]+)/);
+      engine = "WebKit";
+    } else if (/\bChrom(?:e|ium)\/([\d.]+)/.test(ua)) {
+      browserName = navigator.brave ? "Brave" : /\bChromium\//.test(ua) ? "Chromium" : "Chrome";
+      browserVersion = matchVer(/\bChrom(?:e|ium)\/([\d.]+)/);
+      engine = "Blink";
+    } else if (/\bSafari\/([\d.]+)/.test(ua) && /\bVersion\/([\d.]+)/.test(ua)) {
+      browserName = "Safari";
+      browserVersion = matchVer(/\bVersion\/([\d.]+)/);
+      engine = "WebKit";
+    } else if (/\bAppleWebKit\/([\d.]+)/.test(ua)) {
+      browserName = "WebKit";
+      browserVersion = matchVer(/\bAppleWebKit\/([\d.]+)/);
+      engine = "WebKit";
+    }
+
+    let os = (he && he.platform) || (uaData && uaData.platform) || "";
+    if (!os) {
+      if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && maxTouch > 1)) os = "iPadOS";
+      else if (/iPhone|iPod/i.test(ua)) os = "iOS";
+      else if (/Android/i.test(ua)) os = "Android";
+      else if (/Windows/i.test(ua)) os = "Windows";
+      else if (/CrOS/i.test(ua)) os = "ChromeOS";
+      else if (/Mac OS X|Macintosh/i.test(ua)) os = "macOS";
+      else if (/Linux/i.test(ua)) os = "Linux";
+      else os = navigator.platform || "Unknown";
+    } else if (os === "macOS" && maxTouch > 1) {
+      os = "iPadOS";
+    }
+
+    const isIpad = /iPad/i.test(ua) || (/Macintosh/i.test(ua) && maxTouch > 1);
+    const isAndroidTablet = /Android/i.test(ua) && !/Mobile/i.test(ua);
+    const isMobileUa = Boolean(uaData && uaData.mobile) || /iPhone|iPod|Android.*Mobile|Windows Phone/i.test(ua);
+    const deviceType = isIpad || isAndroidTablet
+      ? "tablet"
+      : isMobileUa || (coarsePtr && !anyFinePtr && Math.min(window.screen?.width || 9999, window.screen?.height || 9999) < 640)
+        ? "mobile"
+        : "desktop";
+
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+    let tz = "";
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_) {}
+
+    const paramsObj = {};
+    for (const key of ["gpu", "fps", "scale", "aa", "worker", "diag", "track", "room"]) {
+      const v = initParams.get(key);
+      if (v !== null) paramsObj[key] = v;
+    }
+
+    return {
+      browser: {
+        name: browserName,
+        version: browserVersion,
+        engine,
+        userAgent: ua,
+        brands: uaData && Array.isArray(uaData.brands) ? uaData.brands : null,
+        fullVersionList: he && Array.isArray(he.fullVersionList) ? he.fullVersionList : null,
+        language: navigator.language || "",
+        languages: Array.isArray(navigator.languages) ? navigator.languages.slice(0, 5) : [],
+      },
+      device: {
+        type: deviceType,
+        os,
+        osVersion: (he && he.platformVersion) || "",
+        arch: (he && he.architecture) || "",
+        bitness: (he && he.bitness) || "",
+        model: (he && he.model) || "",
+        platform: navigator.platform || "",
+        cpuCores: Number(navigator.hardwareConcurrency) || null,
+        deviceMemoryGB: Number(navigator.deviceMemory) || null,
+        maxTouchPoints: maxTouch,
+        pointer: coarsePtr ? "coarse" : "fine",
+        anyFinePointer: anyFinePtr,
+        timezone: tz,
+        network: conn
+          ? {
+              effectiveType: conn.effectiveType || "",
+              downlinkMbps: Number(conn.downlink) || 0,
+              rttMs: Number(conn.rtt) || 0,
+              saveData: Boolean(conn.saveData),
+            }
+          : null,
+      },
+      capabilities: {
+        crossOriginIsolated: Boolean(self.crossOriginIsolated),
+        sharedArrayBuffer: typeof SharedArrayBuffer !== "undefined",
+        offscreenCanvas: typeof OffscreenCanvas === "function",
+        transferControlToOffscreen:
+          typeof HTMLCanvasElement !== "undefined" &&
+          typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function",
+        webgpu: Boolean(navigator.gpu),
+        webgl2: typeof WebGL2RenderingContext !== "undefined",
+        audioWorklet: typeof AudioWorkletNode !== "undefined",
+        canUseOffscreenWorker,
+        workerFallbackForced,
+      },
+      params: paramsObj,
+    };
+  };
+
+  const collectDisplaySnapshot = (rust) => {
+    const sc = window.screen || {};
+    const rect = ui.canvas ? ui.canvas.getBoundingClientRect() : null;
+    let colorGamut = "srgb";
+    if (window.matchMedia?.("(color-gamut: rec2020)")?.matches) colorGamut = "rec2020";
+    else if (window.matchMedia?.("(color-gamut: p3)")?.matches) colorGamut = "p3";
+    return {
+      screen: {
+        width: sc.width || 0,
+        height: sc.height || 0,
+        availWidth: sc.availWidth || 0,
+        availHeight: sc.availHeight || 0,
+        colorDepth: sc.colorDepth || 0,
+        pixelDepth: sc.pixelDepth || 0,
+        orientation: sc.orientation?.type || "",
+        angle: Number(sc.orientation?.angle) || 0,
+      },
+      viewport: {
+        innerWidth: window.innerWidth || 0,
+        innerHeight: window.innerHeight || 0,
+        outerWidth: window.outerWidth || 0,
+        outerHeight: window.outerHeight || 0,
+        dpr: +(window.devicePixelRatio || 1).toFixed(3),
+      },
+      canvas: {
+        cssWidth: rect ? Math.round(rect.width) : 0,
+        cssHeight: rect ? Math.round(rect.height) : 0,
+        rawW: rust?.rawW || 0,
+        rawH: rust?.rawH || 0,
+        renderW: rust?.w || 0,
+        renderH: rust?.h || 0,
+      },
+      media: {
+        colorGamut,
+        hdr: Boolean(window.matchMedia?.("(dynamic-range: high)")?.matches),
+        reducedMotion: Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches),
+        darkMode: Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches),
+      },
+      page: {
+        visibility: document.visibilityState || "",
+        focused: typeof document.hasFocus === "function" ? document.hasFocus() : true,
+        fullscreen: Boolean(document.fullscreenElement),
+      },
+    };
+  };
+
   const diagEl = document.createElement("div");
+  diagEl.id = "kr-diag-panel";
   diagEl.style.cssText =
-    "position:fixed;left:8px;bottom:30px;z-index:9999;padding:6px 10px;border-radius:6px;" +
-    "background:rgba(4,10,24,0.86);color:#7dd3fc;font:11px/1.35 ui-monospace,Menlo,monospace;" +
-    "pointer-events:none;white-space:pre;border:1px solid rgba(56,189,248,0.45);";
+    "position:fixed;left:8px;bottom:28px;z-index:9999;max-width:calc(100vw - 16px);" +
+    "border-radius:8px;background:rgba(4,10,24,0.90);color:#7dd3fc;" +
+    "font:11px/1.38 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
+    "border:1px solid rgba(56,189,248,0.48);box-shadow:0 6px 24px rgba(0,0,0,0.45);" +
+    "backdrop-filter:blur(6px);pointer-events:auto;user-select:text;-webkit-user-select:text;";
+
+  const diagHeader = document.createElement("div");
+  diagHeader.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:8px;" +
+    "padding:4px 8px;border-bottom:1px solid rgba(56,189,248,0.25);background:rgba(12,24,48,0.72);" +
+    "border-radius:7px 7px 0 0;";
+
+  const diagTitle = document.createElement("span");
+  diagTitle.style.cssText = "font-weight:700;color:#bae6fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+  diagTitle.textContent = `DIAG · ${BUILD_VERSION} · initializing...`;
+
+  const diagBtnRow = document.createElement("div");
+  diagBtnRow.style.cssText = "display:flex;align-items:center;gap:5px;flex-shrink:0;";
+
+  const makeDiagBtn = (label, accent = false) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.cssText =
+      "cursor:pointer;padding:2px 7px;border-radius:4px;font:600 10px/1.3 ui-monospace,Menlo,monospace;" +
+      (accent
+        ? "background:rgba(14,165,233,0.28);color:#e0f2fe;border:1px solid rgba(56,189,248,0.65);"
+        : "background:rgba(30,41,59,0.8);color:#cbd5e1;border:1px solid rgba(148,163,184,0.35);");
+    return b;
+  };
+
+  const diagMoreBtn = makeDiagBtn("More");
+  const diagPauseBtn = makeDiagBtn("Pause");
+  const diagCopyBtn = makeDiagBtn("Copy", true);
+  diagBtnRow.append(diagMoreBtn, diagPauseBtn, diagCopyBtn);
+  diagHeader.append(diagTitle, diagBtnRow);
+
+  const diagBody = document.createElement("pre");
+  diagBody.style.cssText =
+    "margin:0;padding:6px 9px;white-space:pre-wrap;word-break:break-word;overflow:auto;" +
+    "max-height:46vh;font:inherit;color:#7dd3fc;";
+  diagBody.textContent = "Collecting device, browser, display & GPU telemetry...";
+
+  diagEl.append(diagHeader, diagBody);
   document.body.appendChild(diagEl);
+
+  for (const evt of ["pointerdown", "mousedown", "touchstart", "click", "dblclick", "wheel"]) {
+    diagEl.addEventListener(evt, (e) => e.stopPropagation());
+  }
+
+  const buildFullDiagReport = () => {
+    const env = detectBrowserAndDevice();
+    const last = diagState.lastFullReport;
+    const rust = last?.rust || null;
+    const display = collectDisplaySnapshot(rust);
+    const mem = performance && performance.memory;
+    const mainHeapMB = mem ? +(mem.usedJSHeapSize / (1024 * 1024)).toFixed(1) : null;
+    return {
+      generatedAt: new Date().toISOString(),
+      startedAt: diagState.startedAtIso,
+      uptimeSec: +((performance.now() - diagState.startedPerfMs) / 1000).toFixed(1),
+      build: BUILD_VERSION,
+      url: `${window.location.origin}${window.location.pathname}${window.location.search}`,
+      executionMode: workerActive ? "OffscreenCanvas Worker" : "Main Thread",
+      ...env,
+      display,
+      gpu: {
+        backend: rust?.backend || "initializing",
+        webgpu: last?.gpu || diagState.gpuInfo || null,
+        adapter: rust?.adapter || null,
+        webgl2: rust?.gl || null,
+        msaa: rust?.msaa || 0,
+        renderScale: rust?.scale || "",
+      },
+      latest: last || null,
+      memory: {
+        mainHeapMB,
+        workerHeapMB: last?.workerHeapMB ?? null,
+      },
+      sessionPeaks: { ...diagState.sessionPeaks },
+      workerFallbackReason: diagState.workerFallbackReason || null,
+      errors: diagState.errors.slice(-12),
+      historyWindowCount: diagState.history.length,
+      history: diagState.history,
+    };
+  };
+
+  const copyTextToClipboard = async (text) => {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;left:-9999px;top:-9999px;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  let copyResetTimer = null;
+  diagCopyBtn.addEventListener("click", async () => {
+    const report = buildFullDiagReport();
+    const text = JSON.stringify(report, null, 2);
+    const ok = await copyTextToClipboard(text);
+    const kb = (text.length / 1024).toFixed(1);
+    clearTimeout(copyResetTimer);
+    diagCopyBtn.textContent = ok ? `Copied (${kb}KB)` : "Copy Failed";
+    diagCopyBtn.style.background = ok ? "rgba(16,185,129,0.35)" : "rgba(239,68,68,0.35)";
+    diagCopyBtn.style.borderColor = ok ? "rgba(52,211,153,0.75)" : "rgba(248,113,113,0.75)";
+    copyResetTimer = setTimeout(() => {
+      diagCopyBtn.textContent = "Copy";
+      diagCopyBtn.style.background = "rgba(14,165,233,0.28)";
+      diagCopyBtn.style.borderColor = "rgba(56,189,248,0.65)";
+    }, 1800);
+    focusCanvas();
+  });
+
+  const renderDiagBox = (payload) => {
+    const env = detectBrowserAndDevice();
+    const rust = payload?.rust || null;
+    const display = collectDisplaySnapshot(rust);
+    const tag = payload?.workerMode ? `${BUILD_VERSION} WK` : `${BUILD_VERSION} MT`;
+    const br = `${env.browser.name}${env.browser.version ? " " + env.browser.version.split(".")[0] : ""} (${env.browser.engine})`;
+    const osDev = `${env.device.os}${env.device.osVersion ? " " + env.device.osVersion.split(".")[0] : ""} · ${env.device.type}`;
+    const hw = [
+      env.device.cpuCores ? `${env.device.cpuCores}c` : null,
+      env.device.deviceMemoryGB ? `${env.device.deviceMemoryGB}GB` : null,
+      env.device.maxTouchPoints > 0 ? `touch:${env.device.maxTouchPoints}` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    diagTitle.textContent = `DIAG · ${tag} · ${br} · ${osDev}`;
+
+    const scr = `${display.screen.width}x${display.screen.height} dpr=${display.viewport.dpr} ${display.media.colorGamut}${display.media.hdr ? "+HDR" : ""}`;
+    const lines = [];
+    if (!rust) {
+      lines.push(`ENV  ${br} | ${osDev}${hw ? " (" + hw + ")" : ""} | ${scr}`);
+      lines.push(
+        `CAP  iso=${env.capabilities.crossOriginIsolated ? 1 : 0} SAB=${env.capabilities.sharedArrayBuffer ? 1 : 0} offscreen=${env.capabilities.offscreenCanvas ? 1 : 0} webgpu=${env.capabilities.webgpu ? 1 : 0} webgl2=${env.capabilities.webgl2 ? 1 : 0}`,
+      );
+      lines.push(`STATE waiting for GPU/engine startup... (Copy works anytime)`);
+      diagBody.textContent = lines.join("\n");
+      return;
+    }
+
+    const gpuLabel =
+      (rust.gl && (rust.gl.unmaskedRenderer || rust.gl.renderer)) ||
+      (payload.gpu && (payload.gpu.desc || payload.gpu.device || payload.gpu.vendor)) ||
+      (rust.adapter && rust.adapter.name) ||
+      "unknown";
+    const glPref = rust.gl ? ` pref=${rust.gl.powerPreference || "?"} aa=${rust.gl.antialias ? 1 : 0}` : "";
+    const clk = rust.clock || {};
+    const gd = payload.gpuDoneMs
+      ? `gpuDone p50=${payload.gpuDoneMs.p50} p95=${payload.gpuDoneMs.p95} max=${payload.gpuDoneMs.max}ms`
+      : "gpuDone=n/a";
+    const late = payload.rafLateMs
+      ? `late p50=${payload.rafLateMs.p50} p95=${payload.rafLateMs.p95}ms`
+      : "late=n/a";
+    const rafStr = payload.rafDt
+      ? `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30})`
+      : "rafDt=n/a";
+    const netStr = rust.net?.ws ? `ws=${rust.net.rttMs}ms/${rust.net.syncHz}Hz` : "ws=off";
+
+    lines.push(
+      `GPU  ${rust.backend}${glPref} MSAA=${rust.msaa} ${rust.w}x${rust.h} (raw ${rust.rawW}x${rust.rawH} ${rust.scale}) | ${String(gpuLabel).slice(0, 68)}`,
+    );
+    lines.push(
+      `PACE ${rust.fps} FPS | tgt=${rust.pacerHz || "?"}Hz disp=${rust.displayHz || "?"}Hz (${rust.displayPeriodMs || 0}ms /${rust.rpf || 1} ${rust.fpsMode} rafTs=${rust.rafTs ? 1 : 0}) | ren=${rust.rendered} skip=${rust.skipped} multi=${clk.multi || 0}`,
+    );
+    lines.push(
+      `TIME ${rafStr} | ${late} | wallMax=${payload.wallDt?.max ?? "?"}ms | work p50=${payload.workMs?.p50 ?? "?"} max=${payload.workMs?.max ?? "?"}ms`,
+    );
+    lines.push(
+      `PIPE ${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | wb=${payload.wbPerFrame}/f sub=${payload.subPerFrame}/f LT=${payload.longTasks}(${payload.maxLongTaskMs}ms) dom=${payload.domMut}`,
+    );
+    lines.push(
+      `SYS  ${scr} | ${hw || env.device.type} | aud=${payload.audio.mode}/${payload.audio.state} ${payload.audio.sr}Hz v=${payload.audio.voices} ur=${payload.audio.underruns} | ${netStr}`,
+    );
+
+    if (diagState.expanded) {
+      const mem = performance && performance.memory;
+      const mainHeap = mem ? `${(mem.usedJSHeapSize / 1048576).toFixed(1)}MB` : "n/a";
+      const wkHeap = payload.workerHeapMB != null ? `${payload.workerHeapMB}MB` : "n/a";
+      lines.push(
+        `CLK  stalls=${clk.stalls || 0} reanchors=${clk.reanchors || 0} switches=${clk.switches || 0} dups=${clk.dups || 0} multi=${clk.multi || 0} | resizes=${rust.resizes} out=${rust.outdated} to=${rust.timeouts}`,
+      );
+      lines.push(
+        `DISP win=${display.viewport.innerWidth}x${display.viewport.innerHeight} css=${display.canvas.cssWidth}x${display.canvas.cssHeight} avail=${display.screen.availWidth}x${display.screen.availHeight} orient=${display.screen.orientation || "?"} vis=${display.page.visibility} focus=${display.page.focused ? 1 : 0}`,
+      );
+      lines.push(
+        `ADPT type=${rust.adapter?.type || "?"} driver=${rust.adapter?.driver || "?"} fallback=${payload.gpu?.fallback ? 1 : 0} maxTex=${payload.gpu?.maxTex2d || "?"} | heap MT=${mainHeap} WK=${wkHeap} | hist=${diagState.history.length}/12`,
+      );
+      lines.push(
+        `PEAK minFPS=${diagState.sessionPeaks.minFps ?? "?"} maxRafDt=${diagState.sessionPeaks.maxRafDtMs}ms maxLateP95=${diagState.sessionPeaks.maxRafLateP95Ms}ms maxGpuP95=${diagState.sessionPeaks.maxGpuDoneP95Ms}ms maxLT=${diagState.sessionPeaks.maxLongTaskMs}ms(n=${diagState.sessionPeaks.totalLongTasks})`,
+      );
+      lines.push(
+        `GAME ${rust.menuOpen ? "menu" : "race"} track=${rust.track || "?"} mode=${rust.mode || "?"} | params=${JSON.stringify(env.params)}`,
+      );
+    }
+    if (diagState.errors.length > 0) {
+      const lastErr = diagState.errors[diagState.errors.length - 1];
+      lines.push(`ERR  (${diagState.errors.length}) [${lastErr.src}] ${String(lastErr.msg).slice(0, 110)}`);
+    }
+    diagBody.textContent = lines.join("\n");
+  };
+
+  window.__krDiagLogError = (src, msg) => {
+    diagState.errors.push({ t: new Date().toISOString(), src, msg: String(msg || "") });
+    if (diagState.errors.length > 20) diagState.errors.shift();
+    if (!diagState.paused) renderDiagBox(diagState.lastFullReport);
+  };
+  window.addEventListener("error", (ev) => {
+    window.__krDiagLogError?.("window.error", ev?.message || ev?.error || "error");
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    window.__krDiagLogError?.("unhandledrejection", ev?.reason?.message || ev?.reason || "rejection");
+  });
+
+  diagMoreBtn.addEventListener("click", () => {
+    diagState.expanded = !diagState.expanded;
+    diagMoreBtn.textContent = diagState.expanded ? "Less" : "More";
+    renderDiagBox(diagState.lastFullReport);
+    focusCanvas();
+  });
+
+  diagPauseBtn.addEventListener("click", () => {
+    diagState.paused = !diagState.paused;
+    diagPauseBtn.textContent = diagState.paused ? "Live" : "Pause";
+    diagPauseBtn.style.background = diagState.paused
+      ? "rgba(245,158,11,0.35)"
+      : "rgba(30,41,59,0.8)";
+    if (!diagState.paused && diagState.lastFullReport) {
+      renderDiagBox(diagState.lastFullReport);
+    }
+    focusCanvas();
+  });
+
+  // Render initial device/browser/display card immediately before WASM finishes booting.
+  renderDiagBox(null);
 
   try {
     new MutationObserver((records) => {
@@ -1254,16 +1738,60 @@ if (diagEnabled) {
 
   const emitDiagPayload = (payload) => {
     const rust = payload.rust;
-    if (rust && payload.rafDt) {
-      const gd = payload.gpuDoneMs
-        ? `gpuDone p50=${payload.gpuDoneMs.p50} p95=${payload.gpuDoneMs.p95} max=${payload.gpuDoneMs.max}ms`
-        : "gpuDone=n/a";
-      const tag = payload.workerMode ? `${BUILD_VERSION} WK` : `${BUILD_VERSION} MT`;
-      diagEl.textContent =
-        `[${tag}] ${rust.backend} MSAA=${rust.msaa} ${rust.w}x${rust.h} dpr=${payload.dpr} | ${rust.fps} FPS (lock ${rust.pacerHz || "?"}Hz rafTs=${rust.rafTs ? 1 : 0}) | wb=${payload.wbPerFrame}/f sub=${payload.subPerFrame}/f dom=${payload.domMut}\n` +
-        `rafDt p50=${payload.rafDt.p50} p95=${payload.rafDt.p95} max=${payload.rafDt.max}ms (>20:${payload.rafDt.gt20} >30:${payload.rafDt.gt30}) | wallMax=${payload.wallDt?.max}ms | work p50=${payload.workMs?.p50} max=${payload.workMs?.max}ms\n` +
-        `${gd} | step=${(rust.maxStepUs / 1000).toFixed(2)} acq=${(rust.maxAcqUs / 1000).toFixed(2)} ren=${(rust.maxRenUs / 1000).toFixed(2)} pres=${(rust.maxPresUs / 1000).toFixed(2)} pump=${((rust.maxPumpUs || 0) / 1000).toFixed(2)}ms | aud=${payload.audio.mode}/${payload.audio.state} v=${payload.audio.voices} ur=${payload.audio.underruns}`;
+    const p = diagState.sessionPeaks;
+    p.windows += 1;
+    if (rust && rust.fps > 0 && (p.minFps === null || rust.fps < p.minFps)) {
+      p.minFps = rust.fps;
     }
+    if (payload.rafDt && payload.rafDt.max > p.maxRafDtMs) p.maxRafDtMs = payload.rafDt.max;
+    if (payload.rafLateMs && payload.rafLateMs.p95 > p.maxRafLateP95Ms) {
+      p.maxRafLateP95Ms = payload.rafLateMs.p95;
+    }
+    if (payload.workMs && payload.workMs.max > p.maxWorkMs) p.maxWorkMs = payload.workMs.max;
+    if (payload.gpuDoneMs && payload.gpuDoneMs.p95 > p.maxGpuDoneP95Ms) {
+      p.maxGpuDoneP95Ms = payload.gpuDoneMs.p95;
+    }
+    if (payload.maxLongTaskMs > p.maxLongTaskMs) p.maxLongTaskMs = payload.maxLongTaskMs;
+    p.totalLongTasks += payload.longTasks || 0;
+    if (rust) {
+      p.totalOutdated = rust.outdated || 0;
+      p.totalTimeouts = rust.timeouts || 0;
+    }
+
+    diagState.lastFullReport = payload;
+    diagState.history.push({
+      t: new Date().toISOString(),
+      fps: rust?.fps ?? null,
+      pacerHz: rust?.pacerHz ?? null,
+      displayHz: rust?.displayHz ?? null,
+      displayPeriodMs: rust?.displayPeriodMs ?? null,
+      rpf: rust?.rpf ?? null,
+      rendered: rust?.rendered ?? null,
+      skipped: rust?.skipped ?? null,
+      menuOpen: rust?.menuOpen ?? null,
+      track: rust?.track ?? "",
+      rafDt: payload.rafDt,
+      rafLateMs: payload.rafLateMs,
+      workMs: payload.workMs,
+      gpuDoneMs: payload.gpuDoneMs,
+      maxStepMs: rust ? +(rust.maxStepUs / 1000).toFixed(2) : null,
+      maxAcqMs: rust ? +(rust.maxAcqUs / 1000).toFixed(2) : null,
+      maxRenMs: rust ? +(rust.maxRenUs / 1000).toFixed(2) : null,
+      maxPresMs: rust ? +(rust.maxPresUs / 1000).toFixed(2) : null,
+      clock: rust?.clock || null,
+      longTasks: payload.longTasks,
+      maxLongTaskMs: payload.maxLongTaskMs,
+      domMut: payload.domMut,
+      net: rust?.net || null,
+    });
+    if (diagState.history.length > 12) {
+      diagState.history.shift();
+    }
+
+    if (!diagState.paused) {
+      renderDiagBox(payload);
+    }
+
     if (rust) {
       evaluateGpuHealthReport({
         backend: rust.backend,
@@ -1281,6 +1809,8 @@ if (diagEnabled) {
     }).catch(() => {});
   };
 
+  window.__krDiagReport = buildFullDiagReport;
+
   window.__krOnWorkerDiag = (wd) => {
     workerAudioBgmActive = Boolean(wd.audioBgmActive);
     workerAudioVoices = wd.audioVoices | 0;
@@ -1292,7 +1822,7 @@ if (diagEnabled) {
     const payload = {
       build: BUILD_VERSION,
       workerMode: true,
-      ua: navigator.userAgent.slice(0, 120),
+      ua: navigator.userAgent.slice(0, 160),
       dpr: window.devicePixelRatio || 1,
       screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
       isolated: Boolean(self.crossOriginIsolated),
@@ -1303,14 +1833,18 @@ if (diagEnabled) {
       domMut: diagState.domMut,
       rafDt: wd.rafDt,
       wallDt: wd.wallDt,
+      rafLateMs: wd.rafLateMs || null,
       workMs: wd.workMs,
       gpuDoneMs: wd.gpuDoneMs,
+      workerHeapMB: wd.workerHeapMB ?? null,
       longTasks: diagState.longTasks,
       maxLongTaskMs: +diagState.maxLongTaskMs.toFixed(1),
       audio: {
         mode: audioStats.mode,
         state: audioStats.state,
         sr: audioStats.sampleRate,
+        baseLatMs: audioCtx && audioCtx.baseLatency ? +(audioCtx.baseLatency * 1000).toFixed(1) : null,
+        outLatMs: audioCtx && audioCtx.outputLatency ? +(audioCtx.outputLatency * 1000).toFixed(1) : null,
         muted: audioStats.muted,
         cb: audioStats.callbacks,
         nz: audioStats.nonZeroCallbacks,
@@ -1345,7 +1879,7 @@ if (diagEnabled) {
     const payload = {
       build: BUILD_VERSION,
       workerMode: false,
-      ua: navigator.userAgent.slice(0, 120),
+      ua: navigator.userAgent.slice(0, 160),
       dpr: window.devicePixelRatio || 1,
       screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
       isolated: Boolean(self.crossOriginIsolated),
@@ -1356,14 +1890,18 @@ if (diagEnabled) {
       domMut,
       rafDt: summarize(diagState.rafDts),
       wallDt: summarize(diagState.wallDts),
+      rafLateMs: summarize(diagState.rafLateMs),
       workMs: summarize(diagState.workMs),
       gpuDoneMs: summarize(diagState.gpuDoneMs),
+      workerHeapMB: null,
       longTasks: diagState.longTasks,
       maxLongTaskMs: +diagState.maxLongTaskMs.toFixed(1),
       audio: {
         mode: audioStats.mode,
         state: audioStats.state,
         sr: audioStats.sampleRate,
+        baseLatMs: audioCtx && audioCtx.baseLatency ? +(audioCtx.baseLatency * 1000).toFixed(1) : null,
+        outLatMs: audioCtx && audioCtx.outputLatency ? +(audioCtx.outputLatency * 1000).toFixed(1) : null,
         muted: audioStats.muted,
         cb: audioStats.callbacks,
         nz: audioStats.nonZeroCallbacks,
@@ -1379,6 +1917,7 @@ if (diagEnabled) {
     };
     diagState.rafDts = [];
     diagState.wallDts = [];
+    diagState.rafLateMs = [];
     diagState.workMs = [];
     diagState.gpuDoneMs = [];
     diagState.longTasks = 0;
@@ -2363,6 +2902,7 @@ function handleRustStatus(kind, payload) {
       showToast(localizedPayload, true);
     }
   } else if (kind === "error") {
+    window.__krDiagLogError?.("engine", payload);
     showToast(i18n.t("web.toast.error", { msg: payload }), false);
   } else if (kind === "toggle_audio") {
     toggleAudioMute();
@@ -2633,6 +3173,8 @@ function ensureDirectInputBindings() {
 
 function fallbackFromWorker(reason) {
   console.warn("Dedicated Worker fallback to Main Thread:", reason);
+  diagState.workerFallbackReason = String(reason || "");
+  window.__krDiagLogError?.("worker_fallback", reason);
   if (engineWorker) {
     try {
       engineWorker.terminate();

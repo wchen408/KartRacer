@@ -44,6 +44,17 @@ const FALLBACK_PERIOD_MS: f64 = 1000.0 / 60.0;
 /// Safety ceiling on a single `ClockTick` duration in microseconds (`100 ms`).
 const MAX_TICK_US: u64 = 100_000;
 
+/// Cumulative diagnostic counters tracked by [`DisplayClock`].
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DisplayClockStats {
+    pub stalls: u32,
+    pub reanchors: u32,
+    pub monitor_switches: u32,
+    pub dup_ticks: u32,
+    pub multi_refresh_ticks: u32,
+}
+
 /// Tracks the browser display's actual refresh period and quantizes `rAF` timestamps into
 /// whole display refreshes with gentle phase and frequency tracking.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -62,6 +73,7 @@ pub(crate) struct DisplayClock {
     anchored: bool,
     /// Sub-microsecond carry to prevent rounding drift over long sessions.
     frac_us: f64,
+    stats: DisplayClockStats,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -77,6 +89,7 @@ impl DisplayClock {
             last_ts_ms: 0.0,
             anchored: false,
             frac_us: 0.0,
+            stats: DisplayClockStats::default(),
         }
     }
 
@@ -85,19 +98,22 @@ impl DisplayClock {
     }
 
     /// Measured display refresh period in milliseconds, if locked.
-    #[cfg(test)]
     pub(crate) fn period_ms(&self) -> Option<f64> {
         (self.period_ms > 0.0).then_some(self.period_ms)
     }
 
     /// Measured display refresh rate in Hz (rounded), or `0` during warm-up.
-    #[cfg(test)]
     pub(crate) fn display_hz(&self) -> u32 {
         if self.period_ms > 0.0 {
             (1000.0 / self.period_ms).round() as u32
         } else {
             0
         }
+    }
+
+    /// Cumulative diagnostic counters for stalls, re-anchors, monitor switches, and dropped refreshes.
+    pub(crate) fn stats(&self) -> DisplayClockStats {
+        self.stats
     }
 
     /// Target rendered frame rate in Hz given an active integer refresh divisor.
@@ -153,6 +169,7 @@ impl DisplayClock {
 
         // Non-monotonic or duplicate timestamp: ignore without advancing game time.
         if ts_ms < self.last_ts_ms {
+            self.stats.dup_ticks = self.stats.dup_ticks.saturating_add(1);
             return ClockTick {
                 refreshes: 0,
                 elapsed_us: 0,
@@ -163,6 +180,7 @@ impl DisplayClock {
         // Long gap (> 100 ms): tab backgrounded, load stall, or OS sleep -> re-anchor cleanly
         // without replaying stalled time or polluting the interval history.
         if raw_dt > STALL_GAP_MS {
+            self.stats.stalls = self.stats.stalls.saturating_add(1);
             self.last_ts_ms = ts_ms;
             self.game_clock_ms = ts_ms;
             self.frac_us = 0.0;
@@ -179,6 +197,7 @@ impl DisplayClock {
 
         // Duplicate same-frame redraw (< 0.25 ms raw delta).
         if raw_dt < MIN_VALID_DT_MS {
+            self.stats.dup_ticks = self.stats.dup_ticks.saturating_add(1);
             return ClockTick {
                 refreshes: 0,
                 elapsed_us: 0,
@@ -212,6 +231,7 @@ impl DisplayClock {
         if self.intervals_len >= WINDOW_LEN && self.since_recheck >= RECHECK_INTERVAL {
             self.since_recheck = 0;
             if contradicts_period(&self.intervals[..WINDOW_LEN], self.period_ms) {
+                self.stats.monitor_switches = self.stats.monitor_switches.saturating_add(1);
                 self.period_ms = 0.0;
                 self.intervals_len = 0;
                 self.intervals_pos = 0;
@@ -229,6 +249,7 @@ impl DisplayClock {
 
         // Duplicate/early timestamp within 25% of a refresh: skip advancing game time.
         if behind < 0.25 * self.period_ms {
+            self.stats.dup_ticks = self.stats.dup_ticks.saturating_add(1);
             return ClockTick {
                 refreshes: 0,
                 elapsed_us: 0,
@@ -237,6 +258,7 @@ impl DisplayClock {
 
         // Far out of lock (> 6 refreshes away): re-anchor cleanly.
         if behind.abs() > MAX_REANCHOR_REFRESHES * self.period_ms {
+            self.stats.reanchors = self.stats.reanchors.saturating_add(1);
             self.game_clock_ms = ts_ms;
             self.frac_us = 0.0;
             return ClockTick {
@@ -252,6 +274,9 @@ impl DisplayClock {
         } else {
             (behind / self.period_ms).round().clamp(1.0, 6.0) as u32
         };
+        if refreshes > 1 {
+            self.stats.multi_refresh_ticks = self.stats.multi_refresh_ticks.saturating_add(1);
+        }
 
         let ref_f = refreshes as f64;
         let leftover = behind - ref_f * self.period_ms;
