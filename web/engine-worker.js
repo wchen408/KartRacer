@@ -14,6 +14,7 @@ import init, {
   kr_web_bind_host,
   kr_web_mix_audio_into_buf,
   kr_web_on_blur,
+  kr_web_on_display_change,
   kr_web_on_key,
   kr_web_on_pointer_button,
   kr_web_on_pointer_move,
@@ -36,7 +37,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf73";
+} from "./pkg/kr_web.js?v=20261207-obf74";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -771,6 +772,9 @@ self.onmessage = (ev) => {
       break;
     case "resize":
       if (wasmReady) kr_web_on_resize(m.w | 0, m.h | 0);
+      break;
+    case "display_change":
+      if (wasmReady) kr_web_on_display_change();
       break;
     case "pointer_move":
       if (wasmReady) kr_web_on_pointer_move(m.x, m.y);

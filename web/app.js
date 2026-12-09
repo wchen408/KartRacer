@@ -11,6 +11,7 @@ import init, {
   kr_web_mix_audio,
   kr_web_mix_audio_into_buf,
   kr_web_on_blur,
+  kr_web_on_display_change,
   kr_web_on_key,
   kr_web_on_pointer_button,
   kr_web_on_pointer_move,
@@ -32,11 +33,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf73";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf73";
-import { i18n } from "./i18n.js?v=20261207-obf73";
+} from "./pkg/kr_web.js?v=20261207-obf74";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf74";
+import { i18n } from "./i18n.js?v=20261207-obf74";
 
-const BUILD_VERSION = "20261207-obf73";
+const BUILD_VERSION = "20261207-obf74";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -736,6 +737,11 @@ function engRoomPingClock() {
 function engOnResize(w, h) {
   if (workerActive) postWorkerMsg({ type: "resize", w, h });
   else if (wasmReady) kr_web_on_resize(w, h);
+}
+
+function engOnDisplayChange() {
+  if (workerActive) postWorkerMsg({ type: "display_change" });
+  else if (wasmReady) kr_web_on_display_change();
 }
 
 function engOnPointerMove(x, y) {
@@ -3161,6 +3167,33 @@ function handleRoomSocketEvent(kind, payload) {
 
 let cachedCanvasRect = ui.canvas ? ui.canvas.getBoundingClientRect() : { left: 0, top: 0, width: 960, height: 720 };
 let cachedDpr = Math.max(1, window.devicePixelRatio || 1);
+let lastDisplaySignature = "";
+
+function getDisplaySignature() {
+  const sw = (window.screen && window.screen.width) || 0;
+  const sh = (window.screen && window.screen.height) || 0;
+  const al = (window.screen && window.screen.availLeft) || 0;
+  const at = (window.screen && window.screen.availTop) || 0;
+  const dpr = Math.round((window.devicePixelRatio || 1) * 100);
+  return `${sw}x${sh}@${al},${at}:${dpr}`;
+}
+
+function checkDisplayChange() {
+  const sig = getDisplaySignature();
+  if (!lastDisplaySignature) {
+    lastDisplaySignature = sig;
+    return false;
+  }
+  if (sig !== lastDisplaySignature) {
+    lastDisplaySignature = sig;
+    if (gameRunning) {
+      refreshCanvasMetrics(true);
+      engOnDisplayChange();
+    }
+    return true;
+  }
+  return false;
+}
 
 function refreshCanvasMetrics(notifyEngine) {
   cachedDpr = Math.max(1, window.devicePixelRatio || 1);
@@ -3224,11 +3257,17 @@ function ensureDirectInputBindings() {
     window.addEventListener("blur", () => {
       if (gameRunning) engOnBlur();
     });
+    window.addEventListener("focus", () => {
+      checkDisplayChange();
+    });
     window.addEventListener("resize", () => {
-      refreshCanvasMetrics(true);
+      if (!checkDisplayChange()) {
+        refreshCanvasMetrics(true);
+      }
     });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && gameRunning) engOnBlur();
+      else if (!document.hidden) checkDisplayChange();
     });
   }
   if (typeof ResizeObserver === "function" && !window.__krResizeObserver && ui.canvasFrame) {
@@ -3318,14 +3357,15 @@ async function bootGameWithProfile(profile) {
   const initialTrack = params.get("track") || "village_R01";
   const initialRoom = (params.get("room") || "").trim().toUpperCase();
   const initialGpu = params.get("gpu") || "auto";
-  const initialScale = (params.get("scale") || "balanced").trim().toLowerCase();
+  const isMacHost =
+    /Macintosh|Mac OS X/i.test(navigator.userAgent || "") ||
+    navigator.platform === "MacIntel";
+  const rawScaleParam = (params.get("scale") || "").trim().toLowerCase();
+  const initialScale = rawScaleParam || (isMacHost ? "balanced-mac" : "balanced");
   const rawFpsParam = params.get("fps");
   const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
   const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
   const rawAaParam = (params.get("aa") || "auto").trim().toLowerCase();
-  const isMacHost =
-    /Macintosh|Mac OS X/i.test(navigator.userAgent || "") ||
-    navigator.platform === "MacIntel";
   const initialAa = (() => {
     if (
       rawAaParam === "off" ||
@@ -3352,6 +3392,8 @@ async function bootGameWithProfile(profile) {
     fast: [1200, 900],
     "720p": [1200, 900],
     perf: [1200, 900],
+    "balanced-mac": [1920, 1440],
+    mac: [1920, 1440],
     balanced: [2400, 1800],
     "1080p": [2400, 1800],
     crisp: [2880, 2160],
@@ -4302,6 +4344,7 @@ function syncBackgroundWatchdog() {
 document.addEventListener("visibilitychange", syncBackgroundWatchdog);
 syncBackgroundWatchdog();
 setInterval(() => {
+  checkDisplayChange();
   syncMainThreadAudioRefillTimer();
   if (workerActive) {
     if (audioMode === "worklet" && audioCtx && audioCtx.state === "running") {
