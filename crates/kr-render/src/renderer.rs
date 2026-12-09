@@ -587,7 +587,7 @@ pub struct KrGpu {
     pub queue: wgpu::Queue,
     pub target_format: wgpu::TextureFormat,
     pub msaa_samples: u32,
-    supports_anisotropy: bool,
+    pub anisotropy_clamp: u16,
     uniform_align: u32,
     frame_buf: wgpu::Buffer,
     preview_frame_staging: wgpu::Buffer,
@@ -726,11 +726,34 @@ impl KrGpu {
         front_face_cw: bool,
         max_msaa: u32,
     ) -> Self {
-        pollster::block_on(Self::from_adapter_async_with_msaa(
+        let default_aniso = if cfg!(target_os = "macos") || max_msaa <= 1 {
+            4
+        } else {
+            8
+        };
+        Self::from_adapter_with_quality(
             adapter,
             target_format,
             front_face_cw,
             max_msaa,
+            default_aniso,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_adapter_with_quality(
+        adapter: &wgpu::Adapter,
+        target_format: wgpu::TextureFormat,
+        front_face_cw: bool,
+        max_msaa: u32,
+        max_anisotropy: u16,
+    ) -> Self {
+        pollster::block_on(Self::from_adapter_async_with_quality(
+            adapter,
+            target_format,
+            front_face_cw,
+            max_msaa,
+            max_anisotropy,
         ))
         .expect("failed to open GPU device")
     }
@@ -748,6 +771,28 @@ impl KrGpu {
         target_format: wgpu::TextureFormat,
         front_face_cw: bool,
         max_msaa: u32,
+    ) -> Result<Self, String> {
+        let default_aniso = if cfg!(target_os = "macos") || max_msaa <= 1 {
+            4
+        } else {
+            8
+        };
+        Self::from_adapter_async_with_quality(
+            adapter,
+            target_format,
+            front_face_cw,
+            max_msaa,
+            default_aniso,
+        )
+        .await
+    }
+
+    pub async fn from_adapter_async_with_quality(
+        adapter: &wgpu::Adapter,
+        target_format: wgpu::TextureFormat,
+        front_face_cw: bool,
+        max_msaa: u32,
+        max_anisotropy: u16,
     ) -> Result<Self, String> {
         let required_limits = if cfg!(target_arch = "wasm32") {
             wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
@@ -875,6 +920,11 @@ impl KrGpu {
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
+        let anisotropy_clamp = if supports_anisotropy {
+            max_anisotropy.clamp(1, 16)
+        } else {
+            1
+        };
 
         let no_bias = wgpu::DepthBiasState::default();
         // Reverse-Z (`GreaterEqual`, near=1.0, far=0.0): positive bias pulls projected surface
@@ -1227,7 +1277,7 @@ impl KrGpu {
             queue,
             target_format,
             msaa_samples,
-            supports_anisotropy,
+            anisotropy_clamp,
             uniform_align,
             frame_buf,
             preview_frame_staging,
@@ -1873,7 +1923,7 @@ impl KrGpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             lod_min_clamp: 0.0,
             lod_max_clamp: 16.0,
-            anisotropy_clamp: if self.supports_anisotropy { 16 } else { 1 },
+            anisotropy_clamp: self.anisotropy_clamp,
             ..Default::default()
         })
     }

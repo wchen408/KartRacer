@@ -83,9 +83,30 @@ pub(crate) fn resolve_web_balanced_cap(
     (2400, 1800)
 }
 
+/// Resolves the sampler anisotropic filtering clamp (`anisotropy_clamp`).
+///
+/// Racing views look down the road at grazing angles across ~45% of the screen, where `16x` AF
+/// forces up to 16 trilinear TMU taps per fragment. Capping macOS, AMD, WebGL2, and `1x` MSAA
+/// profiles at `4x` AF cuts grazing-angle texture bandwidth up to 4x while keeping road markings
+/// sharp; high-bandwidth desktop WebGPU (`4x` MSAA) uses `8x` AF (half the worst-case taps of
+/// `16x` with virtually indistinguishable sharpness).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn resolve_web_anisotropy(
+    is_webgl2: bool,
+    is_macos: bool,
+    is_amd: bool,
+    max_msaa: u32,
+) -> u16 {
+    if is_webgl2 || is_macos || is_amd || max_msaa <= 1 {
+        4
+    } else {
+        8
+    }
+}
+
 #[cfg(test)]
 mod msaa_tests {
-    use super::{resolve_web_balanced_cap, resolve_web_msaa_samples};
+    use super::{resolve_web_anisotropy, resolve_web_balanced_cap, resolve_web_msaa_samples};
 
     #[test]
     fn explicit_overrides_always_win() {
@@ -127,6 +148,16 @@ mod msaa_tests {
         assert_eq!(resolve_web_balanced_cap(false, false, true), (2400, 1800));
         assert_eq!(resolve_web_balanced_cap(false, false, false), (2400, 1800));
         assert_eq!(resolve_web_balanced_cap(true, false, false), (1600, 1200));
+    }
+
+    #[test]
+    fn anisotropy_cap_scales_for_macos_amd_webgl2_and_desktop() {
+        assert_eq!(resolve_web_anisotropy(false, true, true, 1), 4);
+        assert_eq!(resolve_web_anisotropy(false, true, false, 4), 4);
+        assert_eq!(resolve_web_anisotropy(true, false, false, 4), 4);
+        assert_eq!(resolve_web_anisotropy(false, false, true, 4), 4);
+        assert_eq!(resolve_web_anisotropy(false, false, false, 1), 4);
+        assert_eq!(resolve_web_anisotropy(false, false, false, 4), 8);
     }
 }
 
@@ -476,6 +507,7 @@ mod wasm_app {
         adapter_driver_info: String,
         gl_diag_json: Option<String>,
         msaa: u32,
+        aniso: u16,
         w: u32,
         h: u32,
         raw_w: u32,
@@ -855,7 +887,7 @@ mod wasm_app {
             }
             let gl_field = t.gl_diag_json.as_deref().unwrap_or("null");
             let out = format!(
-                "{{\"backend\":{},\"adapter\":{{\"name\":{},\"type\":{},\"driver\":{},\"driverInfo\":{}}},\"gl\":{},\"msaa\":{},\"w\":{},\"h\":{},\"rawW\":{},\"rawH\":{},\"scale\":{},\"fpsMode\":{},\"menuOpen\":{},\"track\":{},\"mode\":{},\"fps\":{:.1},\"pacerHz\":{},\"displayHz\":{},\"displayPeriodMs\":{:.3},\"rpf\":{},\"rafTs\":{},\"workMs\":{:.2},\"rendered\":{},\"skipped\":{},\"clock\":{{\"stalls\":{},\"reanchors\":{},\"switches\":{},\"dups\":{},\"multi\":{}}},\"maxStepUs\":{},\"maxAcqUs\":{},\"maxRenUs\":{},\"maxPresUs\":{},\"maxPumpUs\":{},\"resizes\":{},\"outdated\":{},\"timeouts\":{},\"net\":{{\"ws\":{},\"rttMs\":{},\"syncHz\":{}}}}}",
+                "{{\"backend\":{},\"adapter\":{{\"name\":{},\"type\":{},\"driver\":{},\"driverInfo\":{}}},\"gl\":{},\"msaa\":{},\"aniso\":{},\"w\":{},\"h\":{},\"rawW\":{},\"rawH\":{},\"scale\":{},\"fpsMode\":{},\"menuOpen\":{},\"track\":{},\"mode\":{},\"fps\":{:.1},\"pacerHz\":{},\"displayHz\":{},\"displayPeriodMs\":{:.3},\"rpf\":{},\"rafTs\":{},\"workMs\":{:.2},\"rendered\":{},\"skipped\":{},\"clock\":{{\"stalls\":{},\"reanchors\":{},\"switches\":{},\"dups\":{},\"multi\":{}}},\"maxStepUs\":{},\"maxAcqUs\":{},\"maxRenUs\":{},\"maxPresUs\":{},\"maxPumpUs\":{},\"resizes\":{},\"outdated\":{},\"timeouts\":{},\"net\":{{\"ws\":{},\"rttMs\":{},\"syncHz\":{}}}}}",
                 json_escape(t.backend),
                 json_escape(&t.adapter_name),
                 json_escape(t.adapter_type),
@@ -863,6 +895,7 @@ mod wasm_app {
                 json_escape(&t.adapter_driver_info),
                 gl_field,
                 t.msaa,
+                t.aniso,
                 t.w,
                 t.h,
                 t.raw_w,
@@ -2886,8 +2919,26 @@ mod wasm_app {
             &adapter_info.driver_info,
             extra_gpu_info.as_deref(),
         );
-        let gpu =
-            KrGpu::from_adapter_async_with_msaa(&adapter, target_format, false, max_msaa).await?;
+        let is_macos_hint = probe_gpu_vendor
+            || requested_msaa == 0
+            || adapter_info.backend == wgpu::Backend::Metal
+            || extra_gpu_info
+                .as_deref()
+                .is_some_and(|s| s.to_ascii_lowercase().contains("apple"));
+        let max_aniso = super::resolve_web_anisotropy(
+            backend_name != "WebGPU",
+            is_macos_hint,
+            is_amd_gpu,
+            max_msaa,
+        );
+        let gpu = KrGpu::from_adapter_async_with_quality(
+            &adapter,
+            target_format,
+            false,
+            max_msaa,
+            max_aniso,
+        )
+        .await?;
         gpu.device.on_uncaptured_error(Arc::new(|err| {
             web_sys::console::error_1(&JsValue::from_str(&format!("kr-web GPU uncaptured error: {err}")));
         }));
@@ -4645,6 +4696,7 @@ mod wasm_app {
                     t.ready = true;
                     t.backend = self.backend_name;
                     t.msaa = gpu.msaa_samples;
+                    t.aniso = gpu.anisotropy_clamp;
                     t.w = cfg.width;
                     t.h = cfg.height;
                     t.raw_w = self.raw_size.0;

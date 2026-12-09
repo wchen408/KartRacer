@@ -2157,7 +2157,18 @@ impl ApplicationHandler<AppEvent> for App {
             adapter_info.vendor,
             &adapter_info.name,
         );
-        let gpu = KrGpu::from_adapter_with_msaa(&adapter, format, false, target_msaa);
+        let target_aniso: u16 = if cfg!(target_os = "macos") || target_msaa <= 1 {
+            4
+        } else {
+            8
+        };
+        let gpu = KrGpu::from_adapter_with_quality(
+            &adapter,
+            format,
+            false,
+            target_msaa,
+            target_aniso,
+        );
         // Hardware display sync (`AutoVsync` / `Fifo` — or `Mailbox` when exposed by GPU driver)
         // eliminates rolling-shutter scanline tearing and macOS CAMetalLayer 15ms drawable stalls.
         // Only select `Immediate` when explicitly requested via `--uncapped` / `--present immediate`.

@@ -33,11 +33,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf76";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf76";
-import { i18n } from "./i18n.js?v=20261207-obf76";
+} from "./pkg/kr_web.js?v=20261207-obf77";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf77";
+import { i18n } from "./i18n.js?v=20261207-obf77";
 
-const BUILD_VERSION = "20261207-obf76";
+const BUILD_VERSION = "20261207-obf77";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -1627,6 +1627,7 @@ if (diagEnabled) {
         adapter: rust?.adapter || null,
         webgl2: rust?.gl || null,
         msaa: rust?.msaa || 0,
+        aniso: rust?.aniso || 0,
         renderScale: rust?.scale || "",
       },
       latest: last || null,
@@ -1731,7 +1732,7 @@ if (diagEnabled) {
     const netStr = rust.net?.ws ? `ws=${rust.net.rttMs}ms/${rust.net.syncHz}Hz` : "ws=off";
 
     lines.push(
-      `GPU  ${rust.backend}${glPref} MSAA=${rust.msaa} ${rust.w}x${rust.h} (raw ${rust.rawW}x${rust.rawH} ${rust.scale}) | ${String(gpuLabel).slice(0, 68)}`,
+      `GPU  ${rust.backend}${glPref} MSAA=${rust.msaa} AF=${rust.aniso || 1}x ${rust.w}x${rust.h} (raw ${rust.rawW}x${rust.rawH} ${rust.scale}) | ${String(gpuLabel).slice(0, 68)}`,
     );
     lines.push(
       `PACE ${rust.fps} FPS | tgt=${rust.pacerHz || "?"}Hz disp=${rust.displayHz || "?"}Hz (${rust.displayPeriodMs || 0}ms /${rust.rpf || 1} ${rust.fpsMode} rafTs=${rust.rafTs ? 1 : 0}) | ren=${rust.rendered} skip=${rust.skipped} multi=${clk.multi || 0}`,
