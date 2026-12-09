@@ -4,6 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use kr_game::{
     GameMode, KartCatalog, RaceConfig, RaceEvent, RacePhase, RaceWorld, RemoteKartConfig, TeamId,
 };
@@ -30,7 +35,7 @@ use kr_ui::stage_flow::{InputState, KartRiderSession, PodiumAction};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
@@ -57,6 +62,281 @@ fn lock_macos_window_aspect_ratio(window: &Window, aspect_w: f64, aspect_h: f64)
 
 #[cfg(not(target_os = "macos"))]
 fn lock_macos_window_aspect_ratio(_window: &Window, _aspect_w: f64, _aspect_h: f64) {}
+
+/// Custom `winit` event fired by macOS `CVDisplayLink` on each hardware VBlank so the main
+/// AppKit run loop stays unblocked (~15.8 ms/frame) for instant steering/drift input delivery
+/// instead of sleeping inside `-[CAMetalLayer nextDrawable]`.
+#[derive(Clone, Copy, Debug)]
+enum AppEvent {
+    #[cfg(target_os = "macos")]
+    VSync {
+        host_time_ms: f64,
+        refresh_period_ms: f64,
+    },
+}
+
+#[cfg(target_os = "macos")]
+mod macos_display_link {
+    use super::*;
+
+    #[repr(C)]
+    struct CVTimeStamp {
+        version: u32,
+        video_time_scale: i32,
+        video_time: i64,
+        host_time: u64,
+        rate_scalar: f64,
+        video_refresh_period: i64,
+        smpte_time: [u8; 24],
+        flags: u64,
+        reserved: u64,
+    }
+
+    #[repr(C)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    type CVDisplayLinkRef = *mut c_void;
+    type CVDisplayLinkOutputCallback = extern "C" fn(
+        display_link: CVDisplayLinkRef,
+        in_now: *const CVTimeStamp,
+        in_output_time: *const CVTimeStamp,
+        flags_in: u64,
+        flags_out: *mut u64,
+        user_info: *mut c_void,
+    ) -> i32;
+
+    #[link(name = "CoreVideo", kind = "framework")]
+    unsafe extern "C" {
+        fn CVDisplayLinkCreateWithActiveCGDisplays(out: *mut CVDisplayLinkRef) -> i32;
+        fn CVDisplayLinkSetCurrentCGDisplay(link: CVDisplayLinkRef, display_id: u32) -> i32;
+        fn CVDisplayLinkSetOutputCallback(
+            link: CVDisplayLinkRef,
+            cb: CVDisplayLinkOutputCallback,
+            user_info: *mut c_void,
+        ) -> i32;
+        fn CVDisplayLinkStart(link: CVDisplayLinkRef) -> i32;
+        fn CVDisplayLinkStop(link: CVDisplayLinkRef) -> i32;
+        fn CVDisplayLinkRelease(link: CVDisplayLinkRef);
+    }
+
+    unsafe extern "C" {
+        fn mach_absolute_time() -> u64;
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+    }
+
+    struct DisplayLinkCtx {
+        proxy: EventLoopProxy<AppEvent>,
+        pending: Arc<AtomicBool>,
+        t0_mach: u64,
+        numer: u64,
+        denom: u64,
+    }
+
+    impl DisplayLinkCtx {
+        #[inline]
+        fn mach_to_ms(&self, mach_ticks: u64) -> f64 {
+            let delta = mach_ticks.saturating_sub(self.t0_mach) as u128;
+            let ns = (delta * self.numer as u128) / self.denom.max(1) as u128;
+            ns as f64 / 1_000_000.0
+        }
+    }
+
+    extern "C" fn output_callback(
+        _link: CVDisplayLinkRef,
+        in_now: *const CVTimeStamp,
+        in_output_time: *const CVTimeStamp,
+        _flags_in: u64,
+        _flags_out: *mut u64,
+        user_info: *mut c_void,
+    ) -> i32 {
+        if user_info.is_null() {
+            return 0;
+        }
+        // SAFETY: `user_info` points to a live `DisplayLinkCtx` owned by `MacDisplayLink`
+        // and only freed in `Drop` AFTER `CVDisplayLinkStop` returns.
+        let ctx = unsafe { &*(user_info as *const DisplayLinkCtx) };
+        if ctx.pending.swap(true, Ordering::AcqRel) {
+            // Main thread hasn't consumed the previous VSync yet (e.g. during track load); coalesce.
+            return 0;
+        }
+        let host_ticks = unsafe {
+            if !in_now.is_null() && (*in_now).host_time > 0 {
+                (*in_now).host_time
+            } else {
+                mach_absolute_time()
+            }
+        };
+        let host_time_ms = ctx.mach_to_ms(host_ticks);
+        let refresh_period_ms = unsafe {
+            if !in_output_time.is_null()
+                && (*in_output_time).video_time_scale > 0
+                && (*in_output_time).video_refresh_period > 0
+            {
+                ((*in_output_time).video_refresh_period as f64 * 1000.0)
+                    / ((*in_output_time).video_time_scale as f64)
+            } else {
+                0.0
+            }
+        };
+        if ctx
+            .proxy
+            .send_event(AppEvent::VSync {
+                host_time_ms,
+                refresh_period_ms,
+            })
+            .is_err()
+        {
+            ctx.pending.store(false, Ordering::Release);
+        }
+        0
+    }
+
+    fn window_display_id(window: &Window) -> Option<u32> {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_app_kit::NSView;
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let handle = window.window_handle().ok()?;
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return None;
+        };
+        unsafe {
+            let view = &*(appkit.ns_view.as_ptr() as *const NSView);
+            let ns_window = view.window()?;
+            let screen: *mut AnyObject = msg_send![&*ns_window, screen];
+            if screen.is_null() {
+                return None;
+            }
+            let desc: *mut AnyObject = msg_send![screen, deviceDescription];
+            if desc.is_null() {
+                return None;
+            }
+            let key: *mut AnyObject =
+                msg_send![class!(NSString), stringWithUTF8String: c"NSScreenNumber".as_ptr()];
+            if key.is_null() {
+                return None;
+            }
+            let num: *mut AnyObject = msg_send![desc, objectForKey: key];
+            if num.is_null() {
+                return None;
+            }
+            let display_id: u32 = msg_send![num, unsignedIntValue];
+            (display_id != 0).then_some(display_id)
+        }
+    }
+
+    pub struct MacDisplayLink {
+        link: CVDisplayLinkRef,
+        ctx_ptr: *mut DisplayLinkCtx,
+        pending: Arc<AtomicBool>,
+        current_display_id: u32,
+        t0_mach: u64,
+        numer: u64,
+        denom: u64,
+    }
+
+    impl MacDisplayLink {
+        pub fn start(window: &Window, proxy: EventLoopProxy<AppEvent>) -> Option<Self> {
+            let mut tb = MachTimebaseInfo { numer: 1, denom: 1 };
+            unsafe {
+                mach_timebase_info(&mut tb);
+            }
+            let numer = (tb.numer as u64).max(1);
+            let denom = (tb.denom as u64).max(1);
+            let t0_mach = unsafe { mach_absolute_time() };
+            let pending = Arc::new(AtomicBool::new(false));
+            let ctx = Box::new(DisplayLinkCtx {
+                proxy,
+                pending: Arc::clone(&pending),
+                t0_mach,
+                numer,
+                denom,
+            });
+            let ctx_ptr = Box::into_raw(ctx);
+
+            let mut link: CVDisplayLinkRef = std::ptr::null_mut();
+            let rc_create = unsafe { CVDisplayLinkCreateWithActiveCGDisplays(&mut link) };
+            if rc_create != 0 || link.is_null() {
+                unsafe {
+                    drop(Box::from_raw(ctx_ptr));
+                }
+                return None;
+            }
+            let mut current_display_id = 0u32;
+            if let Some(did) = window_display_id(window) {
+                unsafe {
+                    if CVDisplayLinkSetCurrentCGDisplay(link, did) == 0 {
+                        current_display_id = did;
+                    }
+                }
+            }
+            let rc_cb = unsafe {
+                CVDisplayLinkSetOutputCallback(link, output_callback, ctx_ptr as *mut c_void)
+            };
+            let rc_start = if rc_cb == 0 {
+                unsafe { CVDisplayLinkStart(link) }
+            } else {
+                rc_cb
+            };
+            if rc_start != 0 {
+                unsafe {
+                    CVDisplayLinkRelease(link);
+                    drop(Box::from_raw(ctx_ptr));
+                }
+                return None;
+            }
+            Some(Self {
+                link,
+                ctx_ptr,
+                pending,
+                current_display_id,
+                t0_mach,
+                numer,
+                denom,
+            })
+        }
+
+        pub fn clear_pending(&self) {
+            self.pending.store(false, Ordering::Release);
+        }
+
+        /// Returns current monotonic time in milliseconds in the exact same `t0_mach` epoch as
+        /// `AppEvent::VSync::host_time_ms` (used for expose/resize fallback redraws).
+        pub fn now_ms(&self) -> f64 {
+            let delta = unsafe { mach_absolute_time() }.saturating_sub(self.t0_mach) as u128;
+            let ns = (delta * self.numer as u128) / self.denom as u128;
+            ns as f64 / 1_000_000.0
+        }
+
+        /// Re-binds the `CVDisplayLink` oscillator whenever the window moves onto a different monitor.
+        pub fn sync_screen(&mut self, window: &Window) -> bool {
+            if let Some(did) = window_display_id(window) {
+                if did != self.current_display_id {
+                    let rc = unsafe { CVDisplayLinkSetCurrentCGDisplay(self.link, did) };
+                    if rc == 0 {
+                        self.current_display_id = did;
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    impl Drop for MacDisplayLink {
+        fn drop(&mut self) {
+            unsafe {
+                CVDisplayLinkStop(self.link);
+                CVDisplayLinkRelease(self.link);
+                drop(Box::from_raw(self.ctx_ptr));
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PresentPref {
@@ -497,6 +777,12 @@ struct App {
     display_clock: DisplayClock,
     substep_accum: SubstepAccumulator,
     last_monitor_mhz: Option<u32>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    event_proxy: EventLoopProxy<AppEvent>,
+    #[cfg(target_os = "macos")]
+    display_link: Option<macos_display_link::MacDisplayLink>,
+    #[cfg(target_os = "macos")]
+    pending_vsync_ms: Option<f64>,
     fps_window_start: Instant,
     fps_window_frames: u32,
     ema_work_ms: f32,
@@ -1806,7 +2092,28 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<AppEvent> for App {
+    #[cfg(target_os = "macos")]
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
+        let AppEvent::VSync {
+            host_time_ms,
+            refresh_period_ms,
+        } = event;
+        if let Some(ref dl) = self.display_link {
+            dl.clear_pending();
+        }
+        if (2.5..=45.0).contains(&refresh_period_ms) {
+            let cur = self.display_clock.period_ms().unwrap_or(0.0);
+            if cur <= 0.0 || (cur - refresh_period_ms).abs() > 0.5 {
+                self.display_clock.seed_period_ms(refresh_period_ms);
+            }
+        }
+        self.pending_vsync_ms = Some(host_time_ms);
+        if let Some(ref w) = self.window {
+            w.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -1955,6 +2262,19 @@ impl ApplicationHandler for App {
         self.clock_epoch = now;
         self.display_clock.reanchor();
         self.substep_accum.reset();
+        #[cfg(target_os = "macos")]
+        {
+            let use_dl = matches!(
+                self.active_present_mode,
+                wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
+            ) && (self.target_fps == 0 || self.target_fps >= 58);
+            self.pending_vsync_ms = None;
+            self.display_link = if use_dl {
+                macos_display_link::MacDisplayLink::start(&window, self.event_proxy.clone())
+            } else {
+                None
+            };
+        }
         self.gpu = Some(gpu);
         self.session = Some(session);
         self.surface = Some(surface);
@@ -1969,8 +2289,14 @@ impl ApplicationHandler for App {
         if let Some(ref mut b) = self.bench {
             b.start = now;
         }
-        if let Some(w) = &self.window {
-            w.request_redraw();
+        #[cfg(target_os = "macos")]
+        let dl_active = self.display_link.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let dl_active = false;
+        if !dl_active {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
         }
     }
 
@@ -1982,6 +2308,10 @@ impl ApplicationHandler for App {
     ) {
         match event {
             WindowEvent::CloseRequested => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.display_link = None;
+                }
                 if let Some(mut ws) = self.ws_client.take() {
                     let _ = ws.conn.send_close();
                 }
@@ -1992,6 +2322,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(win) = &self.window {
+                    #[cfg(target_os = "macos")]
+                    if let Some(ref mut dl) = self.display_link {
+                        if dl.sync_screen(win) {
+                            self.display_clock.reanchor();
+                        }
+                    }
                     let mon_mhz = win
                         .current_monitor()
                         .and_then(|m| m.refresh_rate_millihertz());
@@ -2314,6 +2650,16 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Under CVDisplayLink pacing, ignore spurious AppKit `drawRect` redraws that
+                // arrive without a VSync token right after a freshly presented frame, so
+                // `CAImageQueue` never accumulates an extra queued drawable (+16.7 ms latency).
+                #[cfg(target_os = "macos")]
+                if self.display_link.is_some()
+                    && self.pending_vsync_ms.is_none()
+                    && self.last_tick.elapsed() < Duration::from_millis(10)
+                {
+                    return;
+                }
                 if let (Some(win), Some(sess)) = (&self.window, &self.session) {
                     let wants_ime = sess.menu.is_text_input_focused();
                     if wants_ime != self.ime_allowed {
@@ -2358,6 +2704,13 @@ impl ApplicationHandler for App {
                             let use_display_clock = is_hardware_vsync
                                 && (self.target_fps == 0 || self.target_fps >= 58);
                             let paced_us = if use_display_clock {
+                                #[cfg(target_os = "macos")]
+                                let ts_ms = if let Some(ref dl) = self.display_link {
+                                    self.pending_vsync_ms.take().unwrap_or_else(|| dl.now_ms())
+                                } else {
+                                    (tick_now - self.clock_epoch).as_secs_f64() * 1000.0
+                                };
+                                #[cfg(not(target_os = "macos"))]
                                 let ts_ms = (tick_now - self.clock_epoch).as_secs_f64() * 1000.0;
                                 let tick = self.display_clock.tick(ts_ms);
                                 (tick.refreshes > 0).then_some(tick.elapsed_us)
@@ -2570,6 +2923,10 @@ impl ApplicationHandler for App {
                                     b.poll_us.push(poll_dt_us);
                                     if b.frame_deltas_us.len() >= b.target_frames as usize {
                                         b.report_and_print("window-metal");
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            self.display_link = None;
+                                        }
                                         event_loop.exit();
                                     }
                                 }
@@ -2595,7 +2952,13 @@ impl ApplicationHandler for App {
                         wgpu::CurrentSurfaceTexture::Timeout
                         | wgpu::CurrentSurfaceTexture::Occluded => {
                             let _ = gpu.device.poll(wgpu::PollType::Poll);
-                            std::thread::sleep(Duration::from_millis(8));
+                            #[cfg(target_os = "macos")]
+                            let dl_active = self.display_link.is_some();
+                            #[cfg(not(target_os = "macos"))]
+                            let dl_active = false;
+                            if !dl_active {
+                                std::thread::sleep(Duration::from_millis(8));
+                            }
                         }
                         _ => {}
                     }
@@ -2619,6 +2982,12 @@ impl ApplicationHandler for App {
         if self.target_fps == 0 || (is_hardware_vsync && self.target_fps >= 58) {
             if is_hardware_vsync {
                 event_loop.set_control_flow(ControlFlow::Wait);
+                #[cfg(target_os = "macos")]
+                if self.display_link.is_some() {
+                    // CVDisplayLink wakes the run loop cleanly on each hardware VBlank; leave
+                    // the main thread idle between frames so keyboard/mouse input arrives immediately.
+                    return;
+                }
             } else {
                 event_loop.set_control_flow(ControlFlow::Poll);
             }
@@ -2944,7 +3313,10 @@ fn main() {
         })
     });
 
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .expect("event loop");
+    let event_proxy = event_loop.create_proxy();
     event_loop.set_control_flow(if cli.present == PresentPref::Immediate && cli.target_fps == 0 {
         ControlFlow::Poll
     } else {
@@ -2993,6 +3365,11 @@ fn main() {
         display_clock: DisplayClock::new(),
         substep_accum: SubstepAccumulator::new(),
         last_monitor_mhz: None,
+        event_proxy,
+        #[cfg(target_os = "macos")]
+        display_link: None,
+        #[cfg(target_os = "macos")]
+        pending_vsync_ms: None,
         fps_window_start: now,
         fps_window_frames: 0,
         ema_work_ms: 2.0,
