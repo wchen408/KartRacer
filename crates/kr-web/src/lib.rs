@@ -1,8 +1,6 @@
 //! WebAssembly + WebGPU / WebGL2 browser entry point for KartRider.
 //! Keeps native macOS Metal desktop builds untouched via `#[cfg(target_arch = "wasm32")]`.
 
-mod display_clock;
-
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn is_amd_gpu_adapter(
     vendor_id: u32,
@@ -26,78 +24,92 @@ pub(crate) fn is_amd_gpu_adapter(
         || extra_gpu_info.is_some_and(is_amd_str)
 }
 
-/// Resolves the effective MSAA sample count for the web client.
-///
-/// `requested` encoding passed from JS via `kr_web_set_msaa`:
-/// - `1`: explicit 1x MSAA (`?aa=1`, `?aa=0`, `?aa=off`, or macOS Retina auto-1x)
-/// - `0`: macOS non-Retina auto-detect (`auto-mac`) — drops to 1x MSAA on AMD GPUs
-///   (whose macOS DPM power states downclock during VSync idle gaps and spike 4x MSAA
-///   resolves), while keeping 4x MSAA on Apple Silicon 1x external displays
-/// - `>= 2` (typically `4`): explicit 4x MSAA (`?aa=4`, `?aa=4x`, `?aa=on`) or
-///   non-macOS default
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn resolve_web_msaa_samples(
-    requested: u32,
+pub(crate) fn is_intel_gpu_adapter(
     vendor_id: u32,
     adapter_name: &str,
     adapter_driver: &str,
     adapter_driver_info: &str,
     extra_gpu_info: Option<&str>,
+) -> bool {
+    let is_intel_str = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("intel")
+            || lower.contains("uhd graphics")
+            || lower.contains("iris")
+    };
+    vendor_id == 0x8086
+        || is_intel_str(adapter_name)
+        || is_intel_str(adapter_driver)
+        || is_intel_str(adapter_driver_info)
+        || extra_gpu_info.is_some_and(is_intel_str)
+}
+
+/// Resolves the effective MSAA sample count for the web client.
+///
+/// `requested` encoding passed from JS via `kr_web_set_msaa`:
+/// - `0`: automatic — drops to `1x` MSAA ONLY on Intel/AMD macOS GPUs (where our Intel i9 +
+///   AMD Radeon Pro 5500M Metal traces measured `ApplyBackpressure` stalls up to 10.9 ms with
+///   4x MSAA and `gpuDone` up to 31.9 ms under dual HiDPI displays). Apple Silicon Macs (whose
+///   TBDR GPUs resolve 4x MSAA in on-chip tile SRAM with `StoreOp::Discard` at 3–6 ms `gpuDone`)
+///   and Windows/Linux GPUs keep crisp `4x` MSAA.
+/// - `1`: explicit `1x` MSAA (`?aa=1`, `?aa=0`, `?aa=off`)
+/// - `>= 2` (typically `4`): explicit `4x` MSAA (`?aa=4`, `?aa=4x`, `?aa=on`)
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn resolve_web_msaa_samples(
+    requested: u32,
+    is_macos: bool,
+    is_amd: bool,
+    is_intel: bool,
 ) -> u32 {
     if requested == 1 {
         return 1;
     }
-    if requested == 0 {
-        let is_amd = is_amd_gpu_adapter(
-            vendor_id,
-            adapter_name,
-            adapter_driver,
-            adapter_driver_info,
-            extra_gpu_info,
-        );
-        return if is_amd { 1 } else { 4 };
+    if requested >= 2 {
+        return 4;
     }
-    4
+    if is_macos && (is_amd || is_intel) {
+        1
+    } else {
+        4
+    }
 }
 
 /// Resolves the default `balanced` render-resolution cap `(max_w, max_h)`.
 ///
-/// On macOS with dual/external 4K HiDPI displays (`3840x2160` + Retina = 14 MP desktop scanout),
-/// rendering at `2400x1800` (4.32 MP) overwhelms AMD Radeon Pro Metal fill-rate/bandwidth and
-/// triggers Chrome `CALayerTreeCoordinator::ApplyBackpressure::Metal` stalls (7–36 ms) and
-/// visible 33 ms CoreAnimation frame drops. Capping macOS AMD at `1600x1200` (exact 2x KartRider
-/// native `800x600`, 2.25x less pixel bandwidth) and macOS Apple Silicon/Intel at `1920x1440`
-/// eliminates those backpressure drops while preserving explicit `?scale=crisp|native|4k|1080p`.
+/// Intel/AMD macOS GPUs driving dual/external 4K HiDPI displays (measured on Intel MacBook Pro
+/// 16" + AMD Radeon Pro 5500M: `gpuDone` p50 `8.61 ms -> 4.63 ms`, `ApplyBackpressure > 5 ms`
+/// `7 -> 0` at `1600x1200`) and WebGL2 cap at `1600x1200` (exact 2x KartRider native `800x600`).
+/// Apple Silicon Macs (3–6 ms `gpuDone` at full resolution) and Windows/Linux WebGPU stay at
+/// `2400x1800`. Explicit `?scale=fast|crisp|native|4k` always overrides this cap.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn resolve_web_balanced_cap(
     is_webgl2: bool,
     is_macos: bool,
     is_amd: bool,
+    is_intel: bool,
 ) -> (u32, u32) {
-    if is_webgl2 {
-        return (1600, 1200);
+    if is_webgl2 || (is_macos && (is_amd || is_intel)) {
+        (1600, 1200)
+    } else {
+        (2400, 1800)
     }
-    if is_macos {
-        return if is_amd { (1600, 1200) } else { (1920, 1440) };
-    }
-    (2400, 1800)
 }
 
 /// Resolves the sampler anisotropic filtering clamp (`anisotropy_clamp`).
 ///
-/// Racing views look down the road at grazing angles across ~45% of the screen, where `16x` AF
-/// forces up to 16 trilinear TMU taps per fragment. Capping macOS, AMD, WebGL2, and `1x` MSAA
-/// profiles at `4x` AF cuts grazing-angle texture bandwidth up to 4x while keeping road markings
-/// sharp; high-bandwidth desktop WebGPU (`4x` MSAA) uses `8x` AF (half the worst-case taps of
-/// `16x` with virtually indistinguishable sharpness).
+/// Caps Intel/AMD macOS GPUs, AMD GPUs, WebGL2, and `1x` MSAA profiles at `4x` AF (cutting
+/// grazing-angle road TMU taps up to 4x while keeping track markings sharp). Apple Silicon Macs
+/// and high-bandwidth Windows/Linux WebGPU (`4x` MSAA) use `8x` AF.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn resolve_web_anisotropy(
     is_webgl2: bool,
     is_macos: bool,
     is_amd: bool,
+    is_intel: bool,
     max_msaa: u32,
 ) -> u16 {
-    if is_webgl2 || is_macos || is_amd || max_msaa <= 1 {
+    if is_webgl2 || (is_macos && (is_amd || is_intel)) || is_amd || max_msaa <= 1 {
         4
     } else {
         8
@@ -106,58 +118,62 @@ pub(crate) fn resolve_web_anisotropy(
 
 #[cfg(test)]
 mod msaa_tests {
-    use super::{resolve_web_anisotropy, resolve_web_balanced_cap, resolve_web_msaa_samples};
+    use super::{
+        is_amd_gpu_adapter, is_intel_gpu_adapter, resolve_web_anisotropy,
+        resolve_web_balanced_cap, resolve_web_msaa_samples,
+    };
 
     #[test]
     fn explicit_overrides_always_win() {
-        assert_eq!(resolve_web_msaa_samples(4, 0x1002, "AMD Radeon Pro 5500M", "", "", None), 4);
-        assert_eq!(resolve_web_msaa_samples(1, 0x106b, "Apple M3 Max", "", "", None), 1);
+        assert_eq!(resolve_web_msaa_samples(4, true, true, false), 4);
+        assert_eq!(resolve_web_msaa_samples(1, true, false, false), 1);
     }
 
     #[test]
-    fn auto_mac_drops_to_1x_on_amd_webgpu_and_webgl2() {
-        // PCI vendor ID
-        assert_eq!(resolve_web_msaa_samples(0, 0x1002, "", "", "", None), 1);
-        // WebGPU JS adapter.info probe (Chrome often blanks description, exposes vendor/arch)
-        assert_eq!(resolve_web_msaa_samples(0, 0, "", "", "", Some("amd gcn-5")), 1);
-        assert_eq!(resolve_web_msaa_samples(0, 0, "", "", "", Some("rdna-2")), 1);
-        // WebGL2 unmasked renderer JSON
-        assert_eq!(
-            resolve_web_msaa_samples(
-                0,
-                0,
-                "",
-                "",
-                "",
-                Some(r#"{"unmaskedVendor":"ATI Technologies Inc.","unmaskedRenderer":"AMD Radeon Pro 5500M OpenGL Engine"}"#),
-            ),
-            1
-        );
+    fn auto_msaa_cuts_only_intel_and_amd_macs_not_apple_silicon() {
+        // Intel Mac with AMD Radeon Pro (PCI ID, WebGPU adapter.info, or WebGL2 unmasked renderer)
+        assert!(is_amd_gpu_adapter(0x1002, "", "", "", None));
+        assert!(is_amd_gpu_adapter(0, "", "", "", Some("amd gcn-5")));
+        assert!(is_amd_gpu_adapter(0, "", "", "", Some("rdna-2")));
+        assert!(is_amd_gpu_adapter(
+            0,
+            "",
+            "",
+            "",
+            Some(r#"{"unmaskedVendor":"ATI Technologies Inc.","unmaskedRenderer":"AMD Radeon Pro 5500M OpenGL Engine"}"#),
+        ));
+        assert!(is_intel_gpu_adapter(0x8086, "", "", "", None));
+        assert!(is_intel_gpu_adapter(0, "", "", "", Some("intel uhd graphics 630")));
+
+        // Intel/AMD Mac drops to 1x MSAA
+        assert_eq!(resolve_web_msaa_samples(0, true, true, false), 1);
+        assert_eq!(resolve_web_msaa_samples(0, true, false, true), 1);
+        // Apple Silicon Mac (Retina or external 4K) keeps 4x MSAA
+        assert_eq!(resolve_web_msaa_samples(0, true, false, false), 4);
+        // Windows/Linux keep 4x MSAA (even on AMD/Intel discrete/desktop)
+        assert_eq!(resolve_web_msaa_samples(0, false, true, false), 4);
+        assert_eq!(resolve_web_msaa_samples(0, false, false, false), 4);
     }
 
     #[test]
-    fn auto_mac_keeps_4x_on_apple_silicon_1x_display() {
-        assert_eq!(resolve_web_msaa_samples(0, 0x106b, "Apple M2 Pro", "", "", Some("apple metal-3")), 4);
-        assert_eq!(resolve_web_msaa_samples(0, 0, "", "", "", Some("apple common-3")), 4);
+    fn balanced_scale_cap_keeps_apple_silicon_full_and_caps_legacy_mac_and_webgl2() {
+        assert_eq!(resolve_web_balanced_cap(false, true, true, false), (1600, 1200));
+        assert_eq!(resolve_web_balanced_cap(false, true, false, true), (1600, 1200));
+        assert_eq!(resolve_web_balanced_cap(false, true, false, false), (2400, 1800));
+        assert_eq!(resolve_web_balanced_cap(false, false, true, false), (2400, 1800));
+        assert_eq!(resolve_web_balanced_cap(false, false, false, false), (2400, 1800));
+        assert_eq!(resolve_web_balanced_cap(true, false, false, false), (1600, 1200));
     }
 
     #[test]
-    fn balanced_scale_cap_adapts_for_macos_amd_and_external_4k() {
-        assert_eq!(resolve_web_balanced_cap(false, true, true), (1600, 1200));
-        assert_eq!(resolve_web_balanced_cap(false, true, false), (1920, 1440));
-        assert_eq!(resolve_web_balanced_cap(false, false, true), (2400, 1800));
-        assert_eq!(resolve_web_balanced_cap(false, false, false), (2400, 1800));
-        assert_eq!(resolve_web_balanced_cap(true, false, false), (1600, 1200));
-    }
-
-    #[test]
-    fn anisotropy_cap_scales_for_macos_amd_webgl2_and_desktop() {
-        assert_eq!(resolve_web_anisotropy(false, true, true, 1), 4);
-        assert_eq!(resolve_web_anisotropy(false, true, false, 4), 4);
-        assert_eq!(resolve_web_anisotropy(true, false, false, 4), 4);
-        assert_eq!(resolve_web_anisotropy(false, false, true, 4), 4);
-        assert_eq!(resolve_web_anisotropy(false, false, false, 1), 4);
-        assert_eq!(resolve_web_anisotropy(false, false, false, 4), 8);
+    fn anisotropy_cap_scales_for_legacy_mac_amd_webgl2_and_apple_silicon() {
+        assert_eq!(resolve_web_anisotropy(false, true, true, false, 1), 4);
+        assert_eq!(resolve_web_anisotropy(false, true, false, true, 1), 4);
+        assert_eq!(resolve_web_anisotropy(false, true, false, false, 4), 8);
+        assert_eq!(resolve_web_anisotropy(true, true, false, false, 4), 4);
+        assert_eq!(resolve_web_anisotropy(false, false, true, false, 4), 4);
+        assert_eq!(resolve_web_anisotropy(false, false, false, false, 1), 4);
+        assert_eq!(resolve_web_anisotropy(false, false, false, false, 4), 8);
     }
 }
 
@@ -393,7 +409,7 @@ mod wasm_app {
         )
     }
 
-    use super::display_clock::{DisplayClock, FrameDivider};
+    use kr_game::display_clock::{DisplayClock, FrameDivider};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FpsMode {
@@ -454,7 +470,6 @@ mod wasm_app {
     enum RenderScale {
         Fast,
         Balanced,
-        BalancedMac,
         Crisp,
         Native,
     }
@@ -463,7 +478,6 @@ mod wasm_app {
         fn parse(s: &str) -> Self {
             match s.trim().to_ascii_lowercase().as_str() {
                 "fast" | "720p" | "perf" => Self::Fast,
-                "balanced-mac" | "mac" => Self::BalancedMac,
                 "crisp" | "1440p" | "high" => Self::Crisp,
                 "native" | "4k" | "retina" | "ultra" => Self::Native,
                 _ => Self::Balanced,
@@ -474,17 +488,25 @@ mod wasm_app {
             match self {
                 Self::Fast => "fast",
                 Self::Balanced => "balanced",
-                Self::BalancedMac => "balanced-mac",
                 Self::Crisp => "crisp",
                 Self::Native => "native",
             }
         }
 
-        fn cap_dimensions(self, raw_w: u32, raw_h: u32, is_webgl2: bool, is_amd: bool) -> (u32, u32) {
+        fn cap_dimensions(
+            self,
+            raw_w: u32,
+            raw_h: u32,
+            is_webgl2: bool,
+            is_macos: bool,
+            is_amd: bool,
+            is_intel: bool,
+        ) -> (u32, u32) {
             let (max_w, max_h) = match self {
                 Self::Fast => (1200u32, 900u32),
-                Self::BalancedMac => super::resolve_web_balanced_cap(is_webgl2, true, is_amd),
-                Self::Balanced => super::resolve_web_balanced_cap(is_webgl2, false, is_amd),
+                Self::Balanced => {
+                    super::resolve_web_balanced_cap(is_webgl2, is_macos, is_amd, is_intel)
+                }
                 Self::Crisp => (2880u32, 2160u32),
                 Self::Native => (3840u32, 2880u32),
             };
@@ -561,14 +583,14 @@ mod wasm_app {
         static AUDIO_MIX_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
         static AUDIO_OUT_L: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
         static AUDIO_OUT_R: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-        static AUDIO_PUMP_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static FETCH_PACKS_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static FETCH_PREVIEWS_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static FETCH_GHOST_FN: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
         static INITIAL_PROFILE: RefCell<Option<kr_store::PlayerProfile>> = const { RefCell::new(None) };
         static INITIAL_LANG: RefCell<String> = RefCell::new(String::from("zh-CN"));
         static SESSION_BLOCKED_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
-        static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(4) };
+        static HOST_IS_MACOS: Cell<bool> = const { Cell::new(false) };
+        static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(0) };
         static LAST_RAF_TS_MS: Cell<f64> = const { Cell::new(0.0) };
         static PERF_TELEMETRY: RefCell<PerfTelemetry> = RefCell::new(PerfTelemetry::default());
     }
@@ -862,6 +884,11 @@ mod wasm_app {
     }
 
     #[wasm_bindgen]
+    pub fn kr_web_set_host_os(is_macos: bool) {
+        HOST_IS_MACOS.with(|c| c.set(is_macos));
+    }
+
+    #[wasm_bindgen]
     pub fn kr_web_set_msaa(max_samples: u32) {
         let normalized = match max_samples {
             0 => 0,
@@ -946,24 +973,13 @@ mod wasm_app {
 
     #[wasm_bindgen]
     pub fn kr_web_bind_host(
-        pump_audio: js_sys::Function,
         fetch_packs: js_sys::Function,
         fetch_previews: js_sys::Function,
         fetch_ghost: js_sys::Function,
     ) {
-        AUDIO_PUMP_FN.with(|c| *c.borrow_mut() = Some(pump_audio));
         FETCH_PACKS_FN.with(|c| *c.borrow_mut() = Some(fetch_packs));
         FETCH_PREVIEWS_FN.with(|c| *c.borrow_mut() = Some(fetch_previews));
         FETCH_GHOST_FN.with(|c| *c.borrow_mut() = Some(fetch_ghost));
-    }
-
-    #[allow(dead_code)]
-    fn pump_web_audio() {
-        AUDIO_PUMP_FN.with(|cell| {
-            if let Some(ref func) = *cell.borrow() {
-                let _ = func.call0(&JsValue::UNDEFINED);
-            }
-        });
     }
 
     const COUNTDOWN_SFX_TAG: u8 = 1;
@@ -1625,8 +1641,8 @@ mod wasm_app {
 
             let render_scale = RenderScale::parse(scale_mode);
             let fps_mode = FpsMode::parse(fps_mode);
-            let is_mac_scale = render_scale == RenderScale::BalancedMac;
-            let (init_w, init_h) = render_scale.cap_dimensions(raw_w, raw_h, false, false);
+            let is_macos = HOST_IS_MACOS.with(|c| c.get());
+            let (init_w, init_h) = render_scale.cap_dimensions(raw_w, raw_h, false, is_macos, false, false);
             canvas_target.set_size(init_w, init_h);
 
             let gpu_pref_s = gpu_pref.to_string();
@@ -1639,8 +1655,9 @@ mod wasm_app {
                 pending_size: (init_w, init_h),
                 fps_mode,
                 render_scale,
+                is_macos,
                 is_amd_gpu: false,
-                viz_drain_skip_pending: false,
+                is_intel_gpu: false,
                 raf_pending: false,
                 canvas_target,
                 on_status: on_status.clone(),
@@ -1705,7 +1722,7 @@ mod wasm_app {
                     cfg_for_init,
                     gpu_pref_s,
                     (init_w, init_h),
-                    is_mac_scale,
+                    is_macos,
                 )
                 .await;
                 send_web_event(WebEvent::SessionReady(res));
@@ -2617,6 +2634,7 @@ mod wasm_app {
         adapter_driver_info: String,
         gl_diag_json: Option<String>,
         is_amd_gpu: bool,
+        is_intel_gpu: bool,
     }
 
     enum WebEvent {
@@ -2697,8 +2715,9 @@ mod wasm_app {
         pending_size: (u32, u32),
         fps_mode: FpsMode,
         render_scale: RenderScale,
+        is_macos: bool,
         is_amd_gpu: bool,
-        viz_drain_skip_pending: bool,
+        is_intel_gpu: bool,
         raf_pending: bool,
         canvas_target: CanvasSurfaceTarget,
         on_status: js_sys::Function,
@@ -2857,7 +2876,7 @@ mod wasm_app {
         cfg: RaceConfig,
         gpu_pref: String,
         fallback_size: (u32, u32),
-        probe_gpu_vendor: bool,
+        is_macos: bool,
     ) -> Result<ReadyBundle, String> {
         let (w, h) = fallback_size;
 
@@ -2898,7 +2917,7 @@ mod wasm_app {
         );
         let requested_msaa = REQUESTED_MAX_MSAA.with(|c| c.get());
         let mut extra_gpu_info = gl_diag_json.clone();
-        if (requested_msaa == 0 || probe_gpu_vendor)
+        if (requested_msaa == 0 || is_macos)
             && backend_name == "WebGPU"
             && extra_gpu_info.is_none()
         {
@@ -2911,24 +2930,24 @@ mod wasm_app {
             &adapter_info.driver_info,
             extra_gpu_info.as_deref(),
         );
-        let max_msaa = super::resolve_web_msaa_samples(
-            requested_msaa,
+        let is_intel_gpu = super::is_intel_gpu_adapter(
             adapter_info.vendor,
             &adapter_info.name,
             &adapter_info.driver,
             &adapter_info.driver_info,
             extra_gpu_info.as_deref(),
         );
-        let is_macos_hint = probe_gpu_vendor
-            || requested_msaa == 0
-            || adapter_info.backend == wgpu::Backend::Metal
-            || extra_gpu_info
-                .as_deref()
-                .is_some_and(|s| s.to_ascii_lowercase().contains("apple"));
+        let max_msaa = super::resolve_web_msaa_samples(
+            requested_msaa,
+            is_macos,
+            is_amd_gpu,
+            is_intel_gpu,
+        );
         let max_aniso = super::resolve_web_anisotropy(
             backend_name != "WebGPU",
-            is_macos_hint,
+            is_macos,
             is_amd_gpu,
+            is_intel_gpu,
             max_msaa,
         );
         let gpu = KrGpu::from_adapter_async_with_quality(
@@ -2972,6 +2991,7 @@ mod wasm_app {
             adapter_driver_info: adapter_info.driver_info,
             gl_diag_json,
             is_amd_gpu,
+            is_intel_gpu,
         })
     }
 
@@ -4268,7 +4288,6 @@ mod wasm_app {
         fn on_display_change(&mut self) {
             self.display_clock.reset();
             self.frame_divider.reset();
-            self.viz_drain_skip_pending = true;
             let (rw, rh) = self.raw_size;
             self.apply_surface_resize(rw, rh);
         }
@@ -4279,9 +4298,14 @@ mod wasm_app {
             }
             self.raw_size = (width, height);
             let is_webgl2 = self.backend_name == "WebGL2";
-            let (w, h) = self
-                .render_scale
-                .cap_dimensions(width, height, is_webgl2, self.is_amd_gpu);
+            let (w, h) = self.render_scale.cap_dimensions(
+                width,
+                height,
+                is_webgl2,
+                self.is_macos,
+                self.is_amd_gpu,
+                self.is_intel_gpu,
+            );
             self.pending_size = (w, h);
             if let (Some(gpu), Some(surface), Some(cfg), Some(sess)) = (
                 &self.gpu,
@@ -4301,7 +4325,6 @@ mod wasm_app {
                     self.depth_view = Some(dt.create_view(&wgpu::TextureViewDescriptor::default()));
                     gpu.ensure_blur_target(w, h);
                     sess.camera.aspect = CLASSIC_ASPECT;
-                    self.viz_drain_skip_pending = true;
                 }
             }
         }
@@ -4443,24 +4466,6 @@ mod wasm_app {
                 paced_us
             };
             self.accum_us = self.accum_us.saturating_add(paced_us);
-            if self.viz_drain_skip_pending
-                && self.backend_name == "WebGPU"
-                && self.fps_mode != FpsMode::Unlocked
-                && refreshes_per_frame == 1
-                && self.warm_frames_remaining == 0
-                && !self.initial_boot_ready_pending
-            {
-                // Intentionally skip 1 OffscreenCanvas WebGPU present after track load, resize, or
-                // cross-display drag so Chrome's Viz SurfaceAggregator drains any stale queued
-                // frame and snaps back onto same-VSync draw (-16.7 ms input-to-scanout latency).
-                // `accum_us` retains `paced_us` and `self.input` keeps pending key transitions.
-                self.viz_drain_skip_pending = false;
-                PERF_TELEMETRY.with(|c| {
-                    let mut t = c.borrow_mut();
-                    t.skipped_frames = t.skipped_frames.saturating_add(1);
-                });
-                return;
-            }
             let sim_steps = self.accum_us / 2_000;
             let sim_dt_ms = (sim_steps * 2).min(100) as u32;
             self.accum_us %= 2_000;
@@ -4626,7 +4631,6 @@ mod wasm_app {
                                 if self.race_transition.is_none() {
                                     begin_post_load_clock_calibration();
                                 }
-                                self.viz_drain_skip_pending = true;
                             }
                         }
 
@@ -4818,6 +4822,7 @@ mod wasm_app {
                     self.session = Some(ready.session);
                     self.backend_name = ready.backend_name;
                     self.is_amd_gpu = ready.is_amd_gpu;
+                    self.is_intel_gpu = ready.is_intel_gpu;
                     PERF_TELEMETRY.with(|c| {
                         let mut t = c.borrow_mut();
                         t.adapter_name = ready.adapter_name;

@@ -1,6 +1,6 @@
 pub mod bml_hud;
 pub mod cjk_font;
-pub mod display_clock;
+pub use kr_game::display_clock;
 pub mod hd_hud;
 pub mod kart_names;
 pub mod menu_ui;

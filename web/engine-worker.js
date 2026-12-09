@@ -29,6 +29,7 @@ import init, {
   kr_web_set_campaign_open,
   kr_web_set_chat_focused,
   kr_web_set_diag_raf_hook,
+  kr_web_set_host_os,
   kr_web_set_input_sab,
   kr_web_set_lang,
   kr_web_set_msaa,
@@ -37,7 +38,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf77";
+} from "./pkg/kr_web.js?v=20261207-obf78";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -546,7 +547,6 @@ async function bootWorker(msg) {
     }
 
     kr_web_bind_host(
-      pumpAudioRing,
       fetchPacksForWasm,
       fetchTrackPreviewsForWasm,
       fetchTrackGhostForWasm,
@@ -665,15 +665,9 @@ async function bootWorker(msg) {
       hasExpansionManifest = true;
     } catch (_) {}
 
+    kr_web_set_host_os(Boolean(msg.isMacHost));
     kr_web_set_msaa(
-      msg.initialAa === "auto-mac"
-        ? 0
-        : msg.initialAa === "off" ||
-            msg.initialAa === "0" ||
-            msg.initialAa === "1" ||
-            msg.initialAa === "1x"
-          ? 1
-          : 4,
+      msg.initialAa === "1" ? 1 : msg.initialAa === "4" ? 4 : 0,
     );
     const equippedChar = (msg.profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = msg.profile.equippedKartFolder || "practice0";

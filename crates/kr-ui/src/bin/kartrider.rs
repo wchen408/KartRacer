@@ -794,25 +794,29 @@ struct App {
     ime_allowed: bool,
 }
 
+fn is_legacy_mac_gpu(vendor_id: u32, adapter_name: &str) -> bool {
+    let lower = adapter_name.to_ascii_lowercase();
+    let is_amd = vendor_id == 0x1002 || lower.contains("amd") || lower.contains("radeon");
+    let is_intel = vendor_id == 0x8086 || lower.contains("intel");
+    is_amd || is_intel
+}
+
 fn resolve_native_msaa_samples(
     msaa_pref: Option<u32>,
     is_macos: bool,
-    scale_factor: f64,
+    _scale_factor: f64,
     vendor_id: u32,
     adapter_name: &str,
 ) -> u32 {
     if let Some(m) = msaa_pref {
         return if m <= 1 { 1 } else { 4 };
     }
-    if is_macos {
-        let lower = adapter_name.to_ascii_lowercase();
-        let is_amd = vendor_id == 0x1002 || lower.contains("amd") || lower.contains("radeon");
-        // On macOS Retina (2x backing store = 4x native pixel density) or discrete AMD GPUs
-        // (whose AMDRadeonX6000 DPM power states downclock during VSync idle gaps, turning 4x MSAA
-        // + CbResolve into 12-15ms spikes that miss VBlank), default to crisp 1x native rendering.
-        if scale_factor >= 1.5 || is_amd {
-            return 1;
-        }
+    if is_macos && is_legacy_mac_gpu(vendor_id, adapter_name) {
+        // On Intel/AMD macOS GPUs (whose AMDRadeonX6000 DPM power states downclock during VSync
+        // idle gaps, turning 4x MSAA + CbResolve into 12-15 ms spikes), default to crisp 1x.
+        // Apple Silicon TBDR resolves 4x MSAA in on-chip tile memory (`StoreOp::Discard`) at
+        // ~3-6 ms/frame, so keep 4x MSAA enabled there.
+        return 1;
     }
     4
 }
@@ -2157,7 +2161,10 @@ impl ApplicationHandler<AppEvent> for App {
             adapter_info.vendor,
             &adapter_info.name,
         );
-        let target_aniso: u16 = if cfg!(target_os = "macos") || target_msaa <= 1 {
+        let target_aniso: u16 = if (cfg!(target_os = "macos")
+            && is_legacy_mac_gpu(adapter_info.vendor, &adapter_info.name))
+            || target_msaa <= 1
+        {
             4
         } else {
             8

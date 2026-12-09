@@ -26,6 +26,7 @@ import init, {
   kr_web_set_campaign_open,
   kr_web_set_chat_focused,
   kr_web_set_diag_raf_hook,
+  kr_web_set_host_os,
   kr_web_set_lang,
   kr_web_set_msaa,
   kr_web_set_room_modal_fields,
@@ -33,11 +34,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf77";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf77";
-import { i18n } from "./i18n.js?v=20261207-obf77";
+} from "./pkg/kr_web.js?v=20261207-obf78";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf78";
+import { i18n } from "./i18n.js?v=20261207-obf78";
 
-const BUILD_VERSION = "20261207-obf77";
+const BUILD_VERSION = "20261207-obf78";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -3362,7 +3363,7 @@ async function bootGameWithProfile(profile) {
     /Macintosh|Mac OS X/i.test(navigator.userAgent || "") ||
     navigator.platform === "MacIntel";
   const rawScaleParam = (params.get("scale") || "").trim().toLowerCase();
-  const initialScale = rawScaleParam || (isMacHost ? "balanced-mac" : "balanced");
+  const initialScale = rawScaleParam || "balanced";
   const rawFpsParam = params.get("fps");
   const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
   const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
@@ -3379,38 +3380,15 @@ async function bootGameWithProfile(profile) {
     if (rawAaParam === "4" || rawAaParam === "4x" || rawAaParam === "on") {
       return "4";
     }
-    // Default (`auto`): on macOS Retina (dpr >= 1.5) default to crisp 1x MSAA (the 2x
-    // backing store already provides 4x native pixel density and cuts GPU cost ~5x);
-    // on 1x external macOS monitors pass `auto-mac` so the engine drops to 1x on AMD GPUs
-    // while keeping 4x on Apple Silicon. Windows/Linux stay on 4x MSAA.
-    if (isMacHost) {
-      return (window.devicePixelRatio || 1) >= 1.5 ? "1" : "auto-mac";
-    }
-    return "4";
+    return "auto";
   })();
 
-  const scaleCaps = {
-    fast: [1200, 900],
-    "720p": [1200, 900],
-    perf: [1200, 900],
-    "balanced-mac": [1920, 1440],
-    mac: [1920, 1440],
-    balanced: [2400, 1800],
-    "1080p": [2400, 1800],
-    crisp: [2880, 2160],
-    "1440p": [2880, 2160],
-    high: [2880, 2160],
-    native: [3840, 2880],
-    "4k": [3840, 2880],
-    retina: [3840, 2880],
-    ultra: [3840, 2880],
-  };
-  const [capW, capH] = scaleCaps[initialScale] || [2400, 1800];
+  // Pass raw DPR-scaled canvas pixels to Rust, which is the single source of truth for
+  // resolution caps once it inspects the real GPU adapter (AMD/Intel Mac vs Apple Silicon).
   const syncCanvasBackingSize = () => {
     const [rawW, rawH] = refreshCanvasMetrics(false);
-    const scaleRatio = Math.min(1, capW / rawW, capH / rawH);
-    const targetW = Math.max(16, Math.round(rawW * scaleRatio));
-    const targetH = Math.max(16, Math.round(rawH * scaleRatio));
+    const targetW = Math.max(16, Math.round(rawW));
+    const targetH = Math.max(16, Math.round(rawH));
     if (ui.canvas.width !== targetW || ui.canvas.height !== targetH) {
       ui.canvas.width = targetW;
       ui.canvas.height = targetH;
@@ -3524,6 +3502,7 @@ async function bootGameWithProfile(profile) {
           initialFps,
           initialScale,
           initialAa,
+          isMacHost,
           corePacks: CORE_PACKS,
           rawW,
           rawH,
@@ -3547,7 +3526,6 @@ async function bootGameWithProfile(profile) {
       wasmExports = await init({ module_or_path: wasmBytes });
       wasmBytes.fill(0);
       kr_web_bind_host(
-        pumpAudioRing,
         fetchPacksForWasm,
         fetchTrackPreviewsForWasm,
         fetchTrackGhostForWasm,
@@ -3578,12 +3556,9 @@ async function bootGameWithProfile(profile) {
     } catch (_) {
       // Optional P3587 expansion manifest not present on server.
     }
+    kr_web_set_host_os(Boolean(isMacHost));
     kr_web_set_msaa(
-      initialAa === "auto-mac"
-        ? 0
-        : initialAa === "off" || initialAa === "0" || initialAa === "1" || initialAa === "1x"
-          ? 1
-          : 4,
+      initialAa === "1" ? 1 : initialAa === "4" ? 4 : 0,
     );
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "practice0";

@@ -337,7 +337,11 @@ impl GoNetKart {
 
         // Compute this packet's own age relative to the uncongested sliding-minimum baseline
         // (`raw_diff - min_diff`) so transit jitter and rAF queue wait (0..16.7 ms) do not inject
-        // frame-to-frame position error steps. Reset the baseline cleanly on race restarts.
+        // frame-to-frame position error steps. Reset the baseline when `|raw_diff - prev_min| > 80 ms`
+        // (and clamp extra age to `80 ms`): if a remote sender freezes for 150..450 ms, its game
+        // clock hits the 100 ms hitch cap and permanently loses wall time; a 500 ms reset threshold
+        // would leave the old baseline stuck in the 32-packet window for ~1.1 s and draw the kart
+        // 5..6 m ahead at 180 km/h, whereas 80 ms re-baselines immediately with zero healthy-link cost.
         let extra_age_ms: f32 = if pkt.sim_time_ms > 0 && recv_ms > 0 {
             let raw_diff = recv_ms as i64 - pkt.sim_time_ms as i64;
             if self.clock_diff_len > 0 {
@@ -346,7 +350,7 @@ impl GoNetKart {
                     .copied()
                     .min()
                     .unwrap_or(raw_diff);
-                if (raw_diff - prev_min).abs() > 500 {
+                if (raw_diff - prev_min).abs() > 80 {
                     self.clock_diff_len = 0;
                     self.clock_diff_pos = 0;
                 }
@@ -361,7 +365,7 @@ impl GoNetKart {
                 .copied()
                 .min()
                 .unwrap_or(raw_diff);
-            (raw_diff - min_diff).clamp(0, 100) as f32
+            (raw_diff - min_diff).clamp(0, 80) as f32
         } else {
             0.0
         };

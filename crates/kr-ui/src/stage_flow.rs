@@ -722,7 +722,6 @@ pub struct KartRiderSession {
     smoke_puffs: Vec<DriftSmokePuff>,
     smoke_verts_scratch: Vec<MeshVertex>,
     smoke_uploaded_nonempty: bool,
-    last_smoke_upload_s: f32,
     last_smoke_spawn_s: f32,
     last_exhaust_puff_s: f32,
     /// Dynamic glossy 3D pink heart spray pool (`effect/booster/lovelove1/발렌타인-부스터4.png`).
@@ -738,7 +737,6 @@ pub struct KartRiderSession {
     heart_uploaded_nonempty: bool,
     heart_glow_uploaded_nonempty: bool,
     heart_team_uploaded_nonempty: bool,
-    last_heart_upload_s: f32,
     player_last_heart_spawn_s: f32,
     prev_n2o_active: bool,
     n2o_ignite_s: f32,
@@ -1024,7 +1022,6 @@ impl KartRiderSession {
             smoke_puffs: Vec::with_capacity(MAX_SMOKE_PUFFS),
             smoke_verts_scratch: Vec::with_capacity(MAX_SMOKE_PUFFS * 4),
             smoke_uploaded_nonempty: false,
-            last_smoke_upload_s: -1.0,
             last_smoke_spawn_s: -1.0,
             last_exhaust_puff_s: -1.0,
             heart_spray_group: None,
@@ -1037,7 +1034,6 @@ impl KartRiderSession {
             heart_uploaded_nonempty: false,
             heart_glow_uploaded_nonempty: false,
             heart_team_uploaded_nonempty: false,
-            last_heart_upload_s: -1.0,
             player_last_heart_spawn_s: -1.0,
             prev_n2o_active: false,
             n2o_ignite_s: -10.0,
@@ -2862,7 +2858,6 @@ impl KartRiderSession {
         self.drift_smoke_group = Some(drift_smoke_group);
         self.smoke_puffs.clear();
         self.smoke_uploaded_nonempty = false;
-        self.last_smoke_upload_s = -1.0;
         self.last_smoke_spawn_s = -1.0;
         self.last_exhaust_puff_s = -1.0;
         self.heart_spray_group = Some(heart_spray_group);
@@ -2872,7 +2867,6 @@ impl KartRiderSession {
         self.heart_uploaded_nonempty = false;
         self.heart_glow_uploaded_nonempty = false;
         self.heart_team_uploaded_nonempty = false;
-        self.last_heart_upload_s = -1.0;
         self.player_last_heart_spawn_s = -1.0;
         self.prev_n2o_active = false;
         self.n2o_ignite_s = -10.0;
@@ -5022,7 +5016,6 @@ impl KartRiderSession {
             let need_clear = self.smoke_puffs.is_empty() && self.smoke_uploaded_nonempty;
             let smoke_due = !self.smoke_puffs.is_empty();
             if smoke_due || need_clear {
-                self.last_smoke_upload_s = t_sec;
                 self.smoke_verts_scratch.clear();
                 let cam_dir = (self.camera.target - self.camera.eye).normalize_or(Vec3::Y);
                 let cam_right = cam_dir.cross(self.camera.up).normalize_or(Vec3::X);
@@ -5082,7 +5075,6 @@ impl KartRiderSession {
                 || self.heart_team_uploaded_nonempty);
         let heart_due = !self.heart_particles.is_empty();
         if heart_due || need_heart_clear {
-            self.last_heart_upload_s = t_sec;
             self.heart_verts_scratch.clear();
             self.heart_glow_verts_scratch.clear();
             self.heart_team_verts_scratch.clear();

@@ -472,6 +472,73 @@ mod tests {
     }
 
     #[test]
+    fn remote_kart_sender_freeze_rebaselines_without_multi_second_leap() {
+        let mut nk = GoNetKart::default();
+        let vel = Vec3::new(0.0, 50.0, 0.0); // 180 km/h
+        let base_one_way_ms = 20u32;
+
+        // Establish steady baseline over 10 healthy packets at 30 Hz (`recv - sim = 20 ms`).
+        for i in 0..10u32 {
+            let sim_t = 5000 + i * 33;
+            let recv_t = sim_t + base_one_way_ms;
+            let y = (i as f32 * 0.033) * vel.y;
+            let pkt = GameKartPacket {
+                sim_time_ms: sim_t,
+                pos: Vec3::new(0.0, y, 0.0),
+                vel,
+                quat: Quat::IDENTITY,
+                ..Default::default()
+            };
+            nk.apply_packet_with_latency(&pkt, recv_t, base_one_way_ms);
+            nk.update(recv_t);
+        }
+
+        // Sender freezes for 300 ms: wall time (`recv_t`) advances 300 ms, while sender game clock
+        // hits the 100 ms hitch cap (permanently losing 200 ms of sim time).
+        let post_freeze_sim = 5000 + 9 * 33 + 100;
+        let post_freeze_recv = 5000 + 9 * 33 + base_one_way_ms + 300;
+        let base_y = (9.0 * 0.033 + 0.100) * vel.y;
+        let freeze_pkt = GameKartPacket {
+            sim_time_ms: post_freeze_sim,
+            pos: Vec3::new(0.0, base_y, 0.0),
+            vel,
+            quat: Quat::IDENTITY,
+            ..Default::default()
+        };
+        nk.apply_packet_with_latency(&freeze_pkt, post_freeze_recv, base_one_way_ms);
+
+        // Baseline must reset immediately so `target_pos` leads only by `one_way_ms` (1.0 m), NOT
+        // by an extra 100 ms of phantom packet age (6.0 m for 32 packets / ~1.1 s)!
+        let expected_y = base_y + vel.y * (base_one_way_ms as f32 * 0.001);
+        assert!(
+            (nk.target_pos.y - expected_y).abs() < 0.05,
+            "sender freeze should re-baseline immediately instead of leaping ahead: got {:.3}m expected {:.3}m",
+            nk.target_pos.y,
+            expected_y
+        );
+
+        // Next steady packet after the freeze must stay locked at `one_way_ms` lead with zero bias.
+        let next_sim = post_freeze_sim + 33;
+        let next_recv = post_freeze_recv + 33;
+        let next_y = base_y + 0.033 * vel.y;
+        let next_pkt = GameKartPacket {
+            sim_time_ms: next_sim,
+            pos: Vec3::new(0.0, next_y, 0.0),
+            vel,
+            quat: Quat::IDENTITY,
+            ..Default::default()
+        };
+        nk.apply_packet_with_latency(&next_pkt, next_recv, base_one_way_ms);
+        let expected_next_y = next_y + vel.y * (base_one_way_ms as f32 * 0.001);
+        assert!(
+            (nk.target_pos.y - expected_next_y).abs() < 0.05,
+            "post-freeze packet retained stale age bias: got {:.3}m expected {:.3}m",
+            nk.target_pos.y,
+            expected_next_y
+        );
+    }
+
+    #[test]
     fn item_control_msg_roundtrips_through_game_control_packet() {
         let msgs = [
             ItemControlMsg::CubeBroken {

@@ -4,6 +4,7 @@
 pub mod ai;
 pub mod campaign_i18n;
 pub mod course;
+pub mod display_clock;
 pub mod items;
 pub mod kart_catalog;
 pub mod license;

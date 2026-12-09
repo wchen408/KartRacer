@@ -12,7 +12,7 @@
 
 /// Result of feeding one `requestAnimationFrame` callback timestamp into [`DisplayClock::tick`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ClockTick {
+pub struct ClockTick {
     /// Whole display refreshes spanned by this callback (`0` for duplicate/non-monotonic redraws).
     pub refreshes: u32,
     /// Exact game-time step in microseconds corresponding to `refreshes`.
@@ -45,9 +45,8 @@ const FALLBACK_PERIOD_MS: f64 = 1000.0 / 60.0;
 const MAX_TICK_US: u64 = 100_000;
 
 /// Cumulative diagnostic counters tracked by [`DisplayClock`].
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DisplayClockStats {
+pub struct DisplayClockStats {
     pub stalls: u32,
     pub reanchors: u32,
     pub monitor_switches: u32,
@@ -57,9 +56,8 @@ pub(crate) struct DisplayClockStats {
 
 /// Tracks the browser display's actual refresh period and quantizes `rAF` timestamps into
 /// whole display refreshes with gentle phase and frequency tracking.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Debug)]
-pub(crate) struct DisplayClock {
+pub struct DisplayClock {
     intervals: [f64; WINDOW_LEN],
     intervals_len: usize,
     intervals_pos: usize,
@@ -76,9 +74,8 @@ pub(crate) struct DisplayClock {
     stats: DisplayClockStats,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 impl DisplayClock {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             intervals: [0.0; WINDOW_LEN],
             intervals_len: 0,
@@ -93,17 +90,45 @@ impl DisplayClock {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    /// Creates a [`DisplayClock`] pre-seeded with a known monitor refresh period in milliseconds
+    /// (e.g. from `winit`'s `MonitorHandle::refresh_rate_millihertz()` or `CVDisplayLink`) so
+    /// pacing is locked from frame 0 while the PLL still refines fractional rates (e.g. 59.94 Hz)
+    /// and detects monitor switches automatically.
+    pub fn with_hint_period_ms(hint_period_ms: f64) -> Self {
+        let mut clock = Self::new();
+        clock.seed_period_ms(hint_period_ms);
+        clock
+    }
+
+    /// Seeds or updates the locked period from an OS monitor hint (if valid within 24..360 Hz).
+    /// Clears the rolling interval history so monitor-switch detection starts clean on the new rate.
+    pub fn seed_period_ms(&mut self, hint_period_ms: f64) {
+        if hint_period_ms.is_finite() && (MIN_PERIOD_MS..=MAX_PERIOD_MS).contains(&hint_period_ms) {
+            self.period_ms = hint_period_ms;
+            self.intervals_len = 0;
+            self.intervals_pos = 0;
+            self.since_recheck = 0;
+        }
+    }
+
+    /// Re-anchors the phase on the next frame (e.g. after a blocking track load or menu transition)
+    /// while preserving the already-measured display refresh period.
+    pub fn reanchor(&mut self) {
+        self.anchored = false;
+        self.frac_us = 0.0;
+    }
+
+    pub fn reset(&mut self) {
         *self = Self::new();
     }
 
     /// Measured display refresh period in milliseconds, if locked.
-    pub(crate) fn period_ms(&self) -> Option<f64> {
+    pub fn period_ms(&self) -> Option<f64> {
         (self.period_ms > 0.0).then_some(self.period_ms)
     }
 
     /// Measured display refresh rate in Hz (rounded), or `0` during warm-up.
-    pub(crate) fn display_hz(&self) -> u32 {
+    pub fn display_hz(&self) -> u32 {
         if self.period_ms > 0.0 {
             (1000.0 / self.period_ms).round() as u32
         } else {
@@ -112,12 +137,12 @@ impl DisplayClock {
     }
 
     /// Cumulative diagnostic counters for stalls, re-anchors, monitor switches, and dropped refreshes.
-    pub(crate) fn stats(&self) -> DisplayClockStats {
+    pub fn stats(&self) -> DisplayClockStats {
         self.stats
     }
 
     /// Target rendered frame rate in Hz given an active integer refresh divisor.
-    pub(crate) fn target_hz(&self, refreshes_per_frame: u32) -> u32 {
+    pub fn target_hz(&self, refreshes_per_frame: u32) -> u32 {
         if self.period_ms > 0.0 {
             let denom = self.period_ms * refreshes_per_frame.max(1) as f64;
             (1000.0 / denom).round() as u32
@@ -134,7 +159,7 @@ impl DisplayClock {
     /// - `100/120/144 Hz` -> `2` (`50/60/72 FPS`)
     /// - `165/175/180 Hz` -> `3` (`55/58/60 FPS`)
     /// - `240 Hz` -> `4` (`60 FPS`)
-    pub(crate) fn refreshes_per_frame(&self, cap_period_ms: f64) -> u32 {
+    pub fn refreshes_per_frame(&self, cap_period_ms: f64) -> u32 {
         if self.period_ms <= 0.0 || cap_period_ms <= 0.0 || !cap_period_ms.is_finite() {
             return 1;
         }
@@ -142,7 +167,7 @@ impl DisplayClock {
     }
 
     /// Advances the display clock for one `requestAnimationFrame(ts_ms)` callback.
-    pub(crate) fn tick(&mut self, ts_ms: f64) -> ClockTick {
+    pub fn tick(&mut self, ts_ms: f64) -> ClockTick {
         if !ts_ms.is_finite() {
             return ClockTick {
                 refreshes: 0,
@@ -315,27 +340,25 @@ impl DisplayClock {
 
 /// Divides whole display refreshes so capped modes render strictly every N-th refresh and advance
 /// game time by the exact refreshes spanned since the previous rendered frame.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct FrameDivider {
+pub struct FrameDivider {
     pending_refreshes: u32,
     pending_us: u64,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 impl FrameDivider {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.pending_refreshes = 0;
         self.pending_us = 0;
     }
 
     /// Accumulates a [`ClockTick`] and returns `Some(elapsed_us)` when at least
     /// `refreshes_per_frame` refreshes have elapsed since the last rendered frame.
-    pub(crate) fn frame_due(&mut self, tick: ClockTick, refreshes_per_frame: u32) -> Option<u64> {
+    pub fn frame_due(&mut self, tick: ClockTick, refreshes_per_frame: u32) -> Option<u64> {
         let target = refreshes_per_frame.max(1);
         if tick.refreshes == 0 {
             return None;
@@ -349,6 +372,49 @@ impl FrameDivider {
         let out = self.pending_us;
         self.pending_us = 0;
         Some(out)
+    }
+}
+
+/// Parameters fed into `KartRiderSession::step_frame_paced` for one rendered frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PacedStep {
+    /// Whole multiple of `2 ms` (`500 Hz`) physics ticks to step this frame (`0..=100`).
+    pub sim_dt_ms: u32,
+    /// Exact continuous render delta in seconds (`elapsed_us * 1e-6`) for smooth camera slerp.
+    pub render_dt_s: f32,
+    /// Sub-step interpolation factor in `[0.0, 1.0]` between the last two `2 ms` physics poses.
+    pub interp_alpha: f32,
+}
+
+/// Accumulates microsecond frame steps into exact `2 ms` (`500 Hz`) physics ticks plus a smooth
+/// sub-tick interpolation factor so `60/75/90/120/144 Hz` frames never suffer `16/17 ms` sawtooth.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubstepAccumulator {
+    accum_us: u64,
+}
+
+impl SubstepAccumulator {
+    pub fn new() -> Self {
+        Self { accum_us: 0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.accum_us = 0;
+    }
+
+    pub fn advance(&mut self, elapsed_us: u64) -> PacedStep {
+        let clamped_us = elapsed_us.min(MAX_TICK_US);
+        self.accum_us = self.accum_us.saturating_add(clamped_us);
+        let ticks_2ms = (self.accum_us / 2_000) as u32;
+        let sim_dt_ms = (ticks_2ms * 2).min(100);
+        self.accum_us %= 2_000;
+        let interp_alpha = (self.accum_us as f32 / 2_000.0).clamp(0.0, 1.0);
+        let render_dt_s = (clamped_us as f32 * 1e-6).clamp(0.0002, 0.1);
+        PacedStep {
+            sim_dt_ms,
+            render_dt_s,
+            interp_alpha,
+        }
     }
 }
 
@@ -483,7 +549,7 @@ fn contradicts_period(intervals: &[f64], locked_period_ms: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClockTick, DisplayClock, FrameDivider};
+    use super::{ClockTick, DisplayClock, FrameDivider, SubstepAccumulator};
 
     /// Simple deterministic PRNG (xorshift64*) for reproducible noise simulations.
     struct Rng(u64);
@@ -1072,5 +1138,90 @@ mod tests {
         let stall = c240.tick(ts);
         assert_eq!(stall.refreshes, 1);
         assert_eq!(c240.stats().stalls, 1);
+    }
+
+    #[test]
+    fn seeded_60hz_with_next_drawable_jitter_eliminates_sawtooth_from_frame_one() {
+        let mut clock = DisplayClock::with_hint_period_ms(1000.0 / 60.0);
+        let mut sub = SubstepAccumulator::new();
+        let period = 1000.0 / 60.0;
+        let jitter_pattern = [-1.8, 1.4, -0.7, 2.1, -1.5, 0.9, -2.0, 1.6];
+
+        let mut sim_total_ms = 0u64;
+        let mut prev_render_t_ms: Option<f64> = None;
+        let mut max_step_err_ms = 0.0f64;
+
+        for i in 0..300usize {
+            let ts = 100.0 + i as f64 * period + jitter_pattern[i % jitter_pattern.len()];
+            let tick = clock.tick(ts);
+            assert_eq!(tick.refreshes, 1, "frame {i} miscounted refresh under ±2ms jitter");
+            let step = sub.advance(tick.elapsed_us);
+            assert_eq!(step.sim_dt_ms % 2, 0, "physics step must always be an even 2 ms multiple");
+            sim_total_ms += step.sim_dt_ms as u64;
+            // Exact rendered pose timestamp matches `stage_flow.rs`: `now_ms - (1 - alpha) * 2.0`.
+            let render_t_ms = sim_total_ms as f64 - (1.0 - step.interp_alpha as f64) * 2.0;
+            if let Some(prev) = prev_render_t_ms {
+                let dt = render_t_ms - prev;
+                max_step_err_ms = max_step_err_ms.max((dt - period).abs());
+            }
+            prev_render_t_ms = Some(render_t_ms);
+        }
+
+        // With Kp = 0.05, a 3.9 ms peak-to-peak nextDrawable wakeup swing is attenuated ~20x to < 0.25 ms
+        // (vs ~3.9 ms raw wall-clock error and 0.67 ms integer-ms sawtooth in the old loop).
+        assert!(
+            max_step_err_ms < 0.25,
+            "expected < 0.25 ms continuous render-time deviation under ±2ms wakeup jitter, got {max_step_err_ms:.4} ms"
+        );
+    }
+
+    #[test]
+    fn seeded_monitor_auto_detects_switch_to_144hz_and_reanchors_cleanly() {
+        let mut clock = DisplayClock::with_hint_period_ms(1000.0 / 60.0);
+        let p60 = 1000.0 / 60.0;
+        let mut ts = 1000.0;
+        for _ in 0..40 {
+            ts += p60;
+            assert_eq!(clock.tick(ts).refreshes, 1);
+        }
+        assert_eq!(clock.display_hz(), 60);
+
+        // Simulate blocking track load -> reanchor preserves locked 60 Hz immediately.
+        clock.reanchor();
+        ts += 850.0;
+        let t0 = clock.tick(ts);
+        assert_eq!(t0.refreshes, 1);
+        assert!((t0.elapsed_us as f64 - 16_667.0).abs() <= 10.0);
+
+        // Drag window onto 144 Hz external display -> detects contradiction and locks to 144 Hz.
+        let p144 = 1000.0 / 144.0;
+        for _ in 0..80 {
+            ts += p144;
+            let _ = clock.tick(ts);
+        }
+        assert_eq!(clock.display_hz(), 144);
+    }
+
+    #[test]
+    fn substep_accumulator_keeps_exact_continuity_across_fractional_60hz_frames() {
+        let mut sub = SubstepAccumulator::new();
+        let mut sim_ms = 0u64;
+        let mut prev_t: Option<f64> = None;
+        for i in 0..180 {
+            // Exact 60 Hz cycle: 16667, 16667, 16666 us (averages 16666.667 us).
+            let us = if i % 3 == 2 { 16_666 } else { 16_667 };
+            let step = sub.advance(us);
+            sim_ms += step.sim_dt_ms as u64;
+            let t = sim_ms as f64 - (1.0 - step.interp_alpha as f64) * 2.0;
+            if let Some(p) = prev_t {
+                assert!(
+                    ((t - p) - (us as f64 * 0.001)).abs() < 0.002,
+                    "substep pose jump at frame {i}: dt={:.5}ms vs {:.5}ms",
+                    t - p,
+                    us as f64 * 0.001
+                );
+            }
+            prev_t = Some(t);
+        }
     }
 }
