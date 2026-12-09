@@ -32,11 +32,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf72";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf72";
-import { i18n } from "./i18n.js?v=20261207-obf72";
+} from "./pkg/kr_web.js?v=20261207-obf73";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf73";
+import { i18n } from "./i18n.js?v=20261207-obf73";
 
-const BUILD_VERSION = "20261207-obf72";
+const BUILD_VERSION = "20261207-obf73";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -581,6 +581,7 @@ let inputSabI32 = null;
 let inputSabMask = 0;
 let inputSabSteerDir = 0;
 let inputSabWriteIdx = 0;
+let inputSabMetaDown = false;
 let sharedAudioSab = null;
 let workerAudioBgmActive = false;
 let workerAudioVoices = 0;
@@ -609,6 +610,34 @@ const SAB_KEY_BITS = {
   ControlRight: 12,
   KeyR: 13,
 };
+const SAB_BIT_TO_CODE = [
+  "ArrowUp",
+  "KeyW",
+  "ArrowDown",
+  "KeyS",
+  "ArrowLeft",
+  "KeyA",
+  "ArrowRight",
+  "KeyD",
+  "ShiftLeft",
+  "ShiftRight",
+  "Space",
+  "ControlLeft",
+  "ControlRight",
+  "KeyR",
+];
+// Non-modifier racing bits (Arrows, WASD, Space, R) whose keyup macOS drops while Meta (⌘) is held.
+const SAB_NON_MODIFIER_MASK =
+  (1 << 0) |
+  (1 << 1) |
+  (1 << 2) |
+  (1 << 3) |
+  (1 << 4) |
+  (1 << 5) |
+  (1 << 6) |
+  (1 << 7) |
+  (1 << 10) |
+  (1 << 13);
 
 function isEngineReady() {
   return workerActive ? workerWasmReady : wasmReady;
@@ -735,12 +764,102 @@ function engOnPointerButton(button, down, x = null, y = null) {
   }
 }
 
+function isRacingInputActive() {
+  if (!gameRunning) return false;
+  if (workerActive && inputSabI32) {
+    return Atomics.load(inputSabI32, 3) === 0;
+  }
+  return true;
+}
+
+function pushSabKeyTransition(bit, isDown) {
+  const maskBit = 1 << bit;
+  if (isDown) {
+    inputSabMask |= maskBit;
+    if (bit === 4 || bit === 5) {
+      inputSabSteerDir = -1;
+    } else if (bit === 6 || bit === 7) {
+      inputSabSteerDir = 1;
+    }
+  } else {
+    inputSabMask &= ~maskBit;
+    if (
+      (bit === 4 || bit === 5) &&
+      (inputSabMask & ((1 << 4) | (1 << 5))) === 0 &&
+      inputSabSteerDir === -1
+    ) {
+      inputSabSteerDir = 0;
+    } else if (
+      (bit === 6 || bit === 7) &&
+      (inputSabMask & ((1 << 6) | (1 << 7))) === 0 &&
+      inputSabSteerDir === 1
+    ) {
+      inputSabSteerDir = 0;
+    }
+  }
+  if (inputSabI32) {
+    Atomics.store(inputSabI32, 0, inputSabMask);
+    Atomics.store(inputSabI32, 1, inputSabSteerDir);
+    // Push chronological make/break transition into the 32-entry lock-free SPSC ring
+    // (`sab[8..40]`), preserving sub-frame `<16 ms` taps (`点拉`/`小喷`/`点漂`) and exact
+    // Left/Right transition ordering matching DirectInput `0x5aa680`!
+    const slot = 8 + (inputSabWriteIdx & 31);
+    Atomics.store(inputSabI32, slot, (bit << 1) | (isDown ? 1 : 0));
+    inputSabWriteIdx = (inputSabWriteIdx + 1) | 0;
+    Atomics.store(inputSabI32, 2, inputSabWriteIdx);
+  }
+}
+
+function releaseStuckRacingBit(bit) {
+  const maskBit = 1 << bit;
+  if ((inputSabMask & maskBit) === 0) return;
+  if (workerActive && inputSabI32) {
+    const uiActive = Atomics.load(inputSabI32, 3) !== 0;
+    pushSabKeyTransition(bit, false);
+    if (uiActive) {
+      postWorkerMsg({ type: "key", code: SAB_BIT_TO_CODE[bit], text: "", down: false, repeat: false });
+    }
+  } else if (wasmReady) {
+    inputSabMask &= ~maskBit;
+    kr_web_on_key(SAB_BIT_TO_CODE[bit], "", false, false);
+  } else {
+    inputSabMask &= ~maskBit;
+  }
+}
+
+// Reconciles OS modifier ground truth (`e.shiftKey`, `e.ctrlKey`, `e.metaKey`) to self-heal
+// macOS swallowed `keyup` events (e.g., keys released while `⌘` Meta is held, Chinese IME `Shift`
+// toggle, Mission Control `Ctrl+Arrow`, or focus transitions without `window.blur`).
+function reconcileRacingModifiers(e) {
+  if (!gameRunning || !e) return;
+  const code = e.code || "";
+  if (e.metaKey) {
+    inputSabMetaDown = true;
+  } else if (inputSabMetaDown || (e.type === "keyup" && (code === "MetaLeft" || code === "MetaRight"))) {
+    inputSabMetaDown = false;
+    let stuck = inputSabMask & SAB_NON_MODIFIER_MASK;
+    while (stuck !== 0) {
+      const bit = 31 - Math.clz32(stuck & -stuck);
+      stuck &= stuck - 1;
+      releaseStuckRacingBit(bit);
+    }
+  }
+  if (e.shiftKey === false && (inputSabMask & ((1 << 8) | (1 << 9))) !== 0) {
+    if (code !== "ShiftLeft") releaseStuckRacingBit(8);
+    if (code !== "ShiftRight") releaseStuckRacingBit(9);
+  }
+  if (e.ctrlKey === false && (inputSabMask & ((1 << 11) | (1 << 12))) !== 0) {
+    if (code !== "ControlLeft") releaseStuckRacingBit(11);
+    if (code !== "ControlRight") releaseStuckRacingBit(12);
+  }
+}
+
 function engOnKey(code, text, down, repeat) {
+  const bit = SAB_KEY_BITS[code];
+  const isDown = Boolean(down);
   if (workerActive) {
-    const bit = SAB_KEY_BITS[code];
     if (bit !== undefined && inputSabI32) {
       const uiActive = Atomics.load(inputSabI32, 3) !== 0;
-      const isDown = Boolean(down);
       // Authentic KartRider DirectInput (`0x5aa680`) has ZERO OS key-repeat!
       // Ignore `repeat` completely during active racing so OS key-repeat on a held
       // drift arrow can NEVER overwrite counter-steer direction or trigger false neutral!
@@ -754,57 +873,44 @@ function engOnKey(code, text, down, repeat) {
       const maskBit = 1 << bit;
       const wasDown = (inputSabMask & maskBit) !== 0;
       if (wasDown !== isDown) {
-        if (isDown) {
-          inputSabMask |= maskBit;
-          if (bit === 4 || bit === 5) {
-            inputSabSteerDir = -1;
-          } else if (bit === 6 || bit === 7) {
-            inputSabSteerDir = 1;
-          }
-        } else {
-          inputSabMask &= ~maskBit;
-          if (
-            (bit === 4 || bit === 5) &&
-            (inputSabMask & ((1 << 4) | (1 << 5))) === 0 &&
-            inputSabSteerDir === -1
-          ) {
-            inputSabSteerDir = 0;
-          } else if (
-            (bit === 6 || bit === 7) &&
-            (inputSabMask & ((1 << 6) | (1 << 7))) === 0 &&
-            inputSabSteerDir === 1
-          ) {
-            inputSabSteerDir = 0;
-          }
-        }
-        Atomics.store(inputSabI32, 0, inputSabMask);
-        Atomics.store(inputSabI32, 1, inputSabSteerDir);
-        // Push chronological make/break transition into the 32-entry lock-free SPSC ring
-        // (`sab[8..40]`), preserving sub-frame `<16 ms` taps (`点拉`/`小喷`/`点漂`) and exact
-        // Left/Right transition ordering matching DirectInput `0x5aa680`!
-        const slot = 8 + (inputSabWriteIdx & 31);
-        Atomics.store(inputSabI32, slot, (bit << 1) | (isDown ? 1 : 0));
-        inputSabWriteIdx = (inputSabWriteIdx + 1) | 0;
-        Atomics.store(inputSabI32, 2, inputSabWriteIdx);
+        pushSabKeyTransition(bit, isDown);
+      } else if (isDown && !repeat) {
+        // Fresh non-repeat physical keydown for a key whose prior keyup was swallowed by macOS
+        // (Meta/IME/Mission Control): emit synthetic release + fresh press so it never drops!
+        pushSabKeyTransition(bit, false);
+        pushSabKeyTransition(bit, true);
       }
       // Lock-free SAB fast path: ZERO postMessage IPC during active racing!
       if (!uiActive) {
         return;
       }
     }
-    postWorkerMsg({ type: "key", code, text, down: Boolean(down), repeat: Boolean(repeat) });
+    postWorkerMsg({ type: "key", code, text, down: isDown, repeat: Boolean(repeat) });
   } else if (wasmReady) {
-    kr_web_on_key(code, text, Boolean(down), Boolean(repeat));
+    if (bit !== undefined) {
+      const maskBit = 1 << bit;
+      const wasDown = (inputSabMask & maskBit) !== 0;
+      if (isDown && !repeat && wasDown) {
+        kr_web_on_key(code, "", false, false);
+      }
+      if (isDown) inputSabMask |= maskBit;
+      else inputSabMask &= ~maskBit;
+    }
+    kr_web_on_key(code, text, isDown, Boolean(repeat));
   }
 }
 
 function engOnBlur() {
+  inputSabMetaDown = false;
   if (inputSabI32) {
     inputSabMask = 0;
     inputSabSteerDir = 0;
     Atomics.store(inputSabI32, 0, 0);
     Atomics.store(inputSabI32, 1, 0);
     Atomics.add(inputSabI32, 5, 1);
+  } else {
+    inputSabMask = 0;
+    inputSabSteerDir = 0;
   }
   if (workerActive) postWorkerMsg({ type: "blur" });
   else if (wasmReady) kr_web_on_blur();
@@ -1444,10 +1550,10 @@ if (diagEnabled) {
   diagEl.id = "kr-diag-panel";
   diagEl.style.cssText =
     "position:fixed;left:8px;bottom:28px;z-index:9999;max-width:calc(100vw - 16px);" +
-    "border-radius:8px;background:rgba(4,10,24,0.90);color:#7dd3fc;" +
+    "border-radius:8px;background:rgba(4,10,24,0.94);color:#7dd3fc;" +
     "font:11px/1.38 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
     "border:1px solid rgba(56,189,248,0.48);box-shadow:0 6px 24px rgba(0,0,0,0.45);" +
-    "backdrop-filter:blur(6px);pointer-events:auto;user-select:text;-webkit-user-select:text;";
+    "pointer-events:auto;user-select:text;-webkit-user-select:text;";
 
   const diagHeader = document.createElement("div");
   diagHeader.style.cssText =
@@ -3086,6 +3192,7 @@ function bindCanvasPointerListeners(canvas) {
   });
   canvas.addEventListener("pointerdown", (e) => {
     unlockWebAudioFromGesture();
+    reconcileRacingModifiers(e);
     if (
       (ui.roomModalName && !ui.roomModalName.classList.contains("hidden")) ||
       (ui.roomModalPass && !ui.roomModalPass.classList.contains("hidden"))
@@ -3113,20 +3220,6 @@ function ensureDirectInputBindings() {
     window.addEventListener("pointerup", (e) => {
       if (!gameRunning) return;
       engOnPointerButton(e.button | 0, false);
-    });
-    window.addEventListener("keydown", (e) => {
-      if (!gameRunning) return;
-      const tag = document.activeElement && document.activeElement.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const text =
-        e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey ? e.key : "";
-      engOnKey(e.code || "", text, true, Boolean(e.repeat));
-    });
-    window.addEventListener("keyup", (e) => {
-      if (!gameRunning) return;
-      const tag = document.activeElement && document.activeElement.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      engOnKey(e.code || "", "", false, false);
     });
     window.addEventListener("blur", () => {
       if (gameRunning) engOnBlur();
@@ -3673,6 +3766,9 @@ function unlockWebAudioFromGesture() {
   if (audioMuted) {
     return;
   }
+  if (audioCtx && audioCtx.state === "running" && audioInitStarted) {
+    return;
+  }
   const canInit = workerActive ? Boolean(sharedAudioSab) : wasmReady;
   if (!audioCtx || audioCtx.state !== "running" || (canInit && !audioInitStarted)) {
     ensureWebAudio();
@@ -4044,32 +4140,61 @@ for (const [inp, isPass, maxChars] of [
 
 bindCanvasPointerListeners(ui.canvas);
 
+// Capture-phase unified keyboard fast-path: writes racing keys straight into the lock-free
+// SharedArrayBuffer before bubble/DOM traversal, reconciles macOS modifier ground truth, and
+// prevents browser/IME/AppKit defaults without intercepting DOM <input>/<textarea> typing or ⌘ shortcuts.
 window.addEventListener(
   "keydown",
   (e) => {
     if (gameRunning || isEngineReady()) {
       unlockWebAudioFromGesture();
-      const tag = document.activeElement && document.activeElement.tagName;
-      const typingInDom = tag === "INPUT" || tag === "TEXTAREA";
-      if (
-        !typingInDom &&
-        (e.code === "ArrowUp" ||
-          e.code === "ArrowDown" ||
-          e.code === "ArrowLeft" ||
-          e.code === "ArrowRight" ||
-          e.code === "Space" ||
-          e.code === "Tab" ||
-          e.code === "AltLeft" ||
-          e.code === "AltRight" ||
-          (e.ctrlKey &&
-            (e.code === "KeyA" ||
-              e.code === "KeyS" ||
-              e.code === "KeyD" ||
-              e.code === "KeyR" ||
-              e.code === "KeyF" ||
-              e.code === "KeyZ")))
-      ) {
-        e.preventDefault();
+      const activeTag = document.activeElement && document.activeElement.tagName;
+      const targetTag = e.target && e.target.tagName;
+      const typingInDom =
+        activeTag === "INPUT" ||
+        activeTag === "TEXTAREA" ||
+        targetTag === "INPUT" ||
+        targetTag === "TEXTAREA";
+      if (!typingInDom) {
+        const code = e.code || "";
+        const racingNow = isRacingInputActive();
+        if (
+          !e.metaKey &&
+          (code === "ArrowUp" ||
+            code === "ArrowDown" ||
+            code === "ArrowLeft" ||
+            code === "ArrowRight" ||
+            code === "Space" ||
+            code === "Tab" ||
+            code === "AltLeft" ||
+            code === "AltRight" ||
+            (racingNow &&
+              (code === "ShiftLeft" ||
+                code === "ShiftRight" ||
+                code === "ControlLeft" ||
+                code === "ControlRight" ||
+                code === "KeyW" ||
+                code === "KeyA" ||
+                code === "KeyS" ||
+                code === "KeyD" ||
+                code === "KeyR")) ||
+            (e.ctrlKey &&
+              (code === "KeyW" ||
+                code === "KeyA" ||
+                code === "KeyS" ||
+                code === "KeyD" ||
+                code === "KeyR" ||
+                code === "KeyF" ||
+                code === "KeyZ")))
+        ) {
+          e.preventDefault();
+        }
+        if (gameRunning) {
+          reconcileRacingModifiers(e);
+          const text =
+            e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey ? e.key : "";
+          engOnKey(code, text, true, Boolean(e.repeat));
+        }
       }
     }
     if (e.key === "F11") {
@@ -4080,6 +4205,32 @@ window.addEventListener(
         document.exitFullscreen().catch(() => {});
       }
     }
+  },
+  { capture: true },
+);
+
+window.addEventListener(
+  "keyup",
+  (e) => {
+    if (!gameRunning) return;
+    const code = e.code || "";
+    reconcileRacingModifiers(e);
+    const activeTag = document.activeElement && document.activeElement.tagName;
+    const targetTag = e.target && e.target.tagName;
+    const typingInDom =
+      activeTag === "INPUT" ||
+      activeTag === "TEXTAREA" ||
+      targetTag === "INPUT" ||
+      targetTag === "TEXTAREA";
+    if (typingInDom) {
+      // Never leave a previously held racing key stuck when focus moved into an <input>/<textarea>.
+      const bit = SAB_KEY_BITS[code];
+      if (bit !== undefined && (inputSabMask & (1 << bit)) !== 0) {
+        releaseStuckRacingBit(bit);
+      }
+      return;
+    }
+    engOnKey(code, "", false, false);
   },
   { capture: true },
 );

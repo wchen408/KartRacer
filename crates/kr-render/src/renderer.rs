@@ -165,6 +165,13 @@ pub struct SceneGroup {
 }
 
 const DRAW_U_BLOCK_BYTES: usize = 4096;
+#[cfg(target_arch = "wasm32")]
+const DRAW_U_MERGE_GAP_BLOCKS: usize = 4;
+#[cfg(not(target_arch = "wasm32"))]
+const DRAW_U_MERGE_GAP_BLOCKS: usize = 0;
+#[cfg(target_arch = "wasm32")]
+const DYN_V_MERGE_GAP_BYTES: usize = 16384;
+#[cfg(not(target_arch = "wasm32"))]
 const DYN_V_MERGE_GAP_BYTES: usize = 2048;
 
 /// CPU-side shadow mirror of every dynamic mesh's vertex slice inside one single shared GPU vertex
@@ -413,12 +420,23 @@ impl GpuScene {
                 continue;
             }
             let start_b = i;
-            while i < nb && pool.dirty_blocks[i] != 0 {
-                pool.dirty_blocks[i] = 0;
-                i += 1;
+            let mut end_b = i;
+            let mut clean_run = 0usize;
+            while i < nb {
+                if pool.dirty_blocks[i] != 0 {
+                    pool.dirty_blocks[i] = 0;
+                    end_b = i + 1;
+                    clean_run = 0;
+                    i += 1;
+                } else if clean_run < DRAW_U_MERGE_GAP_BLOCKS {
+                    clean_run += 1;
+                    i += 1;
+                } else {
+                    break;
+                }
             }
             let start = start_b * DRAW_U_BLOCK_BYTES;
-            let end = (i * DRAW_U_BLOCK_BYTES).min(cpu_len);
+            let end = (end_b * DRAW_U_BLOCK_BYTES).min(cpu_len);
             if start < end {
                 write_fn(&self.draw_u_buf, start as u64, &pool.cpu[start..end]);
             }
