@@ -36,7 +36,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf69";
+} from "./pkg/kr_web.js?v=20261207-obf70";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -75,6 +75,7 @@ const diagState = {
   lastWall: 0,
   rafDts: [],
   wallDts: [],
+  rafLateMs: [],
   workMs: [],
   gpuDoneMs: [],
   wbCalls: 0,
@@ -413,11 +414,16 @@ function summarize(arr) {
   if (!arr.length) return null;
   const s = arr.slice().sort((a, b) => a - b);
   const p = (q) => s[Math.min(s.length - 1, Math.floor(s.length * q))];
+  let sum = 0;
+  for (let i = 0; i < s.length; i++) sum += s[i];
   return {
     n: s.length,
+    min: +s[0].toFixed(2),
     p50: +p(0.5).toFixed(2),
     p95: +p(0.95).toFixed(2),
+    p99: +p(0.99).toFixed(2),
     max: +s[s.length - 1].toFixed(2),
+    mean: +(sum / s.length).toFixed(2),
     gt20: s.filter((x) => x > 20).length,
     gt30: s.filter((x) => x > 30).length,
   };
@@ -431,12 +437,19 @@ function installWorkerGpuProbe() {
     if (ad) {
       try {
         const info = ad.info || {};
+        const lim = ad.limits || {};
         diagState.gpuInfo = {
           vendor: info.vendor || "",
           arch: info.architecture || "",
           device: info.device || "",
           desc: info.description || "",
-          fallback: Boolean(ad.isFallbackAdapter),
+          fallback: Boolean(ad.isFallbackAdapter || info.isFallbackAdapter),
+          features: ad.features ? ad.features.size : 0,
+          maxTex2d: lim.maxTextureDimension2D || 0,
+          preferredFormat:
+            typeof self.navigator.gpu.getPreferredCanvasFormat === "function"
+              ? self.navigator.gpu.getPreferredCanvasFormat()
+              : "",
         };
       } catch (_) {}
       const origDev = ad.requestDevice.bind(ad);
@@ -548,6 +561,9 @@ async function bootWorker(msg) {
           diagState.rafDts.push(ts - diagState.lastRafTs);
           diagState.wallDts.push(t0 - diagState.lastWall);
         }
+        if (ts > 0 && t0 >= ts && t0 - ts < 500) {
+          diagState.rafLateMs.push(t0 - ts);
+        }
         diagState.lastRafTs = ts;
         diagState.lastWall = t0;
         diagState.workMs.push(work);
@@ -564,6 +580,8 @@ async function bootWorker(msg) {
         const subPerFrame = +(diagState.subCalls / framesN).toFixed(2);
         const bgmActive = Boolean(kr_web_audio_bgm_active());
         const voicesNow = kr_web_audio_voice_count();
+        const mem = self.performance && self.performance.memory;
+        const workerHeapMB = mem ? +(mem.usedJSHeapSize / (1024 * 1024)).toFixed(1) : null;
         self.postMessage({
           type: "diag",
           workerDiag: {
@@ -574,8 +592,10 @@ async function bootWorker(msg) {
             subPerFrame,
             rafDt: summarize(diagState.rafDts),
             wallDt: summarize(diagState.wallDts),
+            rafLateMs: summarize(diagState.rafLateMs),
             workMs: summarize(diagState.workMs),
             gpuDoneMs: summarize(diagState.gpuDoneMs),
+            workerHeapMB,
             audioVoices: voicesNow || audioVoices,
             audioBgmActive: bgmActive,
             audioNonZero,
@@ -585,6 +605,7 @@ async function bootWorker(msg) {
         });
         diagState.rafDts = [];
         diagState.wallDts = [];
+        diagState.rafLateMs = [];
         diagState.workMs = [];
         diagState.gpuDoneMs = [];
         diagState.wbCalls = 0;

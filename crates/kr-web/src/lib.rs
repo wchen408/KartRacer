@@ -136,7 +136,9 @@ mod wasm_app {
         /// `antialias: false`, matching `wgpu-hal`) before `wgpu` calls `getContext("webgl2")`,
         /// because `wgpu-hal` omits `powerPreference` and the browser reuses the first created
         /// context's attributes on subsequent `getContext("webgl2")` calls.
-        fn create_high_performance_webgl2_context(&self) {
+        /// Returns a compact JSON string describing the actual granted context attributes and
+        /// GL vendor/renderer/version for `?diag=1` inspection.
+        fn create_high_performance_webgl2_context(&self) -> Option<String> {
             let opts = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("antialias"), &JsValue::FALSE);
             let _ = js_sys::Reflect::set(
@@ -144,15 +146,94 @@ mod wasm_app {
                 &JsValue::from_str("powerPreference"),
                 &JsValue::from_str("high-performance"),
             );
-            match self {
-                Self::Html(c) => {
-                    let _ = c.get_context_with_context_options("webgl2", &opts);
-                }
-                Self::Offscreen(c) => {
-                    let _ = c.get_context_with_context_options("webgl2", &opts);
+            let ctx_obj = match self {
+                Self::Html(c) => c.get_context_with_context_options("webgl2", &opts).ok().flatten(),
+                Self::Offscreen(c) => c.get_context_with_context_options("webgl2", &opts).ok().flatten(),
+            }?;
+            Some(inspect_webgl2_context_json(&ctx_obj))
+        }
+    }
+
+    fn inspect_webgl2_context_json(ctx: &js_sys::Object) -> String {
+        let call_param = |pname: u32| -> String {
+            let Ok(fn_val) = js_sys::Reflect::get(ctx, &JsValue::from_str("getParameter")) else {
+                return String::new();
+            };
+            let Ok(func) = fn_val.dyn_into::<js_sys::Function>() else {
+                return String::new();
+            };
+            func.call1(ctx, &JsValue::from_f64(pname as f64))
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+        };
+
+        let mut power_pref = String::new();
+        let mut antialias = false;
+        let mut alpha = true;
+        let mut desync = false;
+        let mut fail_caveat = false;
+        if let Ok(fn_val) = js_sys::Reflect::get(ctx, &JsValue::from_str("getContextAttributes")) {
+            if let Ok(func) = fn_val.dyn_into::<js_sys::Function>() {
+                if let Ok(attrs) = func.call0(ctx) {
+                    if !attrs.is_null() && !attrs.is_undefined() {
+                        power_pref = js_sys::Reflect::get(&attrs, &JsValue::from_str("powerPreference"))
+                            .ok()
+                            .and_then(|v| v.as_string())
+                            .unwrap_or_default();
+                        antialias = js_sys::Reflect::get(&attrs, &JsValue::from_str("antialias"))
+                            .ok()
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        alpha = js_sys::Reflect::get(&attrs, &JsValue::from_str("alpha"))
+                            .ok()
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true);
+                        desync = js_sys::Reflect::get(&attrs, &JsValue::from_str("desynchronized"))
+                            .ok()
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        fail_caveat = js_sys::Reflect::get(
+                            &attrs,
+                            &JsValue::from_str("failIfMajorPerformanceCaveat"),
+                        )
+                        .ok()
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    }
                 }
             }
         }
+
+        let vendor = call_param(0x1F00); // GL_VENDOR
+        let renderer = call_param(0x1F01); // GL_RENDERER
+        let version = call_param(0x1F02); // GL_VERSION
+        let mut unmasked_vendor = String::new();
+        let mut unmasked_renderer = String::new();
+        if let Ok(fn_val) = js_sys::Reflect::get(ctx, &JsValue::from_str("getExtension")) {
+            if let Ok(func) = fn_val.dyn_into::<js_sys::Function>() {
+                if let Ok(ext) = func.call1(ctx, &JsValue::from_str("WEBGL_debug_renderer_info")) {
+                    if !ext.is_null() && !ext.is_undefined() {
+                        unmasked_vendor = call_param(0x9245); // UNMASKED_VENDOR_WEBGL
+                        unmasked_renderer = call_param(0x9246); // UNMASKED_RENDERER_WEBGL
+                    }
+                }
+            }
+        }
+
+        format!(
+            "{{\"powerPreference\":{},\"antialias\":{},\"alpha\":{},\"desynchronized\":{},\"failIfMajorPerformanceCaveat\":{},\"vendor\":{},\"renderer\":{},\"version\":{},\"unmaskedVendor\":{},\"unmaskedRenderer\":{}}}",
+            json_escape(&power_pref),
+            if antialias { "true" } else { "false" },
+            if alpha { "true" } else { "false" },
+            if desync { "true" } else { "false" },
+            if fail_caveat { "true" } else { "false" },
+            json_escape(&vendor),
+            json_escape(&renderer),
+            json_escape(&version),
+            json_escape(&unmasked_vendor),
+            json_escape(&unmasked_renderer),
+        )
     }
 
     use super::display_clock::{DisplayClock, FrameDivider};
@@ -180,6 +261,19 @@ mod wasm_app {
                 "60" | "60hz" | "cap60" => Self::Cap60,
                 "30" | "30hz" | "cap30" => Self::Cap30,
                 _ => Self::Vsync,
+            }
+        }
+
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Auto => "auto",
+                Self::AutoPrefer60 => "auto-ff",
+                Self::LowLat => "lowlat",
+                Self::Unlocked => "unlocked",
+                Self::Vsync => "vsync",
+                Self::Cap120 => "cap120",
+                Self::Cap60 => "cap60",
+                Self::Cap30 => "cap30",
             }
         }
 
@@ -217,6 +311,15 @@ mod wasm_app {
             }
         }
 
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Fast => "fast",
+                Self::Balanced => "balanced",
+                Self::Crisp => "crisp",
+                Self::Native => "native",
+            }
+        }
+
         fn cap_dimensions(self, raw_w: u32, raw_h: u32, is_webgl2: bool) -> (u32, u32) {
             let (max_w, max_h) = match self {
                 Self::Fast => (1200u32, 900u32),
@@ -239,14 +342,35 @@ mod wasm_app {
     #[derive(Default)]
     struct PerfTelemetry {
         backend: &'static str,
+        adapter_name: String,
+        adapter_type: &'static str,
+        adapter_driver: String,
+        adapter_driver_info: String,
+        gl_diag_json: Option<String>,
         msaa: u32,
         w: u32,
         h: u32,
+        raw_w: u32,
+        raw_h: u32,
+        render_scale: &'static str,
+        fps_mode: &'static str,
         menu_open: bool,
+        track_id: String,
+        game_mode: &'static str,
         fps: f32,
         pacer_hz: u32,
+        display_hz: u32,
+        display_period_ms: f64,
+        rpf: u32,
         raf_ts_active: bool,
         work_ms: f32,
+        rendered_frames: u32,
+        skipped_frames: u32,
+        clock_stalls: u32,
+        clock_reanchors: u32,
+        clock_switches: u32,
+        clock_dups: u32,
+        clock_multi: u32,
         max_step_us: u64,
         max_acq_us: u64,
         max_ren_us: u64,
@@ -255,6 +379,9 @@ mod wasm_app {
         resizes: u32,
         outdated: u32,
         timeouts: u32,
+        ws_connected: bool,
+        ws_rtt_ms: u32,
+        ws_sync_hz: u8,
         ready: bool,
     }
 
@@ -581,17 +708,39 @@ mod wasm_app {
             if !t.ready {
                 return String::new();
             }
+            let gl_field = t.gl_diag_json.as_deref().unwrap_or("null");
             let out = format!(
-                "{{\"backend\":{},\"msaa\":{},\"w\":{},\"h\":{},\"menuOpen\":{},\"fps\":{:.1},\"pacerHz\":{},\"rafTs\":{},\"workMs\":{:.2},\"maxStepUs\":{},\"maxAcqUs\":{},\"maxRenUs\":{},\"maxPresUs\":{},\"maxPumpUs\":{},\"resizes\":{},\"outdated\":{},\"timeouts\":{}}}",
+                "{{\"backend\":{},\"adapter\":{{\"name\":{},\"type\":{},\"driver\":{},\"driverInfo\":{}}},\"gl\":{},\"msaa\":{},\"w\":{},\"h\":{},\"rawW\":{},\"rawH\":{},\"scale\":{},\"fpsMode\":{},\"menuOpen\":{},\"track\":{},\"mode\":{},\"fps\":{:.1},\"pacerHz\":{},\"displayHz\":{},\"displayPeriodMs\":{:.3},\"rpf\":{},\"rafTs\":{},\"workMs\":{:.2},\"rendered\":{},\"skipped\":{},\"clock\":{{\"stalls\":{},\"reanchors\":{},\"switches\":{},\"dups\":{},\"multi\":{}}},\"maxStepUs\":{},\"maxAcqUs\":{},\"maxRenUs\":{},\"maxPresUs\":{},\"maxPumpUs\":{},\"resizes\":{},\"outdated\":{},\"timeouts\":{},\"net\":{{\"ws\":{},\"rttMs\":{},\"syncHz\":{}}}}}",
                 json_escape(t.backend),
+                json_escape(&t.adapter_name),
+                json_escape(t.adapter_type),
+                json_escape(&t.adapter_driver),
+                json_escape(&t.adapter_driver_info),
+                gl_field,
                 t.msaa,
                 t.w,
                 t.h,
+                t.raw_w,
+                t.raw_h,
+                json_escape(t.render_scale),
+                json_escape(t.fps_mode),
                 if t.menu_open { "true" } else { "false" },
+                json_escape(&t.track_id),
+                json_escape(t.game_mode),
                 t.fps,
                 t.pacer_hz,
+                t.display_hz,
+                t.display_period_ms,
+                t.rpf,
                 if t.raf_ts_active { "true" } else { "false" },
                 t.work_ms,
+                t.rendered_frames,
+                t.skipped_frames,
+                t.clock_stalls,
+                t.clock_reanchors,
+                t.clock_switches,
+                t.clock_dups,
+                t.clock_multi,
                 t.max_step_us,
                 t.max_acq_us,
                 t.max_ren_us,
@@ -600,14 +749,19 @@ mod wasm_app {
                 t.resizes,
                 t.outdated,
                 t.timeouts,
+                if t.ws_connected { "true" } else { "false" },
+                t.ws_rtt_ms,
+                t.ws_sync_hz,
             );
-            // Reset peak timers ONLY when polled by diagnostics so spikes anywhere in the
-            // full 2.5s window are never discarded prematurely!
+            // Reset peak timers & per-window counters ONLY when polled by diagnostics so spikes
+            // anywhere in the full 2.5s window are never discarded prematurely!
             t.max_step_us = 0;
             t.max_acq_us = 0;
             t.max_ren_us = 0;
             t.max_pres_us = 0;
             t.max_pump_us = 0;
+            t.rendered_frames = 0;
+            t.skipped_frames = 0;
             out
         })
     }
@@ -2261,6 +2415,11 @@ mod wasm_app {
         depth_view: wgpu::TextureView,
         session: KartRiderSession,
         backend_name: &'static str,
+        adapter_name: String,
+        adapter_type: &'static str,
+        adapter_driver: String,
+        adapter_driver_info: String,
+        gl_diag_json: Option<String>,
     }
 
     enum WebEvent {
@@ -2421,8 +2580,8 @@ mod wasm_app {
     /// handing the canvas to `wgpu-hal` (whose GL backend requires a surface to expose an adapter).
     async fn webgl2_surface_and_adapter(
         canvas_target: &CanvasSurfaceTarget,
-    ) -> Option<(wgpu::Surface<'static>, wgpu::Adapter)> {
-        canvas_target.create_high_performance_webgl2_context();
+    ) -> Option<(wgpu::Surface<'static>, wgpu::Adapter, Option<String>)> {
+        let gl_diag = canvas_target.create_high_performance_webgl2_context();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::GL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -2437,7 +2596,7 @@ mod wasm_app {
             })
             .await
             .ok()?;
-        Some((surface, adapter))
+        Some((surface, adapter, gl_diag))
     }
 
     async fn create_web_gpu_and_session(
@@ -2456,18 +2615,26 @@ mod wasm_app {
         let picked = if force_webgl {
             webgl2_surface_and_adapter(&canvas_target)
                 .await
-                .map(|(s, a)| (s, a, "WebGL2"))
+                .map(|(s, a, gl)| (s, a, "WebGL2", gl))
         } else if let Some((s, a)) = webgpu_surface_and_adapter(&canvas_target).await {
-            Some((s, a, "WebGPU"))
+            Some((s, a, "WebGPU", None))
         } else {
             webgl2_surface_and_adapter(&canvas_target)
                 .await
-                .map(|(s, a)| (s, a, "WebGL2"))
+                .map(|(s, a, gl)| (s, a, "WebGL2", gl))
         };
 
-        let (surface, adapter, backend_name) = picked.ok_or_else(|| {
+        let (surface, adapter, backend_name, gl_diag_json) = picked.ok_or_else(|| {
             "Graphics acceleration is unavailable in this browser".to_string()
         })?;
+        let adapter_info = adapter.get_info();
+        let adapter_type = match adapter_info.device_type {
+            wgpu::DeviceType::DiscreteGpu => "DiscreteGpu",
+            wgpu::DeviceType::IntegratedGpu => "IntegratedGpu",
+            wgpu::DeviceType::VirtualGpu => "VirtualGpu",
+            wgpu::DeviceType::Cpu => "Cpu",
+            wgpu::DeviceType::Other => "Other",
+        };
 
         let (surface_cfg, target_format, view_format) = KrGpu::configure_surface_srgb(
             &adapter,
@@ -2506,6 +2673,11 @@ mod wasm_app {
             depth_view,
             session,
             backend_name,
+            adapter_name: adapter_info.name,
+            adapter_type,
+            adapter_driver: adapter_info.driver,
+            adapter_driver_info: adapter_info.driver_info,
+            gl_diag_json,
         })
     }
 
@@ -3956,6 +4128,10 @@ mod wasm_app {
                     refreshes_per_frame = self.display_clock.refreshes_per_frame(cap_ms);
                 }
                 let Some(paced_us) = self.frame_divider.frame_due(tick, refreshes_per_frame) else {
+                    PERF_TELEMETRY.with(|c| {
+                        let mut t = c.borrow_mut();
+                        t.skipped_frames = t.skipped_frames.saturating_add(1);
+                    });
                     return;
                 };
                 self.last_tick = frame_start;
@@ -4181,6 +4357,18 @@ mod wasm_app {
                 let t_pump0 = Instant::now();
                 pump_web_audio();
                 let pump_us = t_pump0.elapsed().as_micros() as u64;
+                let clock_stats = self.display_clock.stats();
+                let (ws_connected, ws_rtt_ms, ws_sync_hz) = ROOM_CLIENT.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|rc| {
+                            let open = rc.ws.ready_state() == WebSocket::OPEN;
+                            let rtt = if rc.clock.samples > 0 { rc.clock.rtt_ms } else { 0 };
+                            let shz = rc.snap.as_ref().map(|s| s.sync_hz).unwrap_or(0);
+                            (open, rtt, shz)
+                        })
+                        .unwrap_or((false, 0, 0))
+                });
                 PERF_TELEMETRY.with(|c| {
                     let mut t = c.borrow_mut();
                     t.ready = true;
@@ -4188,15 +4376,34 @@ mod wasm_app {
                     t.msaa = gpu.msaa_samples;
                     t.w = cfg.width;
                     t.h = cfg.height;
+                    t.raw_w = self.raw_size.0;
+                    t.raw_h = self.raw_size.1;
+                    t.render_scale = self.render_scale.as_str();
+                    t.fps_mode = self.fps_mode.as_str();
                     t.menu_open = sess.menu.open;
+                    t.track_id = if sess.menu.open {
+                        sess.menu.current_track_id().to_string()
+                    } else {
+                        sess.world.config.track_id.clone()
+                    };
+                    t.game_mode = mode_to_key(sess.world.config.mode);
                     t.fps = sess.live_fps;
                     t.pacer_hz = if self.fps_mode == FpsMode::Unlocked {
                         0
                     } else {
                         self.display_clock.target_hz(refreshes_per_frame)
                     };
+                    t.display_hz = self.display_clock.display_hz();
+                    t.display_period_ms = self.display_clock.period_ms().unwrap_or(0.0);
+                    t.rpf = refreshes_per_frame;
                     t.raf_ts_active = raf_ts_active;
                     t.work_ms = self.ema_work_ms;
+                    t.rendered_frames = t.rendered_frames.saturating_add(1);
+                    t.clock_stalls = clock_stats.stalls;
+                    t.clock_reanchors = clock_stats.reanchors;
+                    t.clock_switches = clock_stats.monitor_switches;
+                    t.clock_dups = clock_stats.dup_ticks;
+                    t.clock_multi = clock_stats.multi_refresh_ticks;
                     t.max_step_us = t.max_step_us.max(step_us);
                     t.max_acq_us = t.max_acq_us.max(acq_us);
                     t.max_ren_us = t.max_ren_us.max(ren_us);
@@ -4205,6 +4412,9 @@ mod wasm_app {
                     t.resizes = self.resize_count;
                     t.outdated = self.outdated_count;
                     t.timeouts = self.timeout_count;
+                    t.ws_connected = ws_connected;
+                    t.ws_rtt_ms = ws_rtt_ms;
+                    t.ws_sync_hz = ws_sync_hz;
                 });
             }
             if emit_boot_ready {
@@ -4284,6 +4494,14 @@ mod wasm_app {
                     self.depth_view = Some(ready.depth_view);
                     self.session = Some(ready.session);
                     self.backend_name = ready.backend_name;
+                    PERF_TELEMETRY.with(|c| {
+                        let mut t = c.borrow_mut();
+                        t.adapter_name = ready.adapter_name;
+                        t.adapter_type = ready.adapter_type;
+                        t.adapter_driver = ready.adapter_driver;
+                        t.adapter_driver_info = ready.adapter_driver_info;
+                        t.gl_diag_json = ready.gl_diag_json;
+                    });
                     let (rw, rh) = self.raw_size;
                     self.apply_surface_resize(rw, rh);
                     self.last_tick = now;
