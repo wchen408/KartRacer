@@ -897,6 +897,30 @@ fn choose_native_present_mode(
     }
 }
 
+fn detect_local_tz_offset_secs() -> i32 {
+    #[cfg(unix)]
+    {
+        if let Ok(out) = std::process::Command::new("date").arg("+%z").output() {
+            if let Ok(s) = std::str::from_utf8(&out.stdout) {
+                let s = s.trim();
+                if s.len() == 5 {
+                    let sign = match s.as_bytes()[0] {
+                        b'+' => 1,
+                        b'-' => -1,
+                        _ => 0,
+                    };
+                    if sign != 0 {
+                        if let (Ok(hh), Ok(mm)) = (s[1..3].parse::<i32>(), s[3..5].parse::<i32>()) {
+                            return sign * (hh * 3600 + mm * 60);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
 fn parse_mode_str(s: &str) -> GameMode {
     match s.to_ascii_lowercase().as_str() {
         "item" | "itemindi" | "item_indi" => GameMode::ItemIndi,
@@ -1834,7 +1858,8 @@ impl App {
         let (Some(online), Some(sess)) = (&self.online, &self.session) else {
             return;
         };
-        if !sess.menu.open || sess.menu.screen != MenuScreen::Room {
+        if !sess.menu.open || !matches!(sess.menu.screen, MenuScreen::Room | MenuScreen::TimeAttack)
+        {
             return;
         }
         let tid = sess.menu.current_track_id();
@@ -1998,6 +2023,22 @@ impl App {
                 );
                 sess.menu.screen = MenuScreen::Room;
             }
+            MenuAction::OpenTimeAttack => {
+                if let Some(ws) = self.ws_client.as_mut() {
+                    ws.snapshot = None;
+                    ws.send_cmd(&RoomCmd::LeaveRoom);
+                }
+                sess.menu.room_snapshot = None;
+                sess.menu.speed_type = kr_net::room::clamp_speed_channel_for_license(
+                    sess.menu.speed_type,
+                    sess.menu.local_license_level(),
+                    sess.menu.local_unlock_all(),
+                );
+                sess.menu.ensure_speed_track_for_time_attack();
+                sess.menu.clear_rival_shadow_if_needed();
+                sess.menu.screen = MenuScreen::TimeAttack;
+                self.last_lb_key = None;
+            }
             MenuAction::OpenStoryMode => {
                 let story = kr_game::StoryCatalog::load(&sess.vfs);
                 if let Some(st) = story.step(1, 1) {
@@ -2024,8 +2065,13 @@ impl App {
             }
             MenuAction::UpdateSettings(settings) => {
                 sess.ensure_menu_preview(gpu);
+                if sess.menu.screen == MenuScreen::TimeAttack {
+                    self.last_lb_key = None;
+                }
                 if let Some(ws) = self.ws_client.as_mut() {
-                    ws.send_cmd(&RoomCmd::UpdateSettings(settings));
+                    if ws.snapshot.is_some() {
+                        ws.send_cmd(&RoomCmd::UpdateSettings(settings));
+                    }
                 }
             }
             MenuAction::UpdateRoomMeta {
@@ -2127,17 +2173,18 @@ impl App {
                     }
                 }
                 let mut cfg = sess.menu.to_race_config();
+                // Shadow / Ghost racing is exclusively enabled in Time Attack (`计时赛`), never normal rooms.
                 if cfg.mission.is_none()
-                    && !cfg.mode.is_item_mode()
+                    && cfg.mode == GameMode::TimeAttack
                     && cfg.remote_racers.is_empty()
                 {
                     if let (Some(online), Some(target)) =
                         (&self.online, sess.menu.shadow_mode.api_target())
                     {
                         if let Some(gt) =
-                            online.fetch_track_ghost_sync(&cfg.track_id, cfg.speed_type, target)
+                            online.fetch_track_ghost_sync(&cfg.track_id, cfg.speed_type, &target)
                         {
-                            cfg.ghost_is_server_record = target == "wr";
+                            cfg.ghost_is_server_record = target != "pb";
                             cfg.ghost_track = Some(gt);
                         }
                     }
@@ -2193,14 +2240,14 @@ impl App {
                         .map(|r| r.best_time_ms);
                     cfg.ghost_track = None;
                     cfg.ghost_is_server_record = false;
-                    if !cfg.mode.is_item_mode() && cfg.remote_racers.is_empty() {
+                    if cfg.mode == GameMode::TimeAttack && cfg.remote_racers.is_empty() {
                         if let (Some(online), Some(target)) =
                             (&self.online, sess.menu.shadow_mode.api_target())
                         {
                             if let Some(gt) =
-                                online.fetch_track_ghost_sync(&cfg.track_id, canon_speed, target)
+                                online.fetch_track_ghost_sync(&cfg.track_id, canon_speed, &target)
                             {
-                                cfg.ghost_is_server_record = target == "wr";
+                                cfg.ghost_is_server_record = target != "pb";
                                 cfg.ghost_track = Some(gt);
                             }
                         }
@@ -2239,7 +2286,12 @@ impl App {
                     }
                 }
                 sess.menu.open = true;
-                sess.menu.screen = MenuScreen::Room;
+                sess.menu.screen = if sess.menu.return_to_time_attack {
+                    self.last_lb_key = None;
+                    MenuScreen::TimeAttack
+                } else {
+                    MenuScreen::Room
+                };
                 sess.menu.modal = RoomModal::None;
                 sess.menu.race_loaded = false;
                 sess.sync_bgm_for_stage();
@@ -2532,6 +2584,7 @@ impl ApplicationHandler<AppEvent> for App {
             session.sync_bgm_for_stage();
             session.ensure_menu_preview(&gpu);
         }
+        session.menu.tz_offset_secs = detect_local_tz_offset_secs();
         let active_summary = format!(
             "{} · {}x{} · {}xAA · {}xAF",
             self.backend_label, w, h, gpu.msaa_samples, gpu.anisotropy_clamp

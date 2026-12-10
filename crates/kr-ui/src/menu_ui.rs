@@ -53,6 +53,7 @@ pub enum MenuScreen {
     Login,
     Lobby,
     Room,
+    TimeAttack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,41 +70,32 @@ pub enum RoomModal {
     EnterPassword,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShadowMode {
-    /// Race against your own Personal Best shadow on this track & speed class.
-    Pb,
-    /// Race against the #1 Server / Friend Record shadow on this track & speed class.
-    ServerRecord,
     /// Disable shadow racer.
     Off,
+    /// Race against your own Personal Best shadow on this track & speed class.
+    Pb,
+    /// Race against a specific Top 10 leaderboard entry's recorded ghost (`run_id`).
+    Rival {
+        run_id: i64,
+        rank: u32,
+        username: String,
+        best_time_ms: u32,
+    },
 }
 
 impl ShadowMode {
-    #[allow(dead_code)]
-    pub fn next(self) -> Self {
+    pub fn api_target(&self) -> Option<String> {
         match self {
-            Self::Pb => Self::ServerRecord,
-            Self::ServerRecord => Self::Off,
-            Self::Off => Self::Pb,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Pb => "GHOST:PB",
-            Self::ServerRecord => "GHOST:#1",
-            Self::Off => "GHOST:OFF",
-        }
-    }
-
-    pub fn api_target(self) -> Option<&'static str> {
-        match self {
-            Self::Pb => Some("pb"),
-            Self::ServerRecord => Some("wr"),
             Self::Off => None,
+            Self::Pb => Some("pb".to_string()),
+            Self::Rival { run_id, .. } => Some(format!("run:{run_id}")),
         }
+    }
+
+    pub fn is_rival(&self) -> bool {
+        matches!(self, Self::Rival { .. })
     }
 }
 
@@ -185,6 +177,7 @@ pub enum MenuAction {
     LeaveRoom,
     RefreshRooms,
     QuickSolo,
+    OpenTimeAttack,
     OpenStoryMode,
     OpenLicenseExam,
     UpdateSettings(RoomSettings),
@@ -247,15 +240,25 @@ enum MenuHitAction {
     // Lobby actions
     CreateRoom,
     OpenJoinCode,
-    QuickSolo,
+    OpenTimeAttack,
     OpenStoryMode,
     OpenLicenseExam,
     RefreshRooms,
     ReconnectServer,
     SignOut,
     JoinListedRoom(String),
-    // Room rail / bottom bar
+    // Room / Time Attack rail & bottom bar
     StartOrReady,
+    StartTimeAttack,
+    RefreshLeaderboard,
+    SetShadowOff,
+    SetShadowPb,
+    SelectShadowRival {
+        run_id: i64,
+        rank: u32,
+        username: String,
+        best_time_ms: u32,
+    },
     OpenTrackPicker,
     OpenKartPicker,
     OpenCharPicker,
@@ -264,8 +267,6 @@ enum MenuHitAction {
     OpenEditRoom,
     CycleMode,
     ToggleTeam,
-    ToggleShadow,
-    CycleShadowTarget,
     ToggleAiSlot(u8),
     LeaveToLobby,
     ResumeRace,
@@ -621,7 +622,11 @@ pub struct MenuState {
     pub profile: Option<kr_store::PlayerProfile>,
     pub active_leaderboard: Option<kr_store::TrackLeaderboard>,
     pub shadow_mode: ShadowMode,
-    shadow_target_pref: ShadowMode,
+    /// True when the active/most recent race was launched from Time Attack (`计时赛`).
+    pub return_to_time_attack: bool,
+    /// Local timezone offset in seconds east of UTC (e.g. `-18000` for EST, `+28800` for CST)
+    /// used to display record creation timestamps cleanly in local time.
+    pub tz_offset_secs: i32,
 
     // Modal pagination / filtering / text input
     pub track_theme_idx: usize,
@@ -762,7 +767,8 @@ impl MenuState {
             profile: None,
             active_leaderboard: None,
             shadow_mode: ShadowMode::Off,
-            shadow_target_pref: ShadowMode::Pb,
+            return_to_time_attack: false,
+            tz_offset_secs: 0,
             track_theme_idx: 0,
             track_theme_page: 0,
             track_page: 0,
@@ -912,14 +918,21 @@ impl MenuState {
             .unwrap_or(true)
     }
 
-    pub fn toggle_shadow(&mut self) {
-        if self.shadow_mode == ShadowMode::Off {
-            self.shadow_mode = match self.shadow_target_pref {
-                ShadowMode::ServerRecord => ShadowMode::ServerRecord,
-                _ => ShadowMode::Pb,
-            };
-        } else {
-            self.shadow_target_pref = self.shadow_mode;
+    /// Ensures a concrete (non-random, non-item) speed track is selected for Time Attack.
+    pub fn ensure_speed_track_for_time_attack(&mut self) {
+        self.random_track_selected = false;
+        if self.track_idx >= self.track_ids.len() || self.is_track_item(self.track_idx) {
+            if let Some(pos) = (0..self.track_ids.len()).find(|&i| !self.is_track_item(i)) {
+                self.track_idx = pos;
+            } else {
+                self.track_idx = 0;
+            }
+        }
+    }
+
+    /// Clears any track/level-specific leaderboard rival shadow selection (keeps `Pb` or `Off`).
+    pub fn clear_rival_shadow_if_needed(&mut self) {
+        if matches!(self.shadow_mode, ShadowMode::Rival { .. }) {
             self.shadow_mode = ShadowMode::Off;
         }
     }
@@ -1008,16 +1021,6 @@ impl MenuState {
                 || g.diag_overlay != b.diag_overlay;
         }
         self.graphics.needs_reload = dirty;
-    }
-
-    pub fn cycle_shadow_target(&mut self) {
-        let next = match self.shadow_mode {
-            ShadowMode::Pb => ShadowMode::ServerRecord,
-            ShadowMode::ServerRecord => ShadowMode::Pb,
-            ShadowMode::Off => ShadowMode::Pb,
-        };
-        self.shadow_mode = next;
-        self.shadow_target_pref = next;
     }
 
     pub fn current_track_pb_ms(&self) -> Option<u32> {
@@ -1146,7 +1149,11 @@ impl MenuState {
     }
 
     pub fn current_mode(&self) -> GameMode {
-        MODES[self.mode_idx % MODES.len()]
+        if self.screen == MenuScreen::TimeAttack {
+            GameMode::TimeAttack
+        } else {
+            MODES[self.mode_idx % MODES.len()]
+        }
     }
 
     pub fn current_mode_str(&self) -> &'static str {
@@ -1533,7 +1540,7 @@ impl MenuState {
                         });
                     }
                 }
-                MenuScreen::Login => {}
+                MenuScreen::Login | MenuScreen::TimeAttack => {}
             },
             RoomModal::EnterPassword => {
                 let target_code = self.pending_join_room_code.as_deref().unwrap_or("");
@@ -1592,7 +1599,17 @@ impl MenuState {
                 self.local_unlock_all(),
             )
         };
-        let resolved_track_id = self.resolve_race_track_id();
+        let is_time_attack = self.screen == MenuScreen::TimeAttack;
+        let resolved_track_id = if is_time_attack && self.random_track_selected {
+            self.track_ids
+                .iter()
+                .enumerate()
+                .find(|&(i, _)| !self.is_track_item(i))
+                .map(|(_, id)| id.clone())
+                .unwrap_or_else(|| "village_R01".to_string())
+        } else {
+            self.resolve_race_track_id()
+        };
         let best_ms = self
             .profile
             .as_ref()
@@ -1615,7 +1632,7 @@ impl MenuState {
             kart_id: self.current_kart_id(),
             kart_folder: Some(self.current_kart_dir().to_string()),
             kart_override: None,
-            ai_count: self.ai_count,
+            ai_count: if is_time_attack { 0 } else { self.ai_count },
             ai_difficulty_pt: 75,
             laps_override: None,
             skip_countdown: false,
@@ -2450,6 +2467,7 @@ impl MenuState {
             RoomModal::None => match self.screen {
                 MenuScreen::Login => self.dispatch_hit(MenuHitAction::LoginSubmit),
                 MenuScreen::Lobby => self.dispatch_hit(MenuHitAction::CreateRoom),
+                MenuScreen::TimeAttack => self.dispatch_hit(MenuHitAction::StartTimeAttack),
                 MenuScreen::Room => {
                     if self.chat_focused {
                         if self.chat_input.trim().is_empty() {
@@ -2669,16 +2687,21 @@ impl MenuState {
                 self.modal = RoomModal::JoinCode;
                 None
             }
-            MenuHitAction::QuickSolo => {
+            MenuHitAction::OpenTimeAttack => {
                 self.modal = RoomModal::None;
                 self.room_snapshot = None;
+                self.chat_focused = false;
+                self.chat_bubbles.clear();
+                self.status_error = None;
                 self.speed_type = clamp_speed_channel_for_license(
                     self.speed_type,
                     self.local_license_level(),
                     self.local_unlock_all(),
                 );
-                self.screen = MenuScreen::Room;
-                Some(MenuAction::QuickSolo)
+                self.ensure_speed_track_for_time_attack();
+                self.clear_rival_shadow_if_needed();
+                self.screen = MenuScreen::TimeAttack;
+                Some(MenuAction::OpenTimeAttack)
             }
             MenuHitAction::OpenStoryMode => {
                 self.modal = RoomModal::None;
@@ -2757,6 +2780,7 @@ impl MenuState {
                         ));
                         None
                     } else {
+                        self.return_to_time_attack = false;
                         Some(MenuAction::StartRace)
                     }
                 } else {
@@ -2771,6 +2795,54 @@ impl MenuState {
                     })
                 }
             }
+            MenuHitAction::StartTimeAttack => {
+                self.modal = RoomModal::None;
+                self.audio_popup_open = false;
+                self.graphics_popup_open = false;
+                self.status_error = None;
+                self.ensure_speed_track_for_time_attack();
+                self.speed_type = clamp_speed_channel_for_license(
+                    self.speed_type,
+                    self.local_license_level(),
+                    self.local_unlock_all(),
+                );
+                self.return_to_time_attack = true;
+                Some(MenuAction::StartRace)
+            }
+            MenuHitAction::RefreshLeaderboard => {
+                self.status_error = None;
+                Some(MenuAction::UpdateSettings(self.room_settings()))
+            }
+            MenuHitAction::SetShadowOff => {
+                self.shadow_mode = ShadowMode::Off;
+                None
+            }
+            MenuHitAction::SetShadowPb => {
+                if self.shadow_mode == ShadowMode::Pb {
+                    self.shadow_mode = ShadowMode::Off;
+                } else {
+                    self.shadow_mode = ShadowMode::Pb;
+                }
+                None
+            }
+            MenuHitAction::SelectShadowRival {
+                run_id,
+                rank,
+                username,
+                best_time_ms,
+            } => {
+                if matches!(self.shadow_mode, ShadowMode::Rival { run_id: cur, .. } if cur == run_id) {
+                    self.shadow_mode = ShadowMode::Off;
+                } else {
+                    self.shadow_mode = ShadowMode::Rival {
+                        run_id,
+                        rank,
+                        username,
+                        best_time_ms,
+                    };
+                }
+                None
+            }
             MenuHitAction::OpenTrackPicker => {
                 if !self.is_room_owner() {
                     self.status_error = Some(
@@ -2778,7 +2850,9 @@ impl MenuState {
                     );
                     return None;
                 }
-                self.screen = MenuScreen::Room;
+                if self.screen != MenuScreen::TimeAttack {
+                    self.screen = MenuScreen::Room;
+                }
                 let themes_len = self.active_track_themes().len().max(1);
                 if self.track_theme_idx >= themes_len {
                     self.track_theme_idx = 0;
@@ -2864,14 +2938,6 @@ impl MenuState {
                     ready: None,
                     team: Some(next_team.as_u8()),
                 })
-            }
-            MenuHitAction::ToggleShadow => {
-                self.toggle_shadow();
-                None
-            }
-            MenuHitAction::CycleShadowTarget => {
-                self.cycle_shadow_target();
-                None
             }
             MenuHitAction::ToggleAiSlot(slot_idx) => {
                 if !self.is_room_owner() {
@@ -3029,7 +3095,21 @@ impl MenuState {
                 None
             }
             MenuHitAction::PickTrack(tid) => {
+                if self.screen == MenuScreen::TimeAttack && is_random_track_id(&tid) {
+                    return None;
+                }
+                let prev_tid = self.current_track_id().to_string();
                 self.select_track_id(&tid);
+                if !prev_tid.eq_ignore_ascii_case(self.current_track_id()) {
+                    self.clear_rival_shadow_if_needed();
+                    if self
+                        .active_leaderboard
+                        .as_ref()
+                        .is_some_and(|lb| !lb.track_id.eq_ignore_ascii_case(self.current_track_id()))
+                    {
+                        self.active_leaderboard = None;
+                    }
+                }
                 self.modal = RoomModal::None;
                 let settings = self.room_settings();
                 if let Some(ref mut snap) = self.room_snapshot {
@@ -3117,7 +3197,11 @@ impl MenuState {
                     self.status_error = Some(reason);
                     return None;
                 }
+                let prev_speed = canonical_speed_type(self.speed_type);
                 self.speed_type = canon;
+                if prev_speed != canon {
+                    self.clear_rival_shadow_if_needed();
+                }
                 if self
                     .active_leaderboard
                     .as_ref()
@@ -3125,6 +3209,7 @@ impl MenuState {
                 {
                     self.active_leaderboard = None;
                 }
+                self.status_error = None;
                 self.modal = RoomModal::None;
                 let settings = self.room_settings();
                 if let Some(ref mut snap) = self.room_snapshot {
@@ -3708,6 +3793,9 @@ pub fn build_menu_quads(
         MenuScreen::Login => {}
         MenuScreen::Lobby => build_lobby_screen(&mut q, &mut hits, menu, catalog, tex, &vp),
         MenuScreen::Room => build_room_screen(&mut q, &mut hits, menu, catalog, tex, &vp),
+        MenuScreen::TimeAttack => {
+            build_time_attack_screen(&mut q, &mut hits, menu, catalog, tex, &vp)
+        }
     }
 
     // Classic slim metallic silver-grey KartRider bottom toolbar (`y=564..596`) with compact Leave + Speaker icons
@@ -4814,11 +4902,11 @@ fn build_lobby_screen(
         vp,
         18.0,
         50.0,
-        104.0,
+        96.0,
         32.0,
         tex.hd.pill_gold,
         t(lang, "menu.create"),
-        10.6,
+        10.4,
         None,
         MenuHitAction::CreateRoom,
     );
@@ -4828,13 +4916,13 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        128.0,
+        119.0,
         50.0,
-        76.0,
+        68.0,
         32.0,
         tex.hd.pill_blue,
         t(lang, "menu.join"),
-        10.6,
+        10.4,
         None,
         MenuHitAction::OpenJoinCode,
     );
@@ -4844,15 +4932,15 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        210.0,
+        192.0,
         50.0,
-        76.0,
+        104.0,
         32.0,
         tex.hd.pill_blue,
         t(lang, "menu.solo"),
-        10.6,
+        10.4,
         None,
-        MenuHitAction::QuickSolo,
+        MenuHitAction::OpenTimeAttack,
     );
     draw_pill_button(
         q,
@@ -4860,13 +4948,13 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        292.0,
+        301.0,
         50.0,
-        104.0,
+        102.0,
         32.0,
         tex.hd.pill_blue,
         t(lang, "menu.story"),
-        10.8,
+        10.6,
         Some(tex.hd.icon_flag),
         MenuHitAction::OpenStoryMode,
     );
@@ -4876,13 +4964,13 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        402.0,
+        408.0,
         50.0,
-        106.0,
+        102.0,
         32.0,
         tex.hd.pill_gold,
         t(lang, "menu.license"),
-        10.8,
+        10.6,
         Some(tex.hd.icon_key),
         MenuHitAction::OpenLicenseExam,
     );
@@ -4893,9 +4981,9 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            514.0,
+            515.0,
             50.0,
-            34.0,
+            33.0,
             32.0,
             tex.hd.pill_silver,
             "",
@@ -4910,9 +4998,9 @@ fn build_lobby_screen(
             menu,
             tex,
             vp,
-            514.0,
+            515.0,
             50.0,
-            34.0,
+            33.0,
             32.0,
             tex.hd.pill_amber_tag,
             "!",
@@ -5062,7 +5150,7 @@ fn build_lobby_screen(
             t(lang, "menu.solo_race"),
             12.0,
             Some(tex.hd.icon_flag),
-            MenuHitAction::QuickSolo,
+            MenuHitAction::OpenTimeAttack,
         );
     } else if menu.lobby_rooms.is_empty() {
         for i in 0..8usize {
@@ -6593,13 +6681,7 @@ fn build_room_screen(
     let ty = 279.0;
     let tw = 299.0;
     let th = 225.0;
-    let shadow_hovered = no_modal
-        && matches!(
-            menu.hover_action,
-            Some(MenuHitAction::ToggleShadow | MenuHitAction::CycleShadowTarget)
-        );
-    let track_hovered =
-        no_modal && !shadow_hovered && menu.is_rect_hovered(vp.rect(tx, ty, tw, th));
+    let track_hovered = no_modal && menu.is_rect_hovered(vp.rect(tx, ty, tw, th));
     q.push(UiQuad::sprite(
         tex.hd.track_card.id,
         vp.x(tx),
@@ -6845,195 +6927,6 @@ fn build_room_screen(
                 action: MenuHitAction::OpenTrackPicker,
             });
         }
-
-        // Shadow / Ghost Racing Checkbox on bottom-left of Track Card (solo / non-Item speed modes):
-        // OFF by default; racing against the level-matched shadow only turns on when checked!
-        if !menu.current_mode().is_item_mode() && remote_members.is_empty() {
-            let sh_on = menu.shadow_mode != ShadowMode::Off;
-            let sh_x = tx + 11.0;
-            let sh_h = 23.0;
-            let sh_y = ty + th - sh_h - 11.0;
-            let sh_w = if sh_on { 92.0 } else { 98.0 };
-            let sh_rect = vp.rect(sh_x, sh_y, sh_w, sh_h);
-            let cb_hovered =
-                no_modal && menu.hover_action.as_ref() == Some(&MenuHitAction::ToggleShadow);
-            let bg_col = if sh_on {
-                if cb_hovered {
-                    [0.10, 0.32, 0.62, 0.96]
-                } else {
-                    [0.06, 0.24, 0.48, 0.94]
-                }
-            } else if cb_hovered {
-                [0.09, 0.19, 0.36, 0.94]
-            } else {
-                [0.04, 0.12, 0.26, 0.88]
-            };
-            let rim_col = if sh_on {
-                [0.34, 0.92, 1.0, 0.98]
-            } else if cb_hovered {
-                [0.64, 0.84, 1.0, 0.88]
-            } else {
-                [0.48, 0.66, 0.88, 0.64]
-            };
-            q.push(UiQuad::rect(
-                sh_rect[0], sh_rect[1], sh_rect[2], sh_rect[3], bg_col,
-            ));
-            let bw = 1.3;
-            q.push(UiQuad::rect(vp.x(sh_x), vp.y(sh_y), vp.l(sh_w), vp.l(bw), rim_col));
-            q.push(UiQuad::rect(
-                vp.x(sh_x),
-                vp.y(sh_y + sh_h - bw),
-                vp.l(sh_w),
-                vp.l(bw),
-                rim_col,
-            ));
-            q.push(UiQuad::rect(vp.x(sh_x), vp.y(sh_y), vp.l(bw), vp.l(sh_h), rim_col));
-            q.push(UiQuad::rect(
-                vp.x(sh_x + sh_w - bw),
-                vp.y(sh_y),
-                vp.l(bw),
-                vp.l(sh_h),
-                rim_col,
-            ));
-
-            // 13x13 crisp checkbox square + geometric checkmark when enabled
-            let cb_s = 13.0;
-            let cb_x = sh_x + 5.5;
-            let cb_y = sh_y + (sh_h - cb_s) * 0.5;
-            let box_bg = if sh_on {
-                [0.10, 0.80, 0.92, 1.0]
-            } else {
-                [0.02, 0.08, 0.18, 0.96]
-            };
-            let box_rim = if sh_on {
-                [0.88, 0.99, 1.0, 1.0]
-            } else {
-                [0.72, 0.86, 1.0, 0.88]
-            };
-            q.push(UiQuad::rect(
-                vp.x(cb_x),
-                vp.y(cb_y),
-                vp.l(cb_s),
-                vp.l(cb_s),
-                box_bg,
-            ));
-            let cbw = 1.2;
-            q.push(UiQuad::rect(vp.x(cb_x), vp.y(cb_y), vp.l(cb_s), vp.l(cbw), box_rim));
-            q.push(UiQuad::rect(
-                vp.x(cb_x),
-                vp.y(cb_y + cb_s - cbw),
-                vp.l(cb_s),
-                vp.l(cbw),
-                box_rim,
-            ));
-            q.push(UiQuad::rect(vp.x(cb_x), vp.y(cb_y), vp.l(cbw), vp.l(cb_s), box_rim));
-            q.push(UiQuad::rect(
-                vp.x(cb_x + cb_s - cbw),
-                vp.y(cb_y),
-                vp.l(cbw),
-                vp.l(cb_s),
-                box_rim,
-            ));
-            if sh_on {
-                // Razor-sharp white checkmark (`✓`) inside the 13x13 box
-                for &(dx, dy) in &[
-                    (2.4, 6.2),
-                    (3.6, 7.4),
-                    (4.8, 8.6),
-                    (6.0, 7.4),
-                    (7.2, 6.0),
-                    (8.4, 4.6),
-                    (9.5, 3.3),
-                ] {
-                    q.push(UiQuad::rect(
-                        vp.x(cb_x + dx),
-                        vp.y(cb_y + dy),
-                        vp.l(1.9),
-                        vp.l(1.9),
-                        [1.0, 1.0, 1.0, 1.0],
-                    ));
-                }
-            }
-            let lbl_sz = 9.8;
-            draw_hd_text(
-                q,
-                tex.hd.ui_font,
-                vp.x(cb_x + cb_s + 5.0),
-                vp.y(sh_y + (sh_h - lbl_sz) * 0.5),
-                vp.l(lbl_sz),
-                t(lang, "ui.shadow.toggle"),
-                if sh_on {
-                    [0.72, 0.99, 1.0, 1.0]
-                } else {
-                    [0.86, 0.93, 1.0, 0.94]
-                },
-            );
-            hits.push(UiHitBox {
-                rect: sh_rect,
-                action: MenuHitAction::ToggleShadow,
-            });
-
-            // When Shadow is checked ON, show compact clickable PB / #1 target pill right beside it
-            if sh_on {
-                let is_wr = menu.shadow_mode == ShadowMode::ServerRecord;
-                let tg_x = sh_x + sh_w + 4.0;
-                let tg_w = 52.0;
-                let tg_rect = vp.rect(tg_x, sh_y, tg_w, sh_h);
-                let tg_hov = no_modal
-                    && menu.hover_action.as_ref() == Some(&MenuHitAction::CycleShadowTarget);
-                let (tg_bg, tg_rim, tg_fg) = if is_wr {
-                    (
-                        if tg_hov { [0.54, 0.36, 0.06, 0.98] } else { [0.42, 0.28, 0.05, 0.94] },
-                        [1.0, 0.84, 0.28, 0.98],
-                        [1.0, 0.95, 0.68, 1.0],
-                    )
-                } else {
-                    (
-                        if tg_hov { [0.12, 0.42, 0.68, 0.98] } else { [0.08, 0.32, 0.54, 0.94] },
-                        [0.40, 0.92, 1.0, 0.96],
-                        [0.84, 0.98, 1.0, 1.0],
-                    )
-                };
-                q.push(UiQuad::rect(
-                    tg_rect[0], tg_rect[1], tg_rect[2], tg_rect[3], tg_bg,
-                ));
-                q.push(UiQuad::rect(vp.x(tg_x), vp.y(sh_y), vp.l(tg_w), vp.l(bw), tg_rim));
-                q.push(UiQuad::rect(
-                    vp.x(tg_x),
-                    vp.y(sh_y + sh_h - bw),
-                    vp.l(tg_w),
-                    vp.l(bw),
-                    tg_rim,
-                ));
-                q.push(UiQuad::rect(vp.x(tg_x), vp.y(sh_y), vp.l(bw), vp.l(sh_h), tg_rim));
-                q.push(UiQuad::rect(
-                    vp.x(tg_x + tg_w - bw),
-                    vp.y(sh_y),
-                    vp.l(bw),
-                    vp.l(sh_h),
-                    tg_rim,
-                ));
-                let tg_lbl = if is_wr {
-                    t(lang, "ui.shadow.target_wr")
-                } else {
-                    t(lang, "ui.shadow.target_pb")
-                };
-                let tg_sz = 9.4;
-                draw_hd_text_center(
-                    q,
-                    tex.hd.ui_font,
-                    vp.x(tg_x + tg_w * 0.5),
-                    vp.y(sh_y + (sh_h - tg_sz) * 0.5),
-                    vp.l(tg_sz),
-                    tg_lbl,
-                    tg_fg,
-                );
-                hits.push(UiHitBox {
-                    rect: tg_rect,
-                    action: MenuHitAction::CycleShadowTarget,
-                });
-            }
-        }
     }
 
     // 6) MODERN ROUNDED SNOW-WHITE CHAT INPUT BAR + GLOSSY SAPPHIRE `SEND` PILL (`y=515..540`)
@@ -7215,6 +7108,838 @@ fn draw_team_card_accent(
     );
 }
 
+/// Formats a Unix epoch timestamp (seconds) into `"YYYY-MM-DD HH:MM"` in the player's local
+/// timezone (`tz_offset_secs` seconds east of UTC). Returns `"--"` if unset.
+pub fn format_record_created_at(unix_secs: i64, tz_offset_secs: i32) -> String {
+    if unix_secs <= 0 {
+        return "--".to_string();
+    }
+    let local = unix_secs.saturating_add(tz_offset_secs as i64);
+    let days = local.div_euclid(86_400);
+    let secs_of_day = local.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    // Howard Hinnant's exact civil-from-days proleptic Gregorian calendar conversion.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+}
+
+fn build_time_attack_screen(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    catalog: &TrackCatalog,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let lang = menu.lang.as_str();
+    let no_modal =
+        menu.modal == RoomModal::None && !menu.audio_popup_open && !menu.graphics_popup_open;
+    let canon_speed = canonical_speed_type(menu.speed_type);
+    let lvl_tag = match canon_speed {
+        SPEED_CHANNEL_ROOKIE => {
+            if lang.starts_with("zh") {
+                "[初级]"
+            } else {
+                "[S1]"
+            }
+        }
+        SPEED_CHANNEL_L2 => "[L2]",
+        _ => "[L1]",
+    };
+
+    // 1) Top Royal-Sapphire Header Bar (`y=12..42`)
+    let header_title = format!("{} · {lvl_tag}", t(lang, "menu.ta.title"));
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(400.0),
+        vp.y(19.5),
+        vp.l(14.5),
+        &header_title,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_header_currency_chips(q, menu, tex, vp);
+
+    let cur_tid = menu.current_track_id();
+    let meta = catalog.get(cur_tid);
+    let track_folder = meta.map(|m| m.folder.as_str()).unwrap_or(cur_tid);
+    let track_label = track_display_label(
+        cur_tid,
+        meta.map(|m| m.display_name.as_str()).unwrap_or(""),
+        lang,
+    );
+
+    // 2) Top Action Strip (`y=48..78`): Track Picker + Level Tabs (S1 / L2 / L1) + Refresh + Garage
+    let track_btn_label = trunc_str(&track_label, 18);
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        18.0,
+        48.0,
+        236.0,
+        30.0,
+        tex.hd.pill_blue,
+        &track_btn_label,
+        10.5,
+        Some(tex.hd.icon_track),
+        MenuHitAction::OpenTrackPicker,
+    );
+
+    let lic_lvl = menu.local_license_level();
+    let unlock_all = menu.local_unlock_all();
+    for (idx, &ch_speed) in SPEED_CHANNELS.iter().enumerate() {
+        let bx = 260.0 + idx as f32 * 71.0;
+        let bw = 66.0;
+        let bh = 30.0;
+        let active = canon_speed == ch_speed;
+        let allowed = can_enter_speed_channel(lic_lvl, unlock_all, ch_speed);
+        let pill = if active {
+            tex.hd.pill_gold
+        } else if allowed {
+            tex.hd.pill_blue
+        } else {
+            tex.hd.pill_disabled
+        };
+        let tab_lbl = match ch_speed {
+            SPEED_CHANNEL_ROOKIE => {
+                if lang.starts_with("zh") {
+                    "初级"
+                } else {
+                    "ROOKIE"
+                }
+            }
+            SPEED_CHANNEL_L2 => "L2",
+            _ => "L1",
+        };
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            bx,
+            48.0,
+            bw,
+            bh,
+            pill,
+            tab_lbl,
+            10.2,
+            if allowed {
+                None
+            } else {
+                Some(tex.hd.kart_lock_badge)
+            },
+            MenuHitAction::PickSpeedChannel(ch_speed),
+        );
+    }
+
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        474.0,
+        48.0,
+        36.0,
+        30.0,
+        tex.hd.pill_silver,
+        "",
+        10.0,
+        Some(tex.hd.icon_refresh),
+        MenuHitAction::RefreshLeaderboard,
+    );
+
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        518.0,
+        48.0,
+        129.0,
+        30.0,
+        tex.hd.pill_blue,
+        t(lang, "menu.change_kart"),
+        10.4,
+        Some(tex.hd.icon_kart),
+        MenuHitAction::OpenKartPicker,
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        653.0,
+        48.0,
+        129.0,
+        30.0,
+        tex.hd.pill_blue,
+        t(lang, "menu.change_rider"),
+        10.4,
+        Some(tex.hd.icon_char),
+        MenuHitAction::OpenCharPicker,
+    );
+
+    // 3) LEFT ZONE (`x=18..510, y=86..556`): Level-Aware Top 10 Leaderboard + Shadow Rival Selector
+    draw_nine_slice(
+        q,
+        tex.hd.panel_well_light,
+        vp.x(18.0),
+        vp.y(86.0),
+        vp.l(492.0),
+        vp.l(470.0),
+        vp.l(16.0),
+        vp.l(16.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(25.0),
+        vp.y(93.0),
+        vp.l(478.0),
+        vp.l(25.0),
+        vp.l(12.0),
+        vp.l(9.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let lb_hdr = format!("{lvl_tag} {}", t(lang, "menu.ta.top10"));
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(35.0),
+        vp.y(99.5),
+        vp.l(11.4),
+        &lb_hdr,
+        [1.0, 0.96, 0.72, 1.0],
+    );
+    draw_hd_text_right(
+        q,
+        tex.hd.ui_font,
+        vp.x(494.0),
+        vp.y(100.5),
+        vp.l(9.2),
+        t(lang, "menu.ta.click_hint"),
+        [0.84, 0.94, 1.0, 0.96],
+    );
+
+    // Column Header Strip (`x=25..503, y=121..141`)
+    q.push(UiQuad::rect(
+        vp.x(25.0),
+        vp.y(121.0),
+        vp.l(478.0),
+        vp.l(20.0),
+        [0.10, 0.21, 0.42, 0.94],
+    ));
+    let hdr_col = [0.86, 0.94, 1.0, 0.98];
+    let hdr_y = 126.0;
+    let hdr_sz = 9.0;
+    draw_hd_text(q, tex.hd.ui_font, vp.x(31.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_rank"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(60.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_rider"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(158.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_kart"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(266.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_time"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(330.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_created"), hdr_col);
+    draw_hd_text_right(q, tex.hd.ui_font, vp.x(495.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_shadow"), hdr_col);
+
+    // Active matching level-aware leaderboard
+    let matching_lb = menu.active_leaderboard.as_ref().filter(|lb| {
+        lb.track_id.eq_ignore_ascii_case(cur_tid) && canonical_speed_type(lb.speed_type) == canon_speed
+    });
+    let top_records: &[kr_store::TrackLeaderboardEntry] = matching_lb
+        .map(|lb| lb.top_records.as_slice())
+        .unwrap_or(&[]);
+
+    // 10 Top Record Rows (`y=143..483`, each 32px tall + 2px gap)
+    let row_x = 25.0;
+    let row_w = 478.0;
+    let row_h = 32.0;
+    let row_step = 34.0;
+    for i in 0..10usize {
+        let ry = 143.0 + i as f32 * row_step;
+        let row_rect = vp.rect(row_x, ry, row_w, row_h);
+        if let Some(entry) = top_records.get(i) {
+            let is_selected = matches!(
+                &menu.shadow_mode,
+                ShadowMode::Rival { run_id, .. } if *run_id == entry.run_id
+            );
+            let is_me = entry.username.eq_ignore_ascii_case(&menu.rider_name);
+            let hit_act = MenuHitAction::SelectShadowRival {
+                run_id: entry.run_id,
+                rank: entry.rank,
+                username: entry.username.clone(),
+                best_time_ms: entry.best_time_ms,
+            };
+            let row_hovered = entry.has_ghost
+                && no_modal
+                && menu.hover_action.as_ref() == Some(&hit_act);
+
+            let row_bg = if is_selected {
+                [1.00, 0.93, 0.68, 0.98]
+            } else if row_hovered {
+                [0.84, 0.94, 1.00, 0.98]
+            } else if i % 2 == 0 {
+                [0.98, 0.99, 1.00, 0.96]
+            } else {
+                [0.91, 0.95, 0.99, 0.96]
+            };
+            q.push(UiQuad::rect(row_rect[0], row_rect[1], row_rect[2], row_rect[3], row_bg));
+
+            if is_selected {
+                let b = 1.6;
+                let rim = [0.92, 0.60, 0.06, 1.0];
+                q.push(UiQuad::rect(vp.x(row_x), vp.y(ry), vp.l(row_w), vp.l(b), rim));
+                q.push(UiQuad::rect(vp.x(row_x), vp.y(ry + row_h - b), vp.l(row_w), vp.l(b), rim));
+                q.push(UiQuad::rect(vp.x(row_x), vp.y(ry), vp.l(b), vp.l(row_h), rim));
+                q.push(UiQuad::rect(vp.x(row_x + row_w - b), vp.y(ry), vp.l(b), vp.l(row_h), rim));
+            } else if row_hovered {
+                let b = 1.3;
+                let rim = [0.16, 0.68, 0.98, 0.92];
+                q.push(UiQuad::rect(vp.x(row_x), vp.y(ry), vp.l(row_w), vp.l(b), rim));
+                q.push(UiQuad::rect(vp.x(row_x), vp.y(ry + row_h - b), vp.l(row_w), vp.l(b), rim));
+            } else if is_me {
+                q.push(UiQuad::rect(
+                    vp.x(row_x),
+                    vp.y(ry),
+                    vp.l(3.0),
+                    vp.l(row_h),
+                    [0.12, 0.62, 0.96, 0.96],
+                ));
+            }
+
+            // Rank (#1 gold, #2 silver, #3 bronze, #4..#10 slate)
+            let rank_str = format!("#{}", entry.rank);
+            let rank_col = match entry.rank {
+                1 => [0.85, 0.54, 0.02, 1.0],
+                2 => [0.42, 0.48, 0.58, 1.0],
+                3 => [0.72, 0.40, 0.14, 1.0],
+                _ => [0.22, 0.30, 0.46, 0.94],
+            };
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(31.0),
+                vp.y(ry + 10.0),
+                vp.l(10.6),
+                &rank_str,
+                rank_col,
+            );
+
+            // Rider name (fit cleanly inside 94px)
+            let rider_disp = trunc_str(&entry.username, 12);
+            let rider_base = 10.2f32;
+            let rider_w = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(rider_base), &rider_disp);
+            let rider_sz = if rider_w > vp.l(92.0) && rider_w > 1.0 {
+                (rider_base * (vp.l(92.0) / rider_w)).max(7.8)
+            } else {
+                rider_base
+            };
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(60.0),
+                vp.y(ry + (row_h - rider_sz) * 0.5),
+                vp.l(rider_sz),
+                &rider_disp,
+                if is_me {
+                    [0.04, 0.34, 0.78, 1.0]
+                } else {
+                    [0.06, 0.14, 0.28, 1.0]
+                },
+            );
+
+            // Kart display name (localized, fit cleanly inside 104px)
+            let kart_lbl = kart_display_name(&entry.kart_folder, lang);
+            let kart_disp = trunc_str(&kart_lbl, 11);
+            let kart_base = 9.8f32;
+            let kart_w = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(kart_base), &kart_disp);
+            let kart_sz = if kart_w > vp.l(102.0) && kart_w > 1.0 {
+                (kart_base * (vp.l(102.0) / kart_w)).max(7.4)
+            } else {
+                kart_base
+            };
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(158.0),
+                vp.y(ry + (row_h - kart_sz) * 0.5),
+                vp.l(kart_sz),
+                &kart_disp,
+                [0.14, 0.28, 0.52, 0.96],
+            );
+
+            // Record Time (`MM:SS.cc`)
+            let time_str = format_record_ms(entry.best_time_ms);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(266.0),
+                vp.y(ry + 10.2),
+                vp.l(10.2),
+                &time_str,
+                if entry.rank == 1 {
+                    [0.74, 0.42, 0.02, 1.0]
+                } else {
+                    [0.06, 0.16, 0.34, 1.0]
+                },
+            );
+
+            // Created Timestamp (`YYYY-MM-DD HH:MM` in player local timezone)
+            let created_str = format_record_created_at(entry.updated_at, menu.tz_offset_secs);
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(330.0),
+                vp.y(ry + 11.4),
+                vp.l(8.4),
+                &created_str,
+                [0.26, 0.35, 0.50, 0.92],
+            );
+
+            // Shadow challenge pill badge on right edge (`x=444..498, w=54, h=20`)
+            let bx = 444.0;
+            let by = ry + 6.0;
+            let bw = 54.0;
+            let bh = 20.0;
+            let (b_bg, b_fg, b_lbl) = if is_selected {
+                ([0.88, 0.54, 0.04, 1.0], [1.0, 1.0, 1.0, 1.0], t(lang, "menu.ta.shadow_active"))
+            } else if entry.has_ghost {
+                (
+                    if row_hovered {
+                        [0.08, 0.58, 0.94, 1.0]
+                    } else {
+                        [0.12, 0.46, 0.80, 0.94]
+                    },
+                    [0.96, 0.99, 1.0, 1.0],
+                    t(lang, "menu.ta.shadow_ready"),
+                )
+            } else {
+                ([0.78, 0.83, 0.90, 0.88], [0.36, 0.42, 0.52, 0.92], t(lang, "menu.ta.shadow_none"))
+            };
+            q.push(UiQuad::rect(vp.x(bx), vp.y(by), vp.l(bw), vp.l(bh), b_bg));
+            draw_hd_text_center(
+                q,
+                tex.hd.ui_font,
+                vp.x(bx + bw * 0.5),
+                vp.y(by + 5.2),
+                vp.l(8.8),
+                b_lbl,
+                b_fg,
+            );
+
+            if entry.has_ghost {
+                hits.push(UiHitBox {
+                    rect: row_rect,
+                    action: hit_act,
+                });
+            }
+        } else {
+            // Subtle empty leaderboard slot
+            q.push(UiQuad::rect(
+                row_rect[0],
+                row_rect[1],
+                row_rect[2],
+                row_rect[3],
+                if i % 2 == 0 {
+                    [0.92, 0.95, 0.98, 0.62]
+                } else {
+                    [0.88, 0.92, 0.97, 0.54]
+                },
+            ));
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(31.0),
+                vp.y(ry + 10.5),
+                vp.l(9.6),
+                &format!("#{}", i + 1),
+                [0.48, 0.56, 0.68, 0.72],
+            );
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(60.0),
+                vp.y(ry + 11.0),
+                vp.l(9.2),
+                "---",
+                [0.52, 0.60, 0.72, 0.68],
+            );
+        }
+    }
+
+    if top_records.is_empty() {
+        draw_nine_slice(
+            q,
+            tex.hd.panel_sapphire,
+            vp.x(134.0),
+            vp.y(278.0),
+            vp.l(260.0),
+            vp.l(52.0),
+            vp.l(14.0),
+            vp.l(14.0),
+            [1.0, 1.0, 1.0, 0.94],
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(264.0),
+            vp.y(297.0),
+            vp.l(12.2),
+            t(lang, "menu.ta.no_records"),
+            [0.90, 0.96, 1.0, 0.98],
+        );
+    }
+
+    // Bottom Shadow Rival Selector Strip inside Left Panel (`x=25..503, y=489..549`)
+    draw_nine_slice(
+        q,
+        tex.hd.panel_sapphire,
+        vp.x(25.0),
+        vp.y(489.0),
+        vp.l(478.0),
+        vp.l(60.0),
+        vp.l(12.0),
+        vp.l(12.0),
+        [1.0, 1.0, 1.0, 0.98],
+    );
+    let pb_ms = menu.current_track_pb_ms();
+    let (status_str, status_col) = match &menu.shadow_mode {
+        ShadowMode::Off => (
+            format!("{}: {}", t(lang, "menu.ta.shadow_rival"), t(lang, "menu.ta.shadow_off")),
+            [0.82, 0.90, 1.0, 0.94],
+        ),
+        ShadowMode::Pb => {
+            let pb_txt = match pb_ms {
+                Some(ms) => format!("{} ({})", t(lang, "menu.ta.shadow_my_pb"), format_record_ms(ms)),
+                None => format!(
+                    "{} ({})",
+                    t(lang, "menu.ta.shadow_my_pb"),
+                    t(lang, "menu.ta.no_pb_yet")
+                ),
+            };
+            (
+                format!("{}: {pb_txt}", t(lang, "menu.ta.shadow_rival")),
+                [0.44, 0.96, 1.0, 1.0],
+            )
+        }
+        ShadowMode::Rival {
+            rank,
+            username,
+            best_time_ms,
+            ..
+        } => (
+            format!(
+                "{}: #{} {} · {}",
+                t(lang, "menu.ta.shadow_rival"),
+                rank,
+                trunc_str(&username.to_ascii_uppercase(), 14),
+                format_record_ms(*best_time_ms)
+            ),
+            [1.0, 0.90, 0.36, 1.0],
+        ),
+    };
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(35.0),
+        vp.y(496.5),
+        vp.l(10.0),
+        &status_str,
+        status_col,
+    );
+
+    // Quick shadow buttons: [NO SHADOW] [MY PB (...)] + hint on right
+    let off_active = menu.shadow_mode == ShadowMode::Off;
+    let pb_active = menu.shadow_mode == ShadowMode::Pb;
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        35.0,
+        516.0,
+        104.0,
+        24.0,
+        if off_active {
+            tex.hd.pill_gold
+        } else {
+            tex.hd.pill_silver
+        },
+        t(lang, "menu.ta.shadow_off"),
+        9.4,
+        None,
+        MenuHitAction::SetShadowOff,
+    );
+    let my_pb_lbl = match pb_ms {
+        Some(ms) => format!("{} {}", t(lang, "menu.ta.shadow_my_pb"), format_record_ms(ms)),
+        None => t(lang, "menu.ta.shadow_my_pb").to_string(),
+    };
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        145.0,
+        516.0,
+        158.0,
+        24.0,
+        if pb_active {
+            tex.hd.pill_cyan
+        } else {
+            tex.hd.pill_blue
+        },
+        &my_pb_lbl,
+        9.4,
+        None,
+        MenuHitAction::SetShadowPb,
+    );
+    draw_hd_text_right(
+        q,
+        tex.hd.ui_font,
+        vp.x(493.0),
+        vp.y(523.0),
+        vp.l(8.6),
+        t(lang, "menu.ta.click_hint"),
+        [0.74, 0.86, 1.0, 0.88],
+    );
+
+    // 4) RIGHT ZONE (`x=518..782, y=86..556`): Track Preview + 3D Rider/Kart Showcase + START
+    let tx = 518.0;
+    let ty = 86.0;
+    let tw = 264.0;
+    let th = 192.0;
+    let track_hovered = no_modal && menu.is_rect_hovered(vp.rect(tx, ty, tw, th));
+    q.push(UiQuad::sprite(
+        tex.hd.track_card.id,
+        vp.x(tx),
+        vp.y(ty),
+        vp.l(tw),
+        vp.l(th),
+        [0.0, 0.0, 1.0, 1.0],
+        if track_hovered {
+            [1.04, 1.06, 1.10, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        },
+    ));
+    let laps = meta.map(|m| m.laps).unwrap_or(2);
+    let diff = meta.map(|m| m.difficulty).unwrap_or(2).clamp(1, 5);
+    let stars = "*".repeat(diff as usize);
+    let track_hdr = format!("{track_label} | {laps}{} {stars}", t(lang, "menu.l"));
+    let hdr_base = 11.4f32;
+    let hdr_w = measure_hd_text_for(tex.hd.ui_font, vp.l(hdr_base), &track_hdr);
+    let hdr_max = vp.l(tw - 14.0);
+    let hdr_sz = if hdr_w > hdr_max && hdr_w > 1.0 {
+        (hdr_base * (hdr_max / hdr_w)).max(8.2)
+    } else {
+        hdr_base
+    };
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(tx + tw * 0.5),
+        vp.y(ty + 11.0 + (hdr_base - hdr_sz) * 0.35),
+        vp.l(hdr_sz),
+        &track_hdr,
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    let map_px = tx + 8.0;
+    let map_py = ty + 34.0;
+    let map_pw = tw - 16.0;
+    let map_ph = th - 42.0;
+    if let Some(&thumb) = tex
+        .thumbs
+        .get(&cur_tid.to_ascii_lowercase())
+        .or_else(|| tex.thumbs.get(&track_folder.to_ascii_lowercase()))
+    {
+        q.push(UiQuad::rect(
+            vp.x(map_px),
+            vp.y(map_py),
+            vp.l(map_pw),
+            vp.l(map_ph),
+            [0.04, 0.09, 0.18, 0.96],
+        ));
+        let tar = (thumb.width.max(1) as f32) / (thumb.height.max(1) as f32);
+        let (dw, dh) = if (map_pw / map_ph) > tar {
+            (map_ph * tar, map_ph)
+        } else {
+            (map_pw, map_pw / tar)
+        };
+        q.push(UiQuad::sprite(
+            thumb.id,
+            vp.x(map_px + (map_pw - dw) * 0.5),
+            vp.y(map_py + (map_ph - dh) * 0.5),
+            vp.l(dw),
+            vp.l(dh),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    } else {
+        q.push(UiQuad::rect(
+            vp.x(map_px),
+            vp.y(map_py),
+            vp.l(map_pw),
+            vp.l(map_ph),
+            [0.08, 0.14, 0.26, 0.90],
+        ));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(tx + tw * 0.5),
+            vp.y(map_py + map_ph * 0.44),
+            vp.l(12.0),
+            t(lang, "menu.click_to_select_track"),
+            [0.85, 0.94, 1.0, 1.0],
+        );
+    }
+    if let Some(pb) = pb_ms {
+        q.push(UiQuad::rect(
+            vp.x(map_px),
+            vp.y(map_py),
+            vp.l(map_pw),
+            vp.l(18.0),
+            [0.03, 0.10, 0.24, 0.80],
+        ));
+        let pb_line = format!("{lvl_tag} {}: {}", t(lang, "menu.my_best"), format_record_ms(pb));
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(tx + tw * 0.5),
+            vp.y(map_py + 4.0),
+            vp.l(9.4),
+            &pb_line,
+            [0.62, 0.96, 1.0, 1.0],
+        );
+    }
+    let ct_w = 104.0;
+    let ct_h = 22.0;
+    let ct_x = tx + tw - ct_w - 10.0;
+    let ct_y = ty + th - ct_h - 10.0;
+    draw_nine_slice(
+        q,
+        tex.hd.pill_blue,
+        vp.x(ct_x),
+        vp.y(ct_y),
+        vp.l(ct_w),
+        vp.l(ct_h),
+        vp.l(10.0),
+        vp.l(8.0),
+        if track_hovered {
+            [1.14, 1.14, 1.14, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        },
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(ct_x + ct_w * 0.5),
+        vp.y(ct_y + 5.0),
+        vp.l(9.6),
+        t(lang, "menu.change_track"),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    hits.push(UiHitBox {
+        rect: vp.rect(tx, ty, tw, th),
+        action: MenuHitAction::OpenTrackPicker,
+    });
+
+    // 3D Rider & Kart Showcase (`x=518, y=284, w=264, h=194`)
+    let sx = 518.0;
+    let sy = 284.0;
+    let sw = 264.0;
+    let sh = 194.0;
+    draw_nine_slice(
+        q,
+        tex.hd.panel_sapphire,
+        vp.x(sx),
+        vp.y(sy),
+        vp.l(sw),
+        vp.l(sh),
+        vp.l(16.0),
+        vp.l(16.0),
+        [1.0, 1.0, 1.0, 0.98],
+    );
+    let my_glove = menu.local_glove();
+    let my_char = menu.current_char_name().to_string();
+    let my_kart = menu.current_kart_dir().to_string();
+    draw_glove_icon(q, tex, vp, sx + 12.0, sy + 10.0, 20.0, my_glove.glove_asset);
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(sx + 38.0),
+        vp.y(sy + 13.0),
+        vp.l(11.4),
+        &trunc_str(&menu.rider_name.to_ascii_uppercase(), 14),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_rider_kart_portrait(
+        q,
+        tex,
+        vp,
+        sx + sw * 0.5,
+        sy + 102.0,
+        136.0,
+        136.0,
+        &my_char,
+        &my_kart,
+        false,
+    );
+    let loadout_line = format!(
+        "{}  |  {}",
+        trunc_str(&char_display_name(&my_char, lang), 9),
+        trunc_str(&kart_display_name(&my_kart, lang), 12)
+    );
+    draw_hd_text_center(
+        q,
+        tex.hd.ui_font,
+        vp.x(sx + sw * 0.5),
+        vp.y(sy + sh - 22.0),
+        vp.l(9.8),
+        &loadout_line,
+        [0.86, 0.95, 1.0, 0.98],
+    );
+    hits.push(UiHitBox {
+        rect: vp.rect(sx, sy, sw, sh),
+        action: MenuHitAction::OpenKartPicker,
+    });
+
+    // BIG START TIME ATTACK BUTTON (`x=518, y=484, w=264, h=70`)
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        518.0,
+        484.0,
+        264.0,
+        70.0,
+        tex.hd.pill_emerald,
+        t(lang, "menu.ta.start"),
+        15.0,
+        Some(tex.hd.icon_start),
+        MenuHitAction::StartTimeAttack,
+    );
+}
+
 fn build_bottom_taskbar(
     q: &mut Vec<UiQuad>,
     hits: &mut Vec<UiHitBox>,
@@ -7234,7 +7959,7 @@ fn build_bottom_taskbar(
     ));
 
     let lang = menu.lang.as_str();
-    if menu.screen == MenuScreen::Room {
+    if matches!(menu.screen, MenuScreen::Room | MenuScreen::TimeAttack) {
         draw_pill_button(
             q,
             hits,
@@ -8261,27 +8986,29 @@ fn build_track_picker_modal(
         });
     }
 
-    // Quick-pick Random Map + Pagination + Close footer
-    draw_pill_button(
-        q,
-        hits,
-        menu,
-        tex,
-        vp,
-        mx + 22.0,
-        my + mh - 38.0,
-        114.0,
-        28.0,
-        if menu.random_track_selected {
-            tex.hd.pill_gold
-        } else {
-            tex.hd.pill_emerald
-        },
-        t(lang, "menu.all_random"),
-        11.2,
-        None,
-        MenuHitAction::PickTrack(RANDOM_TRACK_ID.to_string()),
-    );
+    // Quick-pick Random Map (hidden in Time Attack where each map has its own Top 10 leaderboard)
+    if menu.screen != MenuScreen::TimeAttack {
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            mx + 22.0,
+            my + mh - 38.0,
+            114.0,
+            28.0,
+            if menu.random_track_selected {
+                tex.hd.pill_gold
+            } else {
+                tex.hd.pill_emerald
+            },
+            t(lang, "menu.all_random"),
+            11.2,
+            None,
+            MenuHitAction::PickTrack(RANDOM_TRACK_ID.to_string()),
+        );
+    }
     draw_pill_button(
         q,
         hits,
@@ -11550,29 +12277,65 @@ mod tests {
     }
 
     #[test]
-    fn shadow_checkbox_defaults_off_and_records_stay_level_aware() {
+    fn time_attack_top10_shadow_selection_and_level_awareness() {
         let mut menu = test_menu();
-        // 1) Shadow racing MUST default to OFF until the checkmark is toggled ON.
+        let catalog = TrackCatalog::default();
+        menu.open = true;
+        menu.screen = MenuScreen::Lobby;
+        menu.tz_offset_secs = -5 * 3600; // EST
+
+        // Verify timestamp formatting (UTC & EST local offset)
+        assert_eq!(format_record_created_at(0, 0), "--");
+        assert_eq!(format_record_created_at(1, 0), "1970-01-01 00:00");
+        assert_eq!(format_record_created_at(1_765_333_740, 0), "2025-12-10 02:29");
+        assert_eq!(format_record_created_at(1_765_333_740, -5 * 3600), "2025-12-09 21:29");
+
+        // 1) Clicking Time Attack from Lobby switches to MenuScreen::TimeAttack with concrete speed track.
+        menu.random_track_selected = true;
+        let act = menu.dispatch_hit(MenuHitAction::OpenTimeAttack);
+        assert_eq!(act, Some(MenuAction::OpenTimeAttack));
+        assert_eq!(menu.screen, MenuScreen::TimeAttack);
+        assert!(!menu.random_track_selected);
+        assert_eq!(menu.current_mode(), GameMode::TimeAttack);
+        assert_eq!(menu.to_race_config().mode, GameMode::TimeAttack);
+        assert_eq!(menu.to_race_config().ai_count, 0);
+
+        // 2) Shadow defaults OFF; player can toggle My PB or pick any Top 10 rival (`run:<id>`).
         assert_eq!(menu.shadow_mode, ShadowMode::Off);
         assert_eq!(menu.shadow_mode.api_target(), None);
 
-        let _ = menu.dispatch_hit(MenuHitAction::ToggleShadow);
+        let _ = menu.dispatch_hit(MenuHitAction::SetShadowPb);
         assert_eq!(menu.shadow_mode, ShadowMode::Pb);
-        assert_eq!(menu.shadow_mode.api_target(), Some("pb"));
+        assert_eq!(menu.shadow_mode.api_target().as_deref(), Some("pb"));
 
-        let _ = menu.dispatch_hit(MenuHitAction::CycleShadowTarget);
-        assert_eq!(menu.shadow_mode, ShadowMode::ServerRecord);
-        assert_eq!(menu.shadow_mode.api_target(), Some("wr"));
+        let _ = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
+            run_id: 777,
+            rank: 2,
+            username: "ProRacer".into(),
+            best_time_ms: 75_420,
+        });
+        assert!(menu.shadow_mode.is_rival());
+        assert_eq!(menu.shadow_mode.api_target().as_deref(), Some("run:777"));
 
-        let _ = menu.dispatch_hit(MenuHitAction::ToggleShadow);
+        // Clicking the same rival again toggles shadow OFF.
+        let _ = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
+            run_id: 777,
+            rank: 2,
+            username: "ProRacer".into(),
+            best_time_ms: 75_420,
+        });
         assert_eq!(menu.shadow_mode, ShadowMode::Off);
-        assert_eq!(menu.shadow_mode.api_target(), None);
 
-        // Re-enabling restores the rider's preferred shadow target!
-        let _ = menu.dispatch_hit(MenuHitAction::ToggleShadow);
-        assert_eq!(menu.shadow_mode, ShadowMode::ServerRecord);
+        // Selecting a rival and switching speed level clears the stale cross-level rival!
+        let _ = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
+            run_id: 888,
+            rank: 1,
+            username: "Champ".into(),
+            best_time_ms: 71_000,
+        });
+        assert_eq!(menu.shadow_mode.api_target().as_deref(), Some("run:888"));
 
-        // 2) Personal Best & to_race_config().db_best_time_ms are strictly level-aware (L1 vs L2 vs Rookie).
+        // 3) Personal Best & to_race_config().db_best_time_ms are strictly level-aware (L1 vs L2 vs Rookie).
         let tid = menu.current_track_id().to_string();
         menu.profile = Some(kr_store::PlayerProfile {
             id: 1,
@@ -11613,16 +12376,82 @@ mod tests {
             ],
         });
 
-        menu.speed_type = SPEED_CHANNEL_L1;
+        let _ = menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L1));
+        assert_eq!(menu.shadow_mode, ShadowMode::Off);
         assert_eq!(menu.current_track_pb_ms(), Some(72_100));
         assert_eq!(menu.to_race_config().db_best_time_ms, Some(72_100));
 
-        menu.speed_type = SPEED_CHANNEL_L2;
+        let _ = menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L2));
         assert_eq!(menu.current_track_pb_ms(), Some(81_400));
         assert_eq!(menu.to_race_config().db_best_time_ms, Some(81_400));
 
-        menu.speed_type = SPEED_CHANNEL_ROOKIE;
+        let _ = menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_ROOKIE));
         assert_eq!(menu.current_track_pb_ms(), None);
         assert_eq!(menu.to_race_config().db_best_time_ms, None);
+
+        // 4) Normal Room renders ZERO shadow controls; Time Attack renders Top 10 shadow hitboxes!
+        let tex = test_ui_textures(kr_render::overlay::UiTexMeta {
+            id: kr_render::overlay::UiTexId(0),
+            width: 1,
+            height: 1,
+        });
+        menu.screen = MenuScreen::Room;
+        let _ = build_menu_quads(&menu, &catalog, &tex, 1280.0, 960.0);
+        assert!(
+            !menu.hit_boxes.borrow().iter().any(|h| matches!(
+                h.action,
+                MenuHitAction::SetShadowOff
+                    | MenuHitAction::SetShadowPb
+                    | MenuHitAction::SelectShadowRival { .. }
+            )),
+            "normal room must not expose shadow racing controls"
+        );
+
+        menu.screen = MenuScreen::TimeAttack;
+        menu.speed_type = SPEED_CHANNEL_L2;
+        menu.active_leaderboard = Some(kr_store::TrackLeaderboard {
+            track_id: tid.clone(),
+            speed_type: SPEED_CHANNEL_L2,
+            personal_best: None,
+            top_records: vec![
+                kr_store::TrackLeaderboardEntry {
+                    rank: 1,
+                    username: "Alice".into(),
+                    best_time_ms: 74_320,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                    run_id: 501,
+                    has_ghost: true,
+                    updated_at: 1_765_333_740,
+                },
+                kr_store::TrackLeaderboardEntry {
+                    rank: 2,
+                    username: "Bob".into(),
+                    best_time_ms: 78_910,
+                    kart_id: 0,
+                    kart_folder: "practice0".into(),
+                    char_name: "bazzi".into(),
+                    run_id: 502,
+                    has_ghost: false,
+                    updated_at: 1_765_333_000,
+                },
+            ],
+            recent_runs: Vec::new(),
+        });
+        let _ = build_menu_quads(&menu, &catalog, &tex, 1280.0, 960.0);
+        let hits = menu.hit_boxes.borrow();
+        assert!(hits.iter().any(|h| matches!(h.action, MenuHitAction::SetShadowPb)));
+        assert!(hits.iter().any(|h| matches!(
+            h.action,
+            MenuHitAction::SelectShadowRival { run_id: 501, .. }
+        )));
+        assert!(
+            !hits.iter().any(|h| matches!(
+                h.action,
+                MenuHitAction::SelectShadowRival { run_id: 502, .. }
+            )),
+            "entries without recorded ghosts must not be selectable as shadow rivals"
+        );
     }
 }

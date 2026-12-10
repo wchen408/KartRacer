@@ -6479,7 +6479,11 @@ impl KartRiderSession {
         self.mixer.stop_booster();
         self.menu.open = true;
         self.menu.race_pause_open = false;
-        self.menu.screen = MenuScreen::Room;
+        self.menu.screen = if self.menu.return_to_time_attack {
+            MenuScreen::TimeAttack
+        } else {
+            MenuScreen::Room
+        };
         self.menu.modal = RoomModal::None;
         self.menu.race_loaded = false;
         if let Some(n) = notice {

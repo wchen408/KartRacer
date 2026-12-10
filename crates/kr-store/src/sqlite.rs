@@ -1276,6 +1276,28 @@ impl PlayerStore for SqliteStore {
     ) -> Result<Option<(i64, Vec<u8>)>, String> {
         let speed_type = canonical_speed_type(speed_type);
         let db = self.db.lock().map_err(|_| "store lock poisoned".to_string())?;
+        if let Some(run_id_str) = target.strip_prefix("run:") {
+            let Ok(run_id) = run_id_str.trim().parse::<i64>() else {
+                return Ok(None);
+            };
+            let mut st = db.prepare(
+                "SELECT best_run_id, ghost_blob FROM track_records
+                 WHERE best_run_id = ?1
+                   AND lower(track_id) = lower(?2)
+                   AND speed_type = ?3
+                   AND ghost_blob IS NOT NULL AND length(ghost_blob) > 0
+                 LIMIT 1",
+            )?;
+            st.bind_i64(1, run_id)?;
+            st.bind_str(2, track_id)?;
+            st.bind_i64(3, speed_type as i64)?;
+            if st.step_row()? {
+                if let Some(blob) = st.col_opt_blob(1) {
+                    return Ok(Some((st.col_i64(0), blob)));
+                }
+            }
+            return Ok(None);
+        }
         if target.eq_ignore_ascii_case("pb") {
             let Some(tok) = viewer_token else {
                 return Ok(None);
@@ -2191,6 +2213,30 @@ mod tests {
                 .expect("load S1 wr")
                 .is_none()
         );
+
+        // Selecting a specific leaderboard entry via `run:<run_id>` must match track & level strictly!
+        let l1_run_id = lb_l1.top_records[0].run_id;
+        let l2_run_id = lb_l2.top_records[0].run_id;
+        assert!(lb_l1.top_records[0].updated_at > 0);
+        let (rid, blob_l1) = store
+            .load_track_ghost(None, "village_R01", 5, &format!("run:{l1_run_id}"))
+            .expect("run target L1")
+            .expect("L1 run ghost exists");
+        assert_eq!(rid, l1_run_id);
+        assert_eq!(GhostTrack::decode_compressed(&blob_l1).unwrap().finish_time_ms, 78_500);
+        // Querying the L1 run under L2 or Rookie must return None (strict level isolation!).
+        assert!(
+            store
+                .load_track_ghost(None, "village_R01", 3, &format!("run:{l1_run_id}"))
+                .expect("cross-level run query")
+                .is_none()
+        );
+        let (rid2, blob_l2) = store
+            .load_track_ghost(None, "village_R01", 3, &format!("run:{l2_run_id}"))
+            .expect("run target L2")
+            .expect("L2 run ghost exists");
+        assert_eq!(rid2, l2_run_id);
+        assert_eq!(GhostTrack::decode_compressed(&blob_l2).unwrap().finish_time_ms, 86_200);
 
         drop(store);
         let _ = std::fs::remove_file(&db_path);

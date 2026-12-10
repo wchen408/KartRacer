@@ -3131,7 +3131,7 @@ mod wasm_app {
     async fn js_fetch_track_ghost(
         track_id: String,
         speed_type: u8,
-        target: &'static str,
+        target: String,
     ) -> Option<kr_store::GhostTrack> {
         let func = FETCH_GHOST_FN.with(|c| c.borrow().clone())?;
         let promise_val = func
@@ -3139,7 +3139,7 @@ mod wasm_app {
                 &JsValue::UNDEFINED,
                 &JsValue::from_str(&track_id),
                 &JsValue::from_f64(speed_type as f64),
-                &JsValue::from_str(target),
+                &JsValue::from_str(&target),
             )
             .ok()?;
         let promise: js_sys::Promise = promise_val.dyn_into().ok()?;
@@ -3175,6 +3175,7 @@ mod wasm_app {
                         | MenuAction::JoinRoom { .. }
                         | MenuAction::RefreshRooms
                         | MenuAction::QuickSolo
+                        | MenuAction::OpenTimeAttack
                         | MenuAction::StartRace
                         | MenuAction::RaceRetry
                 );
@@ -3306,6 +3307,30 @@ mod wasm_app {
                             sess.menu.speed_type
                         ));
                     }
+                    MenuAction::OpenTimeAttack => {
+                        ROOM_CLIENT.with(|c| {
+                            let mut b = c.borrow_mut();
+                            if let Some(rc) = b.as_mut() {
+                                rc.snap = None;
+                                rc.launched_race_id = 0;
+                                let _ = rc.send_cmd(&RoomCmd::LeaveRoom);
+                            }
+                        });
+                        sess.menu.room_snapshot = None;
+                        sess.menu.speed_type = kr_net::room::clamp_speed_channel_for_license(
+                            sess.menu.speed_type,
+                            sess.menu.local_license_level(),
+                            sess.menu.local_unlock_all(),
+                        );
+                        sess.menu.ensure_speed_track_for_time_attack();
+                        sess.menu.clear_rival_shadow_if_needed();
+                        sess.menu.screen = MenuScreen::TimeAttack;
+                        track_sel_json = Some(format!(
+                            "{{\"trackId\":{},\"speedType\":{}}}",
+                            json_escape(sess.menu.current_track_id()),
+                            kr_store::canonical_speed_type(sess.menu.speed_type)
+                        ));
+                    }
                     MenuAction::OpenStoryMode => {
                         sess.set_bgm_suppressed(true);
                         emit_open_campaign = Some("{\"mode\":\"story\"}");
@@ -3318,11 +3343,13 @@ mod wasm_app {
                         track_sel_json = Some(format!(
                             "{{\"trackId\":{},\"speedType\":{}}}",
                             json_escape(&settings.track_id),
-                            settings.speed_type
+                            kr_store::canonical_speed_type(settings.speed_type)
                         ));
                         ROOM_CLIENT.with(|c| {
                             if let Some(rc) = c.borrow().as_ref() {
-                                let _ = rc.send_cmd(&RoomCmd::UpdateSettings(settings));
+                                if rc.snap.is_some() {
+                                    let _ = rc.send_cmd(&RoomCmd::UpdateSettings(settings));
+                                }
                             }
                         });
                     }
@@ -3493,9 +3520,20 @@ mod wasm_app {
                             }
                         });
                         sess.menu.open = true;
-                        sess.menu.screen = MenuScreen::Room;
+                        sess.menu.screen = if sess.menu.return_to_time_attack {
+                            MenuScreen::TimeAttack
+                        } else {
+                            MenuScreen::Room
+                        };
                         sess.menu.modal = RoomModal::None;
                         sess.menu.race_loaded = false;
+                        if sess.menu.return_to_time_attack {
+                            track_sel_json = Some(format!(
+                                "{{\"trackId\":{},\"speedType\":{}}}",
+                                json_escape(sess.menu.current_track_id()),
+                                kr_store::canonical_speed_type(sess.menu.speed_type)
+                            ));
+                        }
                         sess.set_bgm_suppressed(false);
                         sess.ensure_menu_preview(gpu);
                     }
@@ -4234,7 +4272,8 @@ mod wasm_app {
                 }
             } else {
                 match cfg.mode {
-                    GameMode::SpeedIndi | GameMode::TimeAttack => "SPEED SOLO",
+                    GameMode::TimeAttack => "TIME ATTACK",
+                    GameMode::SpeedIndi => "SPEED SOLO",
                     GameMode::ItemIndi => "ITEM SOLO",
                     GameMode::SpeedTeam => "SPEED TEAM",
                     GameMode::ItemTeam => "ITEM TEAM",
@@ -4283,9 +4322,10 @@ mod wasm_app {
             sess.reset_bgm_state();
             sess.world.hold_for_network_sync();
 
+            // Shadow / Ghost racing is exclusively enabled in Time Attack (`计时赛`), never normal rooms.
             let shadow_target = if cfg.mission.is_none()
                 && cfg.ghost_track.is_none()
-                && !cfg.mode.is_item_mode()
+                && cfg.mode == GameMode::TimeAttack
                 && cfg.remote_racers.is_empty()
             {
                 sess.menu.shadow_mode.api_target()
@@ -4345,6 +4385,7 @@ mod wasm_app {
             spawn_local(async move {
                 let mut missing_all = missing;
                 if let Some(target) = shadow_target {
+                    let is_rival_shadow = target != "pb";
                     if let Some(gt) =
                         js_fetch_track_ghost(cfg.track_id.clone(), canon_speed, target).await
                     {
@@ -4367,7 +4408,7 @@ mod wasm_app {
                                     missing_all.push(real_name.clone());
                                 }
                             }
-                            cfg.ghost_is_server_record = target == "wr";
+                            cfg.ghost_is_server_record = is_rival_shadow;
                             cfg.ghost_track = Some(gt);
                         }
                     }
@@ -4924,6 +4965,8 @@ mod wasm_app {
                     });
                     ready.session.menu.lang = INITIAL_LANG.with(|c| c.borrow().clone());
                     ready.session.menu.web_dom_chat = true;
+                    ready.session.menu.tz_offset_secs =
+                        -(js_sys::Date::new_0().get_timezone_offset() as i32) * 60;
                     let init_audio = format!(
                         "{{\"enabled\":{},\"master\":{:.3},\"bgm\":{:.3},\"sfx\":{:.3},\"bgmMuted\":{},\"sfxMuted\":{}}}",
                         if ready.session.menu.audio_enabled { "true" } else { "false" },

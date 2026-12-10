@@ -36,11 +36,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf81";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf81";
-import { i18n } from "./i18n.js?v=20261207-obf81";
+} from "./pkg/kr_web.js?v=20261207-obf82";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf82";
+import { i18n } from "./i18n.js?v=20261207-obf82";
 
-const BUILD_VERSION = "20261207-obf81";
+const BUILD_VERSION = "20261207-obf82";
 const GRAPHICS_STORAGE_KEY = "kr_graphics_prefs_v1";
 
 function loadGraphicsPrefs() {
