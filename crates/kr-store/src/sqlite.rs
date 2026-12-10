@@ -1314,7 +1314,11 @@ impl PlayerStore for SqliteStore {
     ) -> Result<Option<(i64, Vec<u8>)>, String> {
         let speed_type = canonical_speed_type(speed_type);
         let db = self.db.lock().map_err(|_| "store lock poisoned".to_string())?;
-        if let Some(run_id_str) = target.strip_prefix("run:") {
+        if let Some(run_id_str) = target
+            .strip_prefix("run:")
+            .or_else(|| target.strip_prefix("run%3A"))
+            .or_else(|| target.strip_prefix("run%3a"))
+        {
             let Ok(run_id) = run_id_str.trim().parse::<i64>() else {
                 return Ok(None);
             };
@@ -1359,8 +1363,11 @@ impl PlayerStore for SqliteStore {
             }
             return Ok(None);
         }
+        if !target.eq_ignore_ascii_case("wr") && !target.eq_ignore_ascii_case("top") {
+            return Ok(None);
+        }
 
-        // Default `"wr"` / `"top"`: fastest ghost on the server for `(track_id, speed_type)`.
+        // Explicit `"wr"` / `"top"`: fastest ghost on the server for `(track_id, speed_type)`.
         let mut st = db.prepare(
             "SELECT best_run_id, ghost_blob FROM track_records
              WHERE lower(track_id) = lower(?1) AND speed_type = ?2
@@ -2275,6 +2282,19 @@ mod tests {
             .expect("L2 run ghost exists");
         assert_eq!(rid2, l2_run_id);
         assert_eq!(GhostTrack::decode_compressed(&blob_l2).unwrap().finish_time_ms, 86_200);
+        // Percent-encoded `run%3A<id>` also resolves cleanly, while unknown targets never fall back to WR.
+        let (rid2_enc, blob_l2_enc) = store
+            .load_track_ghost(None, "village_R01", 3, &format!("run%3A{l2_run_id}"))
+            .expect("encoded run target L2")
+            .expect("encoded L2 run ghost exists");
+        assert_eq!(rid2_enc, l2_run_id);
+        assert_eq!(GhostTrack::decode_compressed(&blob_l2_enc).unwrap().finish_time_ms, 86_200);
+        assert!(
+            store
+                .load_track_ghost(None, "village_R01", 3, "invalid_target")
+                .expect("invalid target")
+                .is_none()
+        );
 
         drop(store);
         let _ = std::fs::remove_file(&db_path);

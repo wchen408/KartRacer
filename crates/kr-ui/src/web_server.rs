@@ -1596,7 +1596,9 @@ async fn dispatch_api(
                         .and_then(|s| s.parse::<u8>().ok())
                         .unwrap_or(SPEED_CHANNEL_ROOKIE),
                 );
-                let target = query_param(query, "target").unwrap_or("pb").to_string();
+                let target = query_param(query, "target")
+                    .and_then(percent_decode)
+                    .unwrap_or_else(|| "pb".to_string());
                 let tok = bearer_token(req).map(str::to_string);
                 let tid = track_id.to_string();
                 let st = Arc::clone(store);
@@ -2774,6 +2776,78 @@ mod tests {
         let decoded = kr_store::GhostTrack::decode_compressed(&ghost_resp[hdr_end + 4..]).unwrap();
         assert_eq!(decoded.finish_time_ms, 88_120);
         assert_eq!(decoded.char_name, "dao");
+
+        // 5b) Register a slower rival & verify percent-encoded `target=run%3A<id>` returns THAT
+        // exact rival's ghost (NOT #1 SpeedKing WR!), and invalid targets return 404 instead of WR!
+        let rival_login_body = r#"{"username":"RivalSlow","password":"secret"}"#;
+        let rival_login_resp = String::from_utf8(raw_http_request(
+            addr,
+            &format!(
+                "POST /api/auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rival_login_body}",
+                rival_login_body.len()
+            ),
+        ))
+        .unwrap();
+        let rival_token = json_str(&rival_login_resp, "token").expect("rival token");
+        let rival_ghost = kr_store::GhostTrack {
+            track_id: "northeu_R01".into(),
+            speed_type: 0,
+            kart_id: 0,
+            kart_folder: "practice0".into(),
+            char_name: "bazzi".into(),
+            rider_name: "RivalSlow".into(),
+            finish_time_ms: 95_400,
+            samples: vec![kr_store::GhostSample {
+                t_ms: 0,
+                pos: [5.0, 6.0, 0.0],
+                quat: [0.0, 0.0, 0.0, 1.0],
+                speed_kmh: 90.0,
+                steer: 0.0,
+                flags: kr_store::GHOST_FLAG_GROUNDED,
+                lap: 1,
+            }],
+        };
+        let rival_b64 = kr_store::base64_encode(&rival_ghost.encode_compressed().unwrap());
+        let rival_run_body = format!(
+            "{{\"trackId\":\"northeu_R01\",\"mode\":\"time_attack\",\"speedType\":0,\"kartId\":0,\"kartFolder\":\"practice0\",\"charName\":\"bazzi\",\"finishTimeMs\":95400,\"lapSplitsMs\":[47000,95400],\"rank\":2,\"ghostB64\":\"{rival_b64}\"}}"
+        );
+        let rival_run_resp = String::from_utf8(raw_http_request(
+            addr,
+            &format!(
+                "POST /api/runs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {rival_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rival_run_body}",
+                rival_run_body.len()
+            ),
+        ))
+        .unwrap();
+        assert!(rival_run_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{rival_run_resp}");
+        let rival_run_id = kr_store::json_i64(&rival_run_resp, "runId").expect("rival runId");
+
+        let encoded_resp = raw_http_request(
+            addr,
+            &format!(
+                "GET /api/tracks/northeu_R01/ghost?speed=0&target=run%3A{rival_run_id} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        let enc_hdr_end = encoded_resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap();
+        let enc_hdr_txt = String::from_utf8_lossy(&encoded_resp[..enc_hdr_end]);
+        assert!(enc_hdr_txt.starts_with("HTTP/1.1 200 OK\r\n"), "{enc_hdr_txt}");
+        let decoded_rival =
+            kr_store::GhostTrack::decode_compressed(&encoded_resp[enc_hdr_end + 4..]).unwrap();
+        assert_eq!(decoded_rival.rider_name, "RivalSlow");
+        assert_eq!(decoded_rival.finish_time_ms, 95_400);
+        assert_eq!(decoded_rival.char_name, "bazzi");
+
+        let bad_target_resp = String::from_utf8(raw_http_request(
+            addr,
+            &format!(
+                "GET /api/tracks/northeu_R01/ghost?speed=0&target=unknown_target HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        ))
+        .unwrap();
+        assert!(bad_target_resp.starts_with("HTTP/1.1 404 "), "{bad_target_resp}");
 
         // 6) POST /api/auth/logout revokes session token immediately
         let logout_resp = String::from_utf8(raw_http_request(
