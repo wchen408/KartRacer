@@ -2812,7 +2812,7 @@ mod wasm_app {
         loading_track_previews: bool,
         requested_track_previews: std::collections::HashSet<String>,
         session_blocked_reason: Option<String>,
-        pending_room_cfg: Option<RaceConfig>,
+        pending_room_cfg: Option<(RaceConfig, Option<i64>)>,
         pending_compile_cfg: Option<RaceConfig>,
         race_transition: Option<RaceTransitionState>,
         transition_counter: u8,
@@ -3176,6 +3176,7 @@ mod wasm_app {
                         | MenuAction::RefreshRooms
                         | MenuAction::QuickSolo
                         | MenuAction::OpenTimeAttack
+                        | MenuAction::WatchReplay { .. }
                         | MenuAction::StartRace
                         | MenuAction::RaceRetry
                 );
@@ -3191,7 +3192,7 @@ mod wasm_app {
                     return;
                 }
             }
-            let mut solo_launch_cfg: Option<RaceConfig> = None;
+            let mut solo_launch_cfg: Option<(RaceConfig, Option<i64>)> = None;
             let mut audio_state_json: Option<String> = None;
             let mut shop_buy_json: Option<String> = None;
             let mut equip_json: Option<String> = None;
@@ -3454,8 +3455,27 @@ mod wasm_app {
                             false
                         });
                         if !sent_net {
-                            solo_launch_cfg = Some(sess.menu.to_race_config());
+                            solo_launch_cfg = Some((sess.menu.to_race_config(), None));
                         }
+                    }
+                    MenuAction::WatchReplay {
+                        run_id,
+                        rank,
+                        username,
+                        best_time_ms,
+                    } => {
+                        let mut cfg = sess.menu.to_race_config();
+                        cfg.mode = GameMode::TimeAttack;
+                        cfg.speed_type = kr_store::canonical_speed_type(cfg.speed_type);
+                        cfg.ai_count = 0;
+                        cfg.skip_countdown = true;
+                        cfg.replay_watch_mode = true;
+                        cfg.replay_watch_rank = rank;
+                        cfg.player_name = username;
+                        cfg.db_best_time_ms = Some(best_time_ms);
+                        cfg.ghost_track = None;
+                        cfg.ghost_is_server_record = false;
+                        solo_launch_cfg = Some((cfg, Some(run_id)));
                     }
                     MenuAction::ResumeRace => {
                         sess.menu.open = false;
@@ -3479,14 +3499,14 @@ mod wasm_app {
                         });
                         if !sent_net {
                             let mut retry_cfg = sess.world.config.clone();
-                            if retry_cfg.mission.is_none() {
+                            if retry_cfg.mission.is_none() && !retry_cfg.replay_watch_mode {
                                 retry_cfg.speed_type =
                                     kr_store::canonical_speed_type(retry_cfg.speed_type);
                                 retry_cfg.ghost_track = None;
                                 retry_cfg.ghost_is_server_record = false;
                                 retry_cfg.db_best_time_ms = None;
                             }
-                            solo_launch_cfg = Some(retry_cfg);
+                            solo_launch_cfg = Some((retry_cfg, None));
                         }
                     }
                     MenuAction::RaceReturnToRoom => {
@@ -3714,8 +3734,8 @@ mod wasm_app {
                 emit_status(&self.on_status, "open_campaign", payload);
             }
             self.sync_room_chat_ui();
-            if let Some(cfg) = solo_launch_cfg {
-                self.launch_race_config(cfg);
+            if let Some((cfg, watch_run_id)) = solo_launch_cfg {
+                self.launch_race_config_with_watch(cfg, watch_run_id);
             }
         }
 
@@ -4231,7 +4251,11 @@ mod wasm_app {
             }
         }
 
-        fn launch_race_config(&mut self, mut cfg: RaceConfig) {
+        fn launch_race_config(&mut self, cfg: RaceConfig) {
+            self.launch_race_config_with_watch(cfg, None);
+        }
+
+        fn launch_race_config_with_watch(&mut self, mut cfg: RaceConfig, watch_run_id: Option<i64>) {
             self.launch_gen = self.launch_gen.wrapping_add(1);
             self.mission_result_emitted = false;
             self.mission_hud_last_emit_ms = 0;
@@ -4264,7 +4288,9 @@ mod wasm_app {
                     });
             }
 
-            let mode_label = if let Some(ref m) = cfg.mission {
+            let mode_label = if cfg.replay_watch_mode {
+                "REPLAY WATCH"
+            } else if let Some(ref m) = cfg.mission {
                 if m.source_kind == "license" {
                     "LICENSE EXAM"
                 } else {
@@ -4323,10 +4349,14 @@ mod wasm_app {
             sess.world.hold_for_network_sync();
 
             // Shadow / Ghost racing is exclusively enabled in Time Attack (`计时赛`), never normal rooms.
-            let shadow_target = if cfg.mission.is_none()
+            // Watch Replay explicitly requests `run:<run_id>` without altering `sess.menu.shadow_mode`.
+            let shadow_target = if let Some(run_id) = watch_run_id {
+                Some(format!("run:{run_id}"))
+            } else if cfg.mission.is_none()
                 && cfg.ghost_track.is_none()
                 && cfg.mode == GameMode::TimeAttack
                 && cfg.remote_racers.is_empty()
+                && !cfg.replay_watch_mode
             {
                 sess.menu.shadow_mode.api_target()
             } else {
@@ -4347,7 +4377,7 @@ mod wasm_app {
             }
 
             if self.loading_packs {
-                self.pending_room_cfg = Some(cfg);
+                self.pending_room_cfg = Some((cfg, watch_run_id));
                 return;
             }
             self.loading_packs = true;
@@ -4386,9 +4416,40 @@ mod wasm_app {
                 let mut missing_all = missing;
                 if let Some(target) = shadow_target {
                     let is_rival_shadow = target != "pb";
-                    if let Some(gt) =
-                        js_fetch_track_ghost(cfg.track_id.clone(), canon_speed, target).await
-                    {
+                    let fetched =
+                        js_fetch_track_ghost(cfg.track_id.clone(), canon_speed, target).await;
+                    if cfg.replay_watch_mode {
+                        let Some(gt) = fetched.filter(|g| !g.samples.is_empty()) else {
+                            send_web_event(WebEvent::PacksFailed {
+                                launch_gen: my_gen,
+                                err: "REPLAY DATA UNAVAILABLE".to_string(),
+                            });
+                            return;
+                        };
+                        let g_pack =
+                            format!("character_{}.rho", gt.char_name.to_ascii_lowercase());
+                        if let Some(real_name) = vfs_manifest_archives
+                            .iter()
+                            .find(|f| f.eq_ignore_ascii_case(&g_pack))
+                        {
+                            if !already_has_pack
+                                .iter()
+                                .any(|x| x.eq_ignore_ascii_case(real_name))
+                                && !missing_all
+                                    .iter()
+                                    .any(|x| x.eq_ignore_ascii_case(real_name))
+                            {
+                                missing_all.push(real_name.clone());
+                            }
+                        }
+                        cfg.kart_id = gt.kart_id;
+                        cfg.kart_folder = Some(gt.kart_folder.clone());
+                        cfg.char_name = gt.char_name.clone();
+                        cfg.player_name = gt.rider_name.clone();
+                        cfg.db_best_time_ms = Some(gt.finish_time_ms);
+                        cfg.ghost_is_server_record = false;
+                        cfg.ghost_track = Some(gt);
+                    } else if let Some(gt) = fetched {
                         if gt.track_id.eq_ignore_ascii_case(&cfg.track_id)
                             && kr_store::canonical_speed_type(gt.speed_type) == canon_speed
                         {
@@ -4683,7 +4744,7 @@ mod wasm_app {
                 self.max_step_us = self.max_step_us.max(step_us);
                 let is_mission_run = sess.world.mission.is_some();
                 if let Some(gt) = sess.world.pending_finished_ghost.take() {
-                    if !is_mission_run {
+                    if !is_mission_run && !sess.world.config.replay_watch_mode {
                         let ghost_b64 = gt
                             .encode_compressed()
                             .ok()
@@ -5107,8 +5168,8 @@ mod wasm_app {
                     if launch_gen != self.launch_gen {
                         return;
                     }
-                    if let Some(newer_cfg) = self.pending_room_cfg.take() {
-                        self.launch_race_config(newer_cfg);
+                    if let Some((newer_cfg, newer_watch)) = self.pending_room_cfg.take() {
+                        self.launch_race_config_with_watch(newer_cfg, newer_watch);
                         return;
                     }
                     if let Some(ref mut tr) = self.race_transition {
@@ -5731,6 +5792,12 @@ mod wasm_app {
                             if let Some(a) = act {
                                 self.execute_menu_action(a);
                             }
+                        } else if self
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.world.config.replay_watch_mode)
+                        {
+                            self.execute_menu_action(MenuAction::RaceReturnToRoom);
                         } else if let Some(sess) = &mut self.session {
                             if sess.menu.race_pause_open {
                                 sess.menu.race_pause_open = false;

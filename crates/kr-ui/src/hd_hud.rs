@@ -190,6 +190,7 @@ pub struct HdHudAssets {
     pub icon_coin: UiTexMeta,
     pub icon_key: UiTexMeta,
     pub icon_flag: UiTexMeta,
+    pub icon_timer: UiTexMeta,
     pub icon_refresh: UiTexMeta,
     pub icon_crown: UiTexMeta,
     /// Procedural 4x Retina tachometer sub-element atlas (`560x384`):
@@ -251,6 +252,7 @@ impl HdHudAssets {
             icon_coin: meta,
             icon_key: meta,
             icon_flag: meta,
+            icon_timer: meta,
             icon_refresh: meta,
             icon_crown: meta,
             tacho_fx: meta,
@@ -344,7 +346,7 @@ impl HdHudAssets {
             [0.09, 0.15, 0.25],
         );
         let pill_blue =
-            ov.register_rgba_texture(dev, q, "__hd_pill_blue__", 256, 96, &pill_blue_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_pill_blue__", 256, 96, &pill_blue_rgba);
 
         let pill_cyan_rgba = rasterize_gloss_pill(
             256,
@@ -355,7 +357,7 @@ impl HdHudAssets {
             [0.08, 0.18, 0.30],
         );
         let pill_cyan =
-            ov.register_rgba_texture(dev, q, "__hd_pill_cyan__", 256, 96, &pill_cyan_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_pill_cyan__", 256, 96, &pill_cyan_rgba);
 
         let pill_gold_rgba = rasterize_gloss_pill(
             256,
@@ -366,7 +368,7 @@ impl HdHudAssets {
             [0.36, 0.24, 0.03],
         );
         let pill_gold =
-            ov.register_rgba_texture(dev, q, "__hd_pill_gold__", 256, 96, &pill_gold_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_pill_gold__", 256, 96, &pill_gold_rgba);
 
         let pill_silver_rgba = rasterize_gloss_pill(
             256,
@@ -377,7 +379,7 @@ impl HdHudAssets {
             [0.28, 0.35, 0.44],
         );
         let pill_silver =
-            ov.register_rgba_texture(dev, q, "__hd_pill_silver__", 256, 96, &pill_silver_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_pill_silver__", 256, 96, &pill_silver_rgba);
 
         let pill_red_rgba = rasterize_gloss_pill(
             256,
@@ -388,7 +390,7 @@ impl HdHudAssets {
             [0.32, 0.08, 0.08],
         );
         let pill_red =
-            ov.register_rgba_texture(dev, q, "__hd_pill_red__", 256, 96, &pill_red_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_pill_red__", 256, 96, &pill_red_rgba);
 
         let pill_emerald_rgba = rasterize_gloss_pill(
             160,
@@ -399,7 +401,7 @@ impl HdHudAssets {
             [0.06, 0.22, 0.15],
         );
         let pill_emerald =
-            ov.register_rgba_texture(dev, q, "__hd_pill_emerald__", 160, 56, &pill_emerald_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_pill_emerald__", 160, 56, &pill_emerald_rgba);
 
         let pill_amber_tag_rgba = rasterize_gloss_pill(
             160,
@@ -409,7 +411,7 @@ impl HdHudAssets {
             [0.56, 0.37, 0.04],
             [0.36, 0.24, 0.03],
         );
-        let pill_amber_tag = ov.register_rgba_texture(
+        let pill_amber_tag = ov.register_rgba_texture_no_mip(
             dev,
             q,
             "__hd_pill_amber_tag__",
@@ -420,11 +422,11 @@ impl HdHudAssets {
 
         let pill_glass_rgba = rasterize_glass_pill(224, 56);
         let pill_glass =
-            ov.register_rgba_texture(dev, q, "__hd_pill_glass__", 224, 56, &pill_glass_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_pill_glass__", 224, 56, &pill_glass_rgba);
 
         let panel_chrome_rgba = rasterize_chrome_panel(256, 256);
         let panel_chrome =
-            ov.register_rgba_texture(dev, q, "__hd_panel_chrome__", 256, 256, &panel_chrome_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_panel_chrome__", 256, 256, &panel_chrome_rgba);
 
         let panel_well_light_rgba = rasterize_flat_rounded_card(
             256,
@@ -435,7 +437,7 @@ impl HdHudAssets {
             [0.86, 0.895, 0.935],
             [0.34, 0.42, 0.52],
         );
-        let panel_well_light = ov.register_rgba_texture(
+        let panel_well_light = ov.register_rgba_texture_no_mip(
             dev,
             q,
             "__hd_panel_well_light__",
@@ -454,7 +456,7 @@ impl HdHudAssets {
             [0.54, 0.62, 0.71],
         );
         let slot_empty =
-            ov.register_rgba_texture(dev, q, "__hd_slot_empty__", 256, 128, &slot_empty_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_slot_empty__", 256, 128, &slot_empty_rgba);
 
         let panel_sapphire_rgba = rasterize_flat_rounded_card(
             256,
@@ -465,7 +467,7 @@ impl HdHudAssets {
             [0.125, 0.180, 0.255],
             [0.20, 0.255, 0.333],
         );
-        let panel_sapphire = ov.register_rgba_texture(
+        let panel_sapphire = ov.register_rgba_texture_no_mip(
             dev,
             q,
             "__hd_panel_sapphire__",
@@ -476,7 +478,7 @@ impl HdHudAssets {
 
         let title_bar_rgba = rasterize_title_bar(512, 72);
         let title_bar =
-            ov.register_rgba_texture(dev, q, "__hd_title_bar__", 512, 72, &title_bar_rgba);
+            ov.register_rgba_texture_no_mip(dev, q, "__hd_title_bar__", 512, 72, &title_bar_rgba);
 
         let hero_showcase_rgba = rasterize_hero_showcase(344, 450);
         let hero_showcase = ov.register_rgba_texture(
@@ -568,7 +570,7 @@ impl HdHudAssets {
             [0.46, 0.50, 0.56],
             [0.37, 0.41, 0.48],
         );
-        let pill_disabled = ov.register_rgba_texture(
+        let pill_disabled = ov.register_rgba_texture_no_mip(
             dev,
             q,
             "__hd_pill_disabled__",
@@ -621,8 +623,14 @@ impl HdHudAssets {
             [0.72, 0.54, 0.12],
             [0.48, 0.35, 0.07],
         );
-        let ready_badge =
-            ov.register_rgba_texture(dev, q, "__hd_ready_badge__", 256, 64, &ready_badge_rgba);
+        let ready_badge = ov.register_rgba_texture_no_mip(
+            dev,
+            q,
+            "__hd_ready_badge__",
+            256,
+            64,
+            &ready_badge_rgba,
+        );
 
         let icon_start_rgba = rasterize_rail_start_icon(128);
         let icon_start =
@@ -696,6 +704,10 @@ impl HdHudAssets {
         let icon_flag =
             ov.register_rgba_texture(dev, q, "__hd_icon_flag__", 64, 64, &flag_rgba);
 
+        let timer_rgba = rasterize_timer_icon(64);
+        let icon_timer =
+            ov.register_rgba_texture(dev, q, "__hd_icon_timer__", 64, 64, &timer_rgba);
+
         let refresh_rgba = rasterize_refresh_icon(64);
         let icon_refresh =
             ov.register_rgba_texture(dev, q, "__hd_icon_refresh__", 64, 64, &refresh_rgba);
@@ -764,6 +776,7 @@ impl HdHudAssets {
             icon_coin,
             icon_key,
             icon_flag,
+            icon_timer,
             icon_refresh,
             icon_crown,
             tacho_fx,
@@ -3492,6 +3505,71 @@ fn rasterize_flag_icon(sz: u32) -> Vec<u8> {
 }
 
 /// Crisp 64x64 SDF dark-sapphire circular dual refresh arrows icon (for Lobby `REFRESH` pearl button).
+/// Crisp 64x64 SDF stopwatch / chronometer icon for the Lobby `计时赛` (`Time Attack`) button.
+fn rasterize_timer_icon(sz: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; (sz * sz * 4) as usize];
+    let f = sz as f32;
+    let aa = 1.4 / f;
+
+    for y in 0..sz {
+        let ny = (y as f32 + 0.5) / f;
+        for x in 0..sz {
+            let nx = (x as f32 + 0.5) / f;
+            let cx = 0.50;
+            let cy = 0.56;
+            let dx = nx - cx;
+            let dy = ny - cy;
+            let r = (dx * dx + dy * dy).sqrt();
+
+            // Top plunger crown + stem + right side pusher button
+            let d_crown = sd_rounded_box(nx - cx, ny - 0.135, 0.115, 0.036, 0.022);
+            let d_stem = sd_rounded_box(nx - cx, ny - 0.195, 0.045, 0.045, 0.015);
+            let d_side = dist_segment(nx, ny, 0.72, 0.34, 0.80, 0.26) - 0.038;
+            // Circular stopwatch bezel + recessed light dial
+            let d_bezel = r - 0.335;
+            let d_body = d_bezel.min(d_crown).min(d_stem).min(d_side);
+            let d_dial = r - 0.245;
+
+            // Crisp clock hands (12 o'clock upright + 2 o'clock stopwatch needle)
+            let d_hand1 = dist_segment(nx, ny, cx, cy, cx, cy - 0.165) - 0.024;
+            let d_hand2 = dist_segment(nx, ny, cx, cy, cx + 0.130, cy - 0.085) - 0.022;
+            let d_hub = r - 0.042;
+            let d_hands = d_hand1.min(d_hand2).min(d_hub);
+
+            let outline_a = 1.0 - smoothstep(0.032 - aa, 0.032 + aa, d_body);
+            let body_a = 1.0 - smoothstep(-aa, aa, d_body);
+            let dial_a = 1.0 - smoothstep(-aa, aa, d_dial);
+            let hands_a = 1.0 - smoothstep(-aa, aa, d_hands);
+
+            let mut px = [0.0f32; 4];
+            if outline_a > 0.002 {
+                blend_over(&mut px, [0.04, 0.10, 0.24, outline_a * 0.92]);
+            }
+            if body_a > 0.002 {
+                let t = clamp01((ny - 0.12) / 0.78);
+                blend_over(
+                    &mut px,
+                    [lerp(0.96, 0.76, t), lerp(0.99, 0.90, t), 1.0, body_a],
+                );
+            }
+            if dial_a > 0.002 {
+                let t = clamp01((ny - 0.32) / 0.48);
+                blend_over(
+                    &mut px,
+                    [lerp(0.14, 0.08, t), lerp(0.32, 0.20, t), lerp(0.62, 0.44, t), dial_a],
+                );
+            }
+            if hands_a > 0.002 {
+                blend_over(&mut px, [1.0, 0.92, 0.42, hands_a]);
+            }
+            if px[3] > 0.002 {
+                write_px(&mut buf, sz, x, y, px);
+            }
+        }
+    }
+    buf
+}
+
 fn rasterize_refresh_icon(sz: u32) -> Vec<u8> {
     let mut buf = vec![0u8; (sz * sz * 4) as usize];
     let f = sz as f32;

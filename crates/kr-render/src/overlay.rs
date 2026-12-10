@@ -470,7 +470,22 @@ impl OverlayRenderer {
         height: u32,
         rgba8: &[u8],
     ) -> UiTexMeta {
-        self.register_rgba_texture_with_sampler(device, queue, key, width, height, rgba8, false)
+        self.register_rgba_texture_impl(device, queue, key, width, height, rgba8, false, true)
+    }
+
+    /// Registers an RGBA8 sRGB UI texture with linear filtering and a single mip level (`mip=1`).
+    /// Used for 9-slice buttons and panels where squeezed center strips would otherwise sample
+    /// coarse mip levels (`16x6`) and bleed opaque fill past transparent borders into a crosshair.
+    pub fn register_rgba_texture_no_mip(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+    ) -> UiTexMeta {
+        self.register_rgba_texture_impl(device, queue, key, width, height, rgba8, false, false)
     }
 
     fn register_rgba_texture_with_sampler(
@@ -483,13 +498,28 @@ impl OverlayRenderer {
         rgba8: &[u8],
         use_nearest: bool,
     ) -> UiTexMeta {
+        self.register_rgba_texture_impl(device, queue, key, width, height, rgba8, use_nearest, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_rgba_texture_impl(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        use_nearest: bool,
+        generate_mips: bool,
+    ) -> UiTexMeta {
         let lower = key.to_ascii_lowercase();
         if let Some(&existing) = self.by_path.get(&lower) {
             return existing;
         }
         let w = width.max(1);
         let h = height.max(1);
-        let mip_levels = if !use_nearest && w >= 4 && h >= 4 {
+        let mip_levels = if generate_mips && !use_nearest && w >= 4 && h >= 4 {
             (w.min(h).ilog2() + 1).min(5)
         } else {
             1

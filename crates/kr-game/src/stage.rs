@@ -506,8 +506,12 @@ pub struct RaceConfig {
     pub remote_racers: Vec<RemoteKartConfig>,
     /// Optional Time Attack (`计时赛`) shadow / ghost replay to race alongside.
     pub ghost_track: Option<kr_store::GhostTrack>,
-    /// True when `ghost_track` is the #1 Server/Friend Record (gold shadow) instead of PB (cyan).
+    /// True when `ghost_track` is a leaderboard rival (gold shadow) instead of own PB (cyan).
     pub ghost_is_server_record: bool,
+    /// True when watching a recorded Top 10 ghost from the exact player chase camera (`第一视角`).
+    pub replay_watch_mode: bool,
+    /// Optional 1-based leaderboard rank shown on the Replay Watch HUD banner (`0` = unranked).
+    pub replay_watch_rank: u32,
     /// Persistent Personal Best finish time from the control-plane database (displayed in HUD `BEST`).
     pub db_best_time_ms: Option<u32>,
     /// Optional Story Mode or Driver License mission specification (`None` = standard racing).
@@ -534,6 +538,8 @@ impl Default for RaceConfig {
             remote_racers: Vec::new(),
             ghost_track: None,
             ghost_is_server_record: false,
+            replay_watch_mode: false,
+            replay_watch_rank: 0,
             db_best_time_ms: None,
             mission: None,
         }
@@ -1071,6 +1077,24 @@ impl RaceWorld {
         });
         let ghost_is_server_record = active_ghost.is_some() && config.ghost_is_server_record;
         let ghost_pose = active_ghost.as_ref().and_then(|g| g.sample_at(0));
+        if config.replay_watch_mode {
+            if let Some(gp) = ghost_pose {
+                let quat = gp.rot.normalize();
+                let rot = glam::Mat3::from_quat(quat);
+                player.pos = gp.pos;
+                player.quat = quat;
+                player.rot = rot;
+                player.right = rot.x_axis;
+                player.forward = -rot.y_axis;
+                player.up = rot.z_axis;
+                player.speed_kmh = gp.speed_kmh;
+                player.speed_ms = (gp.speed_kmh / 3.6).max(0.0);
+                player.vel = player.forward * player.speed_ms;
+                player.on_ground = gp.grounded;
+                player.was_on_ground = gp.grounded;
+                player.wheel_contact = [gp.grounded; 4];
+            }
+        }
 
         // Precompute per-section minimum drivable (non-Reset) road Z once at load time so
         // per-frame cliff/chasm fall detection does zero raycasts and ignores broken-bridge
@@ -1514,6 +1538,13 @@ impl RaceWorld {
     }
 
     pub fn hold_for_network_sync(&mut self) {
+        if self.config.replay_watch_mode {
+            if !matches!(self.phase, RacePhase::FinishHold | RacePhase::Finished) {
+                self.network_countdown_locked = true;
+                self.race_start_ms = self.now_ms;
+            }
+            return;
+        }
         if matches!(
             self.phase,
             RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
@@ -1529,6 +1560,14 @@ impl RaceWorld {
     /// Releases a solo race from its pre-race loading transition screen into a fresh full
     /// `READY -> 3 -> 2 -> 1 -> GO!` countdown (`3.6 s` lead).
     pub fn release_solo_countdown_from_transition(&mut self) {
+        if self.config.replay_watch_mode {
+            if !matches!(self.phase, RacePhase::FinishHold | RacePhase::Finished) {
+                self.network_countdown_locked = false;
+                self.phase = RacePhase::Racing;
+                self.race_start_ms = self.now_ms;
+            }
+            return;
+        }
         if matches!(
             self.phase,
             RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
@@ -1674,6 +1713,11 @@ impl RaceWorld {
         self.now_ms = self.now_ms.saturating_add(step_ms);
         self.track.update_dynamic_obstacles(self.now_ms as f32);
         self.bumped_last_step = false;
+
+        if self.config.replay_watch_mode {
+            self.step_replay_watch(step_ms);
+            return;
+        }
 
         // Authentic `0x591111..0x59118c` Start Boost rising-edge tracking:
         // pressing Up/W when Countdown hits `1` (or within +180ms of `GO!`) arms/triggers
@@ -3177,6 +3221,125 @@ impl RaceWorld {
                 .chain(self.lap_splits_ms.first().copied())
                 .min()
                 .unwrap_or(0),
+        }
+    }
+
+    /// Drives `self.player` directly from the loaded `GhostTrack` at sub-millisecond precision
+    /// when watching a Top 10 leaderboard record from the exact player chase-camera angle.
+    fn step_replay_watch(&mut self, step_ms: u32) {
+        if self.phase == RacePhase::Finished {
+            return;
+        }
+        if self.network_countdown_locked {
+            self.race_start_ms = self.now_ms;
+            return;
+        }
+        if self.phase == RacePhase::FinishHold {
+            self.player.is_drifting = false;
+            self.player.boost_kind = BoostKind::None;
+            self.player.boost_timer_ms = 0;
+            self.player.speed_kmh *= 0.96;
+            self.player.speed_ms = (self.player.speed_kmh / 3.6).max(0.0);
+            if self.now_ms >= self.finish_hold_until_ms {
+                self.phase = RacePhase::Finished;
+                self.events.push(RaceEvent::RaceOver);
+            }
+            return;
+        }
+        if !matches!(self.phase, RacePhase::Racing) {
+            self.phase = RacePhase::Racing;
+        }
+        let Some(gt) = self.active_ghost.clone() else {
+            self.phase = RacePhase::Finished;
+            self.events.push(RaceEvent::RaceOver);
+            return;
+        };
+        let race_ms = self.elapsed_race_ms().min(gt.finish_time_ms);
+        let Some(gp) = gt.sample_at(race_ms) else {
+            self.phase = RacePhase::Finished;
+            self.events.push(RaceEvent::RaceOver);
+            return;
+        };
+        self.ghost_pose = Some(gp);
+
+        let prev_pos = self.player.pos;
+        let was_boosting = self.player.is_boosting();
+        let prev_lap = self.player_progress.lap;
+        let dt_s = (step_ms as f32 * 0.001).max(0.001);
+        let quat = gp.rot.normalize();
+        let rot = glam::Mat3::from_quat(quat);
+        let right = rot.x_axis;
+        let forward = -rot.y_axis;
+        let up = rot.z_axis;
+        let speed_ms = (gp.speed_kmh / 3.6).max(0.0);
+        let raw_vel = (gp.pos - prev_pos) / dt_s;
+        let max_sane = speed_ms * 3.0 + 30.0;
+        let vel = if race_ms <= step_ms || raw_vel.length_squared() > max_sane * max_sane {
+            forward * speed_ms
+        } else {
+            raw_vel
+        };
+
+        self.player.pos = gp.pos;
+        self.player.quat = quat;
+        self.player.rot = rot;
+        self.player.right = right;
+        self.player.forward = forward;
+        self.player.up = up;
+        self.player.vel = vel;
+        self.player.v_fwd = vel.dot(forward);
+        self.player.v_right = vel.dot(right);
+        self.player.v_up = vel.dot(up);
+        self.player.speed_ms = speed_ms;
+        self.player.speed_kmh = gp.speed_kmh;
+        self.player.visual_steer_rad = gp.steer;
+        self.player.is_drifting = gp.drifting;
+        self.player.on_ground = gp.grounded;
+        self.player.was_on_ground = gp.grounded;
+        self.player.wheel_contact = [gp.grounded; 4];
+        self.player.wheel_spin_rad =
+            (self.player.wheel_spin_rad + (speed_ms / 0.34) * dt_s).rem_euclid(std::f32::consts::TAU);
+        self.player.is_locked = true;
+
+        if gp.boosting {
+            self.player.boost_kind = if gp.transformed {
+                BoostKind::Normal
+            } else {
+                BoostKind::Mini
+            };
+            self.player.boost_timer_ms = 220;
+            if !was_boosting {
+                self.player.boost_generation = self.player.boost_generation.wrapping_add(1);
+                if gp.transformed {
+                    self.events.push(RaceEvent::ItemUsed {
+                        racer_idx: 0,
+                        item: ItemKind::Booster,
+                    });
+                } else {
+                    self.events.push(RaceEvent::MiniBoost { racer_idx: 0 });
+                }
+            }
+        } else {
+            self.player.boost_kind = BoostKind::None;
+            self.player.boost_timer_ms = 0;
+        }
+
+        let new_lap = (gp.lap.max(1) as i32).min(self.course.total_laps.max(1));
+        if new_lap > prev_lap {
+            self.player_progress.lap = new_lap;
+            self.events.push(RaceEvent::LapAdvance {
+                racer_idx: 0,
+                new_lap,
+                total_laps: self.course.total_laps,
+                is_final: new_lap == self.course.total_laps,
+            });
+        }
+
+        if race_ms >= gt.finish_time_ms && !self.player_finished {
+            self.player_finished = true;
+            self.player_finish_ms = Some(gt.finish_time_ms);
+            self.phase = RacePhase::FinishHold;
+            self.finish_hold_until_ms = self.now_ms.saturating_add(2400);
         }
     }
 

@@ -622,6 +622,49 @@ mod tests {
         assert!(pw_modal_out.exists());
         session.menu.modal = RoomModal::None;
 
+        // 1c) Time Attack (`计时赛`) screen with 10-entry leaderboard (`挑战` + `观看`)
+        session.menu.screen = MenuScreen::TimeAttack;
+        session.menu.speed_type = 3; // L2
+        session.menu.active_leaderboard = Some(kr_store::TrackLeaderboard {
+            track_id: "village_R01".into(),
+            speed_type: 3,
+            top_records: (1..=10u32)
+                .map(|rank| kr_store::TrackLeaderboardEntry {
+                    rank,
+                    run_id: rank as i64 * 10,
+                    username: format!("RACER_{rank:02}"),
+                    best_time_ms: 124_000 + rank * 1_450,
+                    kart_id: 23,
+                    kart_folder: if rank == 1 {
+                        "cottonE2".into()
+                    } else if rank % 2 == 0 {
+                        "plasmaPXT".into()
+                    } else {
+                        "practice0".into()
+                    },
+                    char_name: "dao".into(),
+                    has_ghost: rank != 9,
+                    updated_at: 1_765_000_000 + rank as i64 * 86_400,
+                })
+                .collect(),
+            personal_best: Some(kr_store::PlayerTrackBest {
+                track_id: "village_R01".into(),
+                speed_type: 3,
+                best_time_ms: 128_950,
+                kart_id: 23,
+                kart_folder: "cottonE2".into(),
+                char_name: "dao".into(),
+                run_id: 40,
+                has_ghost: true,
+            }),
+            recent_runs: Vec::new(),
+        });
+        session.ensure_menu_preview(&gpu);
+        let ta_out = save_dir.join("kr_ui_time_attack_1080p.png");
+        session.capture_png(&gpu, RENDER_WIDTH, RENDER_HEIGHT, &ta_out);
+        assert!(ta_out.exists());
+        session.menu.screen = MenuScreen::Lobby;
+
         // 2) Waiting Room screen (`stage_gameReady` layout) with host + peer + 1 AI bot
         session.menu.apply_room_snapshot(RoomSnapshot {
             room_code: "KR4F92".into(),

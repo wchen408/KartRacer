@@ -590,6 +590,44 @@ impl SqliteStore {
                 }
             }
         }
+        // One-time cleanup: purge pre-lap-fix corrupted `village_R01` (城镇高速公路) records from
+        // `yo` and `twcc` (recorded before the lap double-counting fix) without touching future runs.
+        let cleaned_village_r01 = {
+            let mut st = db.prepare(
+                "SELECT val FROM schema_meta WHERE key = 'cleanup_village_r01_yo_twcc_v1'",
+            )?;
+            st.step_row()?
+        };
+        if !cleaned_village_r01 {
+            db.exec(
+                "BEGIN IMMEDIATE;
+                 DELETE FROM track_records
+                  WHERE lower(track_id) = 'village_r01'
+                    AND best_time_ms < 115000
+                    AND player_id IN (SELECT id FROM players WHERE lower(username) IN ('yo', 'twcc'));
+                 DELETE FROM race_runs
+                  WHERE lower(track_id) = 'village_r01'
+                    AND finish_time_ms < 115000
+                    AND player_id IN (SELECT id FROM players WHERE lower(username) IN ('yo', 'twcc'));
+                 INSERT OR IGNORE INTO track_records
+                   (player_id, track_id, speed_type, best_time_ms, best_run_id, kart_id, kart_folder, char_name, ghost_blob, updated_at)
+                 SELECT r.player_id, r.track_id, r.speed_type, r.finish_time_ms, r.id, r.kart_id, r.kart_folder, r.char_name, NULL, r.created_at
+                 FROM race_runs r
+                 WHERE lower(r.track_id) = 'village_r01'
+                   AND r.player_id IN (SELECT id FROM players WHERE lower(username) IN ('yo', 'twcc'))
+                   AND r.id = (
+                     SELECT r2.id FROM race_runs r2
+                     WHERE r2.player_id = r.player_id
+                       AND lower(r2.track_id) = lower(r.track_id)
+                       AND r2.speed_type = r.speed_type
+                     ORDER BY r2.finish_time_ms ASC, r2.id ASC
+                     LIMIT 1
+                   );
+                 INSERT OR REPLACE INTO schema_meta (key, val)
+                  VALUES ('cleanup_village_r01_yo_twcc_v1', '1');
+                 COMMIT;",
+            )?;
+        }
         Ok(Self {
             db: Mutex::new(db),
             unlock_all,
@@ -2239,6 +2277,174 @@ mod tests {
         assert_eq!(GhostTrack::decode_compressed(&blob_l2).unwrap().finish_time_ms, 86_200);
 
         drop(store);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn village_r01_cleanup_migration_removes_corrupted_yo_twcc_once() {
+        let mut db_path = std::env::temp_dir();
+        db_path.push(format!(
+            "kr_store_village_cleanup_{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+
+        let store = SqliteStore::open(&db_path, false).expect("open store");
+        let yo = store
+            .login_or_register("yo", Some("pass1234"))
+            .expect("register yo");
+        let twcc = store
+            .login_or_register("twcc", Some("pass1234"))
+            .expect("register twcc");
+        let alice = store
+            .login_or_register("alice", Some("pass1234"))
+            .expect("register alice");
+
+        // Insert corrupted pre-lap-fix runs (`yo` 81.9s, `twcc` 92.3s) plus legitimate runs.
+        store
+            .submit_run(
+                &yo.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed_indi".into(),
+                    speed_type: 3,
+                    kart_id: 23,
+                    kart_folder: "cottonE2".into(),
+                    char_name: "dao".into(),
+                    finish_time_ms: 81_983,
+                    lap_splits_ms: vec![40_000, 81_983],
+                    rank: 1,
+                    ghost_bytes: None,
+                },
+            )
+            .expect("submit yo bad");
+        store
+            .submit_run(
+                &twcc.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed_indi".into(),
+                    speed_type: 3,
+                    kart_id: 23,
+                    kart_folder: "cottonE2".into(),
+                    char_name: "dao".into(),
+                    finish_time_ms: 132_500,
+                    lap_splits_ms: vec![44_000, 88_000, 132_500],
+                    rank: 1,
+                    ghost_bytes: None,
+                },
+            )
+            .expect("submit twcc valid L2");
+        store
+            .submit_run(
+                &twcc.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed_indi".into(),
+                    speed_type: 3,
+                    kart_id: 23,
+                    kart_folder: "cottonE2".into(),
+                    char_name: "dao".into(),
+                    finish_time_ms: 92_358,
+                    lap_splits_ms: vec![46_000, 92_358],
+                    rank: 1,
+                    ghost_bytes: None,
+                },
+            )
+            .expect("submit twcc bad L2");
+        store
+            .submit_run(
+                &twcc.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed_indi".into(),
+                    speed_type: 0,
+                    kart_id: 0,
+                    kart_folder: "practice0".into(),
+                    char_name: "dao".into(),
+                    finish_time_ms: 141_640,
+                    lap_splits_ms: vec![47_000, 94_000, 141_640],
+                    rank: 1,
+                    ghost_bytes: None,
+                },
+            )
+            .expect("submit twcc valid rookie");
+        store
+            .submit_run(
+                &alice.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed_indi".into(),
+                    speed_type: 3,
+                    kart_id: 23,
+                    kart_folder: "cottonE2".into(),
+                    char_name: "bazzi".into(),
+                    finish_time_ms: 125_000,
+                    lap_splits_ms: vec![41_000, 83_000, 125_000],
+                    rank: 1,
+                    ghost_bytes: None,
+                },
+            )
+            .expect("submit alice valid L2");
+
+        // Simulate an existing DB created before this migration existed.
+        {
+            let db = store.db.lock().unwrap();
+            db.exec("DELETE FROM schema_meta WHERE key = 'cleanup_village_r01_yo_twcc_v1';")
+                .expect("reset migration flag");
+        }
+        drop(store);
+
+        // Re-opening runs the one-time cleanup migration.
+        let store2 = SqliteStore::open(&db_path, false).expect("reopen store");
+        let lb_l2 = store2
+            .track_leaderboard(None, "village_R01", 3, 10)
+            .expect("lb L2");
+        assert_eq!(lb_l2.top_records.len(), 2);
+        assert_eq!(lb_l2.top_records[0].username, "alice");
+        assert_eq!(lb_l2.top_records[0].best_time_ms, 125_000);
+        assert_eq!(lb_l2.top_records[1].username, "twcc");
+        assert_eq!(lb_l2.top_records[1].best_time_ms, 132_500);
+        let lb_s1 = store2
+            .track_leaderboard(None, "village_R01", 0, 10)
+            .expect("lb S1");
+        assert_eq!(lb_s1.top_records.len(), 1);
+        assert_eq!(lb_s1.top_records[0].username, "twcc");
+        assert_eq!(lb_s1.top_records[0].best_time_ms, 141_640);
+
+        // Future fast runs by `yo` are NOT touched on subsequent reopens (idempotent).
+        store2
+            .submit_run(
+                &yo.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed_indi".into(),
+                    speed_type: 3,
+                    kart_id: 23,
+                    kart_folder: "cottonE2".into(),
+                    char_name: "dao".into(),
+                    finish_time_ms: 112_000,
+                    lap_splits_ms: vec![37_000, 74_000, 112_000],
+                    rank: 1,
+                    ghost_bytes: None,
+                },
+            )
+            .expect("submit yo future run");
+        drop(store2);
+
+        let store3 = SqliteStore::open(&db_path, false).expect("reopen store 3");
+        let lb_l2_after = store3
+            .track_leaderboard(None, "village_R01", 3, 10)
+            .expect("lb L2 after");
+        assert_eq!(lb_l2_after.top_records.len(), 3);
+        assert_eq!(lb_l2_after.top_records[0].username, "yo");
+        assert_eq!(lb_l2_after.top_records[0].best_time_ms, 112_000);
+
+        drop(store3);
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));

@@ -203,6 +203,12 @@ pub enum MenuAction {
     },
     KickMember(u8),
     StartRace,
+    WatchReplay {
+        run_id: i64,
+        rank: u32,
+        username: String,
+        best_time_ms: u32,
+    },
     ResumeRace,
     RaceRetry,
     RaceReturnToRoom,
@@ -251,9 +257,13 @@ enum MenuHitAction {
     StartOrReady,
     StartTimeAttack,
     RefreshLeaderboard,
-    SetShadowOff,
-    SetShadowPb,
     SelectShadowRival {
+        run_id: i64,
+        rank: u32,
+        username: String,
+        best_time_ms: u32,
+    },
+    WatchShadowRival {
         run_id: i64,
         rank: u32,
         username: String,
@@ -766,7 +776,7 @@ impl MenuState {
             room_snapshot: None,
             profile: None,
             active_leaderboard: None,
-            shadow_mode: ShadowMode::Off,
+            shadow_mode: ShadowMode::Pb,
             return_to_time_attack: false,
             tz_offset_secs: 0,
             track_theme_idx: 0,
@@ -930,10 +940,10 @@ impl MenuState {
         }
     }
 
-    /// Clears any track/level-specific leaderboard rival shadow selection (keeps `Pb` or `Off`).
+    /// Clears any track/level-specific leaderboard rival shadow selection, reverting to own PB.
     pub fn clear_rival_shadow_if_needed(&mut self) {
         if matches!(self.shadow_mode, ShadowMode::Rival { .. }) {
-            self.shadow_mode = ShadowMode::Off;
+            self.shadow_mode = ShadowMode::Pb;
         }
     }
 
@@ -2699,7 +2709,7 @@ impl MenuState {
                     self.local_unlock_all(),
                 );
                 self.ensure_speed_track_for_time_attack();
-                self.clear_rival_shadow_if_needed();
+                self.shadow_mode = ShadowMode::Pb;
                 self.screen = MenuScreen::TimeAttack;
                 Some(MenuAction::OpenTimeAttack)
             }
@@ -2813,18 +2823,6 @@ impl MenuState {
                 self.status_error = None;
                 Some(MenuAction::UpdateSettings(self.room_settings()))
             }
-            MenuHitAction::SetShadowOff => {
-                self.shadow_mode = ShadowMode::Off;
-                None
-            }
-            MenuHitAction::SetShadowPb => {
-                if self.shadow_mode == ShadowMode::Pb {
-                    self.shadow_mode = ShadowMode::Off;
-                } else {
-                    self.shadow_mode = ShadowMode::Pb;
-                }
-                None
-            }
             MenuHitAction::SelectShadowRival {
                 run_id,
                 rank,
@@ -2832,7 +2830,7 @@ impl MenuState {
                 best_time_ms,
             } => {
                 if matches!(self.shadow_mode, ShadowMode::Rival { run_id: cur, .. } if cur == run_id) {
-                    self.shadow_mode = ShadowMode::Off;
+                    self.shadow_mode = ShadowMode::Pb;
                 } else {
                     self.shadow_mode = ShadowMode::Rival {
                         run_id,
@@ -2842,6 +2840,25 @@ impl MenuState {
                     };
                 }
                 None
+            }
+            MenuHitAction::WatchShadowRival {
+                run_id,
+                rank,
+                username,
+                best_time_ms,
+            } => {
+                self.modal = RoomModal::None;
+                self.audio_popup_open = false;
+                self.graphics_popup_open = false;
+                self.status_error = None;
+                self.ensure_speed_track_for_time_attack();
+                self.return_to_time_attack = true;
+                Some(MenuAction::WatchReplay {
+                    run_id,
+                    rank,
+                    username,
+                    best_time_ms,
+                })
             }
             MenuHitAction::OpenTrackPicker => {
                 if !self.is_room_owner() {
@@ -4465,28 +4482,40 @@ fn draw_pill_button(
     };
     if let Some(ic) = icon {
         let isz = (vh * 0.56).clamp(13.0, 21.0);
-        let gap = 5.0;
-        let lbl_w = measure_hd_text_for(font, font_h, label);
-        let group_w = isz + gap + lbl_w;
-        let start_x = vx + ((vw - group_w) * 0.5).max(8.0);
-        q.push(UiQuad::sprite(
-            ic.id,
-            vp.x(start_x),
-            vp.y(vy + (vh - isz) * 0.5 - 0.5),
-            vp.l(isz),
-            vp.l(isz),
-            [0.0, 0.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0, 1.0],
-        ));
-        draw_hd_text(
-            q,
-            font,
-            vp.x(start_x + isz + gap),
-            vp.y(vy + (vh - font_h) * 0.5 - 1.5),
-            vp.l(font_h),
-            label,
-            text_color,
-        );
+        if label.is_empty() {
+            q.push(UiQuad::sprite(
+                ic.id,
+                vp.x(vx + (vw - isz) * 0.5),
+                vp.y(vy + (vh - isz) * 0.5),
+                vp.l(isz),
+                vp.l(isz),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+        } else {
+            let gap = 5.0;
+            let lbl_w = measure_hd_text_for(font, font_h, label);
+            let group_w = isz + gap + lbl_w;
+            let start_x = vx + ((vw - group_w) * 0.5).max(8.0);
+            q.push(UiQuad::sprite(
+                ic.id,
+                vp.x(start_x),
+                vp.y(vy + (vh - isz) * 0.5 - 0.5),
+                vp.l(isz),
+                vp.l(isz),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ));
+            draw_hd_text(
+                q,
+                font,
+                vp.x(start_x + isz + gap),
+                vp.y(vy + (vh - font_h) * 0.5 - 1.5),
+                vp.l(font_h),
+                label,
+                text_color,
+            );
+        }
     } else {
         draw_hd_text_center(
             q,
@@ -4934,12 +4963,12 @@ fn build_lobby_screen(
         vp,
         192.0,
         50.0,
-        104.0,
+        100.0,
         32.0,
         tex.hd.pill_blue,
         t(lang, "menu.solo"),
         10.4,
-        None,
+        Some(tex.hd.icon_timer),
         MenuHitAction::OpenTimeAttack,
     );
     draw_pill_button(
@@ -4948,9 +4977,9 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        301.0,
+        297.0,
         50.0,
-        102.0,
+        104.0,
         32.0,
         tex.hd.pill_blue,
         t(lang, "menu.story"),
@@ -4964,9 +4993,9 @@ fn build_lobby_screen(
         menu,
         tex,
         vp,
-        408.0,
+        406.0,
         50.0,
-        102.0,
+        104.0,
         32.0,
         tex.hd.pill_gold,
         t(lang, "menu.license"),
@@ -7296,14 +7325,14 @@ fn build_time_attack_screen(
         MenuHitAction::OpenCharPicker,
     );
 
-    // 3) LEFT ZONE (`x=18..510, y=86..556`): Level-Aware Top 10 Leaderboard + Shadow Rival Selector
+    // 3) LEFT ZONE (`x=18..510, y=86..540`): Level-Aware Top 10 Leaderboard (12px inside panel_chrome)
     draw_nine_slice(
         q,
         tex.hd.panel_well_light,
         vp.x(18.0),
         vp.y(86.0),
         vp.l(492.0),
-        vp.l(470.0),
+        vp.l(454.0),
         vp.l(16.0),
         vp.l(16.0),
         [1.0, 1.0, 1.0, 1.0],
@@ -7329,14 +7358,46 @@ fn build_time_attack_screen(
         &lb_hdr,
         [1.0, 0.96, 0.72, 1.0],
     );
+    let pb_ms = menu.current_track_pb_ms();
+    let (hdr_shadow_txt, hdr_shadow_col) = match &menu.shadow_mode {
+        ShadowMode::Rival {
+            rank,
+            username,
+            best_time_ms,
+            ..
+        } => (
+            format!(
+                "{}: #{} {} {}",
+                t(lang, "menu.ta.shadow_current"),
+                rank,
+                trunc_str(&username.to_ascii_uppercase(), 10),
+                format_record_ms(*best_time_ms)
+            ),
+            [1.0, 0.90, 0.40, 1.0],
+        ),
+        ShadowMode::Pb => {
+            let pb_txt = match pb_ms {
+                Some(ms) => format!("{} {}", t(lang, "menu.ta.shadow_my_pb"), format_record_ms(ms)),
+                None => t(lang, "menu.ta.shadow_my_pb").to_string(),
+            };
+            (
+                format!("{}: {pb_txt}", t(lang, "menu.ta.shadow_current")),
+                [0.64, 0.96, 1.0, 1.0],
+            )
+        }
+        ShadowMode::Off => (
+            format!("{}: {}", t(lang, "menu.ta.shadow_current"), t(lang, "menu.ta.shadow_off")),
+            [0.82, 0.90, 1.0, 0.92],
+        ),
+    };
     draw_hd_text_right(
         q,
         tex.hd.ui_font,
         vp.x(494.0),
         vp.y(100.5),
         vp.l(9.2),
-        t(lang, "menu.ta.click_hint"),
-        [0.84, 0.94, 1.0, 0.96],
+        &hdr_shadow_txt,
+        hdr_shadow_col,
     );
 
     // Column Header Strip (`x=25..503, y=121..141`)
@@ -7350,11 +7411,11 @@ fn build_time_attack_screen(
     let hdr_col = [0.86, 0.94, 1.0, 0.98];
     let hdr_y = 126.0;
     let hdr_sz = 9.0;
-    draw_hd_text(q, tex.hd.ui_font, vp.x(31.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_rank"), hdr_col);
-    draw_hd_text(q, tex.hd.ui_font, vp.x(60.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_rider"), hdr_col);
-    draw_hd_text(q, tex.hd.ui_font, vp.x(158.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_kart"), hdr_col);
-    draw_hd_text(q, tex.hd.ui_font, vp.x(266.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_time"), hdr_col);
-    draw_hd_text(q, tex.hd.ui_font, vp.x(330.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_created"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(30.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_rank"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(54.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_rider"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(132.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_kart"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(220.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_time"), hdr_col);
+    draw_hd_text(q, tex.hd.ui_font, vp.x(278.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_created"), hdr_col);
     draw_hd_text_right(q, tex.hd.ui_font, vp.x(495.0), vp.y(hdr_y), vp.l(hdr_sz), t(lang, "menu.ta.col_shadow"), hdr_col);
 
     // Active matching level-aware leaderboard
@@ -7365,13 +7426,13 @@ fn build_time_attack_screen(
         .map(|lb| lb.top_records.as_slice())
         .unwrap_or(&[]);
 
-    // 10 Top Record Rows (`y=143..483`, each 32px tall + 2px gap)
+    // 10 Top Record Rows (`y=144..529`, each 35px tall + 3.5px gap -> comfortably inside `y=540`)
     let row_x = 25.0;
     let row_w = 478.0;
-    let row_h = 32.0;
-    let row_step = 34.0;
+    let row_h = 35.0;
+    let row_step = 38.5;
     for i in 0..10usize {
-        let ry = 143.0 + i as f32 * row_step;
+        let ry = 144.0 + i as f32 * row_step;
         let row_rect = vp.rect(row_x, ry, row_w, row_h);
         if let Some(entry) = top_records.get(i) {
             let is_selected = matches!(
@@ -7379,20 +7440,29 @@ fn build_time_attack_screen(
                 ShadowMode::Rival { run_id, .. } if *run_id == entry.run_id
             );
             let is_me = entry.username.eq_ignore_ascii_case(&menu.rider_name);
-            let hit_act = MenuHitAction::SelectShadowRival {
+            let race_act = MenuHitAction::SelectShadowRival {
                 run_id: entry.run_id,
                 rank: entry.rank,
                 username: entry.username.clone(),
                 best_time_ms: entry.best_time_ms,
             };
-            let row_hovered = entry.has_ghost
+            let watch_act = MenuHitAction::WatchShadowRival {
+                run_id: entry.run_id,
+                rank: entry.rank,
+                username: entry.username.clone(),
+                best_time_ms: entry.best_time_ms,
+            };
+            let race_hovered = entry.has_ghost
                 && no_modal
-                && menu.hover_action.as_ref() == Some(&hit_act);
+                && menu.hover_action.as_ref() == Some(&race_act);
+            let watch_hovered = entry.has_ghost
+                && no_modal
+                && menu.hover_action.as_ref() == Some(&watch_act);
 
             let row_bg = if is_selected {
                 [1.00, 0.93, 0.68, 0.98]
-            } else if row_hovered {
-                [0.84, 0.94, 1.00, 0.98]
+            } else if race_hovered || watch_hovered {
+                [0.86, 0.95, 1.00, 0.98]
             } else if i % 2 == 0 {
                 [0.98, 0.99, 1.00, 0.96]
             } else {
@@ -7407,7 +7477,7 @@ fn build_time_attack_screen(
                 q.push(UiQuad::rect(vp.x(row_x), vp.y(ry + row_h - b), vp.l(row_w), vp.l(b), rim));
                 q.push(UiQuad::rect(vp.x(row_x), vp.y(ry), vp.l(b), vp.l(row_h), rim));
                 q.push(UiQuad::rect(vp.x(row_x + row_w - b), vp.y(ry), vp.l(b), vp.l(row_h), rim));
-            } else if row_hovered {
+            } else if race_hovered || watch_hovered {
                 let b = 1.3;
                 let rim = [0.16, 0.68, 0.98, 0.92];
                 q.push(UiQuad::rect(vp.x(row_x), vp.y(ry), vp.l(row_w), vp.l(b), rim));
@@ -7433,26 +7503,26 @@ fn build_time_attack_screen(
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(31.0),
-                vp.y(ry + 10.0),
+                vp.x(30.0),
+                vp.y(ry + 11.5),
                 vp.l(10.6),
                 &rank_str,
                 rank_col,
             );
 
-            // Rider name (fit cleanly inside 94px)
-            let rider_disp = trunc_str(&entry.username, 12);
-            let rider_base = 10.2f32;
+            // Rider name (fit cleanly inside 74px)
+            let rider_disp = trunc_str(&entry.username, 10);
+            let rider_base = 10.0f32;
             let rider_w = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(rider_base), &rider_disp);
-            let rider_sz = if rider_w > vp.l(92.0) && rider_w > 1.0 {
-                (rider_base * (vp.l(92.0) / rider_w)).max(7.8)
+            let rider_sz = if rider_w > vp.l(74.0) && rider_w > 1.0 {
+                (rider_base * (vp.l(74.0) / rider_w)).max(7.6)
             } else {
                 rider_base
             };
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(60.0),
+                vp.x(54.0),
                 vp.y(ry + (row_h - rider_sz) * 0.5),
                 vp.l(rider_sz),
                 &rider_disp,
@@ -7463,20 +7533,20 @@ fn build_time_attack_screen(
                 },
             );
 
-            // Kart display name (localized, fit cleanly inside 104px)
+            // Kart display name (localized, fit cleanly inside 84px)
             let kart_lbl = kart_display_name(&entry.kart_folder, lang);
-            let kart_disp = trunc_str(&kart_lbl, 11);
-            let kart_base = 9.8f32;
+            let kart_disp = trunc_str(&kart_lbl, 9);
+            let kart_base = 9.5f32;
             let kart_w = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(kart_base), &kart_disp);
-            let kart_sz = if kart_w > vp.l(102.0) && kart_w > 1.0 {
-                (kart_base * (vp.l(102.0) / kart_w)).max(7.4)
+            let kart_sz = if kart_w > vp.l(84.0) && kart_w > 1.0 {
+                (kart_base * (vp.l(84.0) / kart_w)).max(7.2)
             } else {
                 kart_base
             };
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(158.0),
+                vp.x(132.0),
                 vp.y(ry + (row_h - kart_sz) * 0.5),
                 vp.l(kart_sz),
                 &kart_disp,
@@ -7488,9 +7558,9 @@ fn build_time_attack_screen(
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(266.0),
-                vp.y(ry + 10.2),
-                vp.l(10.2),
+                vp.x(220.0),
+                vp.y(ry + 11.8),
+                vp.l(9.8),
                 &time_str,
                 if entry.rank == 1 {
                     [0.74, 0.42, 0.02, 1.0]
@@ -7504,49 +7574,94 @@ fn build_time_attack_screen(
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(330.0),
-                vp.y(ry + 11.4),
-                vp.l(8.4),
+                vp.x(278.0),
+                vp.y(ry + 13.0),
+                vp.l(8.0),
                 &created_str,
                 [0.26, 0.35, 0.50, 0.92],
             );
 
-            // Shadow challenge pill badge on right edge (`x=444..498, w=54, h=20`)
-            let bx = 444.0;
-            let by = ry + 6.0;
-            let bw = 54.0;
-            let bh = 20.0;
-            let (b_bg, b_fg, b_lbl) = if is_selected {
-                ([0.88, 0.54, 0.04, 1.0], [1.0, 1.0, 1.0, 1.0], t(lang, "menu.ta.shadow_active"))
-            } else if entry.has_ghost {
-                (
-                    if row_hovered {
-                        [0.08, 0.58, 0.94, 1.0]
-                    } else {
-                        [0.12, 0.46, 0.80, 0.94]
-                    },
-                    [0.96, 0.99, 1.0, 1.0],
-                    t(lang, "menu.ta.shadow_ready"),
-                )
-            } else {
-                ([0.78, 0.83, 0.90, 0.88], [0.36, 0.42, 0.52, 0.92], t(lang, "menu.ta.shadow_none"))
-            };
-            q.push(UiQuad::rect(vp.x(bx), vp.y(by), vp.l(bw), vp.l(bh), b_bg));
-            draw_hd_text_center(
-                q,
-                tex.hd.ui_font,
-                vp.x(bx + bw * 0.5),
-                vp.y(by + 5.2),
-                vp.l(8.8),
-                b_lbl,
-                b_fg,
-            );
-
             if entry.has_ghost {
+                // Row background clicks toggle Challenge (`挑战`)
                 hits.push(UiHitBox {
                     rect: row_rect,
-                    action: hit_act,
+                    action: race_act.clone(),
                 });
+
+                // Challenge pill (`x=388..441, w=53, h=22`)
+                let rx_b = 388.0;
+                let by = ry + (row_h - 22.0) * 0.5;
+                let rw_b = 53.0;
+                let bh = 22.0;
+                let (r_bg, r_fg, r_lbl) = if is_selected {
+                    ([0.88, 0.54, 0.04, 1.0], [1.0, 1.0, 1.0, 1.0], t(lang, "menu.ta.shadow_active"))
+                } else {
+                    (
+                        if race_hovered {
+                            [0.08, 0.58, 0.94, 1.0]
+                        } else {
+                            [0.14, 0.44, 0.78, 0.96]
+                        },
+                        [0.98, 0.99, 1.0, 1.0],
+                        t(lang, "menu.ta.shadow_ready"),
+                    )
+                };
+                q.push(UiQuad::rect(vp.x(rx_b), vp.y(by), vp.l(rw_b), vp.l(bh), r_bg));
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font,
+                    vp.x(rx_b + rw_b * 0.5),
+                    vp.y(by + 6.0),
+                    vp.l(8.6),
+                    r_lbl,
+                    r_fg,
+                );
+
+                // First-person Watch Replay pill (`x=445..498, w=53, h=22`)
+                let wx_b = 445.0;
+                let ww_b = 53.0;
+                let w_rect = vp.rect(wx_b, by, ww_b, bh);
+                let w_bg = if watch_hovered {
+                    [0.10, 0.68, 0.50, 1.0]
+                } else {
+                    [0.12, 0.54, 0.40, 0.96]
+                };
+                q.push(UiQuad::rect(w_rect[0], w_rect[1], w_rect[2], w_rect[3], w_bg));
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font,
+                    vp.x(wx_b + ww_b * 0.5),
+                    vp.y(by + 6.0),
+                    vp.l(8.6),
+                    t(lang, "menu.ta.watch"),
+                    [0.98, 1.0, 0.99, 1.0],
+                );
+                // Pushed AFTER `row_rect` so clicks on `观看` win hit-test priority!
+                hits.push(UiHitBox {
+                    rect: w_rect,
+                    action: watch_act,
+                });
+            } else {
+                let bx = 434.0;
+                let by = ry + (row_h - 22.0) * 0.5;
+                let bw = 64.0;
+                let bh = 22.0;
+                q.push(UiQuad::rect(
+                    vp.x(bx),
+                    vp.y(by),
+                    vp.l(bw),
+                    vp.l(bh),
+                    [0.78, 0.83, 0.90, 0.88],
+                ));
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font,
+                    vp.x(bx + bw * 0.5),
+                    vp.y(by + 6.0),
+                    vp.l(8.6),
+                    t(lang, "menu.ta.shadow_none"),
+                    [0.36, 0.42, 0.52, 0.92],
+                );
             }
         } else {
             // Subtle empty leaderboard slot
@@ -7564,8 +7679,8 @@ fn build_time_attack_screen(
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(31.0),
-                vp.y(ry + 10.5),
+                vp.x(30.0),
+                vp.y(ry + 12.0),
                 vp.l(9.6),
                 &format!("#{}", i + 1),
                 [0.48, 0.56, 0.68, 0.72],
@@ -7573,8 +7688,8 @@ fn build_time_attack_screen(
             draw_hd_text(
                 q,
                 tex.hd.ui_font_clean,
-                vp.x(60.0),
-                vp.y(ry + 11.0),
+                vp.x(54.0),
+                vp.y(ry + 12.5),
                 vp.l(9.2),
                 "---",
                 [0.52, 0.60, 0.72, 0.68],
@@ -7587,7 +7702,7 @@ fn build_time_attack_screen(
             q,
             tex.hd.panel_sapphire,
             vp.x(134.0),
-            vp.y(278.0),
+            vp.y(304.0),
             vp.l(260.0),
             vp.l(52.0),
             vp.l(14.0),
@@ -7598,133 +7713,19 @@ fn build_time_attack_screen(
             q,
             tex.hd.ui_font,
             vp.x(264.0),
-            vp.y(297.0),
+            vp.y(323.0),
             vp.l(12.2),
             t(lang, "menu.ta.no_records"),
             [0.90, 0.96, 1.0, 0.98],
         );
     }
 
-    // Bottom Shadow Rival Selector Strip inside Left Panel (`x=25..503, y=489..549`)
-    draw_nine_slice(
-        q,
-        tex.hd.panel_sapphire,
-        vp.x(25.0),
-        vp.y(489.0),
-        vp.l(478.0),
-        vp.l(60.0),
-        vp.l(12.0),
-        vp.l(12.0),
-        [1.0, 1.0, 1.0, 0.98],
-    );
-    let pb_ms = menu.current_track_pb_ms();
-    let (status_str, status_col) = match &menu.shadow_mode {
-        ShadowMode::Off => (
-            format!("{}: {}", t(lang, "menu.ta.shadow_rival"), t(lang, "menu.ta.shadow_off")),
-            [0.82, 0.90, 1.0, 0.94],
-        ),
-        ShadowMode::Pb => {
-            let pb_txt = match pb_ms {
-                Some(ms) => format!("{} ({})", t(lang, "menu.ta.shadow_my_pb"), format_record_ms(ms)),
-                None => format!(
-                    "{} ({})",
-                    t(lang, "menu.ta.shadow_my_pb"),
-                    t(lang, "menu.ta.no_pb_yet")
-                ),
-            };
-            (
-                format!("{}: {pb_txt}", t(lang, "menu.ta.shadow_rival")),
-                [0.44, 0.96, 1.0, 1.0],
-            )
-        }
-        ShadowMode::Rival {
-            rank,
-            username,
-            best_time_ms,
-            ..
-        } => (
-            format!(
-                "{}: #{} {} · {}",
-                t(lang, "menu.ta.shadow_rival"),
-                rank,
-                trunc_str(&username.to_ascii_uppercase(), 14),
-                format_record_ms(*best_time_ms)
-            ),
-            [1.0, 0.90, 0.36, 1.0],
-        ),
-    };
-    draw_hd_text(
-        q,
-        tex.hd.ui_font,
-        vp.x(35.0),
-        vp.y(496.5),
-        vp.l(10.0),
-        &status_str,
-        status_col,
-    );
-
-    // Quick shadow buttons: [NO SHADOW] [MY PB (...)] + hint on right
-    let off_active = menu.shadow_mode == ShadowMode::Off;
-    let pb_active = menu.shadow_mode == ShadowMode::Pb;
-    draw_pill_button(
-        q,
-        hits,
-        menu,
-        tex,
-        vp,
-        35.0,
-        516.0,
-        104.0,
-        24.0,
-        if off_active {
-            tex.hd.pill_gold
-        } else {
-            tex.hd.pill_silver
-        },
-        t(lang, "menu.ta.shadow_off"),
-        9.4,
-        None,
-        MenuHitAction::SetShadowOff,
-    );
-    let my_pb_lbl = match pb_ms {
-        Some(ms) => format!("{} {}", t(lang, "menu.ta.shadow_my_pb"), format_record_ms(ms)),
-        None => t(lang, "menu.ta.shadow_my_pb").to_string(),
-    };
-    draw_pill_button(
-        q,
-        hits,
-        menu,
-        tex,
-        vp,
-        145.0,
-        516.0,
-        158.0,
-        24.0,
-        if pb_active {
-            tex.hd.pill_cyan
-        } else {
-            tex.hd.pill_blue
-        },
-        &my_pb_lbl,
-        9.4,
-        None,
-        MenuHitAction::SetShadowPb,
-    );
-    draw_hd_text_right(
-        q,
-        tex.hd.ui_font,
-        vp.x(493.0),
-        vp.y(523.0),
-        vp.l(8.6),
-        t(lang, "menu.ta.click_hint"),
-        [0.74, 0.86, 1.0, 0.88],
-    );
-
-    // 4) RIGHT ZONE (`x=518..782, y=86..556`): Track Preview + 3D Rider/Kart Showcase + START
+    // 4) RIGHT ZONE (`x=518..782, y=86..540`, exact bottom alignment with Left Leaderboard):
+    //    Container 2: Map Selector + My Character & Kart Showcase, Container 3: Start Button
     let tx = 518.0;
     let ty = 86.0;
     let tw = 264.0;
-    let th = 192.0;
+    let th = 186.0;
     let track_hovered = no_modal && menu.is_rect_hovered(vp.rect(tx, ty, tw, th));
     q.push(UiQuad::sprite(
         tex.hd.track_card.id,
@@ -7861,11 +7862,11 @@ fn build_time_attack_screen(
         action: MenuHitAction::OpenTrackPicker,
     });
 
-    // 3D Rider & Kart Showcase (`x=518, y=284, w=264, h=194`)
+    // 3D Rider & Kart Showcase (`x=518, y=278, w=264, h=192`)
     let sx = 518.0;
-    let sy = 284.0;
+    let sy = 278.0;
     let sw = 264.0;
-    let sh = 194.0;
+    let sh = 192.0;
     draw_nine_slice(
         q,
         tex.hd.panel_sapphire,
@@ -7895,9 +7896,9 @@ fn build_time_attack_screen(
         tex,
         vp,
         sx + sw * 0.5,
-        sy + 102.0,
-        136.0,
-        136.0,
+        sy + 101.0,
+        134.0,
+        134.0,
         &my_char,
         &my_kart,
         false,
@@ -7911,7 +7912,7 @@ fn build_time_attack_screen(
         q,
         tex.hd.ui_font,
         vp.x(sx + sw * 0.5),
-        vp.y(sy + sh - 22.0),
+        vp.y(sy + sh - 21.0),
         vp.l(9.8),
         &loadout_line,
         [0.86, 0.95, 1.0, 0.98],
@@ -7921,7 +7922,7 @@ fn build_time_attack_screen(
         action: MenuHitAction::OpenKartPicker,
     });
 
-    // BIG START TIME ATTACK BUTTON (`x=518, y=484, w=264, h=70`)
+    // START BUTTON (`开始` / `START`, `x=518, y=476, w=264, h=64`, bottom=540 matches Left Leaderboard!)
     draw_pill_button(
         q,
         hits,
@@ -7929,12 +7930,12 @@ fn build_time_attack_screen(
         tex,
         vp,
         518.0,
-        484.0,
+        476.0,
         264.0,
-        70.0,
+        64.0,
         tex.hd.pill_emerald,
         t(lang, "menu.ta.start"),
-        15.0,
+        16.0,
         Some(tex.hd.icon_start),
         MenuHitAction::StartTimeAttack,
     );
@@ -12300,11 +12301,8 @@ mod tests {
         assert_eq!(menu.to_race_config().mode, GameMode::TimeAttack);
         assert_eq!(menu.to_race_config().ai_count, 0);
 
-        // 2) Shadow defaults OFF; player can toggle My PB or pick any Top 10 rival (`run:<id>`).
-        assert_eq!(menu.shadow_mode, ShadowMode::Off);
-        assert_eq!(menu.shadow_mode.api_target(), None);
-
-        let _ = menu.dispatch_hit(MenuHitAction::SetShadowPb);
+        // 2) In Time Attack, shadow defaults to own PB (if available); picking any Top 10 rival
+        // switches to `run:<id>`, and clicking the same rival again reverts smoothly to own PB.
         assert_eq!(menu.shadow_mode, ShadowMode::Pb);
         assert_eq!(menu.shadow_mode.api_target().as_deref(), Some("pb"));
 
@@ -12317,16 +12315,34 @@ mod tests {
         assert!(menu.shadow_mode.is_rival());
         assert_eq!(menu.shadow_mode.api_target().as_deref(), Some("run:777"));
 
-        // Clicking the same rival again toggles shadow OFF.
+        // Clicking the same rival again reverts back to own PB shadow.
         let _ = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
             run_id: 777,
             rank: 2,
             username: "ProRacer".into(),
             best_time_ms: 75_420,
         });
-        assert_eq!(menu.shadow_mode, ShadowMode::Off);
+        assert_eq!(menu.shadow_mode, ShadowMode::Pb);
 
-        // Selecting a rival and switching speed level clears the stale cross-level rival!
+        // Clicking Watch emits `MenuAction::WatchReplay` and sets `return_to_time_attack`.
+        let watch_act = menu.dispatch_hit(MenuHitAction::WatchShadowRival {
+            run_id: 777,
+            rank: 2,
+            username: "ProRacer".into(),
+            best_time_ms: 75_420,
+        });
+        assert_eq!(
+            watch_act,
+            Some(MenuAction::WatchReplay {
+                run_id: 777,
+                rank: 2,
+                username: "ProRacer".into(),
+                best_time_ms: 75_420,
+            })
+        );
+        assert!(menu.return_to_time_attack);
+
+        // Selecting a rival and switching speed level clears the stale cross-level rival back to PB!
         let _ = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
             run_id: 888,
             rank: 1,
@@ -12377,7 +12393,7 @@ mod tests {
         });
 
         let _ = menu.dispatch_hit(MenuHitAction::PickSpeedChannel(SPEED_CHANNEL_L1));
-        assert_eq!(menu.shadow_mode, ShadowMode::Off);
+        assert_eq!(menu.shadow_mode, ShadowMode::Pb);
         assert_eq!(menu.current_track_pb_ms(), Some(72_100));
         assert_eq!(menu.to_race_config().db_best_time_ms, Some(72_100));
 
@@ -12400,11 +12416,9 @@ mod tests {
         assert!(
             !menu.hit_boxes.borrow().iter().any(|h| matches!(
                 h.action,
-                MenuHitAction::SetShadowOff
-                    | MenuHitAction::SetShadowPb
-                    | MenuHitAction::SelectShadowRival { .. }
+                MenuHitAction::SelectShadowRival { .. } | MenuHitAction::WatchShadowRival { .. }
             )),
-            "normal room must not expose shadow racing controls"
+            "normal room must not expose shadow racing or replay watch controls"
         );
 
         menu.screen = MenuScreen::TimeAttack;
@@ -12441,17 +12455,22 @@ mod tests {
         });
         let _ = build_menu_quads(&menu, &catalog, &tex, 1280.0, 960.0);
         let hits = menu.hit_boxes.borrow();
-        assert!(hits.iter().any(|h| matches!(h.action, MenuHitAction::SetShadowPb)));
+        // Ghosted row exposes both Challenge (`SelectShadowRival`) and Watch (`WatchShadowRival`)!
         assert!(hits.iter().any(|h| matches!(
             h.action,
             MenuHitAction::SelectShadowRival { run_id: 501, .. }
+        )));
+        assert!(hits.iter().any(|h| matches!(
+            h.action,
+            MenuHitAction::WatchShadowRival { run_id: 501, .. }
         )));
         assert!(
             !hits.iter().any(|h| matches!(
                 h.action,
                 MenuHitAction::SelectShadowRival { run_id: 502, .. }
+                    | MenuHitAction::WatchShadowRival { run_id: 502, .. }
             )),
-            "entries without recorded ghosts must not be selectable as shadow rivals"
+            "entries without recorded ghosts must not be selectable as shadow rivals or watchable"
         );
     }
 }

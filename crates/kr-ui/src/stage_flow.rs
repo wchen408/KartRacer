@@ -1339,6 +1339,8 @@ impl KartRiderSession {
             remote_racers: Vec::new(),
             ghost_track: None,
             ghost_is_server_record: false,
+            replay_watch_mode: false,
+            replay_watch_rank: 0,
             db_best_time_ms: None,
             mission: Some(mcfg),
         }
@@ -2413,9 +2415,11 @@ impl KartRiderSession {
         }
 
         // Time Attack (`计时赛`) translucent holographic Shadow / Ghost racer rig!
+        // Skipped in `replay_watch_mode` because the solid `player_rig` IS the recorded racer.
         let mut ghost_rig: Option<KartVisualRig> = None;
         let mut ghost_group_range: Option<std::ops::Range<usize>> = None;
-        if let Some(ref gt) = self.world.active_ghost {
+        if !self.world.config.replay_watch_mode {
+            if let Some(ref gt) = self.world.active_ghost {
             let g_start = owned_scenes.len();
             let g_kdir = if gt.kart_folder.is_empty() {
                 player_dir.as_str()
@@ -2475,6 +2479,7 @@ impl KartRiderSession {
                 ghost_rig = Some(rig);
                 ghost_group_range = Some(g_start..g_end);
             }
+        }
         }
 
         // Dynamic world-space persistent tire skid marks (`effect/skidMark/skidMark.png` wide rough
@@ -6100,6 +6105,17 @@ impl KartRiderSession {
         self.mixer.stop_booster();
         self.menu.race_pause_open = false;
         self.render_opts.boost_blur_strength = 0.0;
+
+        if self.world.config.replay_watch_mode {
+            self.menu.open = true;
+            self.menu.screen = MenuScreen::TimeAttack;
+            self.menu.modal = RoomModal::None;
+            self.menu.race_loaded = false;
+            self.active_bgm = ActiveBgmState::None;
+            self.sync_bgm_for_stage();
+            self.ensure_menu_preview(gpu);
+            return;
+        }
 
         let is_team_mode = self.world.config.mode.is_team_mode();
         let is_speed_team = self.world.config.mode == GameMode::SpeedTeam;

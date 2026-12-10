@@ -1557,10 +1557,10 @@ pub fn build_race_hud_quads_with_summaries(
         draw_panel(q, sep_tex, VirtualRect { x0: 724.0, y0: 83.0, x1: 738.0, y1: 106.0 }, colon_uv);
         draw_tele_digits(q, r_bc, bc.as_str());
 
-        // Optional Time Attack Shadow indicator right below BEST when racing a ghost!
+        // Optional Time Attack Shadow indicator (or First-Person Replay Watch banner)!
         if let Some(ref gt) = world.active_ghost {
             let (gm, gs, gc) = format_mm_ss_cc_stack(gt.finish_time_ms);
-            let mut label = StackStr::<64>::new();
+            let mut label = StackStr::<80>::new();
             let lvl_tag = match kr_store::canonical_speed_type(gt.speed_type) {
                 kr_store::SPEED_CHANNEL_ROOKIE => {
                     if lang.starts_with("zh") { "[初级] " } else { "[S1] " }
@@ -1568,37 +1568,76 @@ pub fn build_race_hud_quads_with_summaries(
                 kr_store::SPEED_CHANNEL_L2 => "[L2] ",
                 _ => "[L1] ",
             };
-            let prefix = if world.ghost_is_server_record {
-                crate::ui_i18n::t(lang, "hud.wr_shadow")
+            if world.config.replay_watch_mode {
+                let _ = label.write_str(crate::ui_i18n::t(lang, "menu.ta.watching_banner"));
+                let _ = label.write_str(" · ");
+                let _ = label.write_str(lvl_tag);
+                if world.config.replay_watch_rank > 0 {
+                    let _ = write!(label, "#{} ", world.config.replay_watch_rank);
+                }
+                for ch in gt.rider_name.chars() {
+                    let _ = label.write_char(ch.to_ascii_uppercase());
+                }
+                let _ = write!(label, " {}:{}:{}", gm.as_str(), gs.as_str(), gc.as_str());
+                let _ = label.write_str(" · ");
+                let _ = label.write_str(crate::ui_i18n::t(lang, "menu.ta.esc_exit"));
+                let [bx, by, bw, bh] = project_rect(
+                    VirtualRect { x0: 210.0, y0: 14.0, x1: 590.0, y1: 38.0 },
+                    AnchorEdge::Center,
+                    vw,
+                    vh,
+                );
+                q.push(UiQuad::rect(bx, by, bw, bh, [0.05, 0.12, 0.28, 0.84]));
+                q.push(UiQuad::rect(bx, by, bw, (1.5 * scale).max(1.0), [1.0, 0.82, 0.24, 0.96]));
+                q.push(UiQuad::rect(
+                    bx,
+                    by + bh - (1.5 * scale).max(1.0),
+                    bw,
+                    (1.5 * scale).max(1.0),
+                    [1.0, 0.82, 0.24, 0.96],
+                ));
+                draw_hd_text_center(
+                    q,
+                    tex.hd.ui_font,
+                    bx + bw * 0.5,
+                    by + (bh - (11.2 * scale).max(10.5)) * 0.5,
+                    (11.2 * scale).max(10.5),
+                    label.as_str(),
+                    [1.0, 0.94, 0.62, 1.0],
+                );
             } else {
-                crate::ui_i18n::t(lang, "hud.pb_shadow")
-            };
-            let _ = label.write_str(lvl_tag);
-            let _ = label.write_str(prefix);
-            for ch in gt.rider_name.chars() {
-                let _ = label.write_char(ch.to_ascii_uppercase());
+                let prefix = if world.ghost_is_server_record {
+                    crate::ui_i18n::t(lang, "hud.wr_shadow")
+                } else {
+                    crate::ui_i18n::t(lang, "hud.pb_shadow")
+                };
+                let _ = label.write_str(lvl_tag);
+                let _ = label.write_str(prefix);
+                for ch in gt.rider_name.chars() {
+                    let _ = label.write_char(ch.to_ascii_uppercase());
+                }
+                let _ = write!(label, " {}:{}:{}", gm.as_str(), gs.as_str(), gc.as_str());
+                let [sx, sy, _sw, _sh] = project_rect(
+                    VirtualRect { x0: 781.0, y0: 112.0, x1: 781.0, y1: 126.0 },
+                    AnchorEdge::Right,
+                    vw,
+                    vh,
+                );
+                let shadow_col = if world.ghost_is_server_record {
+                    [1.0, 0.90, 0.36, 0.96]
+                } else {
+                    [0.46, 0.94, 1.0, 0.96]
+                };
+                draw_hd_text_right(
+                    q,
+                    tex.hd.ui_font,
+                    sx,
+                    sy,
+                    (11.5 * scale).max(11.0),
+                    label.as_str(),
+                    shadow_col,
+                );
             }
-            let _ = write!(label, " {}:{}:{}", gm.as_str(), gs.as_str(), gc.as_str());
-            let [sx, sy, _sw, _sh] = project_rect(
-                VirtualRect { x0: 781.0, y0: 112.0, x1: 781.0, y1: 126.0 },
-                AnchorEdge::Right,
-                vw,
-                vh,
-            );
-            let shadow_col = if world.ghost_is_server_record {
-                [1.0, 0.90, 0.36, 0.96]
-            } else {
-                [0.46, 0.94, 1.0, 0.96]
-            };
-            draw_hd_text_right(
-                q,
-                tex.hd.ui_font,
-                sx,
-                sy,
-                (11.5 * scale).max(11.0),
-                label.as_str(),
-                shadow_col,
-            );
         }
     }
 

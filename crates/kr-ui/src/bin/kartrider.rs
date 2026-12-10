@@ -1886,6 +1886,9 @@ impl App {
         let Some(ref token) = online.token else {
             return;
         };
+        if sess.world.config.replay_watch_mode {
+            return;
+        }
         if !sess.world.player_finished || self.submitted_finish_seq == self.race_seq {
             return;
         }
@@ -2209,6 +2212,60 @@ impl App {
                     gpu.ensure_blur_target(scfg.width, scfg.height);
                 }
             }
+            MenuAction::WatchReplay {
+                run_id,
+                rank,
+                username,
+                best_time_ms,
+            } => {
+                let mut cfg = sess.menu.to_race_config();
+                let canon_speed = kr_store::canonical_speed_type(cfg.speed_type);
+                cfg.mode = GameMode::TimeAttack;
+                cfg.speed_type = canon_speed;
+                cfg.ai_count = 0;
+                cfg.skip_countdown = true;
+                cfg.replay_watch_mode = true;
+                cfg.replay_watch_rank = rank;
+                cfg.player_name = username;
+                cfg.db_best_time_ms = Some(best_time_ms);
+                cfg.ghost_is_server_record = false;
+                let fetched = self.online.as_ref().and_then(|online| {
+                    online.fetch_track_ghost_sync(
+                        &cfg.track_id,
+                        canon_speed,
+                        &format!("run:{run_id}"),
+                    )
+                });
+                let Some(gt) = fetched.filter(|g| !g.samples.is_empty()) else {
+                    sess.menu.status_error = Some("REPLAY DATA UNAVAILABLE".to_string());
+                    return;
+                };
+                cfg.kart_id = gt.kart_id;
+                cfg.kart_folder = Some(gt.kart_folder.clone());
+                cfg.char_name = gt.char_name.clone();
+                cfg.player_name = gt.rider_name.clone();
+                cfg.db_best_time_ms = Some(gt.finish_time_ms);
+                cfg.ghost_track = Some(gt);
+                let aspect = sess.camera.aspect;
+                match sess.reload_race(gpu, cfg, aspect) {
+                    Ok(()) => {
+                        self.race_seq = self.race_seq.wrapping_add(1);
+                        sess.menu.open = false;
+                        sess.menu.race_loaded = true;
+                        sess.menu.status_error = None;
+                        sess.sync_bgm_for_stage();
+                        self.display_clock.reanchor();
+                        self.substep_accum.reset();
+                        self.last_tick = Instant::now();
+                    }
+                    Err(err) => {
+                        sess.menu.status_error = Some(err);
+                    }
+                }
+                if let Some(scfg) = &self.surface_cfg {
+                    gpu.ensure_blur_target(scfg.width, scfg.height);
+                }
+            }
             MenuAction::ResumeRace => {
                 sess.menu.open = false;
                 sess.menu.race_pause_open = false;
@@ -2229,7 +2286,7 @@ impl App {
                     }
                 }
                 let mut cfg = sess.world.config.clone();
-                if cfg.mission.is_none() {
+                if cfg.mission.is_none() && !cfg.replay_watch_mode {
                     let canon_speed = kr_store::canonical_speed_type(cfg.speed_type);
                     cfg.speed_type = canon_speed;
                     cfg.db_best_time_ms = sess
@@ -2872,6 +2929,12 @@ impl ApplicationHandler<AppEvent> for App {
                         if let Some(a) = act {
                             self.execute_menu_action(a);
                         }
+                    } else if self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.world.config.replay_watch_mode)
+                    {
+                        self.execute_menu_action(MenuAction::RaceReturnToRoom);
                     } else if let Some(s) = &mut self.session {
                         if s.menu.race_pause_open {
                             s.menu.race_pause_open = false;
