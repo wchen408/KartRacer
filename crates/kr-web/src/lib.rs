@@ -146,11 +146,27 @@ pub(crate) fn resolve_web_offscreen_compose(
     }
 }
 
+/// Resolves the maximum dimension (in texels) for the GPU village/track texture upscaler.
+///
+/// Intel/AMD macOS GPUs (e.g. RDNA1 5300M/5500M with 2 MB L2 cache and UHD 630) suffer heavy VRAM
+/// bloat (~105 MB RGBA8 on `village_R01`) and L2 thrashing at 1024x1024 uncompressed mip chains;
+/// capping to 512x512 cuts texture VRAM ~3-4x and speeds up `reload_race` while keeping Apple
+/// Silicon and desktop Windows/Linux GPUs at full 1024x1024.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn resolve_web_upscale_max_dim(is_macos: bool, is_amd: bool, is_intel: bool) -> u32 {
+    if is_macos && (is_amd || is_intel) {
+        512
+    } else {
+        1024
+    }
+}
+
 #[cfg(test)]
 mod msaa_tests {
     use super::{
         is_amd_gpu_adapter, is_intel_gpu_adapter, resolve_web_anisotropy,
         resolve_web_balanced_cap, resolve_web_msaa_samples, resolve_web_offscreen_compose,
+        resolve_web_upscale_max_dim,
     };
 
     #[test]
@@ -222,6 +238,15 @@ mod msaa_tests {
         assert!(!resolve_web_offscreen_compose(1, true, true, true, false));
         assert!(resolve_web_offscreen_compose(2, true, true, false, false));
         assert!(resolve_web_offscreen_compose(2, false, false, false, false));
+    }
+
+    #[test]
+    fn upscale_max_dim_caps_intel_and_amd_mac_only() {
+        assert_eq!(resolve_web_upscale_max_dim(true, true, false), 512);
+        assert_eq!(resolve_web_upscale_max_dim(true, false, true), 512);
+        assert_eq!(resolve_web_upscale_max_dim(true, false, false), 1024);
+        assert_eq!(resolve_web_upscale_max_dim(false, true, false), 1024);
+        assert_eq!(resolve_web_upscale_max_dim(false, false, false), 1024);
     }
 }
 
@@ -1765,6 +1790,7 @@ mod wasm_app {
                 skip_countdown: false,
                 ..Default::default()
             };
+            let mut in_active_race_on_boot = false;
             ROOM_CLIENT.with(|cell| {
                 let mut borrow = cell.borrow_mut();
                 if let Some(rc) = borrow.as_mut() {
@@ -1777,6 +1803,7 @@ mod wasm_app {
                                 &rc.local_kart_folder,
                             );
                             rc.launched_race_id = snap.race_id;
+                            in_active_race_on_boot = true;
                         }
                     }
                 }
@@ -1868,6 +1895,7 @@ mod wasm_app {
                     gpu_pref_s,
                     (init_w, init_h),
                     is_macos,
+                    in_active_race_on_boot,
                 )
                 .await;
                 send_web_event(WebEvent::SessionReady(res));
@@ -3023,6 +3051,7 @@ mod wasm_app {
         gpu_pref: String,
         fallback_size: (u32, u32),
         is_macos: bool,
+        load_initial_race: bool,
     ) -> Result<ReadyBundle, String> {
         let (w, h) = fallback_size;
 
@@ -3116,6 +3145,11 @@ mod wasm_app {
             is_amd_gpu,
             is_intel_gpu,
         );
+        gpu.upscaler.max_dim = gpu.upscaler.max_dim.min(super::resolve_web_upscale_max_dim(
+            is_macos,
+            is_amd_gpu,
+            is_intel_gpu,
+        ));
         gpu.device.on_uncaptured_error(Arc::new(|err| {
             web_sys::console::error_1(&JsValue::from_str(&format!("kr-web GPU uncaptured error: {err}")));
         }));
@@ -3124,7 +3158,7 @@ mod wasm_app {
             .create_depth_texture(w, h)
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let session = KartRiderSession::boot_with_kart_configs(
+        let session = KartRiderSession::boot_with_kart_configs_opt(
             &gpu,
             Arc::new(vfs),
             None,
@@ -3132,6 +3166,7 @@ mod wasm_app {
             KartConfigTable::default(),
             CLASSIC_ASPECT,
             false,
+            load_initial_race,
         )?;
         gpu.ensure_blur_target(w, h);
 
@@ -3644,6 +3679,7 @@ mod wasm_app {
                         };
                         sess.menu.modal = RoomModal::None;
                         sess.menu.race_loaded = false;
+                        sess.release_race_scene(gpu);
                         if sess.menu.return_to_time_attack {
                             track_sel_json = Some(format!(
                                 "{{\"trackId\":{},\"speedType\":{}}}",
@@ -3688,6 +3724,7 @@ mod wasm_app {
                         sess.menu.room_snapshot = None;
                         sess.menu.modal = RoomModal::None;
                         sess.menu.race_loaded = false;
+                        sess.release_race_scene(gpu);
                         sess.menu.status_notice = Some("LEFT RACE".into());
                         sess.set_bgm_suppressed(false);
                         sess.ensure_menu_preview(gpu);
@@ -5349,8 +5386,14 @@ mod wasm_app {
                         for (name, bytes) in packs {
                             let _ = sess.mount_pack_bytes(&name, bytes);
                         }
-                        if launch_gen == self.launch_gen && !sess.menu.open && !sess.bgm_suppressed {
-                            sess.sync_bgm_for_stage();
+                        if launch_gen == self.launch_gen && !sess.menu.open {
+                            if sess.bgm_suppressed {
+                                // Decode Ogg Vorbis into the audio bank cache behind the loading
+                                // overlay so unmasking on `3-2-1-GO!` never stalls a live frame.
+                                sess.prewarm_race_bgm();
+                            } else {
+                                sess.sync_bgm_for_stage();
+                            }
                         }
                     }
                 }
@@ -5474,6 +5517,7 @@ mod wasm_app {
                                     sess.menu.modal = RoomModal::None;
                                 }
                                 sess.menu.race_loaded = false;
+                                sess.release_race_scene(gpu);
                                 if !self.campaign_overlay_open {
                                     sess.set_bgm_suppressed(false);
                                 }
@@ -5521,6 +5565,7 @@ mod wasm_app {
                         sess.menu.modal = RoomModal::None;
                         sess.menu.room_snapshot = None;
                         sess.menu.race_loaded = false;
+                        sess.release_race_scene(gpu);
                         sess.menu.status_error = Some(reason.to_ascii_uppercase());
                         if !self.campaign_overlay_open {
                             sess.set_bgm_suppressed(false);
@@ -5635,6 +5680,7 @@ mod wasm_app {
                         sess.menu.screen = MenuScreen::Lobby;
                         sess.menu.modal = RoomModal::None;
                         sess.menu.race_loaded = false;
+                        sess.release_race_scene(gpu);
                         // Only resumes Lobby BGM when `campaign_overlay_open == false` (returns to
                         // Lobby); stays silent when returning to Story/License Hub!
                         sess.set_bgm_suppressed(self.campaign_overlay_open);

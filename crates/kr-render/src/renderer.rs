@@ -665,6 +665,7 @@ struct BlurPostState {
     mask_tex: wgpu::Texture,
     mask_view: wgpu::TextureView,
     offscreen: Option<(u32, u32, wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    last_post_strength: f32,
 }
 
 pub struct KrGpu {
@@ -713,6 +714,7 @@ pub struct KrGpu {
     post_sampler: wgpu::Sampler,
     blur_post: Mutex<BlurPostState>,
     msaa_targets: Mutex<HashMap<(u32, u32), (wgpu::Texture, wgpu::TextureView)>>,
+    pipelines_prewarmed: std::sync::atomic::AtomicBool,
     #[cfg(not(target_arch = "wasm32"))]
     staging_belt: Mutex<wgpu::util::StagingBelt>,
     pub upscaler: GpuVillageUpscaler,
@@ -773,8 +775,21 @@ impl KrGpu {
                 (base, base, vec![], None)
             }
         };
+        // Request `COPY_DST` on swapchain surfaces that support it so `offscreen_compose` can
+        // finish non-blur frames with a hardware DMA blit (`copy_texture_to_texture`) instead of a
+        // full-screen shader render pass. Note: `wgpu 30`'s `WebSurface::get_capabilities` hardcodes
+        // `RENDER_ATTACHMENT` even though Chrome's WebGPU canvas supports `COPY_DST` natively
+        // (and forwards `config.usage` directly to `GPUCanvasContext.configure`), while WebGL2
+        // rejects `COPY_DST` with `UnsupportedUsage` — so gate the override strictly on `BrowserWebGpu`.
+        let allow_copy_dst = caps.usages.contains(wgpu::TextureUsages::COPY_DST)
+            || adapter.get_info().backend == wgpu::Backend::BrowserWebGpu;
+        let usage = if allow_copy_dst {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        };
         let cfg = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: width.max(1),
@@ -1315,7 +1330,7 @@ impl KrGpu {
         let post_ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("kr-post-u"),
             contents: bytemuck::bytes_of(&PostUniforms {
-                params: [0.0, 0.5, 0.48, 0.0],
+                params: [0.0, 0.5, 0.52, 0.0],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -1406,8 +1421,10 @@ impl KrGpu {
                 mask_tex,
                 mask_view,
                 offscreen: None,
+                last_post_strength: 0.0,
             }),
             msaa_targets: Mutex::new(HashMap::new()),
+            pipelines_prewarmed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             staging_belt,
             upscaler,
@@ -2386,7 +2403,9 @@ impl KrGpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let off_view = off_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2453,40 +2472,63 @@ impl KrGpu {
         viewport_w: u32,
         viewport_h: u32,
     ) {
-        let mut warm_opts = *opts;
-        warm_opts.boost_blur_strength = 0.5;
-        let w = 64u32;
-        let h = 64u32;
-        let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("kr-prewarm-color"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let depth_tex = self.create_depth_texture(w, h);
-        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let dummy_quad = [UiQuad::rect(0.0, 0.0, 8.0, 8.0, [1.0, 1.0, 1.0, 0.0])];
-        self.render_to_view_with_overlay(
-            scene,
-            camera,
-            &warm_opts,
-            &color_view,
-            &depth_view,
-            Some((overlay, &dummy_quad, w, h)),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if !self
+            .pipelines_prewarmed
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            // Preserve any already-allocated full-viewport offscreen compose/blur target across
+            // the tiny 64x64 pipeline warm-up so Race #1 never destroys & reallocates VRAM.
+            let saved_offscreen = self
+                .blur_post
+                .lock()
+                .ok()
+                .and_then(|mut st| st.offscreen.take());
+            let mut warm_opts = *opts;
+            warm_opts.boost_blur_strength = 0.5;
+            let w = 64u32;
+            let h = 64u32;
+            let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("kr-prewarm-color"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let depth_tex = self.create_depth_texture(w, h);
+            let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let dummy_quad = [UiQuad::rect(0.0, 0.0, 8.0, 8.0, [1.0, 1.0, 1.0, 0.0])];
+            self.render_to_view_with_overlay(
+                scene,
+                camera,
+                &warm_opts,
+                &color_view,
+                &depth_view,
+                Some((overlay, &dummy_quad, w, h)),
+            );
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            // Drop temporary 64x64 MSAA/offscreen targets and restore the saved viewport target.
+            if let Ok(mut msaa) = self.msaa_targets.lock() {
+                msaa.remove(&(w, h));
+            }
+            if let Ok(mut st) = self.blur_post.lock() {
+                st.offscreen = saved_offscreen;
+            }
+        }
         // Pre-allocate the real viewport's Nitro blur target so live Nitro never allocates mid-race.
-        self.ensure_blur_target(viewport_w, viewport_h);
+        // Callers managing their own canvas size (e.g. wasm32) pass `(0, 0)` and call
+        // `ensure_blur_target(scfg.width, scfg.height)` directly.
+        if viewport_w > 0 && viewport_h > 0 {
+            self.ensure_blur_target(viewport_w, viewport_h);
+        }
     }
 
     pub fn render_to_view(
@@ -2618,15 +2660,35 @@ impl KrGpu {
             // Lobby/garage/Time Attack screens are dozens of overlapping alpha-blended panels:
             // blend them in VRAM, then copy the finished 4:3 frame into the canvas texture once.
             self.ensure_blur_target(sw.max(1), sh.max(1));
-            let guard = self.blur_post.lock().ok();
-            if let Some((_, _, _, off_view, off_bg)) =
-                guard.as_ref().and_then(|st| st.offscreen.as_ref())
+            let mut guard = self.blur_post.lock().ok();
+            let dma_dims = guard
+                .as_ref()
+                .and_then(|st| st.offscreen.as_ref())
+                .and_then(|(ow, oh, off_tex, _, _)| {
+                    let dst_tex = color_view.texture();
+                    let sz = dst_tex.size();
+                    let ok = dst_tex.usage().contains(wgpu::TextureUsages::COPY_DST)
+                        && dst_tex.sample_count() == 1
+                        && sz.width == *ow
+                        && sz.height == *oh
+                        && dst_tex.format().remove_srgb_suffix()
+                            == off_tex.format().remove_srgb_suffix();
+                    ok.then_some((*ow, *oh))
+                });
+            if let Some(BlurPostState {
+                offscreen: Some((_, _, off_tex, off_view, off_bg)),
+                last_post_strength,
+                ..
+            }) = guard.as_deref_mut()
             {
-                let post_u = PostUniforms {
-                    params: [0.0, 0.5, 0.52, 0.0],
-                };
-                self.queue
-                    .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
+                if dma_dims.is_none() && last_post_strength.to_bits() != 0.0f32.to_bits() {
+                    let post_u = PostUniforms {
+                        params: [0.0, 0.5, 0.52, 0.0],
+                    };
+                    self.queue
+                        .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
+                    *last_post_strength = 0.0;
+                }
                 overlay.render_pass_in_rect_with_clear(
                     &self.device,
                     &self.queue,
@@ -2639,7 +2701,37 @@ impl KrGpu {
                     vh,
                     Some(wgpu::Color::BLACK),
                 );
-                self.encode_compose_blit(&mut encoder, color_view, off_bg, Some((vx, vy, vw, vh)));
+                if let Some((ow, oh)) = dma_dims {
+                    // `off_view` cleared the full `(ow, oh)` texture to pure black before drawing
+                    // quads inside `(vx, vy, vw, vh)`, so a hardware DMA blit preserves pillarbox
+                    // bars while avoiding a full-screen fragment shader pass.
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: off_tex,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: color_view.texture(),
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: ow,
+                            height: oh,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                } else {
+                    self.encode_compose_blit(
+                        &mut encoder,
+                        color_view,
+                        off_bg,
+                        Some((vx, vy, vw, vh)),
+                    );
+                }
                 drop(guard);
                 self.queue.submit(Some(encoder.finish()));
                 return;
@@ -3205,13 +3297,34 @@ impl KrGpu {
                 self.ensure_blur_target(bw, bh);
             }
         }
-        let blur_guard = self.blur_post.lock().ok();
+        let mut blur_guard = self.blur_post.lock().ok();
         let has_blur_bg = use_blur_pass
             && blur_guard
                 .as_ref()
                 .and_then(|st| st.offscreen.as_ref())
                 .is_some();
         let use_blur_pass = has_blur_bg;
+        // Hardware DMA blit (`copy_texture_to_texture`) replaces the full-screen shader blit on
+        // non-blur, non-pillarboxed frames whenever the swapchain texture supports `COPY_DST` and
+        // has a copy-compatible format (e.g. `Bgra8UnormSrgb` -> `Bgra8Unorm` on WebGPU/Metal).
+        let dma_target_dims = if use_blur_pass && !blur_active && !is_pillarboxed {
+            blur_guard
+                .as_ref()
+                .and_then(|st| st.offscreen.as_ref())
+                .and_then(|(ow, oh, off_tex, _, _)| {
+                    let dst_tex = color_view.texture();
+                    let sz = dst_tex.size();
+                    let ok = dst_tex.usage().contains(wgpu::TextureUsages::COPY_DST)
+                        && dst_tex.sample_count() == 1
+                        && sz.width == *ow
+                        && sz.height == *oh
+                        && dst_tex.format().remove_srgb_suffix()
+                            == off_tex.format().remove_srgb_suffix();
+                    ok.then_some((*ow, *oh))
+                })
+        } else {
+            None
+        };
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("kr-render-enc"),
@@ -3246,18 +3359,28 @@ impl KrGpu {
                 })
                 .map(|(vb, ib)| (ov, vx, vy, vw, vh, vb, ib))
             });
-            if use_blur_pass {
-                let post_u = PostUniforms {
-                    params: [post_strength, 0.5, 0.52, 0.0],
-                };
-                belt_write_bytes(
-                    &mut belt,
-                    &mut encoder,
-                    &self.queue,
-                    &self.post_ubuf,
-                    0,
-                    bytemuck::bytes_of(&post_u),
-                );
+            let inline_overlay_ok = !blur_active
+                && ov_res
+                    .as_ref()
+                    .is_none_or(|&(ov, ..)| ov.scene_msaa_samples() == self.msaa_samples);
+            let will_dma = dma_target_dims.is_some() && inline_overlay_ok;
+            if use_blur_pass && !will_dma {
+                if let Some(st) = blur_guard.as_deref_mut() {
+                    if st.last_post_strength.to_bits() != post_strength.to_bits() {
+                        let post_u = PostUniforms {
+                            params: [post_strength, 0.5, 0.52, 0.0],
+                        };
+                        belt_write_bytes(
+                            &mut belt,
+                            &mut encoder,
+                            &self.queue,
+                            &self.post_ubuf,
+                            0,
+                            bytemuck::bytes_of(&post_u),
+                        );
+                        st.last_post_strength = post_strength;
+                    }
+                }
             }
             belt.finish_and_recall_on_submit(&encoder);
             ov_res
@@ -3273,12 +3396,22 @@ impl KrGpu {
                 ov.prepare_quads(&self.device, &self.queue, quads, vw, vh)
                     .map(|(vb, ib)| (ov, vx, vy, vw, vh, vb, ib))
             });
-            if use_blur_pass {
-                let post_u = PostUniforms {
-                    params: [post_strength, 0.5, 0.52, 0.0],
-                };
-                self.queue
-                    .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
+            let inline_overlay_ok = !blur_active
+                && ov_res
+                    .as_ref()
+                    .is_none_or(|&(ov, ..)| ov.scene_msaa_samples() == self.msaa_samples);
+            let will_dma = dma_target_dims.is_some() && inline_overlay_ok;
+            if use_blur_pass && !will_dma {
+                if let Some(st) = blur_guard.as_deref_mut() {
+                    if st.last_post_strength.to_bits() != post_strength.to_bits() {
+                        let post_u = PostUniforms {
+                            params: [post_strength, 0.5, 0.52, 0.0],
+                        };
+                        self.queue
+                            .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
+                        st.last_post_strength = post_strength;
+                    }
+                }
             }
             ov_res
         };
@@ -3325,8 +3458,37 @@ impl KrGpu {
             inline_in_main,
         );
 
+        let use_dma_copy =
+            dma_target_dims.is_some() && (overlay_drawn || prepared_overlay.is_none());
         if use_blur_pass {
-            if let Some(bg) = blur_guard
+            if use_dma_copy {
+                if let (Some((ow, oh)), Some(off_tex)) = (
+                    dma_target_dims,
+                    blur_guard
+                        .as_ref()
+                        .and_then(|st| st.offscreen.as_ref().map(|o| &o.2)),
+                ) {
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: off_tex,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: color_view.texture(),
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: ow,
+                            height: oh,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+            } else if let Some(bg) = blur_guard
                 .as_ref()
                 .and_then(|st| st.offscreen.as_ref().map(|o| &o.4))
             {
@@ -4477,6 +4639,152 @@ mod tests {
             [0, 0, 0, 255],
             "pillarbox margins outside 4:3 menu viewport must stay pure black"
         );
+
+        // Verify hardware DMA blit (`copy_texture_to_texture`) when the destination texture
+        // supports `COPY_DST` (both 4:3 3D+HUD and 16:9 pillarboxed menu-only), AND verify that
+        // `last_post_strength` does not leak stale blur after `blur=0.4 -> DMA 0.0 -> fallback 0.0`.
+        let render_to_copy_dst = |gpu: &KrGpu,
+                                  rw: u32,
+                                  rh: u32,
+                                  menu_only: bool,
+                                  opts: &RenderOptions,
+                                  cam_in: &Camera|
+         -> Vec<u8> {
+            let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("dma-test-color"),
+                size: wgpu::Extent3d {
+                    width: rw,
+                    height: rh,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: gpu.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            if menu_only {
+                gpu.render_overlay_only_to_view(&view, &overlay, &quads, rw, rh);
+            } else {
+                let depth_tex = gpu.create_depth_texture(rw, rh);
+                let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                gpu.render_to_view_with_overlay(
+                    &gpu_scene,
+                    cam_in,
+                    opts,
+                    &view,
+                    &depth_view,
+                    Some((&overlay, &quads, rw, rh)),
+                );
+            }
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let unpadded = rw * 4;
+            let padded = ((unpadded + align - 1) / align) * align;
+            let rb = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dma-readback"),
+                size: (padded * rh) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("dma-copy"),
+                });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &rb,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(rh),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: rw,
+                    height: rh,
+                    depth_or_array_layers: 1,
+                },
+            );
+            gpu.queue.submit(Some(enc.finish()));
+            let slice = rb.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            rx.recv().unwrap().unwrap();
+            let mapped = slice.get_mapped_range().expect("mapped");
+            let mut out = Vec::with_capacity((rw * rh * 4) as usize);
+            for row in 0..rh {
+                let s = (row * padded) as usize;
+                out.extend_from_slice(&mapped[s..s + unpadded as usize]);
+            }
+            out
+        };
+        let w43 = 320u32;
+        let h43 = 240u32;
+        let cam43 = Camera::behind_kart(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            w43 as f32 / h43 as f32,
+        );
+        let clear_opts = RenderOptions {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            boost_blur_strength: 0.0,
+            ..RenderOptions::default()
+        };
+        gpu.offscreen_compose = false;
+        let direct_43 = render_to_copy_dst(&gpu, w43, h43, false, &clear_opts, &cam43);
+        gpu.offscreen_compose = true;
+        // 1) Render a blurred frame (sets post_ubuf = 0.4),
+        let _ = render_to_copy_dst(&gpu, w43, h43, false, &blur_opts, &cam43);
+        // 2) Immediately follow with a non-blur 4:3 DMA frame (skips post_ubuf write),
+        let dma_43 = render_to_copy_dst(&gpu, w43, h43, false, &clear_opts, &cam43);
+        assert_eq!(
+            direct_43, dma_43,
+            "4:3 hardware DMA compose blit must match direct rendering pixel-for-pixel"
+        );
+        // 3) Immediately follow with a pillarboxed non-COPY_DST fallback frame: `last_post_strength`
+        //    must still reflect 0.4 so `post_ubuf` gets rewritten to 0.0 cleanly (no stale blur!).
+        let after_dma_fallback = gpu.capture_rgba_with_overlay(
+            &gpu_scene,
+            &cam,
+            &clear_opts,
+            w,
+            h,
+            Some((&overlay, &quads)),
+        );
+        assert_eq!(
+            direct, after_dma_fallback,
+            "fallback compose blit after blur->DMA must rewrite post_ubuf to 0.0 (no stale blur)"
+        );
+        // 4) Menu-only DMA blit on 16:9 pillarboxed surface keeps black margins and matches direct.
+        let menu_dma = render_to_copy_dst(&gpu, w, h, true, &clear_opts, &cam);
+        assert_eq!(
+            menu_direct, menu_dma,
+            "menu-only DMA compose blit must match direct render and preserve pillarbox bars"
+        );
+        // 5) `prewarm_pipelines` must run once and preserve an existing offscreen target.
+        gpu.ensure_blur_target(w43, h43);
+        gpu.prewarm_pipelines(&gpu_scene, &cam43, &clear_opts, &overlay, 0, 0);
+        {
+            let st = gpu.blur_post.lock().expect("blur_post lock");
+            assert!(
+                st.offscreen.as_ref().is_some_and(|o| o.0 == w43 && o.1 == h43),
+                "prewarm_pipelines must preserve existing full-viewport offscreen target"
+            );
+        }
 
         drop(gpu_scene);
         let after = live_scene_texture_stats();

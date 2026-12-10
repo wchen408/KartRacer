@@ -184,6 +184,8 @@ struct OverlayGpuBuffers {
     v_cap: usize,
     i_cap: usize,
     verts: Vec<UiVertex>,
+    prev_verts: Vec<UiVertex>,
+    vbuf_synced: bool,
     batches: Vec<(usize, std::ops::Range<u32>)>,
 }
 
@@ -407,6 +409,8 @@ impl OverlayRenderer {
                 v_cap: INIT_V_CAP,
                 i_cap: INIT_I_CAP,
                 verts: Vec::with_capacity(INIT_V_CAP),
+                prev_verts: Vec::with_capacity(INIT_V_CAP),
+                vbuf_synced: false,
                 batches: Vec::with_capacity(64),
             }),
         };
@@ -870,6 +874,7 @@ impl OverlayRenderer {
         }
         let mut bufs = self.buffers.lock().expect("overlay buffers mutex");
         let bufs_ref = &mut *bufs;
+        std::mem::swap(&mut bufs_ref.verts, &mut bufs_ref.prev_verts);
         bufs_ref.verts.clear();
         bufs_ref.batches.clear();
         let verts = &mut bufs_ref.verts;
@@ -957,6 +962,7 @@ impl OverlayRenderer {
                 mapped_at_creation: false,
             });
             bufs_ref.v_cap = new_cap;
+            bufs_ref.vbuf_synced = false;
         }
         if i_len > bufs_ref.i_cap {
             let new_quads = (i_len / 6).next_power_of_two();
@@ -972,7 +978,13 @@ impl OverlayRenderer {
         }
         let v_byte_len = (v_len * std::mem::size_of::<UiVertex>()) as u64;
         let i_byte_len = (i_len * std::mem::size_of::<u32>()) as u64;
-        write_vbuf(&bufs_ref.vbuf, bytemuck::cast_slice(&bufs_ref.verts));
+        let cur_bytes: &[u8] = bytemuck::cast_slice(&bufs_ref.verts);
+        let unchanged = bufs_ref.vbuf_synced
+            && cur_bytes == bytemuck::cast_slice::<UiVertex, u8>(&bufs_ref.prev_verts);
+        if !unchanged {
+            write_vbuf(&bufs_ref.vbuf, cur_bytes);
+            bufs_ref.vbuf_synced = true;
+        }
         Some((v_byte_len, i_byte_len))
     }
 
@@ -1585,4 +1597,70 @@ fn downsample_premul_2x(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
         }
     }
     (nw as u32, nh as u32, out)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_quads_skips_unchanged_vbuf_and_uploads_on_change_or_realloc() {
+        let instance = wgpu::Instance::default();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(
+            &wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                ..Default::default()
+            },
+        ))
+        .ok() else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("overlay-test-dev"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .expect("device");
+        let ov = OverlayRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+
+        let quads_a = [UiQuad::rect(10.0, 20.0, 100.0, 40.0, [1.0, 0.5, 0.25, 1.0])];
+        let mut uploads = 0usize;
+        assert!(ov
+            .prepare_quads_with(&device, &queue, &quads_a, 800, 600, |_, _| uploads += 1)
+            .is_some());
+        assert_eq!(uploads, 1, "first prepare must upload");
+
+        // Identical frame must skip write_vbuf completely.
+        assert!(ov
+            .prepare_quads_with(&device, &queue, &quads_a, 800, 600, |_, _| uploads += 1)
+            .is_some());
+        assert_eq!(uploads, 1, "identical quads must skip redundant write_vbuf");
+
+        // Mutated quad must upload.
+        let quads_b = [UiQuad::rect(12.0, 20.0, 100.0, 40.0, [1.0, 0.5, 0.25, 1.0])];
+        assert!(ov
+            .prepare_quads_with(&device, &queue, &quads_b, 800, 600, |_, _| uploads += 1)
+            .is_some());
+        assert_eq!(uploads, 2, "mutated quads must upload");
+
+        // Growing past INIT_V_CAP (2048 verts = 512 quads) reallocates vbuf and must upload.
+        let many: Vec<UiQuad> = (0..600)
+            .map(|i| UiQuad::rect(i as f32, 0.0, 2.0, 2.0, [1.0, 1.0, 1.0, 1.0]))
+            .collect();
+        assert!(ov
+            .prepare_quads_with(&device, &queue, &many, 800, 600, |_, _| uploads += 1)
+            .is_some());
+        assert_eq!(uploads, 3, "reallocated vbuf must upload");
+
+        // Repeating the large slice after reallocation must skip upload again.
+        assert!(ov
+            .prepare_quads_with(&device, &queue, &many, 800, 600, |_, _| uploads += 1)
+            .is_some());
+        assert_eq!(uploads, 3, "identical post-realloc quads must skip upload");
+    }
 }

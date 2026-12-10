@@ -903,7 +903,8 @@ impl KartRiderSession {
         )
     }
 
-    /// Boots a full session with an optional per-kart JSON override table (`--kart-config`).
+    /// Boots a full session with an optional per-kart JSON override table (`--kart-config`),
+    /// immediately compiling `initial_cfg` into GPU buffers.
     pub fn boot_with_kart_configs(
         gpu: &KrGpu,
         vfs: Arc<Vfs>,
@@ -912,6 +913,32 @@ impl KartRiderSession {
         kart_config_table: KartConfigTable,
         aspect: f32,
         with_audio_output: bool,
+    ) -> Result<Self, String> {
+        Self::boot_with_kart_configs_opt(
+            gpu,
+            vfs,
+            profile_dir,
+            initial_cfg,
+            kart_config_table,
+            aspect,
+            with_audio_output,
+            true,
+        )
+    }
+
+    /// Like [`Self::boot_with_kart_configs`], but lets callers that open straight into the 2D
+    /// Lobby (`load_initial_race = false`) skip compiling & upscaling a throwaway 3D track at
+    /// boot — saving ~100 MB of idle VRAM and cutting login-to-lobby load time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn boot_with_kart_configs_opt(
+        gpu: &KrGpu,
+        vfs: Arc<Vfs>,
+        profile_dir: Option<&Path>,
+        initial_cfg: RaceConfig,
+        kart_config_table: KartConfigTable,
+        aspect: f32,
+        with_audio_output: bool,
+        load_initial_race: bool,
     ) -> Result<Self, String> {
         let catalog = TrackCatalog::load(&vfs);
         let kart_catalog = KartCatalog::load(&vfs);
@@ -1098,8 +1125,57 @@ impl KartRiderSession {
             confetti_tri_verts_scratch: Vec::with_capacity(MAX_CONFETTI_TRIS * 4),
             saved_race_sun_dir: None,
         };
-        this.reload_race(gpu, initial_cfg, aspect)?;
+        if load_initial_race {
+            this.reload_race(gpu, initial_cfg, aspect)?;
+        } else {
+            // Pre-decode Lobby BGM behind the login overlay so unmasking on Lobby frame 2 never
+            // stalls on synchronous Ogg Vorbis decoding.
+            this.prewarm_lobby_bgm();
+        }
         Ok(this)
+    }
+
+    /// Releases the 3D race `GpuScene` and all per-race rig/group indices when returning to 2D
+    /// menus (Lobby / Waiting Room / Time Attack) so ~100 MB of track + kart textures do not sit
+    /// resident in VRAM while idle in menus.
+    pub fn release_race_scene(&mut self, gpu: &KrGpu) {
+        self.gpu_scene = gpu.upload_scenes(&self.vfs, &[]);
+        self.player_group = 0;
+        self.remote_groups.clear();
+        self.ai_groups.clear();
+        self.player_rig = None;
+        self.player_char_rig = None;
+        self.remote_rigs.clear();
+        self.ai_rigs.clear();
+        self.ghost_rig = None;
+        self.cube_groups.clear();
+        self.lucci_groups.clear();
+        self.missile_groups.clear();
+        self.missile_slots.clear();
+        self.explosion_slots.clear();
+        self.active_explosions.clear();
+        self.wb_launch_slots.clear();
+        self.wb_dome_slots.clear();
+        self.wb_balloon_slots.clear();
+        self.active_water_balloons.clear();
+        self.item_fx = ItemFxPools::default();
+        self.flag_group = None;
+        self.flag_zone_group = None;
+        self.target_dummy_groups.clear();
+        self.skid_mark_group = None;
+        self.drift_smoke_group = None;
+        self.heart_spray_group = None;
+        self.heart_glow_group = None;
+        self.heart_team_group = None;
+        self.sky_group = None;
+        self.track_group = None;
+        self.sky_animator = TrackAnimator::default();
+        self.track_animator = TrackAnimator::default();
+        self.award_pedestal_group = None;
+        self.award_confetti_star_group = None;
+        self.award_confetti_tri_group = None;
+        self.award_slot_positions.clear();
+        self.last_hud_cam_ctx = None;
     }
 
     /// Unlocks/starts audio output safely (used on browsers after the first user interaction).
@@ -1159,6 +1235,38 @@ impl KartRiderSession {
             .unwrap_or(1);
         let idx = suffix_num.saturating_sub(1) % bgms.len();
         Some(bgms[idx].clone())
+    }
+
+    /// Decodes Lobby BGM into `self.bank`'s PCM cache without starting playback.
+    pub fn prewarm_lobby_bgm(&mut self) {
+        let lobby_key = self
+            .bank
+            .resolve_path("sound/bgm/main/multi")
+            .or_else(|| self.bank.resolve_path("sound/bgm/main/title"))
+            .map(str::to_string);
+        if let Some(path) = lobby_key {
+            let _ = self.bank.load(&self.vfs, &path);
+        }
+    }
+
+    /// Decodes the active race / mission track BGM into `self.bank`'s PCM cache without starting
+    /// playback so unmasking audio on `3-2-1-GO!` has zero synchronous Vorbis decode stall.
+    pub fn prewarm_race_bgm(&mut self) {
+        let track_id = self.world.config.track_id.clone();
+        let mission_bgm = self.world.mission.as_ref().and_then(|m| {
+            if m.config.source_kind == "license" {
+                let slot = ((m.config.tier.saturating_sub(1)) % 3) + 1;
+                self.bank
+                    .resolve_path(&format!("sound/bgm/single/single_0{slot}"))
+                    .or_else(|| self.bank.resolve_path("sound/bgm/single/single_01"))
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        });
+        if let Some(path) = mission_bgm.or_else(|| self.resolve_track_bgm_path(&track_id)) {
+            let _ = self.bank.load(&self.vfs, &path);
+        }
     }
 
     /// Keeps BGM cleanly synchronized with the active stage using zero per-frame allocations:
@@ -2482,15 +2590,10 @@ impl KartRiderSession {
         }
         }
 
-        // Dynamic world-space persistent tire skid marks (`effect/skidMark/skidMark.png` wide rough
-        // rubber treads matching `kr_race_2.png`!) + soft drift/exhaust smoke (`drift005.png`).
-        let skid_mark_group = owned_scenes.len();
-        owned_scenes.push((
-            build_dynamic_quad_pool_scene("fx_skid_marks", "skidMark.png", MAX_SKID_QUADS, false),
-            None,
-            None,
-            vec!["KartRider/effect/skidMark".to_string()],
-        ));
+        // Dynamic soft drift/exhaust smoke (`smoke.png`) BEFORE persistent tire skid marks
+        // (`skidMark.png`): placing the small smoke pool adjacent to skinned riders keeps the
+        // 67.5 KB mostly-empty skid-mark tail at the end of `dyn_vbuf` instead of splitting active
+        // dirty vertex spans every frame.
         let drift_smoke_group = owned_scenes.len();
         owned_scenes.push((
             build_dynamic_quad_pool_scene("fx_drift_smoke", "smoke.png", MAX_SMOKE_PUFFS, false),
@@ -2500,6 +2603,13 @@ impl KartRiderSession {
                 "KartRider/effect/smoke".to_string(),
                 "KartRider/effect/exhaust".to_string(),
             ],
+        ));
+        let skid_mark_group = owned_scenes.len();
+        owned_scenes.push((
+            build_dynamic_quad_pool_scene("fx_skid_marks", "skidMark.png", MAX_SKID_QUADS, false),
+            None,
+            None,
+            vec!["KartRider/effect/skidMark".to_string()],
         ));
         // Glossy 3D floating pink heart spray pool (`effect/booster/lovelove1/발렌타인-부스터4.png`)
         // + sparkling neon heart halo pool (`effect/boosterFlare/heart/heart_f1@zz.png`) for 摇篮车 & love karts!
@@ -2905,14 +3015,23 @@ impl KartRiderSession {
         self.sync_transforms_and_camera(&gpu.queue, 0.016);
         // Pre-warm all Metal pipelines (including Nitro radial blur) during race load so frame 1
         // and the first Nitro activation never stall on shader compilation or texture allocation!
+        // On wasm32, `kr-web` owns the canvas dimensions and calls `ensure_blur_target(w, h)` right
+        // after `reload_race`, so pass `(0, 0)` here to avoid allocating an unused 1440x1080 target.
+        #[cfg(target_arch = "wasm32")]
+        let (prewarm_w, prewarm_h) = (0u32, 0u32);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (prewarm_w, prewarm_h) = (RENDER_WIDTH, RENDER_HEIGHT);
         gpu.prewarm_pipelines(
             &self.gpu_scene,
             &self.camera,
             &self.render_opts,
             &self.overlay,
-            RENDER_WIDTH,
-            RENDER_HEIGHT,
+            prewarm_w,
+            prewarm_h,
         );
+        // If this theme's BGM pack is already mounted (e.g. repeat races), decode it now behind the
+        // loading overlay so `3-2-1-GO!` never stalls on synchronous Ogg Vorbis decoding.
+        self.prewarm_race_bgm();
         self.menu.race_pause_open = false;
         Ok(())
     }
@@ -6502,6 +6621,7 @@ impl KartRiderSession {
         };
         self.menu.modal = RoomModal::None;
         self.menu.race_loaded = false;
+        self.release_race_scene(gpu);
         if let Some(n) = notice {
             self.menu.status_notice = Some(n);
         }
