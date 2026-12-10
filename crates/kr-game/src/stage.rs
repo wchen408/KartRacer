@@ -3226,6 +3226,7 @@ impl RaceWorld {
                 self.player.is_sliding_visually = false;
                 self.player.drift_slip_ratio = 0.0;
                 self.player.drift_slip_angle = 0.0;
+                self.player.drift_gauge_pending = 0.0;
                 self.player.boost_kind = BoostKind::None;
                 self.player.boost_timer_ms = 0;
                 self.player.speed_kmh *= 0.96;
@@ -3242,6 +3243,10 @@ impl RaceWorld {
                 self.player.is_sliding_visually = false;
                 self.player.drift_slip_ratio = 0.0;
                 self.player.drift_slip_angle = 0.0;
+                self.player.drift_gauge = 0.0;
+                self.player.drift_gauge_pending = 0.0;
+                self.player.n2o_stock = 0;
+                self.player.n2o_slots = [N2oSlotKind::Empty; 3];
                 self.player.speed_kmh = 0.0;
                 self.player.speed_ms = 0.0;
                 self.player.vel = Vec3::ZERO;
@@ -3382,6 +3387,17 @@ impl RaceWorld {
             (self.player.wheel_spin_rad + (speed_ms / 0.34) * dt_s).rem_euclid(std::f32::consts::TAU);
         self.player.is_locked = true;
 
+        // Restore recorded N2O accumulator & held bottle slots (remains empty on legacy v1 ghosts).
+        let max_g = self.player.spec.drift_max_gauge.max(1.0);
+        self.player.drift_gauge = gp.n2o_gauge.clamp(0.0, 1.0) * max_g;
+        self.player.drift_gauge_pending = gp.n2o_pending.clamp(0.0, 1.0) * max_g;
+        let stock = gp.n2o_stock.min(3);
+        self.player.n2o_stock = stock;
+        self.player.n2o_slots = [N2oSlotKind::Empty; 3];
+        for i in 0..(stock as usize) {
+            self.player.n2o_slots[i] = N2oSlotKind::Normal;
+        }
+
         if gp.boosting {
             let next_kind = if gp.transformed {
                 BoostKind::Normal
@@ -3458,6 +3474,18 @@ impl RaceWorld {
         if finished {
             flags |= kr_store::GHOST_FLAG_FINISHED;
         }
+        let max_g = self.player.spec.drift_max_gauge.max(1.0);
+        let n2o_gauge = if self.player.drift_gauge.is_finite() {
+            ((self.player.drift_gauge / max_g).clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            0
+        };
+        let n2o_pending = if self.player.drift_gauge_pending.is_finite() {
+            ((self.player.drift_gauge_pending / max_g).clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            0
+        };
+        let n2o_stock = self.player.n2o_stock.min(3);
         self.ghost_samples.push(kr_store::GhostSample {
             t_ms,
             pos: self.player.pos.to_array(),
@@ -3466,6 +3494,9 @@ impl RaceWorld {
             steer: self.player.visual_steer_rad.clamp(-1.0, 1.0),
             flags,
             lap: self.player_progress.lap.clamp(1, 99) as u8,
+            n2o_gauge,
+            n2o_pending,
+            n2o_stock,
         });
     }
 

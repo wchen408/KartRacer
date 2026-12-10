@@ -4710,6 +4710,7 @@ mod tests {
                 steer: 0.0,
                 flags: kr_store::GHOST_FLAG_GROUNDED,
                 lap: 1,
+                ..Default::default()
             }],
         };
         let world_l2_mismatch = RaceWorld::from_vfs(
@@ -4777,6 +4778,11 @@ mod tests {
             } else {
                 0
             };
+            let (n2o_gauge, n2o_pending, n2o_stock) = if (600..1400).contains(&t_ms) {
+                (128, 64, 1) // 50% committed + 25% pending + 1 N2O bottle (KRGH v2)
+            } else {
+                (0, 0, 0) // empty (also matches legacy v1 behavior)
+            };
             samples.push(kr_store::GhostSample {
                 t_ms,
                 pos,
@@ -4785,6 +4791,9 @@ mod tests {
                 steer: 0.0,
                 flags,
                 lap: 1,
+                n2o_gauge,
+                n2o_pending,
+                n2o_stock,
             });
         }
         let ghost = kr_store::GhostTrack {
@@ -4858,8 +4867,10 @@ mod tests {
         }
         assert!(!world.player.tire_marks_active, "straight driving must not leave tire marks");
         assert!(!mixer.is_drift_playing(), "straight driving must not play drift screech");
+        assert_eq!(world.player.drift_gauge, 0.0);
+        assert_eq!(world.player.n2o_stock, 0);
 
-        // 3) Advance into the sideways drift segment (~950 ms): tire marks + sliding + drift audio engage!
+        // 3) Advance into the sideways drift segment (~950 ms): tire marks + sliding + drift audio + recorded N2O engage!
         for _ in 0..32 {
             world.step(20, KartInput::default(), false, false);
             let evs: Vec<_> = world.events.drain(..).collect();
@@ -4878,6 +4889,18 @@ mod tests {
             mixer.is_drift_playing(),
             "watch mode must play drift tire screech audio while drifting"
         );
+        let max_g = world.player.spec.drift_max_gauge;
+        assert!(
+            (world.player.drift_gauge / max_g - 128.0 / 255.0).abs() < 0.02,
+            "watch mode must restore recorded committed N2O gauge"
+        );
+        assert!(
+            (world.player.drift_gauge_pending / max_g - 64.0 / 255.0).abs() < 0.02,
+            "watch mode must restore recorded pending red drift gauge"
+        );
+        assert_eq!(world.player.n2o_stock, 1, "watch mode must restore recorded N2O bottles");
+        assert_eq!(world.player.n2o_slots[0], kr_physics::N2oSlotKind::Normal);
+        assert_eq!(world.player.n2o_slots[1], kr_physics::N2oSlotKind::Empty);
 
         // 4) Advance into airborne segment (~1600 ms): `断胎` cleanly stops tire marks & drift SFX!
         for _ in 0..33 {

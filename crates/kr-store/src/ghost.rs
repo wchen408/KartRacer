@@ -9,7 +9,8 @@ use flate2::write::ZlibEncoder;
 use glam::{Quat, Vec3};
 
 pub const GHOST_MAGIC: &[u8; 4] = b"KRGH";
-pub const GHOST_VERSION: u8 = 1;
+pub const GHOST_VERSION_V1: u8 = 1;
+pub const GHOST_VERSION: u8 = 2;
 pub const GHOST_SAMPLE_INTERVAL_MS: u32 = 50; // 20 Hz keyframes
 
 /// Bit flags stored per `GhostSample`.
@@ -20,7 +21,7 @@ pub const GHOST_FLAG_GROUNDED: u8 = 1 << 3;
 pub const GHOST_FLAG_FINISHED: u8 = 1 << 4;
 
 /// Single 20 Hz recorded kart keyframe.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct GhostSample {
     pub t_ms: u32,
     pub pos: [f32; 3],
@@ -29,6 +30,12 @@ pub struct GhostSample {
     pub steer: f32, // [-1.0, 1.0]
     pub flags: u8,
     pub lap: u8,
+    /// Normalized committed N2O accumulator (`0..=255` -> `0.0..=1.0`); `0` for legacy v1 ghosts.
+    pub n2o_gauge: u8,
+    /// Normalized unbanked red drift charge (`0..=255` -> `0.0..=1.0`); `0` for legacy v1 ghosts.
+    pub n2o_pending: u8,
+    /// Held N2O booster bottles (`0..=3`); `0` for legacy v1 ghosts.
+    pub n2o_stock: u8,
 }
 
 /// Smoothly interpolated 3D ghost pose at any sub-millisecond race clock time.
@@ -45,6 +52,9 @@ pub struct GhostPose {
     pub grounded: bool,
     pub finished: bool,
     pub lap: u8,
+    pub n2o_gauge: f32,
+    pub n2o_pending: f32,
+    pub n2o_stock: u8,
 }
 
 /// Complete recorded ghost run for a track & speed class.
@@ -106,6 +116,9 @@ impl GhostTrack {
             raw.push(steer_i as u8);
             raw.push(s.flags);
             raw.push(s.lap);
+            raw.push(s.n2o_gauge);
+            raw.push(s.n2o_pending);
+            raw.push(s.n2o_stock.min(3));
         }
 
         let mut enc = ZlibEncoder::new(Vec::with_capacity(raw.len() / 2), Compression::default());
@@ -131,7 +144,7 @@ impl GhostTrack {
         }
         cur += 4;
         let ver = read_u8(&raw, &mut cur)?;
-        if ver != GHOST_VERSION {
+        if ver != GHOST_VERSION_V1 && ver != GHOST_VERSION {
             return Err(format!("unsupported ghost version {ver}"));
         }
         let speed_type = read_u8(&raw, &mut cur)?;
@@ -170,6 +183,15 @@ impl GhostTrack {
             let steer = (read_u8(&raw, &mut cur)? as i8) as f32 / 127.0;
             let flags = read_u8(&raw, &mut cur)?;
             let lap = read_u8(&raw, &mut cur)?;
+            let (n2o_gauge, n2o_pending, n2o_stock) = if ver >= GHOST_VERSION {
+                (
+                    read_u8(&raw, &mut cur)?,
+                    read_u8(&raw, &mut cur)?,
+                    read_u8(&raw, &mut cur)?.min(3),
+                )
+            } else {
+                (0, 0, 0)
+            };
 
             samples.push(GhostSample {
                 t_ms: prev_t,
@@ -179,6 +201,9 @@ impl GhostTrack {
                 steer,
                 flags,
                 lap,
+                n2o_gauge,
+                n2o_pending,
+                n2o_stock,
             });
         }
 
@@ -222,6 +247,17 @@ impl GhostTrack {
         let pos = pa.lerp(pb, alpha);
         let rot = qa.slerp(qb, alpha);
         let flags = if alpha < 0.5 { a.flags } else { b.flags };
+        let interp_bar = |va: u8, vb: u8| -> f32 {
+            let fa = va as f32 / 255.0;
+            let fb = vb as f32 / 255.0;
+            if vb >= va {
+                fa + (fb - fa) * alpha
+            } else if alpha < 0.5 {
+                fa
+            } else {
+                fb
+            }
+        };
         Some(GhostPose {
             t_ms,
             pos,
@@ -234,6 +270,9 @@ impl GhostTrack {
             grounded: (flags & GHOST_FLAG_GROUNDED) != 0,
             finished: (flags & GHOST_FLAG_FINISHED) != 0,
             lap: a.lap,
+            n2o_gauge: interp_bar(a.n2o_gauge, b.n2o_gauge),
+            n2o_pending: interp_bar(a.n2o_pending, b.n2o_pending),
+            n2o_stock: if alpha < 0.5 { a.n2o_stock } else { b.n2o_stock },
         })
     }
 }
@@ -251,6 +290,9 @@ fn pose_from_sample(s: &GhostSample, t_ms: u32) -> GhostPose {
         grounded: (s.flags & GHOST_FLAG_GROUNDED) != 0,
         finished: (s.flags & GHOST_FLAG_FINISHED) != 0,
         lap: s.lap,
+        n2o_gauge: s.n2o_gauge as f32 / 255.0,
+        n2o_pending: s.n2o_pending as f32 / 255.0,
+        n2o_stock: s.n2o_stock,
     }
 }
 

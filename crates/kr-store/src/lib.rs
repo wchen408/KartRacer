@@ -284,6 +284,9 @@ mod tests {
                 steer: (angle * 3.0).sin() * 0.5,
                 flags: GHOST_FLAG_GROUNDED | if i % 40 < 10 { GHOST_FLAG_DRIFTING } else { 0 },
                 lap: 1,
+                n2o_gauge: ((i % 100) * 2) as u8,
+                n2o_pending: if i % 40 < 10 { ((i % 40) * 15) as u8 } else { 0 },
+                n2o_stock: ((i / 100) % 3) as u8,
             });
         }
         let track = GhostTrack {
@@ -298,15 +301,69 @@ mod tests {
         };
         let blob = track.encode_compressed().expect("encode ghost");
         assert!(
-            blob.len() < 32_000,
-            "2-min 20 Hz ghost should compress tightly, got {} bytes",
+            blob.len() < 36_000,
+            "2-min 20 Hz v2 ghost should compress tightly, got {} bytes",
             blob.len()
         );
         let dec = GhostTrack::decode_compressed(&blob).expect("decode ghost");
         assert_eq!(dec.track_id, "northeu_R01");
         assert_eq!(dec.samples.len(), 2400);
+        // Check smooth rising N2O interpolation (`i=100 -> 101`: gauge 0 -> 2, stock 1)
         let mid = dec.sample_at(5025).expect("midpoint pose");
         assert!((mid.speed_kmh - 215.5).abs() < 0.2);
+        assert_eq!(mid.n2o_stock, 1);
+        assert!(
+            (mid.n2o_gauge - (1.0 / 255.0)).abs() < 0.005,
+            "expected smooth rising gauge interp, got {}",
+            mid.n2o_gauge
+        );
+        // Check wrap-around snap (`i=99 -> 100`: gauge 198 -> 0 must snap, never drain backward!)
+        let wrap_early = dec.sample_at(99 * 50 + 10).expect("wrap early");
+        let wrap_late = dec.sample_at(99 * 50 + 40).expect("wrap late");
+        assert!((wrap_early.n2o_gauge - (198.0 / 255.0)).abs() < 0.001);
+        assert_eq!(wrap_late.n2o_gauge, 0.0);
+    }
+
+    #[test]
+    fn legacy_v1_ghost_decodes_with_empty_n2o_accumulator() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        // Hand-craft a legacy KRGH v1 binary payload (no trailing n2o bytes per sample).
+        let mut raw = Vec::new();
+        raw.extend_from_slice(crate::ghost::GHOST_MAGIC);
+        raw.push(crate::ghost::GHOST_VERSION_V1);
+        raw.push(3); // L2
+        raw.extend_from_slice(&23i16.to_le_bytes());
+        raw.extend_from_slice(&125_000u32.to_le_bytes());
+        for s in ["village_R01", "cottonE2", "dao", "LegacyRider"] {
+            raw.push(s.len() as u8);
+            raw.extend_from_slice(s.as_bytes());
+        }
+        raw.extend_from_slice(&1u32.to_le_bytes()); // 1 sample
+        raw.extend_from_slice(&0u16.to_le_bytes()); // dt=0
+        raw.extend_from_slice(&[0u8, 0u8, 0u8]); // dp=[0,0,0]
+        raw.extend_from_slice(&[0u8; 6]); // qx=qy=qz=0 -> identity quat
+        raw.extend_from_slice(&1500u16.to_le_bytes()); // 150.0 km/h
+        raw.push(0); // steer=0
+        raw.push(GHOST_FLAG_GROUNDED);
+        raw.push(1); // lap=1
+
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw).unwrap();
+        let v1_blob = enc.finish().unwrap();
+
+        let dec = GhostTrack::decode_compressed(&v1_blob).expect("decode legacy v1 ghost");
+        assert_eq!(dec.rider_name, "LegacyRider");
+        assert_eq!(dec.samples.len(), 1);
+        assert_eq!(dec.samples[0].n2o_gauge, 0);
+        assert_eq!(dec.samples[0].n2o_pending, 0);
+        assert_eq!(dec.samples[0].n2o_stock, 0);
+        let p = dec.sample_at(0).unwrap();
+        assert_eq!(p.n2o_gauge, 0.0);
+        assert_eq!(p.n2o_pending, 0.0);
+        assert_eq!(p.n2o_stock, 0);
     }
 
     #[test]

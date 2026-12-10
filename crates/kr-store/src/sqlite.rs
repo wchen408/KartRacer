@@ -1849,6 +1849,7 @@ mod tests {
                     steer: 0.0,
                     flags: GHOST_FLAG_GROUNDED,
                     lap: 1,
+                    ..Default::default()
                 },
                 GhostSample {
                     t_ms: 50,
@@ -1858,6 +1859,7 @@ mod tests {
                     steer: 0.1,
                     flags: GHOST_FLAG_GROUNDED,
                     lap: 1,
+                    ..Default::default()
                 },
             ],
         };
@@ -2159,6 +2161,7 @@ mod tests {
                     steer: 0.0,
                     flags: GHOST_FLAG_GROUNDED,
                     lap: 1,
+                    ..Default::default()
                 }],
             }
             .encode_compressed()

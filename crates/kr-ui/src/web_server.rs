@@ -2699,6 +2699,7 @@ mod tests {
                 steer: 0.0,
                 flags: kr_store::GHOST_FLAG_GROUNDED,
                 lap: 1,
+                ..Default::default()
             }],
         };
         let ghost_blob = ghost.encode_compressed().unwrap();
@@ -2805,6 +2806,7 @@ mod tests {
                 steer: 0.0,
                 flags: kr_store::GHOST_FLAG_GROUNDED,
                 lap: 1,
+                ..Default::default()
             }],
         };
         let rival_b64 = kr_store::base64_encode(&rival_ghost.encode_compressed().unwrap());

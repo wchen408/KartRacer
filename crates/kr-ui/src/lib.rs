@@ -2670,6 +2670,7 @@ mod tests {
                         | kr_store::GHOST_FLAG_TRANSFORMED
                         | kr_store::GHOST_FLAG_GROUNDED,
                     lap: 1,
+                    ..Default::default()
                 });
             }
             let gt = kr_store::GhostTrack {
