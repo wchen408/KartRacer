@@ -24,6 +24,7 @@ import init, {
   kr_web_room_sync_stats,
   kr_web_send_chat,
   kr_web_set_aniso,
+  kr_web_set_offscreen_compose,
   kr_web_set_campaign_open,
   kr_web_set_chat_focused,
   kr_web_set_diag_raf_hook,
@@ -36,11 +37,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf85";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf85";
-import { i18n } from "./i18n.js?v=20261207-obf85";
+} from "./pkg/kr_web.js?v=20261207-obf86";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf86";
+import { i18n } from "./i18n.js?v=20261207-obf86";
 
-const BUILD_VERSION = "20261207-obf85";
+const BUILD_VERSION = "20261207-obf86";
 const GRAPHICS_STORAGE_KEY = "kr_graphics_prefs_v1";
 
 function loadGraphicsPrefs() {
@@ -1491,7 +1492,7 @@ if (diagEnabled) {
     } catch (_) {}
 
     const paramsObj = {};
-    for (const key of ["gpu", "fps", "scale", "aa", "worker", "diag", "track", "room"]) {
+    for (const key of ["gpu", "fps", "scale", "aa", "compose", "worker", "diag", "track", "room"]) {
       const v = initParams.get(key);
       if (v !== null) paramsObj[key] = v;
     }
@@ -1775,6 +1776,12 @@ if (diagEnabled) {
     lines.push(
       `GPU  ${rust.backend}${glPref} MSAA=${rust.msaa} AF=${rust.aniso || 1}x ${rust.w}x${rust.h} (raw ${rust.rawW}x${rust.rawH} ${rust.scale}) | ${String(gpuLabel).slice(0, 68)}`,
     );
+    if (rust.vram) {
+      const v = rust.vram;
+      lines.push(
+        `VRAM tex=${v.texMb}MB (${v.texCount} tex) rt=${v.rtMb}MB compose=${v.compose ? 1 : 0}`,
+      );
+    }
     lines.push(
       `PACE ${rust.fps} FPS | tgt=${rust.pacerHz || "?"}Hz disp=${rust.displayHz || "?"}Hz (${rust.displayPeriodMs || 0}ms /${rust.rpf || 1} ${rust.fpsMode} rafTs=${rust.rafTs ? 1 : 0}) | ren=${rust.rendered} skip=${rust.skipped} multi=${clk.multi || 0}`,
     );
@@ -3101,7 +3108,7 @@ function handleRustStatus(kind, payload) {
     } catch (_) {}
     handleTabUnload();
     const nextUrl = new URL(window.location.href);
-    for (const key of ["gpu", "scale", "fps", "aa", "aniso", "worker", "diag"]) {
+    for (const key of ["gpu", "scale", "fps", "aa", "aniso", "compose", "worker", "diag"]) {
       nextUrl.searchParams.delete(key);
     }
     if (nextUrl.toString() !== window.location.href) {
@@ -3496,6 +3503,15 @@ async function bootGameWithProfile(profile) {
     return 0;
   })();
 
+  // `?compose=0|1` forces VRAM offscreen composition off/on (default: automatic per GPU).
+  const rawComposeParam = (params.get("compose") || "").trim().toLowerCase();
+  const initialCompose =
+    rawComposeParam === "0" || rawComposeParam === "off"
+      ? 1
+      : rawComposeParam === "1" || rawComposeParam === "on"
+        ? 2
+        : 0;
+
   // Pass raw DPR-scaled canvas pixels to Rust, which is the single source of truth for
   // resolution caps once it inspects the real GPU adapter (AMD/Intel Mac vs Apple Silicon).
   const syncCanvasBackingSize = () => {
@@ -3616,6 +3632,7 @@ async function bootGameWithProfile(profile) {
           initialScale,
           initialAa,
           initialAniso,
+          initialCompose,
           initialWorker: effectiveWorkerPref,
           isMacHost,
           corePacks: CORE_PACKS,
@@ -3676,6 +3693,7 @@ async function bootGameWithProfile(profile) {
       initialAa === "1" ? 1 : initialAa === "4" ? 4 : 0,
     );
     kr_web_set_aniso(initialAniso);
+    kr_web_set_offscreen_compose(initialCompose);
     kr_web_set_graphics_prefs(initialGpu, effectiveWorkerPref, Boolean(diagEnabled));
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "practice0";

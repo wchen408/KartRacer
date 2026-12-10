@@ -281,12 +281,97 @@ pub struct GpuScene {
     /// Pre-filtered list of opaque toon meshes that draw an inverted-hull outline.
     hull_draw_order: Vec<usize>,
     /// Reusable scratch buffer for back-to-front transparent mesh sorting (zero per-frame allocs).
-    alpha_order_scratch: Mutex<Vec<usize>>,
+    alpha_order_scratch: Mutex<Vec<(usize, f32)>>,
     pub groups: Vec<SceneGroup>,
     draw_u_buf: wgpu::Buffer,
     draw_u_pool: Mutex<DrawUniformPool>,
     _fallback_tex: wgpu::Texture,
     _textures: Vec<wgpu::Texture>,
+    tex_stats: TextureVramStats,
+}
+
+impl Drop for GpuScene {
+    fn drop(&mut self) {
+        LIVE_SCENE_TEXTURES.sub_assign(&self.tex_stats);
+    }
+}
+
+/// VRAM footprint of a set of sampled scene textures (full mip chains).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextureVramStats {
+    /// Bytes allocated across all mip levels and array layers.
+    pub bytes: u64,
+    /// Number of sampled textures tracked.
+    pub textures: u32,
+}
+
+impl TextureVramStats {
+    fn add(&mut self, tex: &wgpu::Texture) {
+        let fmt = tex.format();
+        let size = tex.size();
+        let mips = tex.mip_level_count();
+        let (bw, bh) = fmt.block_dimensions();
+        let block_bytes = fmt.block_copy_size(None).unwrap_or(4) as u64;
+        let (mut w, mut h) = (size.width.max(1), size.height.max(1));
+        let mut actual = 0u64;
+        for _ in 0..mips {
+            actual += (w.div_ceil(bw) as u64) * (h.div_ceil(bh) as u64) * block_bytes;
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        let layers = size.depth_or_array_layers.max(1) as u64;
+        self.bytes += actual * layers;
+        self.textures += 1;
+    }
+}
+
+struct LiveTextureCounters {
+    bytes: std::sync::atomic::AtomicU64,
+    textures: std::sync::atomic::AtomicU32,
+}
+
+impl LiveTextureCounters {
+    fn add_assign(&self, s: &TextureVramStats) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.bytes.fetch_add(s.bytes, Relaxed);
+        self.textures.fetch_add(s.textures, Relaxed);
+    }
+
+    fn sub_assign(&self, s: &TextureVramStats) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut cur = self.bytes.load(Relaxed);
+        while let Err(next) = self.bytes.compare_exchange_weak(
+            cur,
+            cur.saturating_sub(s.bytes),
+            Relaxed,
+            Relaxed,
+        ) {
+            cur = next;
+        }
+        let mut cur_t = self.textures.load(Relaxed);
+        while let Err(next) = self.textures.compare_exchange_weak(
+            cur_t,
+            cur_t.saturating_sub(s.textures),
+            Relaxed,
+            Relaxed,
+        ) {
+            cur_t = next;
+        }
+    }
+}
+
+static LIVE_SCENE_TEXTURES: LiveTextureCounters = LiveTextureCounters {
+    bytes: std::sync::atomic::AtomicU64::new(0),
+    textures: std::sync::atomic::AtomicU32::new(0),
+};
+
+/// Texture VRAM held by every live [`GpuScene`] (race world, karts, riders, menu previews).
+pub fn live_scene_texture_stats() -> TextureVramStats {
+    use std::sync::atomic::Ordering::Relaxed;
+    TextureVramStats {
+        bytes: LIVE_SCENE_TEXTURES.bytes.load(Relaxed),
+        textures: LIVE_SCENE_TEXTURES.textures.load(Relaxed),
+    }
 }
 
 impl GpuScene {
@@ -588,6 +673,16 @@ pub struct KrGpu {
     pub target_format: wgpu::TextureFormat,
     pub msaa_samples: u32,
     pub anisotropy_clamp: u16,
+    /// Render the 3D scene + HUD into a VRAM offscreen target and finish each frame with a single
+    /// full-screen copy into the canvas texture, instead of drawing (and alpha-blending) straight
+    /// into the swapchain.
+    ///
+    /// On Intel/AMD (dual-GPU) Macs Chrome's WebGPU canvas texture is an `IOSurface` shared with
+    /// the compositor, where repeated overdraw/alpha blending is much slower than into private
+    /// VRAM. Off by default; the web client enables it on Intel/AMD macOS WebGPU whenever the
+    /// scene is not rendered through MSAA (an MSAA color target already lives in VRAM and only
+    /// its resolve touches the canvas).
+    pub offscreen_compose: bool,
     uniform_align: u32,
     frame_buf: wgpu::Buffer,
     preview_frame_staging: wgpu::Buffer,
@@ -1278,6 +1373,7 @@ impl KrGpu {
             target_format,
             msaa_samples,
             anisotropy_clamp,
+            offscreen_compose: false,
             uniform_align,
             frame_buf,
             preview_frame_staging,
@@ -1831,6 +1927,12 @@ impl KrGpu {
         hull_draw_order.sort_by_key(|&i| opaque[i].dyn_vert_offset.is_some() as u8);
         let alpha_cap = transparent.len().max(16);
         let textures: Vec<wgpu::Texture> = tex_views.into_values().map(|(_, t, _, _)| t).collect();
+        let mut tex_stats = TextureVramStats::default();
+        for t in &textures {
+            tex_stats.add(t);
+        }
+        tex_stats.add(&fallback_tex);
+        LIVE_SCENE_TEXTURES.add_assign(&tex_stats);
         GpuScene {
             opaque,
             transparent,
@@ -1850,6 +1952,7 @@ impl KrGpu {
             draw_u_pool: Mutex::new(DrawUniformPool::new(draw_u_cpu)),
             _fallback_tex: fallback_tex,
             _textures: textures,
+            tex_stats,
         }
     }
 
@@ -2511,6 +2614,37 @@ impl KrGpu {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("kr-overlay-only-enc"),
         });
+        if self.offscreen_compose {
+            // Lobby/garage/Time Attack screens are dozens of overlapping alpha-blended panels:
+            // blend them in VRAM, then copy the finished 4:3 frame into the canvas texture once.
+            self.ensure_blur_target(sw.max(1), sh.max(1));
+            let guard = self.blur_post.lock().ok();
+            if let Some((_, _, _, off_view, off_bg)) =
+                guard.as_ref().and_then(|st| st.offscreen.as_ref())
+            {
+                let post_u = PostUniforms {
+                    params: [0.0, 0.5, 0.52, 0.0],
+                };
+                self.queue
+                    .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
+                overlay.render_pass_in_rect_with_clear(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    off_view,
+                    quads,
+                    vx,
+                    vy,
+                    vw,
+                    vh,
+                    Some(wgpu::Color::BLACK),
+                );
+                self.encode_compose_blit(&mut encoder, color_view, off_bg, Some((vx, vy, vw, vh)));
+                drop(guard);
+                self.queue.submit(Some(encoder.finish()));
+                return;
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut belt = self.staging_belt.lock().expect("staging_belt mutex");
@@ -2555,6 +2689,39 @@ impl KrGpu {
             );
         }
         self.queue.submit(Some(encoder.finish()));
+    }
+
+    /// Single full-screen pass copying the VRAM offscreen frame into the canvas texture (the
+    /// post shader returns the unblurred texel when `post_ubuf.strength == 0`).
+    fn encode_compose_blit(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        off_bg: &wgpu::BindGroup,
+        scissor: Option<(u32, u32, u32, u32)>,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("kr-compose-blit-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipe_post_blur);
+        if let Some((x, y, w, h)) = scissor {
+            pass.set_scissor_rect(x, y, w, h);
+        }
+        pass.set_bind_group(0, off_bg, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     pub fn render_preview_to_overlay(
@@ -2623,10 +2790,15 @@ impl KrGpu {
                 && !(!mesh.z_write && mesh.name.contains("sky"))
                 && frustum.intersects_sphere(mesh.center, mesh.radius)
             {
-                alpha_order.push(i);
+                // Authentic KartRider `ReVisual +0x180` transparent sort key (`0x8915b5`):
+                // `-dist + sort_bias` ascending (farther draws first; waterfalls +9000 draw
+                // before splash drops +9500 and water pools +10000). Computed once per mesh
+                // instead of twice per comparison (`O(n log n)` square roots).
+                let key = -mesh.center.distance(camera.eye) + mesh.sort_bias;
+                alpha_order.push((i, key));
             }
         }
-        alpha_order.sort_by(|&a, &b| {
+        alpha_order.sort_by(|&(a, ka), &(b, kb)| {
             let ma = &scene.transparent[a];
             let mb = &scene.transparent[b];
             // Projected surface decals (`ShadowCollection`, skid marks, ground shadows) always
@@ -2636,16 +2808,10 @@ impl KrGpu {
                 (true, false) => std::cmp::Ordering::Less,
                 (false, true) => std::cmp::Ordering::Greater,
                 (true, true) => (ma.pipe_id, ma.tex_sort_id, a).cmp(&(mb.pipe_id, mb.tex_sort_id, b)),
-                (false, false) => {
-                    // Authentic KartRider `ReVisual +0x180` transparent sort key (`0x8915b5`):
-                    // `-dist + sort_bias` ascending (farther draws first; waterfalls +9000 draw
-                    // before splash drops +9500 and water pools +10000).
-                    let ka = -ma.center.distance(camera.eye) + ma.sort_bias;
-                    let kb = -mb.center.distance(camera.eye) + mb.sort_bias;
-                    ka.partial_cmp(&kb)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.cmp(&b))
-                }
+                (false, false) => ka
+                    .partial_cmp(&kb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.cmp(&b)),
             }
         });
 
@@ -2859,7 +3025,7 @@ impl KrGpu {
 
         let mut has_depth_prepass = false;
         let mut last_alpha_pipe = u8::MAX;
-        for &idx in alpha_order.iter() {
+        for &(idx, _) in alpha_order.iter() {
             let mesh = &scene.transparent[idx];
             if mesh.depth_prepass {
                 has_depth_prepass = true;
@@ -2908,7 +3074,7 @@ impl KrGpu {
         // through the back of the ghost when viewed from behind!
         if has_depth_prepass {
             let mut last_dp_pipe = u8::MAX;
-            for &idx in alpha_order.iter() {
+            for &(idx, _) in alpha_order.iter() {
                 let mesh = &scene.transparent[idx];
                 if !mesh.depth_prepass {
                     continue;
@@ -2947,7 +3113,7 @@ impl KrGpu {
             }
 
             last_alpha_pipe = u8::MAX;
-            for &idx in alpha_order.iter() {
+            for &(idx, _) in alpha_order.iter() {
                 let mesh = &scene.transparent[idx];
                 if !mesh.depth_prepass {
                     continue;
@@ -3023,9 +3189,16 @@ impl KrGpu {
             None => (None, false),
         };
 
-        // Decide whether to render the 3D world into an offscreen buffer for radial boost blur (`0x7e2080`).
+        // Decide whether to render the 3D world into an offscreen buffer for radial boost blur (`0x7e2080`)
+        // or single-blit VRAM composition (`offscreen_compose`).
         let blur_strength = opts.boost_blur_strength.clamp(0.0, 1.0);
-        let use_blur_pass = blur_strength > 0.005 && surface_dims.is_some();
+        let blur_active = blur_strength > 0.005;
+        // Zero out sub-threshold decay values so `shader_post.wgsl` (`strength <= 0.002`) never
+        // runs the 6-tap radial blur over the inline HUD during `(0.002, 0.005]` decay.
+        let post_strength = if blur_active { blur_strength } else { 0.0 };
+        // MSAA scenes already render into a VRAM target (only the resolve touches the canvas).
+        let compose_offscreen = self.offscreen_compose && self.msaa_samples <= 1;
+        let use_blur_pass = (blur_active || compose_offscreen) && surface_dims.is_some();
 
         if use_blur_pass {
             if let Some((bw, bh)) = surface_dims {
@@ -3075,7 +3248,7 @@ impl KrGpu {
             });
             if use_blur_pass {
                 let post_u = PostUniforms {
-                    params: [blur_strength, 0.5, 0.52, 0.0],
+                    params: [post_strength, 0.5, 0.52, 0.0],
                 };
                 belt_write_bytes(
                     &mut belt,
@@ -3102,7 +3275,7 @@ impl KrGpu {
             });
             if use_blur_pass {
                 let post_u = PostUniforms {
-                    params: [blur_strength, 0.5, 0.52, 0.0],
+                    params: [post_strength, 0.5, 0.52, 0.0],
                 };
                 self.queue
                     .write_buffer(&self.post_ubuf, 0, bytemuck::bytes_of(&post_u));
@@ -3130,7 +3303,10 @@ impl KrGpu {
             }
         };
 
-        let inline_in_main = if !use_blur_pass {
+        // The HUD may share the scene pass unless the radial blur is active (the HUD must stay
+        // sharp, so it is drawn after the blur in the post pass). Pure offscreen composition
+        // keeps the HUD inline so all alpha-blended UI overdraw also lands in VRAM.
+        let inline_in_main = if !blur_active || !use_blur_pass {
             prepared_overlay.filter(|&(ov, ..)| ov.scene_msaa_samples() == self.msaa_samples)
         } else {
             None
@@ -3176,9 +3352,11 @@ impl KrGpu {
                 }
                 post_pass.set_bind_group(0, bg, &[]);
                 post_pass.draw(0..3, 0..1);
-                if let Some((ov, vx, vy, vw, vh, v_bytes, i_bytes)) = prepared_overlay {
-                    ov.draw_prepared_into_pass(&mut post_pass, vx, vy, vw, vh, v_bytes, i_bytes, false);
-                    overlay_drawn = true;
+                if !overlay_drawn {
+                    if let Some((ov, vx, vy, vw, vh, v_bytes, i_bytes)) = prepared_overlay {
+                        ov.draw_prepared_into_pass(&mut post_pass, vx, vy, vw, vh, v_bytes, i_bytes, false);
+                        overlay_drawn = true;
+                    }
                 }
             }
         }
@@ -4072,5 +4250,239 @@ mod tests {
                 "{track_id}: foreground-kart + sky-last bundled render must match unbundled render"
             );
         }
+    }
+
+    #[test]
+    fn live_texture_counters_saturating_sub_and_add() {
+        let c = LiveTextureCounters {
+            bytes: std::sync::atomic::AtomicU64::new(0),
+            textures: std::sync::atomic::AtomicU32::new(0),
+        };
+        let a = TextureVramStats {
+            bytes: 1024,
+            textures: 3,
+        };
+        let b = TextureVramStats {
+            bytes: 2048,
+            textures: 5,
+        };
+        c.add_assign(&a);
+        assert_eq!(c.bytes.load(std::sync::atomic::Ordering::Relaxed), 1024);
+        assert_eq!(c.textures.load(std::sync::atomic::Ordering::Relaxed), 3);
+        c.sub_assign(&b);
+        assert_eq!(c.bytes.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(c.textures.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn offscreen_compose_draws_hud_once_and_preserves_sharpness() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("no GPU adapter available");
+        let mut gpu =
+            KrGpu::from_adapter_with_msaa(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb, false, 1);
+        let overlay = OverlayRenderer::new(&gpu.device, &gpu.queue, gpu.target_format);
+        let kart_bytes = vfs.read("KartRider/kart/cotton7/model.1s").expect("cotton7");
+        let kart_scene =
+            compile_scene(&parse_reobject(&kart_bytes).expect("parse"), Mat4::IDENTITY);
+
+        let before = live_scene_texture_stats();
+        let gpu_scene = gpu.upload_scenes(
+            &vfs,
+            &[(&kart_scene, None, None, vec!["KartRider/kart/cotton7"])],
+        );
+        let during = live_scene_texture_stats();
+        assert!(
+            during.bytes > before.bytes && during.textures > before.textures,
+            "live_scene_texture_stats should grow while GpuScene is alive"
+        );
+
+        let w = 320u32;
+        let h = 180u32;
+        let cam = Camera::behind_kart(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            w as f32 / h as f32,
+        );
+        // Semi-transparent red HUD quad inside the active 4:3 region; if drawn twice it would
+        // double-blend (~0.75 instead of ~0.50), and if blurred near the edge it would smear.
+        let quads = vec![UiQuad::rect(10.0, 10.0, 80.0, 80.0, [1.0, 0.0, 0.0, 0.5])];
+        let base_opts = RenderOptions {
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            boost_blur_strength: 0.0,
+            ..RenderOptions::default()
+        };
+
+        gpu.offscreen_compose = false;
+        let direct =
+            gpu.capture_rgba_with_overlay(&gpu_scene, &cam, &base_opts, w, h, Some((&overlay, &quads)));
+
+        gpu.offscreen_compose = true;
+        let composed =
+            gpu.capture_rgba_with_overlay(&gpu_scene, &cam, &base_opts, w, h, Some((&overlay, &quads)));
+        assert_eq!(
+            direct, composed,
+            "offscreen_compose=true must match direct rendering pixel-for-pixel when blur is off"
+        );
+
+        // Sub-threshold blur decay `(0.002, 0.005]` must zero `post_ubuf.strength` so `shader_post`
+        // never runs the 6-tap blur over the inline HUD.
+        let decay_opts = RenderOptions {
+            boost_blur_strength: 0.004,
+            ..base_opts.clone()
+        };
+        let composed_decay = gpu.capture_rgba_with_overlay(
+            &gpu_scene,
+            &cam,
+            &decay_opts,
+            w,
+            h,
+            Some((&overlay, &quads)),
+        );
+        assert_eq!(
+            direct, composed_decay,
+            "sub-threshold boost_blur_strength=0.004 must not blur the inline HUD"
+        );
+
+        // Active boost blur (`> 0.005`): HUD must be deferred to `post_pass` and drawn once
+        // (sharp and single-blended), matching `offscreen_compose = false` pixel-for-pixel.
+        let blur_opts = RenderOptions {
+            boost_blur_strength: 0.4,
+            ..base_opts
+        };
+        gpu.offscreen_compose = false;
+        let direct_blur = gpu.capture_rgba_with_overlay(
+            &gpu_scene,
+            &cam,
+            &blur_opts,
+            w,
+            h,
+            Some((&overlay, &quads)),
+        );
+        gpu.offscreen_compose = true;
+        let composed_blur = gpu.capture_rgba_with_overlay(
+            &gpu_scene,
+            &cam,
+            &blur_opts,
+            w,
+            h,
+            Some((&overlay, &quads)),
+        );
+        assert_eq!(
+            direct_blur, composed_blur,
+            "active boost blur with offscreen_compose must match direct blur pixel-for-pixel"
+        );
+        let (vx, vy, _, _) = fit_classic_4_3_viewport(w, h);
+        let sample_px = |buf: &[u8], x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * w + x) * 4) as usize;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+        // Double-drawing a 0.5-alpha red quad would yield sRGB ~224; single draw yields ~188.
+        let hud_direct = sample_px(&direct, vx + 20, vy + 20);
+        let hud_blur = sample_px(&composed_blur, vx + 20, vy + 20);
+        assert!(
+            hud_direct[0] < 200 && hud_blur[0] < 200 && hud_direct[0] > 170,
+            "HUD quad must be blended exactly once (direct={hud_direct:?}, blur={hud_blur:?})"
+        );
+
+        // Verify `render_overlay_only_to_view` matches direct rendering and keeps pillarbox bars black.
+        let render_menu = |gpu: &KrGpu| -> Vec<u8> {
+            let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("menu-test-color"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: gpu.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            gpu.render_overlay_only_to_view(&view, &overlay, &quads, w, h);
+            let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let unpadded = w * 4;
+            let padded = ((unpadded + align - 1) / align) * align;
+            let rb = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("menu-readback"),
+                size: (padded * h) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("menu-copy"),
+                });
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &rb,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            gpu.queue.submit(Some(enc.finish()));
+            let slice = rb.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            rx.recv().unwrap().unwrap();
+            let mapped = slice.get_mapped_range().expect("mapped");
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for row in 0..h {
+                let s = (row * padded) as usize;
+                out.extend_from_slice(&mapped[s..s + unpadded as usize]);
+            }
+            out
+        };
+        gpu.offscreen_compose = false;
+        let menu_direct = render_menu(&gpu);
+        gpu.offscreen_compose = true;
+        let menu_composed = render_menu(&gpu);
+        assert_eq!(
+            menu_direct, menu_composed,
+            "render_overlay_only_to_view with offscreen_compose must match direct render"
+        );
+        assert_eq!(
+            sample_px(&menu_composed, 4, h / 2),
+            [0, 0, 0, 255],
+            "pillarbox margins outside 4:3 menu viewport must stay pure black"
+        );
+
+        drop(gpu_scene);
+        let after = live_scene_texture_stats();
+        assert!(
+            after.bytes <= during.bytes && after.textures <= during.textures,
+            "dropping GpuScene must release its tracked texture VRAM"
+        );
     }
 }

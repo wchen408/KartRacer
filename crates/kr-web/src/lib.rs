@@ -123,11 +123,34 @@ pub(crate) fn resolve_web_anisotropy(
     }
 }
 
+/// Resolves whether to compose the 3D scene + HUD into a private VRAM offscreen target and blit
+/// once into the WebGPU canvas (`KrGpu::offscreen_compose`).
+///
+/// `requested` encoding passed from JS via `kr_web_set_offscreen_compose`:
+/// - `0`: automatic — enabled on Intel/AMD macOS WebGPU (where Chrome's swapchain texture is a
+///   compositor-shared `IOSurface` whose per-pass alpha blending is much slower than private VRAM).
+/// - `1`: explicit off (`?compose=0` / `?compose=off`)
+/// - `2`: explicit on (`?compose=1` / `?compose=on`)
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn resolve_web_offscreen_compose(
+    requested: u8,
+    is_webgpu: bool,
+    is_macos: bool,
+    is_amd: bool,
+    is_intel: bool,
+) -> bool {
+    match requested {
+        1 => false,
+        2 => true,
+        _ => is_webgpu && is_macos && (is_amd || is_intel),
+    }
+}
+
 #[cfg(test)]
 mod msaa_tests {
     use super::{
         is_amd_gpu_adapter, is_intel_gpu_adapter, resolve_web_anisotropy,
-        resolve_web_balanced_cap, resolve_web_msaa_samples,
+        resolve_web_balanced_cap, resolve_web_msaa_samples, resolve_web_offscreen_compose,
     };
 
     #[test]
@@ -185,6 +208,20 @@ mod msaa_tests {
         assert_eq!(resolve_web_anisotropy(1, false, false, false, false, 4), 1);
         assert_eq!(resolve_web_anisotropy(4, false, false, false, false, 4), 4);
         assert_eq!(resolve_web_anisotropy(8, true, true, true, false, 1), 8);
+    }
+
+    #[test]
+    fn offscreen_compose_auto_targets_only_intel_and_amd_mac_webgpu() {
+        assert!(resolve_web_offscreen_compose(0, true, true, true, false));
+        assert!(resolve_web_offscreen_compose(0, true, true, false, true));
+        // Apple Silicon Mac, Windows/Linux, and WebGL2 stay off in automatic mode.
+        assert!(!resolve_web_offscreen_compose(0, true, true, false, false));
+        assert!(!resolve_web_offscreen_compose(0, true, false, true, false));
+        assert!(!resolve_web_offscreen_compose(0, false, true, true, false));
+        // Explicit `?compose=0` / `?compose=1` overrides always win.
+        assert!(!resolve_web_offscreen_compose(1, true, true, true, false));
+        assert!(resolve_web_offscreen_compose(2, true, true, false, false));
+        assert!(resolve_web_offscreen_compose(2, false, false, false, false));
     }
 }
 
@@ -325,6 +362,12 @@ mod wasm_app {
         fn create_high_performance_webgl2_context(&self) -> Option<String> {
             let opts = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("antialias"), &JsValue::FALSE);
+            // wgpu renders into its own color/depth targets and blits to the canvas on present, so
+            // the default framebuffer's depth/stencil buffers are pure waste. Leave `alpha` at its
+            // default so Windows/Firefox ANGLE drivers do not hit non-alpha composition slow paths.
+            for key in ["depth", "stencil", "preserveDrawingBuffer"] {
+                let _ = js_sys::Reflect::set(&opts, &JsValue::from_str(key), &JsValue::FALSE);
+            }
             let _ = js_sys::Reflect::set(
                 &opts,
                 &JsValue::from_str("powerPreference"),
@@ -461,6 +504,12 @@ mod wasm_app {
             }
         }
 
+        /// Automatic modes may additionally cap lobby/garage/podium menus at 60 FPS on high-refresh
+        /// displays; explicit user choices (`vsync`, `cap*`, `unlocked`) never are.
+        fn is_auto(self) -> bool {
+            matches!(self, Self::Auto | Self::AutoPrefer60)
+        }
+
         /// Returns the active frame-cap period in ms given the chosen GPU backend.
         /// - Explicit `?fps=60` / `?fps=30` / `?fps=120` / `?fps=vsync` are always honored.
         /// - Automatic mode (`Auto` / `AutoPrefer60`) phase-locks `WebGL2` and Firefox to `60 FPS`
@@ -552,6 +601,7 @@ mod wasm_app {
         game_mode: &'static str,
         fps: f32,
         pacer_hz: u32,
+        compose: bool,
         display_hz: u32,
         display_period_ms: f64,
         rpf: u32,
@@ -603,6 +653,8 @@ mod wasm_app {
         static HOST_IS_MACOS: Cell<bool> = const { Cell::new(false) };
         static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(0) };
         static REQUESTED_MAX_ANISO: Cell<u16> = const { Cell::new(0) };
+        /// `0` = auto (Intel/AMD macOS WebGPU), `1` = force off, `2` = force on.
+        static REQUESTED_OFFSCREEN_COMPOSE: Cell<u8> = const { Cell::new(0) };
         static REQUESTED_GPU_PREF: RefCell<String> = const { RefCell::new(String::new()) };
         static REQUESTED_WORKER_PREF: RefCell<String> = const { RefCell::new(String::new()) };
         static REQUESTED_DIAG_PREF: Cell<bool> = const { Cell::new(false) };
@@ -709,15 +761,33 @@ mod wasm_app {
                 }
             });
         } else {
+            let mut scheduled = false;
             RAF_CLOSURE.with(|cb_cell| {
                 if let Some(ref cb) = *cb_cell.borrow() {
                     RAF_FN.with(|f_cell| {
                         if let Some(ref f) = *f_cell.borrow() {
-                            let _ = f.call1(&g, cb.as_ref().unchecked_ref());
+                            scheduled = f.call1(&g, cb.as_ref().unchecked_ref()).is_ok();
                         }
                     });
                 }
             });
+            // Workers without `requestAnimationFrame` would otherwise stall forever: fall back to
+            // a ~60 Hz timer tick.
+            if !scheduled {
+                TIMEOUT_CLOSURE.with(|cb_cell| {
+                    if let Some(ref cb) = *cb_cell.borrow() {
+                        SET_TIMEOUT_FN.with(|f_cell| {
+                            if let Some(ref f) = *f_cell.borrow() {
+                                let _ = f.call2(
+                                    &g,
+                                    cb.as_ref().unchecked_ref(),
+                                    &JsValue::from_f64(1000.0 / 60.0),
+                                );
+                            }
+                        });
+                    }
+                });
+            }
         }
     }
 
@@ -924,6 +994,12 @@ mod wasm_app {
         REQUESTED_MAX_ANISO.with(|c| c.set(normalized));
     }
 
+    /// `?compose=0|1` forces VRAM offscreen composition off/on (default: automatic).
+    #[wasm_bindgen]
+    pub fn kr_web_set_offscreen_compose(mode: u8) {
+        REQUESTED_OFFSCREEN_COMPOSE.with(|c| c.set(mode.min(2)));
+    }
+
     #[wasm_bindgen]
     pub fn kr_web_set_graphics_prefs(gpu_pref: &str, worker_mode: &str, diag_overlay: bool) {
         let norm_gpu = match gpu_pref.trim().to_ascii_lowercase().as_str() {
@@ -956,8 +1032,15 @@ mod wasm_app {
                 return String::new();
             }
             let gl_field = t.gl_diag_json.as_deref().unwrap_or("null");
+            const MB: f64 = 1024.0 * 1024.0;
+            let tex = kr_render::renderer::live_scene_texture_stats();
+            // Render-target VRAM: swapchain + depth (MSAA) + MSAA color + offscreen blur/compose.
+            let px = t.w as f64 * t.h as f64 * 4.0;
+            let samples = t.msaa.max(1) as f64;
+            let msaa_color = if t.msaa > 1 { samples } else { 0.0 };
+            let rt_mb = px * (1.0 + samples + msaa_color + 1.0) / MB;
             let out = format!(
-                "{{\"backend\":{},\"adapter\":{{\"name\":{},\"type\":{},\"driver\":{},\"driverInfo\":{}}},\"gl\":{},\"msaa\":{},\"aniso\":{},\"w\":{},\"h\":{},\"rawW\":{},\"rawH\":{},\"scale\":{},\"fpsMode\":{},\"menuOpen\":{},\"track\":{},\"mode\":{},\"fps\":{:.1},\"pacerHz\":{},\"displayHz\":{},\"displayPeriodMs\":{:.3},\"rpf\":{},\"rafTs\":{},\"workMs\":{:.2},\"rendered\":{},\"skipped\":{},\"clock\":{{\"stalls\":{},\"reanchors\":{},\"switches\":{},\"dups\":{},\"multi\":{}}},\"maxStepUs\":{},\"maxAcqUs\":{},\"maxRenUs\":{},\"maxPresUs\":{},\"maxPumpUs\":{},\"resizes\":{},\"outdated\":{},\"timeouts\":{},\"net\":{{\"ws\":{},\"rttMs\":{},\"syncHz\":{}}}}}",
+                "{{\"backend\":{},\"adapter\":{{\"name\":{},\"type\":{},\"driver\":{},\"driverInfo\":{}}},\"gl\":{},\"msaa\":{},\"aniso\":{},\"vram\":{{\"texMb\":{:.1},\"texCount\":{},\"rtMb\":{:.1},\"compose\":{}}},\"w\":{},\"h\":{},\"rawW\":{},\"rawH\":{},\"scale\":{},\"fpsMode\":{},\"menuOpen\":{},\"track\":{},\"mode\":{},\"fps\":{:.1},\"pacerHz\":{},\"displayHz\":{},\"displayPeriodMs\":{:.3},\"rpf\":{},\"rafTs\":{},\"workMs\":{:.2},\"rendered\":{},\"skipped\":{},\"clock\":{{\"stalls\":{},\"reanchors\":{},\"switches\":{},\"dups\":{},\"multi\":{}}},\"maxStepUs\":{},\"maxAcqUs\":{},\"maxRenUs\":{},\"maxPresUs\":{},\"maxPumpUs\":{},\"resizes\":{},\"outdated\":{},\"timeouts\":{},\"net\":{{\"ws\":{},\"rttMs\":{},\"syncHz\":{}}}}}",
                 json_escape(t.backend),
                 json_escape(&t.adapter_name),
                 json_escape(t.adapter_type),
@@ -966,6 +1049,10 @@ mod wasm_app {
                 gl_field,
                 t.msaa,
                 t.aniso,
+                tex.bytes as f64 / MB,
+                tex.textures,
+                rt_mb,
+                if t.compose { "true" } else { "false" },
                 t.w,
                 t.h,
                 t.raw_w,
@@ -3011,7 +3098,7 @@ mod wasm_app {
             is_intel_gpu,
             max_msaa,
         );
-        let gpu = KrGpu::from_adapter_async_with_quality(
+        let mut gpu = KrGpu::from_adapter_async_with_quality(
             &adapter,
             target_format,
             false,
@@ -3019,6 +3106,16 @@ mod wasm_app {
             max_aniso,
         )
         .await?;
+        // Chrome's WebGPU canvas texture on dual-GPU (Intel UHD + AMD Radeon Pro) Macs is a
+        // compositor-shared IOSurface: blending straight into it runs several times slower than
+        // into private VRAM. Compose offscreen and blit once per frame there.
+        gpu.offscreen_compose = super::resolve_web_offscreen_compose(
+            REQUESTED_OFFSCREEN_COMPOSE.with(|c| c.get()),
+            backend_name == "WebGPU",
+            is_macos,
+            is_amd_gpu,
+            is_intel_gpu,
+        );
         gpu.device.on_uncaptured_error(Arc::new(|err| {
             web_sys::console::error_1(&JsValue::from_str(&format!("kr-web GPU uncaptured error: {err}")));
         }));
@@ -4688,7 +4785,18 @@ mod wasm_app {
                 (since_last_frame_ms.clamp(0.5, 100.0) * 1000.0).round() as u64
             } else {
                 let tick = self.display_clock.tick(ts_ms);
-                if let Some(cap_ms) = self.fps_mode.effective_cap_period_ms(self.backend_name) {
+                // Lobby/garage/podium screens are 2D UI + small 3D previews: in automatic modes
+                // they never need more than 60 FPS, avoiding unnecessary GPU load/heat on 120 Hz
+                // ProMotion displays before a race starts.
+                let menu_like = self
+                    .session
+                    .as_ref()
+                    .is_none_or(|s| s.menu.open || s.is_award_podium_open());
+                let mut cap_ms = self.fps_mode.effective_cap_period_ms(self.backend_name);
+                if self.fps_mode.is_auto() && cap_ms.is_none() && menu_like {
+                    cap_ms = Some(1000.0 / 60.0);
+                }
+                if let Some(cap_ms) = cap_ms {
                     refreshes_per_frame = self.display_clock.refreshes_per_frame(cap_ms);
                 }
                 let Some(paced_us) = self.frame_divider.frame_due(tick, refreshes_per_frame) else {
@@ -4944,11 +5052,16 @@ mod wasm_app {
                     t.render_scale = self.render_scale.as_str();
                     t.fps_mode = self.fps_mode.as_str();
                     t.menu_open = sess.menu.open;
-                    t.track_id = if sess.menu.open {
-                        sess.menu.current_track_id().to_string()
+                    // Reuse the telemetry String instead of allocating a fresh copy every frame.
+                    let cur_track: &str = if sess.menu.open {
+                        sess.menu.current_track_id()
                     } else {
-                        sess.world.config.track_id.clone()
+                        &sess.world.config.track_id
                     };
+                    if t.track_id != cur_track {
+                        t.track_id.clear();
+                        t.track_id.push_str(cur_track);
+                    }
                     t.game_mode = mode_to_key(sess.world.config.mode);
                     t.fps = sess.live_fps;
                     t.pacer_hz = if self.fps_mode == FpsMode::Unlocked {
@@ -4956,6 +5069,9 @@ mod wasm_app {
                     } else {
                         self.display_clock.target_hz(refreshes_per_frame)
                     };
+                    // Report whether offscreen VRAM composition is actually active for the current
+                    // frame: menus always compose when enabled, whereas 3D scenes only compose at 1x MSAA.
+                    t.compose = gpu.offscreen_compose && (sess.menu.open || gpu.msaa_samples <= 1);
                     t.display_hz = self.display_clock.display_hz();
                     t.display_period_ms = self.display_clock.period_ms().unwrap_or(0.0);
                     t.rpf = refreshes_per_frame;
