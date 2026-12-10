@@ -1650,7 +1650,8 @@ impl App {
         if tid.eq_ignore_ascii_case("random") || tid.is_empty() {
             return;
         }
-        let key = (tid.to_string(), sess.menu.speed_type);
+        let speed_canon = kr_store::canonical_speed_type(sess.menu.speed_type);
+        let key = (tid.to_string(), speed_canon);
         if self.last_lb_key.as_ref() == Some(&key) {
             return;
         }
@@ -1663,7 +1664,7 @@ impl App {
     }
 
     fn maybe_submit_finished_run(&mut self) {
-        let (Some(online), Some(sess)) = (&self.online, &self.session) else {
+        let (Some(online), Some(sess)) = (&self.online, &mut self.session) else {
             return;
         };
         let Some(ref token) = online.token else {
@@ -1678,7 +1679,17 @@ impl App {
         self.submitted_finish_seq = self.race_seq;
         let rank = sess.world.rank_of(0).clamp(1, 8) as u8;
         let track_id = sess.world.config.track_id.clone();
-        let speed_type = sess.world.config.speed_type;
+        let speed_type = kr_store::canonical_speed_type(sess.world.config.speed_type);
+        let ghost_b64 = if sess.world.mission.is_none() && !sess.world.config.mode.is_item_mode() {
+            sess.world
+                .pending_finished_ghost
+                .take()
+                .and_then(|gt| gt.encode_compressed().ok())
+                .map(|blob| kr_store::base64_encode(&blob))
+        } else {
+            let _ = sess.world.pending_finished_ghost.take();
+            None
+        };
         online.send(OnlineCmd::SubmitRun {
             token: token.clone(),
             track_id: track_id.clone(),
@@ -1695,6 +1706,7 @@ impl App {
             finish_time_ms: finish_ms,
             lap_splits_ms: sess.world.lap_splits_ms.clone(),
             rank,
+            ghost_b64,
         });
         // Invalidate cached leaderboard so returning to Room shows the updated PB/ranking.
         self.last_lb_key = None;
@@ -1900,7 +1912,22 @@ impl App {
                         return;
                     }
                 }
-                let cfg = sess.menu.to_race_config();
+                let mut cfg = sess.menu.to_race_config();
+                if cfg.mission.is_none()
+                    && !cfg.mode.is_item_mode()
+                    && cfg.remote_racers.is_empty()
+                {
+                    if let (Some(online), Some(target)) =
+                        (&self.online, sess.menu.shadow_mode.api_target())
+                    {
+                        if let Some(gt) =
+                            online.fetch_track_ghost_sync(&cfg.track_id, cfg.speed_type, target)
+                        {
+                            cfg.ghost_is_server_record = target == "wr";
+                            cfg.ghost_track = Some(gt);
+                        }
+                    }
+                }
                 let aspect = sess.camera.aspect;
                 match sess.reload_race(gpu, cfg, aspect) {
                     Ok(()) => {
@@ -1940,7 +1967,31 @@ impl App {
                         return;
                     }
                 }
-                let cfg = sess.world.config.clone();
+                let mut cfg = sess.world.config.clone();
+                if cfg.mission.is_none() {
+                    let canon_speed = kr_store::canonical_speed_type(cfg.speed_type);
+                    cfg.speed_type = canon_speed;
+                    cfg.db_best_time_ms = sess
+                        .menu
+                        .profile
+                        .as_ref()
+                        .and_then(|p| p.best_for_track(&cfg.track_id, canon_speed))
+                        .map(|r| r.best_time_ms);
+                    cfg.ghost_track = None;
+                    cfg.ghost_is_server_record = false;
+                    if !cfg.mode.is_item_mode() && cfg.remote_racers.is_empty() {
+                        if let (Some(online), Some(target)) =
+                            (&self.online, sess.menu.shadow_mode.api_target())
+                        {
+                            if let Some(gt) =
+                                online.fetch_track_ghost_sync(&cfg.track_id, canon_speed, target)
+                            {
+                                cfg.ghost_is_server_record = target == "wr";
+                                cfg.ghost_track = Some(gt);
+                            }
+                        }
+                    }
+                }
                 let aspect = sess.camera.aspect;
                 match sess.reload_race(gpu, cfg, aspect) {
                     Ok(()) => {

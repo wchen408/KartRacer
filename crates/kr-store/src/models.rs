@@ -6,6 +6,24 @@ use std::fmt::Write as _;
 /// Authentic starting Lucci for new rider accounts (0 Lucci, 0 RP — earn Lucci & RP by racing).
 pub const STARTER_LUCCI: u32 = 0;
 
+/// Canonical KartRider speed channels matching `Launcher.exe` (`FUN_00414d60`):
+/// - `0` (alias `1`): S1 / 初级频道 (Rookie)
+/// - `3` (alias `4`): S2 / L2 高速 (Fast)
+/// - `5` (alias `2`): S3 / L1 极速 (Pro)
+pub const SPEED_CHANNEL_ROOKIE: u8 = 0;
+pub const SPEED_CHANNEL_L2: u8 = 3;
+pub const SPEED_CHANNEL_L1: u8 = 5;
+
+/// Normalizes any raw `speed_type` (`0..=5`) into its canonical speed channel (`0`, `3`, or `5`).
+#[inline]
+pub const fn canonical_speed_type(speed_type: u8) -> u8 {
+    match speed_type {
+        0 | 1 => SPEED_CHANNEL_ROOKIE,
+        3 | 4 => SPEED_CHANNEL_L2,
+        _ => SPEED_CHANNEL_L1,
+    }
+}
+
 /// Authentic PopKart / KartRider glove rank derived from cumulative RP (`etc/level/leveltable@cn.xml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GloveRank {
@@ -268,16 +286,17 @@ impl PlayerProfile {
                 .any(|c| c.eq_ignore_ascii_case(&lower))
     }
 
+    /// Strictly level-aware personal best lookup: matches ONLY records belonging to the same
+    /// canonical speed channel (`Rookie=0`, `L2=3`, `L1=5`) and never falls back across levels.
     pub fn best_for_track(&self, track_id: &str, speed_type: u8) -> Option<&PlayerTrackBest> {
+        let canon = canonical_speed_type(speed_type);
         self.records
             .iter()
-            .find(|r| r.track_id.eq_ignore_ascii_case(track_id) && r.speed_type == speed_type)
-            .or_else(|| {
-                self.records
-                    .iter()
-                    .filter(|r| r.track_id.eq_ignore_ascii_case(track_id))
-                    .min_by_key(|r| r.best_time_ms)
+            .filter(|r| {
+                r.track_id.eq_ignore_ascii_case(track_id)
+                    && canonical_speed_type(r.speed_type) == canon
             })
+            .min_by_key(|r| r.best_time_ms)
     }
 
     pub fn to_json(&self) -> String {

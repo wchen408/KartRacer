@@ -4590,4 +4590,158 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn eight_player_start_grid_aligns_all_racers_on_single_line_and_rejects_mismatched_ghost_level() {
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data dir");
+
+        for track_id in ["village_R01", "ice_R01", "castle_I01", "northeu_R01"] {
+            let mut remotes_host = Vec::new();
+            for s in 1..8u8 {
+                remotes_host.push(RemoteKartConfig {
+                    slot: s,
+                    name: format!("P{s}"),
+                    team: if s % 2 == 0 { TeamId::Red } else { TeamId::Blue },
+                    kart_id: 0,
+                    kart_folder: "practice0".into(),
+                    char_name: "dao".into(),
+                });
+            }
+            let world_host = RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: track_id.into(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: 5,
+                    kart_id: 0,
+                    ai_count: 0,
+                    skip_countdown: true,
+                    local_slot: 0,
+                    player_name: "P0".into(),
+                    remote_racers: remotes_host,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("spawn 8p host on {track_id}: {e}"));
+
+            let mut positions = Vec::with_capacity(8);
+            positions.push((0usize, world_host.player.pos));
+            for rk in &world_host.remote_karts {
+                positions.push((rk.slot as usize, rk.net.pos));
+            }
+            assert_eq!(positions.len(), 8);
+
+            let fwd = world_host.start_pose.forward;
+            let right = world_host.start_pose.right;
+            let origin = world_host.start_pose.pos;
+            for &(slot, p) in &positions {
+                let along_fwd = (p - origin).dot(fwd);
+                assert!(
+                    along_fwd.abs() < 0.05,
+                    "{track_id} slot {slot}: all 8 racers must start on the SAME line (back=0), got along_fwd={along_fwd:+.3}m"
+                );
+            }
+            // Verify zero Frame-0 overlap across all 28 pairs of racers.
+            let mut lats: Vec<f32> = positions.iter().map(|&(_, p)| (p - origin).dot(right)).collect();
+            lats.sort_by(|a, b| a.total_cmp(b));
+            for w in lats.windows(2) {
+                let gap = w[1] - w[0];
+                assert!(
+                    gap >= 1.68,
+                    "{track_id}: adjacent start-line karts must stay separated (>=1.68m), got {gap:.3}m (lats={lats:?})"
+                );
+            }
+
+            // Guest in slot 7 must compute identical world positions for slot 0 & slot 7!
+            let mut remotes_guest = Vec::new();
+            for s in 0..7u8 {
+                remotes_guest.push(RemoteKartConfig {
+                    slot: s,
+                    name: format!("P{s}"),
+                    team: if s % 2 == 0 { TeamId::Red } else { TeamId::Blue },
+                    kart_id: 0,
+                    kart_folder: "practice0".into(),
+                    char_name: "dao".into(),
+                });
+            }
+            let world_guest = RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: track_id.into(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: 5,
+                    kart_id: 0,
+                    ai_count: 0,
+                    skip_countdown: true,
+                    local_slot: 7,
+                    player_name: "P7".into(),
+                    remote_racers: remotes_guest,
+                    ..Default::default()
+                },
+            )
+            .expect("spawn 8p guest");
+            let host_p7 = world_host
+                .remote_karts
+                .iter()
+                .find(|r| r.slot == 7)
+                .unwrap()
+                .net
+                .pos;
+            assert!(
+                (host_p7 - world_guest.player.pos).length() < 0.01,
+                "{track_id}: host & guest must agree on slot 7 start pos"
+            );
+        }
+
+        // Verify mismatched-level ghost (L1 ghost in an L2 race) is rejected while matching L2 activates!
+        let l1_ghost = kr_store::GhostTrack {
+            track_id: "village_R01".into(),
+            speed_type: 5,
+            kart_id: 0,
+            kart_folder: "practice0".into(),
+            char_name: "dao".into(),
+            rider_name: "L1Pro".into(),
+            finish_time_ms: 75_000,
+            samples: vec![kr_store::GhostSample {
+                t_ms: 0,
+                pos: [0.0, 0.0, 0.0],
+                quat: [0.0, 0.0, 0.0, 1.0],
+                speed_kmh: 0.0,
+                steer: 0.0,
+                flags: kr_store::GHOST_FLAG_GROUNDED,
+                lap: 1,
+            }],
+        };
+        let world_l2_mismatch = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3, // L2
+                ghost_track: Some(l1_ghost.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("spawn L2");
+        assert!(
+            world_l2_mismatch.active_ghost.is_none(),
+            "L1 ghost must NOT activate in an L2 race"
+        );
+
+        let world_l1_match = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 5, // L1
+                ghost_track: Some(l1_ghost),
+                ..Default::default()
+            },
+        )
+        .expect("spawn L1");
+        assert!(
+            world_l1_match.active_ghost.is_some(),
+            "L1 ghost must activate in an L1 race"
+        );
+    }
 }

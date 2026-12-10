@@ -831,15 +831,68 @@ impl RaceWorld {
             spec.apply_override(ov);
         }
 
-        let mut player = GoPlayKart::new(spec);
-        let player_start = grid_slot_pose(&start_pose, config.local_slot as usize, Some(&track));
-        player.spawn_at(&player_start, Some(&track));
+        let mission_rivals = config
+            .mission
+            .as_ref()
+            .map(|m| m.rivals.clone())
+            .unwrap_or_default();
 
+        // Precompute the complete sorted list of active starting-line grid slots BEFORE spawning
+        // any racer so all 1..=8 racers line up symmetrically on the EXACT same starting line
+        // (`back = 0.0`) with deterministic identical positions across all multiplayer peers!
         let mut used_slots = vec![config.local_slot as usize];
-        let mut remote_karts = Vec::with_capacity(config.remote_racers.len());
         for rc in &config.remote_racers {
             used_slots.push(rc.slot as usize);
-            let slot_pose = grid_slot_pose(&start_pose, rc.slot as usize, Some(&track));
+        }
+        let mut ai_assigned_slots: Vec<usize> = Vec::new();
+        let mut next_grid_slot = 0usize;
+        if !mission_rivals.is_empty() {
+            for mr in &mission_rivals {
+                let starts_on_grid =
+                    !mr.is_target_dummy && mr.start_lead_m <= 0.5 && mr.dummy_name.is_none();
+                if starts_on_grid {
+                    while used_slots.contains(&next_grid_slot) {
+                        next_grid_slot += 1;
+                    }
+                    used_slots.push(next_grid_slot);
+                    ai_assigned_slots.push(next_grid_slot);
+                } else {
+                    ai_assigned_slots.push(usize::MAX);
+                }
+            }
+        } else {
+            for _ in 0..config.ai_count {
+                while used_slots.contains(&next_grid_slot) {
+                    next_grid_slot += 1;
+                }
+                used_slots.push(next_grid_slot);
+                ai_assigned_slots.push(next_grid_slot);
+            }
+        }
+        let mut active_grid_slots = used_slots.clone();
+        active_grid_slots.sort_unstable();
+        active_grid_slots.dedup();
+        let start_corridor = probe_start_line_corridor(&start_pose, &track);
+
+        let mut player = GoPlayKart::new(spec);
+        let player_start = grid_slot_pose(
+            &start_pose,
+            config.local_slot as usize,
+            &active_grid_slots,
+            start_corridor,
+            Some(&track),
+        );
+        player.spawn_at(&player_start, Some(&track));
+
+        let mut remote_karts = Vec::with_capacity(config.remote_racers.len());
+        for rc in &config.remote_racers {
+            let slot_pose = grid_slot_pose(
+                &start_pose,
+                rc.slot as usize,
+                &active_grid_slots,
+                start_corridor,
+                Some(&track),
+            );
             remote_karts.push(RemoteKart::spawn_at(rc, &slot_pose, &course));
         }
 
@@ -852,20 +905,21 @@ impl RaceWorld {
         for rc in &config.remote_racers {
             team_counts[rc.team.index()] += 1;
         }
-        let mut next_grid_slot = 0usize;
-        let mission_rivals = config
-            .mission
-            .as_ref()
-            .map(|m| m.rivals.clone())
-            .unwrap_or_default();
 
         if !mission_rivals.is_empty() {
             for (i, mr) in mission_rivals.iter().enumerate() {
-                while used_slots.contains(&next_grid_slot) {
-                    next_grid_slot += 1;
-                }
-                used_slots.push(next_grid_slot);
-                let slot_pose = grid_slot_pose(&start_pose, next_grid_slot, Some(&track));
+                let slot_idx = ai_assigned_slots[i];
+                let slot_pose = if slot_idx == usize::MAX {
+                    start_pose.clone()
+                } else {
+                    grid_slot_pose(
+                        &start_pose,
+                        slot_idx,
+                        &active_grid_slots,
+                        start_corridor,
+                        Some(&track),
+                    )
+                };
                 // Map mission `difficulty_pt` (`0..=200`) cleanly to AI cruise speed (`26..=62 m/s`).
                 let speed_ms = if mr.is_target_dummy {
                     0.0
@@ -936,11 +990,14 @@ impl RaceWorld {
             }
         } else {
             for i in 0..config.ai_count {
-                while used_slots.contains(&next_grid_slot) {
-                    next_grid_slot += 1;
-                }
-                used_slots.push(next_grid_slot);
-                let slot_pose = grid_slot_pose(&start_pose, next_grid_slot, Some(&track));
+                let slot_idx = ai_assigned_slots[i];
+                let slot_pose = grid_slot_pose(
+                    &start_pose,
+                    slot_idx,
+                    &active_grid_slots,
+                    start_corridor,
+                    Some(&track),
+                );
                 let name = ai_names.get(i).copied().unwrap_or("Bot");
                 let mut ai = AiKart::spawn_at(
                     ai_base + i,
@@ -1007,8 +1064,12 @@ impl RaceWorld {
         let total = 1 + remote_karts.len() + ai_karts.len();
         let prog = KartCourseProgress::at_start(&course);
 
-        let active_ghost = config.ghost_track.clone();
-        let ghost_is_server_record = config.ghost_is_server_record;
+        let canon_speed = kr_store::canonical_speed_type(config.speed_type);
+        let active_ghost = config.ghost_track.clone().filter(|gt| {
+            gt.track_id.eq_ignore_ascii_case(&config.track_id)
+                && kr_store::canonical_speed_type(gt.speed_type) == canon_speed
+        });
+        let ghost_is_server_record = active_ghost.is_some() && config.ghost_is_server_record;
         let ghost_pose = active_ghost.as_ref().and_then(|g| g.sample_at(0));
 
         // Precompute per-section minimum drivable (non-Reset) road Z once at load time so
@@ -2136,7 +2197,7 @@ impl RaceWorld {
                     .unwrap_or_else(|| "practice0".to_string());
                 self.pending_finished_ghost = Some(kr_store::GhostTrack {
                     track_id: self.config.track_id.clone(),
-                    speed_type: self.config.speed_type,
+                    speed_type: kr_store::canonical_speed_type(self.config.speed_type),
                     kart_id: self.config.kart_id,
                     kart_folder,
                     char_name: self.config.char_name.clone(),
@@ -5893,39 +5954,125 @@ fn pose_from_pos_dir_up(
     }
 }
 
-/// Compute starting grid slot pose matching `GoCourse` (`0x779cd0`):
-/// Compact staggered KartRider starting grid (`±2.1 m` width across 3 tidy rows) so all 8 karts
-/// fit squarely inside narrow tracks with zero wall clipping, zero Frame-0 overlap, and slot 0
-/// anchored at exact `(0.0, 0.0)`.
+/// Probes the safe drivable lateral corridor `[min_lat, max_lat]` at `base.pos` along `±base.right`
+/// so a single-row 8-kart starting line fits cleanly between guardrails with zero wall clipping.
+fn probe_start_line_corridor(base: &StartPose, track: &TrackCollisionWorld) -> (f32, f32) {
+    let mut scratch = Vec::new();
+    let base_z = track
+        .raycast_road_only_fast(
+            base.pos + Vec3::Z * 10.0,
+            Vec3::NEG_Z * 100.0,
+            false,
+            &mut scratch,
+        )
+        .map(|h| h.point.z)
+        .unwrap_or(base.pos.z);
+    let probe_origin = Vec3::new(base.pos.x, base.pos.y, base_z + 0.65);
+    const MAX_PROBE: f32 = 12.0;
+    const KART_WALL_MARGIN: f32 = 1.05;
+
+    let measure_side = |dir: Vec3, scratch: &mut Vec<usize>| -> f32 {
+        let wall_limit = track
+            .raycast_lateral_wall_dist(probe_origin, dir, MAX_PROBE, scratch)
+            .map(|d| (d - KART_WALL_MARGIN).max(0.0))
+            .unwrap_or(MAX_PROBE);
+        let mut safe_road = 0.0f32;
+        let mut dist = 0.5f32;
+        while dist <= wall_limit + 1e-3 {
+            let p = base.pos + dir * dist;
+            if let Some(hit) = track.raycast_road_only_fast(
+                Vec3::new(p.x, p.y, base_z + 6.0),
+                Vec3::NEG_Z * 16.0,
+                false,
+                scratch,
+            ) && (hit.point.z - base_z).abs() <= 2.5
+            {
+                safe_road = dist;
+                dist += 0.5;
+            } else {
+                break;
+            }
+        }
+        (safe_road - 0.5).max(0.0).min(wall_limit)
+    };
+
+    let right_clear = measure_side(base.right, &mut scratch);
+    let left_clear = measure_side(-base.right, &mut scratch);
+    (-left_clear, right_clear)
+}
+
+/// Compute authentic single-row KartRider starting line pose matching `GoCourse` (`0x779cd0`):
+/// ALL `1..=8` racers start abreast on the EXACT same starting line (`back = 0.0`), symmetrically
+/// centered across the probed drivable road corridor with zero wall clipping and zero Frame-0 overlap.
 fn grid_slot_pose(
     base: &StartPose,
     slot_idx: usize,
+    active_slots: &[usize],
+    corridor: (f32, f32),
     track: Option<&TrackCollisionWorld>,
 ) -> StartPose {
-    const SLOTS: [(f32, f32); 8] = [
-        (0.0, 0.0),
-        (2.1, 0.0),
-        (-2.1, 0.0),
-        (2.1, -3.8),
-        (-2.1, -3.8),
-        (2.1, -7.4),
-        (-2.1, -7.4),
-        (0.0, -11.0),
-    ];
-    let (lateral, back) = if slot_idx < SLOTS.len() {
-        SLOTS[slot_idx]
+    let n = active_slots.len().max(1);
+    let rank = active_slots
+        .iter()
+        .position(|&s| s == slot_idx)
+        .unwrap_or(slot_idx);
+    const IDEAL_STEP: f32 = 2.0;
+    const MIN_STEP: f32 = 1.70; // > 2 * OBB half-width (1.656 m) -> zero Frame-0 kart overlap
+
+    let lateral = if n <= 1 {
+        0.0
     } else {
-        let row = (slot_idx / 3) as f32;
-        let col = match slot_idx % 3 {
-            0 => 0.0,
-            1 => 2.1,
-            _ => -2.1,
+        let (min_lat, max_lat) = corridor;
+        let usable_w = (max_lat - min_lat).max(0.0);
+        let step = if usable_w >= 2.0 {
+            (usable_w / (n - 1) as f32).clamp(MIN_STEP, IDEAL_STEP)
+        } else {
+            IDEAL_STEP
         };
-        (col, -row * 3.8)
+        let half_span = 0.5 * (n - 1) as f32 * step;
+        let center = if usable_w >= half_span * 2.0 {
+            0.0f32.clamp(min_lat + half_span, max_lat - half_span)
+        } else if usable_w >= 2.0 {
+            0.5 * (min_lat + max_lat)
+        } else {
+            0.0
+        };
+        // Symmetric center-outward single-row ordering (`back = 0.0` for every slot):
+        // - Odd  N (1,3,5,7): [0, +1, -1, +2, -2, +3, -3] * step
+        // - Even N (2,4,6,8): [-0.5, +0.5, -1.5, +1.5, -2.5, +2.5, -3.5, +3.5] * step
+        let unit_off = if n % 2 == 1 {
+            if rank == 0 {
+                0.0
+            } else {
+                let mag = ((rank + 1) / 2) as f32;
+                if rank % 2 == 1 { mag } else { -mag }
+            }
+        } else {
+            let mag = (rank / 2) as f32 + 0.5;
+            if rank % 2 == 0 { -mag } else { mag }
+        };
+        center + unit_off * step
     };
-    let mut pos = base.pos + base.right * lateral + base.forward * back;
+
+    let mut pos = base.pos + base.right * lateral;
     if let Some(t) = track {
-        if let Some(hit) = t.raycast_track(pos + Vec3::Z * 10.0, Vec3::NEG_Z * 100.0, false) {
+        let mut scratch = Vec::new();
+        if let Some(hit) = t
+            .raycast_road_only_fast(
+                pos + Vec3::Z * 10.0,
+                Vec3::NEG_Z * 100.0,
+                false,
+                &mut scratch,
+            )
+            .or_else(|| {
+                t.raycast_track_fast(
+                    pos + Vec3::Z * 10.0,
+                    Vec3::NEG_Z * 100.0,
+                    false,
+                    &mut scratch,
+                )
+            })
+        {
             pos = hit.point;
         }
     }

@@ -1570,9 +1570,11 @@ async fn dispatch_api(
         }
         if let Some(track_id) = rest.strip_suffix("/leaderboard") {
             if matches!(req.method, Method::Get | Method::Head) {
-                let speed = query_param(query, "speed")
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(3);
+                let speed = canonical_speed_type(
+                    query_param(query, "speed")
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(SPEED_CHANNEL_ROOKIE),
+                );
                 let tok = bearer_token(req).map(str::to_string);
                 let tid = track_id.to_string();
                 let st = Arc::clone(store);
@@ -1589,9 +1591,11 @@ async fn dispatch_api(
         }
         if let Some(track_id) = rest.strip_suffix("/ghost") {
             if matches!(req.method, Method::Get | Method::Head) {
-                let speed = query_param(query, "speed")
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .unwrap_or(3);
+                let speed = canonical_speed_type(
+                    query_param(query, "speed")
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(SPEED_CHANNEL_ROOKIE),
+                );
                 let target = query_param(query, "target").unwrap_or("pb").to_string();
                 let tok = bearer_token(req).map(str::to_string);
                 let tid = track_id.to_string();

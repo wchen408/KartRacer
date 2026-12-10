@@ -3387,7 +3387,15 @@ mod wasm_app {
                             false
                         });
                         if !sent_net {
-                            solo_launch_cfg = Some(sess.world.config.clone());
+                            let mut retry_cfg = sess.world.config.clone();
+                            if retry_cfg.mission.is_none() {
+                                retry_cfg.speed_type =
+                                    kr_store::canonical_speed_type(retry_cfg.speed_type);
+                                retry_cfg.ghost_track = None;
+                                retry_cfg.ghost_is_server_record = false;
+                                retry_cfg.db_best_time_ms = None;
+                            }
+                            solo_launch_cfg = Some(retry_cfg);
                         }
                     }
                     MenuAction::RaceReturnToRoom => {
@@ -4094,15 +4102,30 @@ mod wasm_app {
             let Some(sess) = &mut self.session else {
                 return;
             };
-            // Attach persistent DB Personal Best so the in-race `BEST` HUD reflects your real record!
+            // Attach persistent DB Personal Best strictly for this `(track_id, speed_type)` level
+            // so L1/L2/Rookie records never bleed across speed channels!
+            let canon_speed = kr_store::canonical_speed_type(cfg.speed_type);
+            if cfg.mission.is_none() {
+                cfg.speed_type = canon_speed;
+            }
             if cfg.db_best_time_ms.is_none() && cfg.mission.is_none() {
                 cfg.db_best_time_ms = sess
                     .menu
                     .profile
                     .as_ref()
-                    .and_then(|p| p.best_for_track(&cfg.track_id, cfg.speed_type))
+                    .and_then(|p| p.best_for_track(&cfg.track_id, canon_speed))
                     .map(|r| r.best_time_ms)
-                    .or_else(|| sess.menu.current_track_pb_ms());
+                    .or_else(|| {
+                        sess.menu
+                            .active_leaderboard
+                            .as_ref()
+                            .filter(|lb| {
+                                lb.track_id.eq_ignore_ascii_case(&cfg.track_id)
+                                    && kr_store::canonical_speed_type(lb.speed_type) == canon_speed
+                            })
+                            .and_then(|lb| lb.personal_best.as_ref())
+                            .map(|pb| pb.best_time_ms)
+                    });
             }
 
             let mode_label = if let Some(ref m) = cfg.mission {
@@ -4225,21 +4248,30 @@ mod wasm_app {
                 let mut missing_all = missing;
                 if let Some(target) = shadow_target {
                     if let Some(gt) =
-                        js_fetch_track_ghost(cfg.track_id.clone(), cfg.speed_type, target).await
+                        js_fetch_track_ghost(cfg.track_id.clone(), canon_speed, target).await
                     {
-                        let g_pack = format!("character_{}.rho", gt.char_name.to_ascii_lowercase());
-                        if let Some(real_name) = vfs_manifest_archives
-                            .iter()
-                            .find(|f| f.eq_ignore_ascii_case(&g_pack))
+                        if gt.track_id.eq_ignore_ascii_case(&cfg.track_id)
+                            && kr_store::canonical_speed_type(gt.speed_type) == canon_speed
                         {
-                            if !already_has_pack.iter().any(|x| x.eq_ignore_ascii_case(real_name))
-                                && !missing_all.iter().any(|x| x.eq_ignore_ascii_case(real_name))
+                            let g_pack =
+                                format!("character_{}.rho", gt.char_name.to_ascii_lowercase());
+                            if let Some(real_name) = vfs_manifest_archives
+                                .iter()
+                                .find(|f| f.eq_ignore_ascii_case(&g_pack))
                             {
-                                missing_all.push(real_name.clone());
+                                if !already_has_pack
+                                    .iter()
+                                    .any(|x| x.eq_ignore_ascii_case(real_name))
+                                    && !missing_all
+                                        .iter()
+                                        .any(|x| x.eq_ignore_ascii_case(real_name))
+                                {
+                                    missing_all.push(real_name.clone());
+                                }
                             }
+                            cfg.ghost_is_server_record = target == "wr";
+                            cfg.ghost_track = Some(gt);
                         }
-                        cfg.ghost_is_server_record = target == "wr";
-                        cfg.ghost_track = Some(gt);
                     }
                 }
                 if missing_all.is_empty() {
@@ -5155,6 +5187,7 @@ mod wasm_app {
                     emit_status(&self.on_status, "session_blocked", &reason);
                 }
                 WebEvent::ProfileUpdated(prof) => {
+                    let mut lb_sync_json: Option<String> = None;
                     if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                         sess.menu.apply_profile(prof);
                         sess.menu.status_error = None;
@@ -5164,7 +5197,18 @@ mod wasm_app {
                             "ui.notice.profile_synced",
                             &[("lucci", &lucci_s)],
                         ));
+                        let tid = sess.menu.current_track_id();
+                        if !tid.is_empty() && !tid.eq_ignore_ascii_case("random") {
+                            lb_sync_json = Some(format!(
+                                "{{\"trackId\":{},\"speedType\":{}}}",
+                                json_escape(tid),
+                                kr_store::canonical_speed_type(sess.menu.speed_type)
+                            ));
+                        }
                         sess.ensure_menu_preview(gpu);
+                    }
+                    if let Some(j) = lb_sync_json {
+                        emit_status(&self.on_status, "track_selected", &j);
                     }
                     self.ensure_menu_char_packs();
                     self.ensure_menu_track_previews();

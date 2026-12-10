@@ -156,6 +156,7 @@ pub fn wrap_tls(host: &str, stream: TcpStream) -> io::Result<StreamOwned<ClientC
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
+    pub body_bytes: Vec<u8>,
 }
 
 /// Performs a blocking HTTP/1.1 or HTTPS GET/POST request with optional Bearer token & JSON body.
@@ -255,7 +256,11 @@ pub fn http_request(
             raw_body.to_vec()
         };
         let body = String::from_utf8_lossy(&body_bytes).into_owned();
-        return Ok(HttpResponse { status, body });
+        return Ok(HttpResponse {
+            status,
+            body,
+            body_bytes,
+        });
     }
     Err(io::Error::new(ErrorKind::Other, "too many HTTP redirects"))
 }

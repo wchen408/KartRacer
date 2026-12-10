@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::models::{
     LicenseCompleteResp, LicenseProgressRow, PlayerProfile, PlayerTrackBest, RaceRunRecord,
     STARTER_CHARS, STARTER_KART_IDS, STARTER_LUCCI, StoryCompleteResp, StoryProgressRow,
-    SubmitRunReq, SubmitRunResp, TrackLeaderboard, TrackLeaderboardEntry, char_shop_price,
-    compute_race_rewards, kart_shop_price,
+    SubmitRunReq, SubmitRunResp, TrackLeaderboard, TrackLeaderboardEntry, canonical_speed_type,
+    char_shop_price, compute_race_rewards, kart_shop_price,
 };
 use crate::{hash_password, sha256, to_hex, verify_password};
 
@@ -548,6 +548,48 @@ impl SqliteStore {
                  COMMIT;",
             )?;
         }
+        // One-time migration: normalize legacy alias speed_type rows (`1->0` Rookie, `4->3` L2,
+        // `2->5` L1) so track records, recent runs, and ghosts are cleanly partitioned by level.
+        let migrated_speed_records = {
+            let mut st = db.prepare(
+                "SELECT val FROM schema_meta WHERE key = 'migrated_canonical_speed_records_v1'",
+            )?;
+            st.step_row()?
+        };
+        if !migrated_speed_records {
+            db.exec("BEGIN IMMEDIATE;")?;
+            let mig_res = (|| -> Result<(), String> {
+                for (alias, canon) in [(1, 0), (4, 3), (2, 5)] {
+                    db.exec(&format!(
+                        "INSERT INTO track_records (player_id, track_id, speed_type, best_time_ms, best_run_id, kart_id, kart_folder, char_name, ghost_blob, updated_at)
+                         SELECT player_id, track_id, {canon}, best_time_ms, best_run_id, kart_id, kart_folder, char_name, ghost_blob, updated_at
+                           FROM track_records WHERE speed_type = {alias}
+                         ON CONFLICT(player_id, track_id, speed_type) DO UPDATE SET
+                           best_time_ms = CASE WHEN excluded.best_time_ms < track_records.best_time_ms THEN excluded.best_time_ms ELSE track_records.best_time_ms END,
+                           best_run_id  = CASE WHEN excluded.best_time_ms < track_records.best_time_ms THEN excluded.best_run_id  ELSE track_records.best_run_id  END,
+                           kart_id      = CASE WHEN excluded.best_time_ms < track_records.best_time_ms THEN excluded.kart_id      ELSE track_records.kart_id      END,
+                           kart_folder  = CASE WHEN excluded.best_time_ms < track_records.best_time_ms THEN excluded.kart_folder  ELSE track_records.kart_folder  END,
+                           char_name    = CASE WHEN excluded.best_time_ms < track_records.best_time_ms THEN excluded.char_name    ELSE track_records.char_name    END,
+                           ghost_blob   = CASE WHEN excluded.best_time_ms < track_records.best_time_ms THEN COALESCE(excluded.ghost_blob, track_records.ghost_blob) ELSE COALESCE(track_records.ghost_blob, excluded.ghost_blob) END,
+                           updated_at   = CASE WHEN excluded.best_time_ms < track_records.best_time_ms THEN excluded.updated_at   ELSE track_records.updated_at   END;
+                         DELETE FROM track_records WHERE speed_type = {alias};
+                         UPDATE race_runs SET speed_type = {canon} WHERE speed_type = {alias};"
+                    ))?;
+                }
+                db.exec(
+                    "INSERT OR REPLACE INTO schema_meta (key, val)
+                     VALUES ('migrated_canonical_speed_records_v1', '1');",
+                )?;
+                Ok(())
+            })();
+            match mig_res {
+                Ok(()) => db.exec("COMMIT;")?,
+                Err(e) => {
+                    let _ = db.exec("ROLLBACK;");
+                    return Err(e);
+                }
+            }
+        }
         Ok(Self {
             db: Mutex::new(db),
             unlock_all,
@@ -965,16 +1007,17 @@ impl PlayerStore for SqliteStore {
             .resolve_player_id_locked(&db, token)?
             .ok_or_else(|| "unauthorized".to_string())?;
         let now = unix_now_secs();
+        let speed_type = canonical_speed_type(req.speed_type);
 
         db.exec("BEGIN IMMEDIATE")?;
         let res = (|| -> Result<(i64, bool, bool, u32, u32), String> {
             let prev_pb: Option<u32> = {
                 let mut st = db.prepare(
-                    "SELECT best_time_ms FROM track_records WHERE player_id = ?1 AND track_id = ?2 AND speed_type = ?3",
+                    "SELECT best_time_ms FROM track_records WHERE player_id = ?1 AND lower(track_id) = lower(?2) AND speed_type = ?3",
                 )?;
                 st.bind_i64(1, pid)?;
                 st.bind_str(2, &track_id)?;
-                st.bind_i64(3, req.speed_type as i64)?;
+                st.bind_i64(3, speed_type as i64)?;
                 if st.step_row()? {
                     Some(st.col_i64(0).max(0) as u32)
                 } else {
@@ -983,10 +1026,10 @@ impl PlayerStore for SqliteStore {
             };
             let prev_wr: Option<u32> = {
                 let mut st = db.prepare(
-                    "SELECT MIN(best_time_ms) FROM track_records WHERE track_id = ?1 AND speed_type = ?2",
+                    "SELECT MIN(best_time_ms) FROM track_records WHERE lower(track_id) = lower(?1) AND speed_type = ?2",
                 )?;
                 st.bind_str(1, &track_id)?;
-                st.bind_i64(2, req.speed_type as i64)?;
+                st.bind_i64(2, speed_type as i64)?;
                 if st.step_row()? {
                     let v = st.col_i64(0);
                     if v > 0 { Some(v as u32) } else { None }
@@ -1017,7 +1060,7 @@ impl PlayerStore for SqliteStore {
             ins.bind_i64(1, pid)?;
             ins.bind_str(2, &track_id)?;
             ins.bind_str(3, &req.mode)?;
-            ins.bind_i64(4, req.speed_type as i64)?;
+            ins.bind_i64(4, speed_type as i64)?;
             ins.bind_i64(5, req.kart_id as i64)?;
             ins.bind_str(6, &req.kart_folder)?;
             ins.bind_str(7, &req.char_name)?;
@@ -1046,7 +1089,7 @@ impl PlayerStore for SqliteStore {
                 )?;
                 up.bind_i64(1, pid)?;
                 up.bind_str(2, &track_id)?;
-                up.bind_i64(3, req.speed_type as i64)?;
+                up.bind_i64(3, speed_type as i64)?;
                 up.bind_i64(4, req.finish_time_ms as i64)?;
                 up.bind_i64(5, run_id)?;
                 up.bind_i64(6, req.kart_id as i64)?;
@@ -1098,6 +1141,7 @@ impl PlayerStore for SqliteStore {
         speed_type: u8,
         limit: usize,
     ) -> Result<TrackLeaderboard, String> {
+        let speed_type = canonical_speed_type(speed_type);
         let db = self.db.lock().map_err(|_| "store lock poisoned".to_string())?;
         let viewer_pid = match viewer_token {
             Some(tok) => self.resolve_player_id_locked(&db, tok)?,
@@ -1169,12 +1213,13 @@ impl PlayerStore for SqliteStore {
                         rr.char_name, rr.finish_time_ms, rr.lap_splits_json, rr.rank, rr.lucci_earned, rr.rp_earned, rr.is_pb, rr.created_at
                  FROM race_runs rr
                  JOIN players p ON p.id = rr.player_id
-                 WHERE rr.player_id = ?1 AND lower(rr.track_id) = lower(?2)
+                 WHERE rr.player_id = ?1 AND lower(rr.track_id) = lower(?2) AND rr.speed_type = ?3
                  ORDER BY rr.created_at DESC, rr.id DESC
                  LIMIT 10",
             )?;
             st.bind_i64(1, pid)?;
             st.bind_str(2, track_id)?;
+            st.bind_i64(3, speed_type as i64)?;
             while st.step_row()? {
                 let splits_raw = st.col_str(9);
                 let lap_splits_ms = splits_raw
@@ -1229,6 +1274,7 @@ impl PlayerStore for SqliteStore {
         speed_type: u8,
         target: &str,
     ) -> Result<Option<(i64, Vec<u8>)>, String> {
+        let speed_type = canonical_speed_type(speed_type);
         let db = self.db.lock().map_err(|_| "store lock poisoned".to_string())?;
         if target.eq_ignore_ascii_case("pb") {
             let Some(tok) = viewer_token else {
@@ -2013,6 +2059,140 @@ mod tests {
         assert_eq!(p_legacy2.equipped_kart_folder, "practice0");
         drop(reopened);
 
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn records_and_ghosts_are_strictly_isolated_per_speed_level() {
+        let mut db_path = std::env::temp_dir();
+        db_path.push(format!("kr_store_level_iso_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&db_path);
+
+        let store = SqliteStore::open(&db_path, true).expect("open store");
+        let racer = store
+            .login_or_register("LevelTester", None)
+            .expect("register");
+
+        let make_ghost = |speed: u8, ms: u32| -> Vec<u8> {
+            GhostTrack {
+                track_id: "village_R01".into(),
+                speed_type: speed,
+                kart_id: 114,
+                kart_folder: "cotton7".into(),
+                char_name: "dao".into(),
+                rider_name: "LevelTester".into(),
+                finish_time_ms: ms,
+                samples: vec![GhostSample {
+                    t_ms: 0,
+                    pos: [1.0, 2.0, 3.0],
+                    quat: [0.0, 0.0, 0.0, 1.0],
+                    speed_kmh: 0.0,
+                    steer: 0.0,
+                    flags: GHOST_FLAG_GROUNDED,
+                    lap: 1,
+                }],
+            }
+            .encode_compressed()
+            .expect("encode ghost")
+        };
+
+        // Submit L1 (`5`, plus alias `2` test) and L2 (`3`), leaving Rookie (`0`) empty!
+        let l1 = store
+            .submit_run(
+                &racer.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed".into(),
+                    speed_type: 5,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                    finish_time_ms: 78_500,
+                    lap_splits_ms: vec![78_500],
+                    rank: 1,
+                    ghost_bytes: Some(make_ghost(5, 78_500)),
+                },
+            )
+            .expect("submit L1");
+        assert!(l1.is_pb);
+
+        let l2 = store
+            .submit_run(
+                &racer.token,
+                SubmitRunReq {
+                    track_id: "village_R01".into(),
+                    mode: "speed".into(),
+                    speed_type: 3,
+                    kart_id: 114,
+                    kart_folder: "cotton7".into(),
+                    char_name: "dao".into(),
+                    finish_time_ms: 86_200,
+                    lap_splits_ms: vec![86_200],
+                    rank: 1,
+                    ghost_bytes: Some(make_ghost(3, 86_200)),
+                },
+            )
+            .expect("submit L2");
+        assert!(l2.is_pb);
+
+        // `best_for_track` must NEVER bleed L1/L2 into Rookie (`0`), and aliases (`2->5`, `4->3`) resolve cleanly!
+        let prof = &l2.profile;
+        assert_eq!(prof.best_for_track("village_R01", 5).unwrap().best_time_ms, 78_500);
+        assert_eq!(prof.best_for_track("village_R01", 2).unwrap().best_time_ms, 78_500);
+        assert_eq!(prof.best_for_track("village_R01", 3).unwrap().best_time_ms, 86_200);
+        assert_eq!(prof.best_for_track("village_R01", 4).unwrap().best_time_ms, 86_200);
+        assert!(
+            prof.best_for_track("village_R01", 0).is_none(),
+            "Rookie must have NO PB when only L1 & L2 were raced"
+        );
+        assert!(prof.best_for_track("village_R01", 1).is_none());
+
+        // Leaderboards (including `recent_runs`) and ghosts are strictly isolated per level!
+        let lb_l1 = store
+            .track_leaderboard(Some(&racer.token), "village_R01", 5, 10)
+            .expect("lb L1");
+        let lb_l2 = store
+            .track_leaderboard(Some(&racer.token), "village_R01", 3, 10)
+            .expect("lb L2");
+        let lb_s1 = store
+            .track_leaderboard(Some(&racer.token), "village_R01", 0, 10)
+            .expect("lb S1");
+        assert_eq!(lb_l1.personal_best.as_ref().unwrap().best_time_ms, 78_500);
+        assert_eq!(lb_l1.recent_runs.len(), 1);
+        assert_eq!(lb_l1.recent_runs[0].speed_type, 5);
+        assert_eq!(lb_l2.personal_best.as_ref().unwrap().best_time_ms, 86_200);
+        assert_eq!(lb_l2.recent_runs.len(), 1);
+        assert_eq!(lb_l2.recent_runs[0].speed_type, 3);
+        assert!(lb_s1.personal_best.is_none());
+        assert!(lb_s1.top_records.is_empty());
+        assert!(lb_s1.recent_runs.is_empty());
+
+        let (_, g_l1) = store
+            .load_track_ghost(Some(&racer.token), "village_R01", 2, "pb")
+            .expect("load L1 ghost")
+            .expect("L1 ghost exists via alias 2");
+        assert_eq!(GhostTrack::decode_compressed(&g_l1).unwrap().finish_time_ms, 78_500);
+        let (_, g_l2) = store
+            .load_track_ghost(Some(&racer.token), "village_R01", 4, "pb")
+            .expect("load L2 ghost")
+            .expect("L2 ghost exists via alias 4");
+        assert_eq!(GhostTrack::decode_compressed(&g_l2).unwrap().finish_time_ms, 86_200);
+        assert!(
+            store
+                .load_track_ghost(Some(&racer.token), "village_R01", 0, "pb")
+                .expect("load S1 pb")
+                .is_none()
+        );
+        assert!(
+            store
+                .load_track_ghost(Some(&racer.token), "village_R01", 0, "wr")
+                .expect("load S1 wr")
+                .is_none()
+        );
+
+        drop(store);
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));

@@ -1561,11 +1561,19 @@ pub fn build_race_hud_quads_with_summaries(
         if let Some(ref gt) = world.active_ghost {
             let (gm, gs, gc) = format_mm_ss_cc_stack(gt.finish_time_ms);
             let mut label = StackStr::<64>::new();
+            let lvl_tag = match kr_store::canonical_speed_type(gt.speed_type) {
+                kr_store::SPEED_CHANNEL_ROOKIE => {
+                    if lang.starts_with("zh") { "[初级] " } else { "[S1] " }
+                }
+                kr_store::SPEED_CHANNEL_L2 => "[L2] ",
+                _ => "[L1] ",
+            };
             let prefix = if world.ghost_is_server_record {
                 crate::ui_i18n::t(lang, "hud.wr_shadow")
             } else {
                 crate::ui_i18n::t(lang, "hud.pb_shadow")
             };
+            let _ = label.write_str(lvl_tag);
             let _ = label.write_str(prefix);
             for ch in gt.rider_name.chars() {
                 let _ = label.write_char(ch.to_ascii_uppercase());

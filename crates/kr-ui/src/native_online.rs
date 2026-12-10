@@ -148,6 +148,7 @@ pub enum OnlineCmd {
         finish_time_ms: u32,
         lap_splits_ms: Vec<u32>,
         rank: u8,
+        ghost_b64: Option<String>,
     },
     FetchLeaderboard {
         token: Option<String>,
@@ -237,6 +238,44 @@ impl NativeOnlineClient {
             url_encode(&self.claim_id)
         );
         let _ = http_request("POST", &url, Some(tok), Some("{}"), Duration::from_millis(1200));
+    }
+
+    /// Fetches a level-matched compressed ghost replay (`pb` or `wr`) for `(track_id, speed_type)`.
+    pub fn fetch_track_ghost_sync(
+        &self,
+        track_id: &str,
+        speed_type: u8,
+        target: &str,
+    ) -> Option<kr_store::GhostTrack> {
+        if track_id.is_empty() || track_id.eq_ignore_ascii_case("random") {
+            return None;
+        }
+        let canon = kr_store::canonical_speed_type(speed_type);
+        let url = format!(
+            "{}/api/tracks/{}/ghost?speed={canon}&target={}",
+            self.server_url,
+            url_encode(track_id),
+            url_encode(target)
+        );
+        let resp = http_request(
+            "GET",
+            &url,
+            self.token.as_deref(),
+            None,
+            Duration::from_millis(1800),
+        )
+        .ok()?;
+        if resp.status != 200 || resp.body_bytes.is_empty() {
+            return None;
+        }
+        let gt = kr_store::GhostTrack::decode_compressed(&resp.body_bytes).ok()?;
+        if gt.track_id.eq_ignore_ascii_case(track_id)
+            && kr_store::canonical_speed_type(gt.speed_type) == canon
+        {
+            Some(gt)
+        } else {
+            None
+        }
     }
 }
 
@@ -404,11 +443,17 @@ fn worker_loop(
                 finish_time_ms,
                 lap_splits_ms,
                 rank,
+                ghost_b64,
             } => {
+                let speed_type = kr_store::canonical_speed_type(speed_type);
                 let url = format!("{server_url}/api/runs");
                 let splits_str: Vec<String> = lap_splits_ms.iter().map(|v| v.to_string()).collect();
+                let ghost_field = match ghost_b64 {
+                    Some(ref b64) if !b64.is_empty() => format!(",\"ghostB64\":\"{}\"", escape_json(b64)),
+                    _ => String::new(),
+                };
                 let body = format!(
-                    "{{\"trackId\":\"{}\",\"mode\":\"{}\",\"speedType\":{},\"kartId\":{},\"kartFolder\":\"{}\",\"charName\":\"{}\",\"finishTimeMs\":{},\"lapSplitsMs\":[{}],\"rank\":{}}}",
+                    "{{\"trackId\":\"{}\",\"mode\":\"{}\",\"speedType\":{},\"kartId\":{},\"kartFolder\":\"{}\",\"charName\":\"{}\",\"finishTimeMs\":{},\"lapSplitsMs\":[{}],\"rank\":{}{ghost_field}}}",
                     escape_json(&track_id),
                     escape_json(&mode),
                     speed_type,
@@ -440,6 +485,7 @@ fn worker_loop(
                 if track_id.eq_ignore_ascii_case("random") || track_id.is_empty() {
                     continue;
                 }
+                let speed_type = kr_store::canonical_speed_type(speed_type);
                 let url = format!(
                     "{server_url}/api/tracks/{}/leaderboard?speed={speed_type}",
                     url_encode(&track_id)

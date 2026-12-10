@@ -34,11 +34,11 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf79";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf79";
-import { i18n } from "./i18n.js?v=20261207-obf79";
+} from "./pkg/kr_web.js?v=20261207-obf80";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf80";
+import { i18n } from "./i18n.js?v=20261207-obf80";
 
-const BUILD_VERSION = "20261207-obf79";
+const BUILD_VERSION = "20261207-obf80";
 const initParams = new URLSearchParams(window.location.search);
 const diagEnabled = initParams.get("diag") === "1";
 const workerParam = initParams.get("worker");
@@ -2190,6 +2190,15 @@ function startLoadingLeaseHeartbeat() {
   }, 4000);
 }
 
+function defaultSpeedChannelForProfile(prof) {
+  if (!prof) return 0;
+  if (prof.unlockAll) return 3;
+  const lic = prof.licenseLevel | 0;
+  if (lic >= 5) return 5;
+  if (lic >= 4) return 3;
+  return 0;
+}
+
 async function refreshLeaderboard(trackId, speedType) {
   if (!trackId || String(trackId).trim().toLowerCase() === "random") return;
   try {
@@ -3433,7 +3442,7 @@ async function bootGameWithProfile(profile) {
             workerWasmReady = true;
             if (!audioMuted) ensureWebAudio();
             syncWorkerAudioState();
-            refreshLeaderboard(initialTrack, 3);
+            refreshLeaderboard(initialTrack, defaultSpeedChannelForProfile(activeProfile));
             break;
           case "boot_status":
             if (m.kind === "tracks") {
@@ -3614,7 +3623,7 @@ async function bootGameWithProfile(profile) {
     if (sessionBlocked) return;
 
     // Fetch initial track leaderboard right away so Track Card shows PB & #1 Record!
-    refreshLeaderboard(initialTrack, 3);
+    refreshLeaderboard(initialTrack, defaultSpeedChannelForProfile(activeProfile));
 
     // Ensure WebSocket is connected (no-op if early WS connection already opened cleanly).
     if (!wsConnected && !sessionBlocked) {
