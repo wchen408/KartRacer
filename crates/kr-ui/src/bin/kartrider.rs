@@ -2223,7 +2223,7 @@ impl App {
                 cfg.mode = GameMode::TimeAttack;
                 cfg.speed_type = canon_speed;
                 cfg.ai_count = 0;
-                cfg.skip_countdown = true;
+                cfg.skip_countdown = false;
                 cfg.replay_watch_mode = true;
                 cfg.replay_watch_rank = rank;
                 cfg.player_name = username;

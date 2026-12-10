@@ -1087,9 +1087,15 @@ impl RaceWorld {
                 player.right = rot.x_axis;
                 player.forward = -rot.y_axis;
                 player.up = rot.z_axis;
-                player.speed_kmh = gp.speed_kmh;
-                player.speed_ms = (gp.speed_kmh / 3.6).max(0.0);
-                player.vel = player.forward * player.speed_ms;
+                if config.skip_countdown {
+                    player.speed_kmh = gp.speed_kmh;
+                    player.speed_ms = (gp.speed_kmh / 3.6).max(0.0);
+                    player.vel = player.forward * player.speed_ms;
+                } else {
+                    player.speed_kmh = 0.0;
+                    player.speed_ms = 0.0;
+                    player.vel = Vec3::ZERO;
+                }
                 player.on_ground = gp.grounded;
                 player.was_on_ground = gp.grounded;
                 player.wheel_contact = [gp.grounded; 4];
@@ -1538,13 +1544,6 @@ impl RaceWorld {
     }
 
     pub fn hold_for_network_sync(&mut self) {
-        if self.config.replay_watch_mode {
-            if !matches!(self.phase, RacePhase::FinishHold | RacePhase::Finished) {
-                self.network_countdown_locked = true;
-                self.race_start_ms = self.now_ms;
-            }
-            return;
-        }
         if matches!(
             self.phase,
             RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
@@ -1560,14 +1559,6 @@ impl RaceWorld {
     /// Releases a solo race from its pre-race loading transition screen into a fresh full
     /// `READY -> 3 -> 2 -> 1 -> GO!` countdown (`3.6 s` lead).
     pub fn release_solo_countdown_from_transition(&mut self) {
-        if self.config.replay_watch_mode {
-            if !matches!(self.phase, RacePhase::FinishHold | RacePhase::Finished) {
-                self.network_countdown_locked = false;
-                self.phase = RacePhase::Racing;
-                self.race_start_ms = self.now_ms;
-            }
-            return;
-        }
         if matches!(
             self.phase,
             RacePhase::Racing | RacePhase::FinishHold | RacePhase::Finished
@@ -3227,28 +3218,70 @@ impl RaceWorld {
     /// Drives `self.player` directly from the loaded `GhostTrack` at sub-millisecond precision
     /// when watching a Top 10 leaderboard record from the exact player chase-camera angle.
     fn step_replay_watch(&mut self, step_ms: u32) {
-        if self.phase == RacePhase::Finished {
-            return;
-        }
-        if self.network_countdown_locked {
-            self.race_start_ms = self.now_ms;
-            return;
-        }
-        if self.phase == RacePhase::FinishHold {
-            self.player.is_drifting = false;
-            self.player.boost_kind = BoostKind::None;
-            self.player.boost_timer_ms = 0;
-            self.player.speed_kmh *= 0.96;
-            self.player.speed_ms = (self.player.speed_kmh / 3.6).max(0.0);
-            if self.now_ms >= self.finish_hold_until_ms {
-                self.phase = RacePhase::Finished;
-                self.events.push(RaceEvent::RaceOver);
+        match self.phase {
+            RacePhase::Finished => return,
+            RacePhase::FinishHold => {
+                self.player.is_drifting = false;
+                self.player.tire_marks_active = false;
+                self.player.is_sliding_visually = false;
+                self.player.drift_slip_ratio = 0.0;
+                self.player.drift_slip_angle = 0.0;
+                self.player.boost_kind = BoostKind::None;
+                self.player.boost_timer_ms = 0;
+                self.player.speed_kmh *= 0.96;
+                self.player.speed_ms = (self.player.speed_kmh / 3.6).max(0.0);
+                if self.now_ms >= self.finish_hold_until_ms {
+                    self.phase = RacePhase::Finished;
+                    self.events.push(RaceEvent::RaceOver);
+                }
+                return;
             }
-            return;
+            RacePhase::Init => {
+                self.player.is_drifting = false;
+                self.player.tire_marks_active = false;
+                self.player.is_sliding_visually = false;
+                self.player.drift_slip_ratio = 0.0;
+                self.player.drift_slip_angle = 0.0;
+                self.player.speed_kmh = 0.0;
+                self.player.speed_ms = 0.0;
+                self.player.vel = Vec3::ZERO;
+                if !self.network_countdown_locked
+                    && self.now_ms.saturating_add(3000) >= self.race_start_ms
+                {
+                    self.phase = RacePhase::Countdown(3);
+                    self.events.push(RaceEvent::CountdownTick(3));
+                }
+                return;
+            }
+            RacePhase::Countdown(3) => {
+                if !self.network_countdown_locked
+                    && self.now_ms.saturating_add(2000) >= self.race_start_ms
+                {
+                    self.phase = RacePhase::Countdown(2);
+                    self.events.push(RaceEvent::CountdownTick(2));
+                }
+                return;
+            }
+            RacePhase::Countdown(2) => {
+                if !self.network_countdown_locked
+                    && self.now_ms.saturating_add(1000) >= self.race_start_ms
+                {
+                    self.phase = RacePhase::Countdown(1);
+                    self.events.push(RaceEvent::CountdownTick(1));
+                }
+                return;
+            }
+            RacePhase::Countdown(1) | RacePhase::Countdown(_) => {
+                if !self.network_countdown_locked && self.now_ms >= self.race_start_ms {
+                    self.phase = RacePhase::Racing;
+                    self.events.push(RaceEvent::RaceGo);
+                } else {
+                    return;
+                }
+            }
+            RacePhase::Racing => {}
         }
-        if !matches!(self.phase, RacePhase::Racing) {
-            self.phase = RacePhase::Racing;
-        }
+
         let Some(gt) = self.active_ghost.clone() else {
             self.phase = RacePhase::Finished;
             self.events.push(RaceEvent::RaceOver);
@@ -3262,8 +3295,8 @@ impl RaceWorld {
         };
         self.ghost_pose = Some(gp);
 
-        let prev_pos = self.player.pos;
-        let was_boosting = self.player.is_boosting();
+        let prev_boost_kind = self.player.boost_kind;
+        let was_sliding = self.player.tire_marks_active;
         let prev_lap = self.player_progress.lap;
         let dt_s = (step_ms as f32 * 0.001).max(0.001);
         let quat = gp.rot.normalize();
@@ -3272,13 +3305,42 @@ impl RaceWorld {
         let forward = -rot.y_axis;
         let up = rot.z_axis;
         let speed_ms = (gp.speed_kmh / 3.6).max(0.0);
-        let raw_vel = (gp.pos - prev_pos) / dt_s;
-        let max_sane = speed_ms * 3.0 + 30.0;
-        let vel = if race_ms <= step_ms || raw_vel.length_squared() > max_sane * max_sane {
-            forward * speed_ms
+        // Estimate smooth physical world velocity over a centered 50 ms window matching the
+        // 20 Hz ghost cadence so lateral drift slip (`v_right / planar`) is noise-free even on
+        // legacy ghosts that only recorded the brief Shift-held bit (`is_drifting`).
+        let t0 = race_ms.saturating_sub(25);
+        let t1 = (race_ms + 25).min(gt.finish_time_ms);
+        let vel = if t1 > t0 {
+            if let (Some(p0), Some(p1)) = (gt.sample_at(t0), gt.sample_at(t1)) {
+                let span_s = (t1 - t0) as f32 * 0.001;
+                let v = (p1.pos - p0.pos) / span_s;
+                let max_sane = speed_ms * 3.0 + 30.0;
+                if v.length_squared() <= max_sane * max_sane {
+                    v
+                } else {
+                    forward * speed_ms
+                }
+            } else {
+                forward * speed_ms
+            }
         } else {
-            raw_vel
+            forward * speed_ms
         };
+        let v_fwd = vel.dot(forward);
+        let v_right = vel.dot(right);
+        let v_up = vel.dot(up);
+        let planar = (v_fwd * v_fwd + v_right * v_right).sqrt();
+        let raw_slip_ratio = if planar > 6.0 {
+            (v_right.abs() / planar).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let raw_slip_angle = v_right.atan2(v_fwd.abs().max(0.1));
+        // Engage tire marks, sparks, smoke, and drift tire screech whenever the ghost flag is set
+        // OR kinematic lateral slip exceeds the drift angle threshold (~7° enter, ~4.3° hold).
+        let sliding = gp.grounded
+            && gp.speed_kmh > 24.0
+            && (gp.drifting || raw_slip_ratio >= 0.12 || (was_sliding && raw_slip_ratio >= 0.075));
 
         self.player.pos = gp.pos;
         self.player.quat = quat;
@@ -3287,13 +3349,32 @@ impl RaceWorld {
         self.player.forward = forward;
         self.player.up = up;
         self.player.vel = vel;
-        self.player.v_fwd = vel.dot(forward);
-        self.player.v_right = vel.dot(right);
-        self.player.v_up = vel.dot(up);
+        self.player.v_fwd = v_fwd;
+        self.player.v_right = v_right;
+        self.player.v_up = v_up;
         self.player.speed_ms = speed_ms;
         self.player.speed_kmh = gp.speed_kmh;
         self.player.visual_steer_rad = gp.steer;
-        self.player.is_drifting = gp.drifting;
+        self.player.is_drifting = sliding;
+        self.player.tire_marks_active = sliding;
+        self.player.is_sliding_visually = sliding;
+        self.player.drift_slip_ratio = if sliding {
+            raw_slip_ratio.max(0.32)
+        } else {
+            raw_slip_ratio
+        };
+        self.player.drift_slip_angle = raw_slip_angle;
+        let roll_target = if sliding {
+            (v_right / 45.0).clamp(-1.0, 1.0) * 0.14
+        } else {
+            (-gp.steer * (v_fwd / 50.0).clamp(0.0, 1.0) * 0.35).clamp(-0.09, 0.09)
+        };
+        let pitch_target = if gp.boosting { 0.055 } else { 0.0 };
+        let lean_alpha = (1.0 - (-12.0 * dt_s).exp()).clamp(0.0, 1.0);
+        self.player.visual_body_roll_rad +=
+            (roll_target - self.player.visual_body_roll_rad) * lean_alpha;
+        self.player.visual_body_pitch_rad +=
+            (pitch_target - self.player.visual_body_pitch_rad) * lean_alpha;
         self.player.on_ground = gp.grounded;
         self.player.was_on_ground = gp.grounded;
         self.player.wheel_contact = [gp.grounded; 4];
@@ -3302,21 +3383,30 @@ impl RaceWorld {
         self.player.is_locked = true;
 
         if gp.boosting {
-            self.player.boost_kind = if gp.transformed {
+            let next_kind = if gp.transformed {
                 BoostKind::Normal
+            } else if race_ms < 1_800 && prev_boost_kind != BoostKind::Mini {
+                BoostKind::Start
             } else {
                 BoostKind::Mini
             };
+            self.player.boost_kind = next_kind;
             self.player.boost_timer_ms = 220;
-            if !was_boosting {
+            if next_kind != prev_boost_kind {
                 self.player.boost_generation = self.player.boost_generation.wrapping_add(1);
-                if gp.transformed {
-                    self.events.push(RaceEvent::ItemUsed {
-                        racer_idx: 0,
-                        item: ItemKind::Booster,
-                    });
-                } else {
-                    self.events.push(RaceEvent::MiniBoost { racer_idx: 0 });
+                match next_kind {
+                    BoostKind::Normal => {
+                        self.events.push(RaceEvent::ItemUsed {
+                            racer_idx: 0,
+                            item: ItemKind::Booster,
+                        });
+                    }
+                    BoostKind::Start => {
+                        self.events.push(RaceEvent::StartBoost { racer_idx: 0 });
+                    }
+                    _ => {
+                        self.events.push(RaceEvent::MiniBoost { racer_idx: 0 });
+                    }
                 }
             }
         } else {
@@ -3350,7 +3440,10 @@ impl RaceWorld {
         }
         let rot = glam::Quat::from_mat3(&self.player.rot).normalize();
         let mut flags = 0u8;
-        if self.player.is_drifting {
+        if self.player.is_drifting
+            || self.player.tire_marks_active
+            || self.player.is_sliding_visually
+        {
             flags |= kr_store::GHOST_FLAG_DRIFTING;
         }
         if self.player.is_boosting() {

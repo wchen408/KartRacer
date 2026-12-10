@@ -4744,4 +4744,147 @@ mod tests {
             "L1 ghost must activate in an L1 race"
         );
     }
+
+    #[test]
+    fn replay_watch_mode_countdown_tire_marks_and_drift_audio_work_on_legacy_ghosts() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).expect("open data dir");
+
+        // Synthesize a legacy ghost (with `GHOST_FLAG_DRIFTING = 0` throughout!) containing:
+        // - 0..600 ms: straight driving along -Y (kart forward = -Y, zero lateral slip)
+        // - 600..1400 ms: sideways drift (velocity still along -Y, nose yawed +25 deg -> sin(25°) ≈ 0.42 slip)
+        // - 1400..1800 ms: airborne jump (`grounded = false` -> `断胎` break)
+        // - 1800..2400 ms: straight driving again -> marks & drift SFX stop cleanly
+        let mut samples = Vec::new();
+        let straight_q = glam::Quat::IDENTITY;
+        let drift_q = glam::Quat::from_rotation_z(25.0_f32.to_radians());
+        let speed_ms = 45.0_f32; // 162 km/h
+        for step in 0..=48u32 {
+            let t_ms = step * 50;
+            let pos = [0.0, -(t_ms as f32 * 0.001) * speed_ms, 0.0];
+            let (q, grounded) = if (600..1400).contains(&t_ms) {
+                (drift_q, true)
+            } else if (1400..1800).contains(&t_ms) {
+                (drift_q, false)
+            } else {
+                (straight_q, true)
+            };
+            let flags = if grounded {
+                kr_store::GHOST_FLAG_GROUNDED
+            } else {
+                0
+            };
+            samples.push(kr_store::GhostSample {
+                t_ms,
+                pos,
+                quat: [q.x, q.y, q.z, q.w],
+                speed_kmh: speed_ms * 3.6,
+                steer: 0.0,
+                flags,
+                lap: 1,
+            });
+        }
+        let ghost = kr_store::GhostTrack {
+            track_id: "village_R01".into(),
+            speed_type: 3,
+            kart_id: 23,
+            kart_folder: "cottonE2".into(),
+            char_name: "dao".into(),
+            rider_name: "DriftMaster".into(),
+            finish_time_ms: 2400,
+            samples,
+        };
+
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::TimeAttack,
+                speed_type: 3,
+                kart_id: 23,
+                kart_folder: Some("cottonE2".into()),
+                char_name: "dao".into(),
+                player_name: "DriftMaster".into(),
+                skip_countdown: false,
+                replay_watch_mode: true,
+                replay_watch_rank: 1,
+                ghost_track: Some(ghost),
+                ..Default::default()
+            },
+        )
+        .expect("spawn watch world");
+
+        // 1) Loading-screen hold keeps watch mode paused at Init; releasing runs full 3-2-1-GO countdown!
+        assert_eq!(world.phase, RacePhase::Init);
+        assert_eq!(world.player.speed_kmh, 0.0);
+        world.hold_for_network_sync();
+        for _ in 0..25 {
+            world.step(20, KartInput::default(), false, false);
+        }
+        assert_eq!(world.phase, RacePhase::Init);
+        assert!(world.events.is_empty());
+
+        world.release_solo_countdown_from_transition();
+        let mut ticks = Vec::new();
+        let mut saw_go = false;
+        let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
+        let mixer = kr_audio::AudioMixer::new();
+        for _ in 0..250 {
+            world.step(20, KartInput::default(), false, false);
+            for ev in world.events.drain(..) {
+                match ev {
+                    RaceEvent::CountdownTick(n) => ticks.push(n),
+                    RaceEvent::RaceGo => saw_go = true,
+                    _ => {}
+                }
+            }
+            if saw_go {
+                break;
+            }
+            assert!(!world.player.tire_marks_active);
+        }
+        assert_eq!(ticks, vec![3, 2, 1], "Watch mode must run 3 -> 2 -> 1 countdown");
+        assert!(saw_go, "Watch mode must emit RaceGo after countdown");
+        assert_eq!(world.phase, RacePhase::Racing);
+
+        // 2) Straight segment (0..500 ms): no false tire marks or drift SFX.
+        for _ in 0..15 {
+            world.step(20, KartInput::default(), false, false);
+            let evs: Vec<_> = world.events.drain(..).collect();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        }
+        assert!(!world.player.tire_marks_active, "straight driving must not leave tire marks");
+        assert!(!mixer.is_drift_playing(), "straight driving must not play drift screech");
+
+        // 3) Advance into the sideways drift segment (~950 ms): tire marks + sliding + drift audio engage!
+        for _ in 0..32 {
+            world.step(20, KartInput::default(), false, false);
+            let evs: Vec<_> = world.events.drain(..).collect();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        }
+        assert!(
+            world.player.tire_marks_active && world.player.is_sliding_visually && world.player.is_drifting,
+            "watch mode must infer tire marks & visual drift on sideways slip even for legacy ghosts (slip_ratio={})",
+            world.player.drift_slip_ratio
+        );
+        assert!(
+            world.player.drift_slip_ratio >= 0.32,
+            "drift_slip_ratio must scale drift SFX & sparks cleanly"
+        );
+        assert!(
+            mixer.is_drift_playing(),
+            "watch mode must play drift tire screech audio while drifting"
+        );
+
+        // 4) Advance into airborne segment (~1600 ms): `断胎` cleanly stops tire marks & drift SFX!
+        for _ in 0..33 {
+            world.step(20, KartInput::default(), false, false);
+            let evs: Vec<_> = world.events.drain(..).collect();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        }
+        assert!(!world.player.tire_marks_active, "airborne jump must break tire marks (断胎)");
+    }
 }

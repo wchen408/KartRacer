@@ -3468,7 +3468,7 @@ mod wasm_app {
                         cfg.mode = GameMode::TimeAttack;
                         cfg.speed_type = kr_store::canonical_speed_type(cfg.speed_type);
                         cfg.ai_count = 0;
-                        cfg.skip_countdown = true;
+                        cfg.skip_countdown = false;
                         cfg.replay_watch_mode = true;
                         cfg.replay_watch_rank = rank;
                         cfg.player_name = username;
