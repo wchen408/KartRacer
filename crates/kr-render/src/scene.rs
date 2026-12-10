@@ -1020,136 +1020,15 @@ fn mat4_from_row_major_3x4(bytes: &[u8]) -> Mat4 {
 }
 
 pub fn eval_float_track(track: &KeyTrack, time_ms: f32) -> Option<f32> {
-    if track.keys.is_empty() {
-        return None;
-    }
-    let extract = |k: &TontrollerKey| -> Option<(f32, f32)> {
-        match *k {
-            TontrollerKey::Float { time, val, .. } | TontrollerKey::FloatTcb { time, val, .. } => {
-                Some((time, val))
-            }
-            _ => None,
-        }
-    };
-    let mut prev = extract(&track.keys[0])?;
-    if time_ms <= prev.0 {
-        return Some(prev.1);
-    }
-    for k in track.keys.iter().skip(1) {
-        if let Some(cur) = extract(k) {
-            if track.interp == 3 {
-                // Step/constant keyframe (`0x87dd40`): hold previous value until `time_ms >= cur.0`.
-                if time_ms < cur.0 {
-                    return Some(prev.1);
-                }
-                prev = cur;
-                continue;
-            }
-            if time_ms <= cur.0 {
-                let span = (cur.0 - prev.0).max(1e-4);
-                let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
-                return Some(prev.1 + (cur.1 - prev.1) * t);
-            }
-            prev = cur;
-        }
-    }
-    Some(prev.1)
+    kr_rho::anim::eval_float_track(track, time_ms)
 }
 
 pub fn eval_vec3_track(track: &KeyTrack, time_ms: f32) -> Option<Vec3> {
-    if track.keys.is_empty() {
-        return None;
-    }
-    if let TontrollerKey::Vec3Track { x, y, z } = &track.keys[0] {
-        let vx = eval_float_track(x, time_ms).unwrap_or(0.0);
-        let vy = eval_float_track(y, time_ms).unwrap_or(0.0);
-        let vz = eval_float_track(z, time_ms).unwrap_or(0.0);
-        let v = Vec3::new(vx, vy, vz);
-        return v.is_finite().then_some(v);
-    }
-    let extract = |k: &TontrollerKey| -> Option<(f32, Vec3)> {
-        match *k {
-            TontrollerKey::Vec3 { time, val, .. } | TontrollerKey::Vec3Tcb { time, val, .. } => {
-                let v = Vec3::from_array(val);
-                v.is_finite().then_some((time, v))
-            }
-            _ => None,
-        }
-    };
-    let mut prev = extract(&track.keys[0])?;
-    if time_ms <= prev.0 {
-        return Some(prev.1);
-    }
-    for k in track.keys.iter().skip(1) {
-        if let Some(cur) = extract(k) {
-            if track.interp == 3 {
-                if time_ms < cur.0 {
-                    return Some(prev.1);
-                }
-                prev = cur;
-                continue;
-            }
-            if time_ms <= cur.0 {
-                let span = (cur.0 - prev.0).max(1e-4);
-                let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
-                return Some(prev.1.lerp(cur.1, t));
-            }
-            prev = cur;
-        }
-    }
-    Some(prev.1)
+    kr_rho::anim::eval_vec3_track(track, time_ms).map(Vec3::from_array)
 }
 
 pub fn eval_quat_track(track: &KeyTrack, time_ms: f32) -> Option<Quat> {
-    if track.keys.is_empty() {
-        return None;
-    }
-    if let TontrollerKey::EulerTrack { x, y, z } = &track.keys[0] {
-        let rx = eval_float_track(x, time_ms).unwrap_or(0.0);
-        let ry = eval_float_track(y, time_ms).unwrap_or(0.0);
-        let rz = eval_float_track(z, time_ms).unwrap_or(0.0);
-        // Verified against `cotton7/model.1s` `mod4`/`mod5` `rot_3x3` & `mod1` +90° X flip:
-        // KartRider Euler XYZ applies `Rz(rz) * Ry(ry) * Rx(rx)` (`EulerRot::ZYX`).
-        let q = Quat::from_euler(glam::EulerRot::ZYX, rz, ry, rx).normalize();
-        return q.is_finite().then_some(q);
-    }
-    let extract = |k: &TontrollerKey| -> Option<(f32, Quat)> {
-        match *k {
-            // KartRider stores quaternions as `[w, x, y, z]` (`CharSequence` `slot[0..23]`, `0x525340`).
-            TontrollerKey::Quat { time, val } | TontrollerKey::QuatTcb { time, val, .. } => {
-                let q = Quat::from_xyzw(val[1], val[2], val[3], val[0]);
-                if q.is_finite() && q.length_squared() > 1e-6 {
-                    Some((time, q.normalize()))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    };
-    let mut prev = extract(&track.keys[0])?;
-    if time_ms <= prev.0 {
-        return Some(prev.1);
-    }
-    for k in track.keys.iter().skip(1) {
-        if let Some(cur) = extract(k) {
-            if track.interp == 3 {
-                if time_ms < cur.0 {
-                    return Some(prev.1);
-                }
-                prev = cur;
-                continue;
-            }
-            if time_ms <= cur.0 {
-                let span = (cur.0 - prev.0).max(1e-4);
-                let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
-                let q1 = if prev.1.dot(cur.1) < 0.0 { -cur.1 } else { cur.1 };
-                return Some(prev.1.slerp(q1, t).normalize());
-            }
-            prev = cur;
-        }
-    }
-    Some(prev.1)
+    kr_rho::anim::eval_quat_xyzw_track(track, time_ms).map(Quat::from_array)
 }
 
 pub fn eval_color_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> {
@@ -1192,17 +1071,7 @@ pub fn eval_color_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> {
 }
 
 pub fn eval_vis_track(track: &KeyTrack, time_ms: f32) -> Option<bool> {
-    let mut found: Option<bool> = None;
-    for k in &track.keys {
-        if let TontrollerKey::Vis { time, visible, .. } = *k {
-            if found.is_none() || time <= time_ms + 1e-3 {
-                found = Some(visible != 0);
-            } else {
-                break;
-            }
-        }
-    }
-    found
+    kr_rho::anim::eval_vis_track(track, time_ms)
 }
 
 /// Evaluates a `CharSequence` (`character/common/fXX.1s`) onto a `ReToonSkinned`'s 24-bone hierarchy.

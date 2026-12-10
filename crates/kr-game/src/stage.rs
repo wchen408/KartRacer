@@ -1611,6 +1611,7 @@ impl RaceWorld {
         let step_ms = dt_ms.max(1);
         let tick_events_start = self.events.len();
         self.now_ms = self.now_ms.saturating_add(step_ms);
+        self.track.update_dynamic_obstacles(self.now_ms as f32);
         self.bumped_last_step = false;
 
         // Authentic `0x591111..0x59118c` Start Boost rising-edge tracking:

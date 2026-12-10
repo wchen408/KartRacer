@@ -3,10 +3,16 @@
 //! `ToRoad`, `ToMesh`, `ToEventMesh`, `ToDummy`, and `ToItemCube` nodes.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use kr_rho::{
-    ReObject,
+    KeyTrack, ReObject,
+    anim::{
+        eval_quat_xyzw_track, eval_tontroller_time, eval_vec3_track, eval_vis_track,
+        key_track_time_range, prs_subtrack_range, quat_track_varies, vec3_track_varies,
+        vis_track_varies,
+    },
     reobject::{MeshData, ReNode, ReObjectKind, ReXmlNode},
 };
 
@@ -14,6 +20,29 @@ use kr_rho::{
 pub const DRIVABLE_NORMAL_Z_MIN: f32 = 0.65;
 
 const GRID_CELL_SIZE: f32 = 8.0;
+
+/// High bit tagging `tri_index` values belonging to [`DynamicObstacle`]s (32-bit WASM safe).
+const DYN_TRI_TAG: usize = 1 << 30;
+const DYN_OBS_SHIFT: u32 = 16;
+const DYN_OBS_MASK: usize = 0x3FFF;
+const DYN_LOCAL_MASK: usize = (1 << DYN_OBS_SHIFT) - 1;
+
+#[inline]
+fn encode_dyn_tri_index(obs_idx: usize, local_idx: usize) -> usize {
+    DYN_TRI_TAG | ((obs_idx & DYN_OBS_MASK) << DYN_OBS_SHIFT) | (local_idx & DYN_LOCAL_MASK)
+}
+
+#[inline]
+fn decode_dyn_tri_index(tri_index: usize) -> Option<(usize, usize)> {
+    if (tri_index & DYN_TRI_TAG) != 0 {
+        Some((
+            (tri_index >> DYN_OBS_SHIFT) & DYN_OBS_MASK,
+            tri_index & DYN_LOCAL_MASK,
+        ))
+    } else {
+        None
+    }
+}
 
 /// High-speed transport belt / rail parameters matching `RailSpec` (`0x52f0e0`, `track/common/rail.xml`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -317,6 +346,21 @@ impl CollisionTri {
         section_index: usize,
         is_wall_mesh: bool,
     ) -> Option<Self> {
+        let surface = SurfaceKind::from_tag(&tag);
+        Self::new_with_surface(v0, v1, v2, uvs, surface, tag, section_index, is_wall_mesh)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_surface(
+        v0: Vec3,
+        v1: Vec3,
+        v2: Vec3,
+        uvs: Option<[Vec2; 3]>,
+        surface: SurfaceKind,
+        tag: String,
+        section_index: usize,
+        is_wall_mesh: bool,
+    ) -> Option<Self> {
         let e1 = v1 - v0;
         let e2 = v2 - v0;
         let raw_n = e1.cross(e2);
@@ -328,7 +372,6 @@ impl CollisionTri {
         let centroid = (v0 + v1 + v2) / 3.0;
         let aabb_min = v0.min(v1).min(v2);
         let aabb_max = v0.max(v1).max(v2);
-        let surface = SurfaceKind::from_tag(&tag);
         let pad_dir = match (surface, uvs) {
             (SurfaceKind::BoostPad(_) | SurfaceKind::JumpPad { .. }, Some([uv0, uv1, uv2])) => {
                 compute_pad_dir(v0, v1, v2, uv0, uv1, uv2)
@@ -584,6 +627,139 @@ pub struct TrackSummary {
     pub surface_tags: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+struct DynamicSubTrack {
+    start_ms: f32,
+    end_ms: f32,
+    track: KeyTrack,
+}
+
+#[derive(Debug, Clone)]
+struct DynamicPrsAnim {
+    header: [u32; 8],
+    pos: Option<DynamicSubTrack>,
+    rot: Option<DynamicSubTrack>,
+    scale: Option<DynamicSubTrack>,
+}
+
+#[derive(Debug, Clone)]
+struct DynamicVisAnim {
+    header: [u32; 8],
+    start_ms: f32,
+    end_ms: f32,
+    track: KeyTrack,
+}
+
+#[derive(Debug, Clone)]
+struct DynamicAnimNode {
+    name: String,
+    parent: Option<usize>,
+    /// Accumulated static transform from nearest animated ancestor (or root) to this node's parent.
+    pre_xf: Mat4,
+    rest_rot_3x3: [f32; 9],
+    rest_trans: [f32; 3],
+    rest_scale: [f32; 3],
+    prs: Option<DynamicPrsAnim>,
+    vis: Option<DynamicVisAnim>,
+}
+
+impl DynamicAnimNode {
+    fn eval_local(&self, elapsed_ms: f32) -> (Mat4, bool) {
+        if let Some(ref v) = self.vis {
+            let t = eval_tontroller_time(v.header, v.start_ms, v.end_ms, elapsed_ms);
+            if !eval_vis_track(&v.track, t).unwrap_or(true) {
+                return (Mat4::IDENTITY, false);
+            }
+        }
+        let mut rot_3x3 = self.rest_rot_3x3;
+        let mut trans = self.rest_trans;
+        let mut scale = self.rest_scale;
+        if let Some(ref prs) = self.prs {
+            if let Some(ref pos) = prs.pos {
+                let t = eval_tontroller_time(prs.header, pos.start_ms, pos.end_ms, elapsed_ms);
+                if let Some(p) = eval_vec3_track(&pos.track, t) {
+                    trans = p;
+                }
+            }
+            if let Some(ref rot) = prs.rot {
+                let t = eval_tontroller_time(prs.header, rot.start_ms, rot.end_ms, elapsed_ms);
+                if let Some(q) = eval_quat_xyzw_track(&rot.track, t) {
+                    rot_3x3 = mat3_to_row_major(Mat3::from_quat(Quat::from_array(q)));
+                }
+            }
+            if let Some(ref scl) = prs.scale {
+                let t = eval_tontroller_time(prs.header, scl.start_ms, scl.end_ms, elapsed_ms);
+                if let Some(s) = eval_vec3_track(&scl.track, t) {
+                    scale = s;
+                }
+            }
+        }
+        (self.pre_xf * local_matrix(rot_3x3, trans, scale), true)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DynamicLocalTri {
+    v0: Vec3,
+    v1: Vec3,
+    v2: Vec3,
+    uvs: Option<[Vec2; 3]>,
+    surface: SurfaceKind,
+    tag_idx: u16,
+}
+
+/// Animated `<road>` collision obstacle (auto-closing doors, hydraulic presses, moving bridges)
+/// whose triangles are transformed in lockstep with `TrackAnimator` every simulation tick.
+#[derive(Debug, Clone)]
+pub struct DynamicObstacle {
+    pub name: String,
+    node_idx: usize,
+    tags: Vec<String>,
+    local_tris: Vec<DynamicLocalTri>,
+    road_tris: Vec<CollisionTri>,
+    road_tag_idx: Vec<u16>,
+    wall_tris: Vec<CollisionTri>,
+    wall_tag_idx: Vec<u16>,
+    visible: bool,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+    last_eval_valid: bool,
+    last_visible: bool,
+    last_world_xf: Mat4,
+}
+
+impl DynamicObstacle {
+    fn new(name: String, node_idx: usize) -> Self {
+        Self {
+            name,
+            node_idx,
+            tags: Vec::new(),
+            local_tris: Vec::new(),
+            road_tris: Vec::new(),
+            road_tag_idx: Vec::new(),
+            wall_tris: Vec::new(),
+            wall_tag_idx: Vec::new(),
+            visible: false,
+            aabb_min: Vec3::splat(f32::INFINITY),
+            aabb_max: Vec3::splat(f32::NEG_INFINITY),
+            last_eval_valid: false,
+            last_visible: false,
+            last_world_xf: Mat4::IDENTITY,
+        }
+    }
+
+    fn intern_tag(&mut self, tag: &str) -> u16 {
+        if let Some(pos) = self.tags.iter().position(|t| t == tag) {
+            return pos as u16;
+        }
+        let idx = self.tags.len().min(u16::MAX as usize) as u16;
+        if (idx as usize) == self.tags.len() {
+            self.tags.push(tag.to_string());
+        }
+        idx
+    }
+}
+
 /// Complete collision & spatial query representation for a parsed KartRider track `.1s`.
 #[derive(Debug, Clone)]
 pub struct TrackCollisionWorld {
@@ -603,6 +779,10 @@ pub struct TrackCollisionWorld {
     wall_mesh_count: usize,
     road_grid: SpatialGrid2D,
     wall_grid: SpatialGrid2D,
+    dyn_nodes: Vec<DynamicAnimNode>,
+    dynamic_obstacles: Vec<DynamicObstacle>,
+    dyn_node_worlds: Vec<(Mat4, bool)>,
+    last_dyn_eval_ms: f32,
 }
 
 impl TrackCollisionWorld {
@@ -625,8 +805,20 @@ impl TrackCollisionWorld {
             wall_mesh_count: 0,
             road_grid: SpatialGrid2D::build(&[], GRID_CELL_SIZE),
             wall_grid: SpatialGrid2D::build(&[], GRID_CELL_SIZE),
+            dyn_nodes: Vec::new(),
+            dynamic_obstacles: Vec::new(),
+            dyn_node_worlds: Vec::new(),
+            last_dyn_eval_ms: f32::NEG_INFINITY,
         };
         world.collect_obj(root);
+        world.prune_dynamic_obstacles();
+        world.update_dynamic_obstacles(0.0);
+        for obs in &world.dynamic_obstacles {
+            if obs.visible && obs.aabb_min.x.is_finite() {
+                world.bounds_min = world.bounds_min.min(obs.aabb_min);
+                world.bounds_max = world.bounds_max.max(obs.aabb_max);
+            }
+        }
         if world.bounds_min.x.is_infinite() {
             world.bounds_min = Vec3::ZERO;
             world.bounds_max = Vec3::ZERO;
@@ -634,10 +826,142 @@ impl TrackCollisionWorld {
         world.has_magnetic_road = world
             .road_tris
             .iter()
-            .any(|t| t.surface == SurfaceKind::MagneticRoad);
+            .any(|t| t.surface == SurfaceKind::MagneticRoad)
+            || world.dynamic_obstacles.iter().any(|obs| {
+                obs.local_tris
+                    .iter()
+                    .any(|lt| lt.surface == SurfaceKind::MagneticRoad)
+            });
         world.road_grid = SpatialGrid2D::build(&world.road_tris, GRID_CELL_SIZE);
         world.wall_grid = SpatialGrid2D::build(&world.wall_tris, GRID_CELL_SIZE);
         world
+    }
+
+    /// Number of animated dynamic collision obstacles (doors, presses, moving bridges) on this track.
+    pub fn dynamic_obstacle_count(&self) -> usize {
+        self.dynamic_obstacles.len()
+    }
+
+    /// Read-only view of animated dynamic collision obstacles (for diagnostics and tests).
+    pub fn dynamic_obstacles(&self) -> &[DynamicObstacle] {
+        &self.dynamic_obstacles
+    }
+
+    /// Advances all animated moving-obstacle collision meshes to `elapsed_ms`, matching
+    /// `kr_render::track_anim::TrackAnimator::apply` 1:1 with zero heap allocations.
+    pub fn update_dynamic_obstacles(&mut self, elapsed_ms: f32) {
+        if self.dynamic_obstacles.is_empty() {
+            return;
+        }
+        if (elapsed_ms - self.last_dyn_eval_ms).abs() < 1e-4 {
+            return;
+        }
+        self.last_dyn_eval_ms = elapsed_ms;
+
+        self.dyn_node_worlds.clear();
+        self.dyn_node_worlds.reserve(self.dyn_nodes.len());
+        for node in &self.dyn_nodes {
+            let (local_m, local_vis) = node.eval_local(elapsed_ms);
+            let (world_m, world_vis) = match node.parent {
+                Some(p) => {
+                    let (pm, pv) = self.dyn_node_worlds[p];
+                    (pm * local_m, pv && local_vis)
+                }
+                None => (local_m, local_vis),
+            };
+            self.dyn_node_worlds.push((world_m, world_vis));
+        }
+
+        for obs in &mut self.dynamic_obstacles {
+            let (world_xf, vis) = self.dyn_node_worlds[obs.node_idx];
+            if obs.last_eval_valid && obs.last_visible == vis && obs.last_world_xf == world_xf {
+                continue;
+            }
+            obs.last_eval_valid = true;
+            obs.last_visible = vis;
+            obs.last_world_xf = world_xf;
+            obs.road_tris.clear();
+            obs.road_tag_idx.clear();
+            obs.wall_tris.clear();
+            obs.wall_tag_idx.clear();
+
+            if !vis {
+                obs.visible = false;
+                obs.aabb_min = Vec3::splat(f32::INFINITY);
+                obs.aabb_max = Vec3::splat(f32::NEG_INFINITY);
+                continue;
+            }
+
+            let mut aabb_min = Vec3::splat(f32::INFINITY);
+            let mut aabb_max = Vec3::splat(f32::NEG_INFINITY);
+            for lt in &obs.local_tris {
+                let v0 = world_xf.transform_point3(lt.v0);
+                let v1 = world_xf.transform_point3(lt.v1);
+                let v2 = world_xf.transform_point3(lt.v2);
+                if let Some(mut tri) = CollisionTri::new_with_surface(
+                    v0,
+                    v1,
+                    v2,
+                    lt.uvs,
+                    lt.surface,
+                    String::new(),
+                    0,
+                    false,
+                ) {
+                    tri.from_road_scene = true;
+                    aabb_min = aabb_min.min(tri.aabb_min);
+                    aabb_max = aabb_max.max(tri.aabb_max);
+                    if tri.surface == SurfaceKind::MagneticRoad
+                        || tri.normal.z.abs() >= DRIVABLE_NORMAL_Z_MIN
+                    {
+                        obs.road_tris.push(tri);
+                        obs.road_tag_idx.push(lt.tag_idx);
+                    } else {
+                        tri.is_wall_mesh = true;
+                        obs.wall_tris.push(tri);
+                        obs.wall_tag_idx.push(lt.tag_idx);
+                    }
+                }
+            }
+            obs.visible = !obs.road_tris.is_empty() || !obs.wall_tris.is_empty();
+            obs.aabb_min = aabb_min;
+            obs.aabb_max = aabb_max;
+        }
+    }
+
+    fn prune_dynamic_obstacles(&mut self) {
+        self.dynamic_obstacles
+            .retain(|obs| !obs.local_tris.is_empty());
+        if self.dynamic_obstacles.is_empty() {
+            self.dyn_nodes.clear();
+            return;
+        }
+        let mut node_used = vec![false; self.dyn_nodes.len()];
+        for obs in &self.dynamic_obstacles {
+            let mut cur = Some(obs.node_idx);
+            while let Some(i) = cur {
+                if node_used[i] {
+                    break;
+                }
+                node_used[i] = true;
+                cur = self.dyn_nodes[i].parent;
+            }
+        }
+        let mut old_to_new = vec![None; self.dyn_nodes.len()];
+        let mut live_nodes = Vec::with_capacity(self.dyn_nodes.len());
+        for (old_i, mut node) in std::mem::take(&mut self.dyn_nodes).into_iter().enumerate() {
+            if !node_used[old_i] {
+                continue;
+            }
+            node.parent = node.parent.and_then(|p| old_to_new[p]);
+            let new_i = live_nodes.len();
+            old_to_new[old_i] = Some(new_i);
+            live_nodes.push(node);
+        }
+        self.dyn_nodes = live_nodes;
+        for obs in &mut self.dynamic_obstacles {
+            obs.node_idx = old_to_new[obs.node_idx].expect("live obstacle node_idx");
+        }
     }
 
     /// Builds a flat test track (`size x size` meters at `z = 0`) with an optional vertical wall
@@ -703,6 +1027,10 @@ impl TrackCollisionWorld {
             wall_mesh_count: usize::from(wall_x.is_some()),
             road_grid,
             wall_grid,
+            dyn_nodes: Vec::new(),
+            dynamic_obstacles: Vec::new(),
+            dyn_node_worlds: Vec::new(),
+            last_dyn_eval_ms: 0.0,
         }
     }
 
@@ -758,6 +1086,10 @@ impl TrackCollisionWorld {
             wall_mesh_count: 0,
             road_grid,
             wall_grid,
+            dyn_nodes: Vec::new(),
+            dynamic_obstacles: Vec::new(),
+            dyn_node_worlds: Vec::new(),
+            last_dyn_eval_ms: 0.0,
         }
     }
 
@@ -771,6 +1103,13 @@ impl TrackCollisionWorld {
         for t in &self.wall_tris {
             if !t.tag.is_empty() {
                 tags.insert(t.tag.clone());
+            }
+        }
+        for obs in &self.dynamic_obstacles {
+            for tag in &obs.tags {
+                if !tag.is_empty() {
+                    tags.insert(tag.clone());
+                }
             }
         }
         let mut surface_tags: Vec<String> = tags.into_iter().collect();
@@ -800,6 +1139,21 @@ impl TrackCollisionWorld {
     /// Look up the original surface/mesh tag string for a hit triangle index.
     #[inline]
     pub fn tri_tag(&self, tri_index: usize, is_wall_mesh: bool) -> &str {
+        if let Some((obs_idx, local_idx)) = decode_dyn_tri_index(tri_index) {
+            return self
+                .dynamic_obstacles
+                .get(obs_idx)
+                .and_then(|obs| {
+                    let tag_i = if is_wall_mesh {
+                        obs.wall_tag_idx.get(local_idx)
+                    } else {
+                        obs.road_tag_idx.get(local_idx)
+                    }?;
+                    obs.tags.get(*tag_i as usize)
+                })
+                .map(String::as_str)
+                .unwrap_or("");
+        }
         let slice = if is_wall_mesh {
             &self.wall_tris
         } else {
@@ -842,6 +1196,9 @@ impl TrackCollisionWorld {
         {
             best = Some(wall_hit);
         }
+        if !self.dynamic_obstacles.is_empty() {
+            self.raycast_dynamic_obstacles(origin, ray_vec, include_steep, true, &mut best);
+        }
         best
     }
 
@@ -854,14 +1211,18 @@ impl TrackCollisionWorld {
         include_steep: bool,
         scratch: &mut Vec<usize>,
     ) -> Option<RayHitCompact> {
-        self.raycast_tris_compact(
+        let mut best = self.raycast_tris_compact(
             &self.road_tris,
             &self.road_grid,
             origin,
             ray_vec,
             include_steep,
             scratch,
-        )
+        );
+        if !self.dynamic_obstacles.is_empty() {
+            self.raycast_dynamic_obstacles(origin, ray_vec, include_steep, false, &mut best);
+        }
+        best
     }
 
     /// Zero-allocation horizontal lateral wall/guardrail clearance probe (`origin -> origin + dir * max_dist`).
@@ -926,6 +1287,59 @@ impl TrackCollisionWorld {
                 }
             }
         }
+        for obs in &self.dynamic_obstacles {
+            if !obs.visible
+                || obs.aabb_max.z < min_z
+                || obs.aabb_min.z > max_z
+                || obs.aabb_max.x < min_x
+                || obs.aabb_min.x > max_x
+                || obs.aabb_max.y < min_y
+                || obs.aabb_min.y > max_y
+            {
+                continue;
+            }
+            for tri in &obs.wall_tris {
+                if tri.aabb_max.z < min_z
+                    || tri.aabb_min.z > max_z
+                    || tri.aabb_max.x < min_x
+                    || tri.aabb_min.x > max_x
+                    || tri.aabb_max.y < min_y
+                    || tri.aabb_min.y > max_y
+                {
+                    continue;
+                }
+                if let Some(t) =
+                    intersect_segment_triangle(origin, ray_vec, tri.v0, tri.v1, tri.v2)
+                {
+                    if t > 0.0 && t < 1.0 && best_t.is_none_or(|b| t < b) {
+                        best_t = Some(t);
+                    }
+                }
+            }
+            for tri in &obs.road_tris {
+                if tri.surface == SurfaceKind::MagneticRoad
+                    || tri.normal.z.abs() >= DRIVABLE_NORMAL_Z_MIN
+                {
+                    continue;
+                }
+                if tri.aabb_max.z < min_z
+                    || tri.aabb_min.z > max_z
+                    || tri.aabb_max.x < min_x
+                    || tri.aabb_min.x > max_x
+                    || tri.aabb_max.y < min_y
+                    || tri.aabb_min.y > max_y
+                {
+                    continue;
+                }
+                if let Some(t) =
+                    intersect_segment_triangle(origin, ray_vec, tri.v0, tri.v1, tri.v2)
+                {
+                    if t > 0.0 && t < 1.0 && best_t.is_none_or(|b| t < b) {
+                        best_t = Some(t);
+                    }
+                }
+            }
+        }
         best_t.map(|t| t * max_dist)
     }
 
@@ -970,6 +1384,16 @@ impl TrackCollisionWorld {
             scratch,
             out_hits,
         );
+        if !self.dynamic_obstacles.is_empty() {
+            append_dynamic_obb_contacts(
+                &self.dynamic_obstacles,
+                false,
+                center,
+                rot,
+                half_extents,
+                out_hits,
+            );
+        }
     }
 
     /// Wall OBB sweep matching `ToMesh::sweep` (`0x71e960` + `0x736980`).
@@ -1013,6 +1437,80 @@ impl TrackCollisionWorld {
             scratch,
             out_hits,
         );
+        if !self.dynamic_obstacles.is_empty() {
+            append_dynamic_obb_contacts(
+                &self.dynamic_obstacles,
+                true,
+                center,
+                rot,
+                half_extents,
+                out_hits,
+            );
+        }
+    }
+
+    fn raycast_dynamic_obstacles(
+        &self,
+        origin: Vec3,
+        ray_vec: Vec3,
+        include_steep_road: bool,
+        include_walls: bool,
+        best: &mut Option<RayHitCompact>,
+    ) {
+        let end = origin + ray_vec;
+        let min_x = origin.x.min(end.x) - 0.1;
+        let min_y = origin.y.min(end.y) - 0.1;
+        let min_z = origin.z.min(end.z) - 0.1;
+        let max_x = origin.x.max(end.x) + 0.1;
+        let max_y = origin.y.max(end.y) + 0.1;
+        let max_z = origin.z.max(end.z) + 0.1;
+
+        for (obs_idx, obs) in self.dynamic_obstacles.iter().enumerate() {
+            if !obs.visible
+                || obs.aabb_max.z < min_z
+                || obs.aabb_min.z > max_z
+                || obs.aabb_max.x < min_x
+                || obs.aabb_min.x > max_x
+                || obs.aabb_max.y < min_y
+                || obs.aabb_min.y > max_y
+            {
+                continue;
+            }
+            for (local_idx, tri) in obs.road_tris.iter().enumerate() {
+                consider_ray_tri(
+                    tri,
+                    encode_dyn_tri_index(obs_idx, local_idx),
+                    origin,
+                    ray_vec,
+                    min_x,
+                    min_y,
+                    min_z,
+                    max_x,
+                    max_y,
+                    max_z,
+                    include_steep_road,
+                    best,
+                );
+            }
+            if include_walls {
+                for (local_idx, tri) in obs.wall_tris.iter().enumerate() {
+                    consider_ray_tri(
+                        tri,
+                        encode_dyn_tri_index(obs_idx, local_idx),
+                        origin,
+                        ray_vec,
+                        min_x,
+                        min_y,
+                        min_z,
+                        max_x,
+                        max_y,
+                        max_z,
+                        true,
+                        best,
+                    );
+                }
+            }
+        }
     }
 
     fn raycast_tris_compact(
@@ -1039,62 +1537,20 @@ impl TrackCollisionWorld {
             for cx in cx0..=cx1 {
                 for &raw_idx in grid.cell_slice(cx, cy) {
                     let idx = raw_idx as usize;
-                    let tri = &tris[idx];
-                    if !include_steep
-                        && tri.surface != SurfaceKind::MagneticRoad
-                        && tri.normal.z.abs() < DRIVABLE_NORMAL_Z_MIN
-                    {
-                        continue;
-                    }
-                    if tri.aabb_max.z < min_z
-                        || tri.aabb_min.z > max_z
-                        || tri.aabb_max.x < min_x
-                        || tri.aabb_min.x > max_x
-                        || tri.aabb_max.y < min_y
-                        || tri.aabb_min.y > max_y
-                    {
-                        continue;
-                    }
-                    if let Some(t) =
-                        intersect_segment_triangle(origin, ray_vec, tri.v0, tri.v1, tri.v2)
-                    {
-                        if t <= 0.0 || t >= 1.0 {
-                            continue;
-                        }
-                        let better = match best {
-                            None => true,
-                            Some(b) => {
-                                // Prefer special zone pads (`BS`/`JM`/`DJ`/`MZ`/`MR`/`DF`) over coplanar
-                                // road geometry within 1e-3 of ray fraction so trigger planes never lose ties.
-                                const TIE_EPS: f32 = 1e-3;
-                                if tri.surface.is_special() && !b.surface.is_special() {
-                                    t <= b.t + TIE_EPS
-                                } else if !tri.surface.is_special() && b.surface.is_special() {
-                                    t + TIE_EPS < b.t
-                                } else {
-                                    t <= b.t
-                                }
-                            }
-                        };
-                        if better {
-                            // Ensure road ray normal opposes the ray vector (`dot(n, ray_vec) <= 0`)
-                            // so downward rays always get an upward-facing surface normal.
-                            let n = if tri.normal.dot(ray_vec) > 0.0 {
-                                -tri.normal
-                            } else {
-                                tri.normal
-                            };
-                            best = Some(RayHitCompact {
-                                point: origin + ray_vec * t,
-                                normal: n,
-                                pad_dir: tri.pad_dir,
-                                t,
-                                tri_index: idx,
-                                surface: tri.surface,
-                                is_mesh_wall: tri.is_wall_mesh,
-                            });
-                        }
-                    }
+                    consider_ray_tri(
+                        &tris[idx],
+                        idx,
+                        origin,
+                        ray_vec,
+                        min_x,
+                        min_y,
+                        min_z,
+                        max_x,
+                        max_y,
+                        max_z,
+                        include_steep,
+                        &mut best,
+                    );
                 }
             }
         }
@@ -1107,7 +1563,7 @@ impl TrackCollisionWorld {
                 if self.name.is_empty() {
                     self.name = name.clone();
                 }
-                self.collect_scene(scene, Mat4::IDENTITY, None, 2);
+                self.collect_scene(scene, Mat4::IDENTITY, None, None, 2);
                 for child in objects {
                     self.collect_obj(child);
                 }
@@ -1235,111 +1691,265 @@ impl TrackCollisionWorld {
                 } else {
                     local_matrix(*rot_3x3, *trans, *scale)
                 };
-                self.collect_scene(node, parent_xf, None, 2);
+                self.collect_scene(node, parent_xf, None, None, 2);
             }
             _ => {}
         }
     }
 
-    /// Recursively traverses `TrackContainer::scene` matching `FUN_005cb770`:
+    fn get_or_create_dynamic_obstacle(&mut self, node_idx: usize) -> usize {
+        if let Some(pos) = self
+            .dynamic_obstacles
+            .iter()
+            .position(|o| o.node_idx == node_idx)
+        {
+            return pos;
+        }
+        let idx = self.dynamic_obstacles.len();
+        let name = self.dyn_nodes[node_idx].name.clone();
+        self.dynamic_obstacles
+            .push(DynamicObstacle::new(name, node_idx));
+        idx
+    }
+
+    /// Iteratively traverses `TrackContainer::scene` matching `FUN_005cb770` using an explicit
+    /// heap stack so deeply nested `.1s` hierarchies never overflow debug or 1 MB WASM stacks:
     /// extracts meshes whose `TexProperty` (`properties[7]`) or node `extra_xml` carries `<road>`,
     /// honoring `BackFaceProperty(3)` (`D3DCULL_CW`) winding swap so front-face normals match native `ToRoad`.
+    /// Nodes driven by a varying `PRSTontroller` or `VisTontroller` capture their `<road>` triangles in
+    /// node-local space as [`DynamicObstacle`]s so moving doors, presses, and bridges collide dynamically.
     fn collect_scene(
         &mut self,
-        obj: &ReObject,
-        parent_world: Mat4,
-        inherited_road: Option<&RoadTagInfo>,
-        inherited_cull_mode: u32,
+        root: &ReObject,
+        root_xf: Mat4,
+        root_dyn_node: Option<usize>,
+        root_road: Option<&RoadTagInfo>,
+        root_cull_mode: u32,
     ) {
-        let (node, mesh): (&ReNode, Option<&MeshData>) = match &obj.kind {
-            ReObjectKind::Relement(n) => (n, None),
-            ReObjectKind::ReTriList { node, mesh } | ReObjectKind::ReTriStrip { node, mesh } => {
-                (node, Some(mesh))
+        struct Frame<'a> {
+            obj: &'a ReObject,
+            parent_xf: Mat4,
+            active_dyn_node: Option<usize>,
+            inherited_road: Option<Rc<RoadTagInfo>>,
+            inherited_cull_mode: u32,
+        }
+
+        let mut stack: Vec<Frame<'_>> = Vec::with_capacity(64);
+        stack.push(Frame {
+            obj: root,
+            parent_xf: root_xf,
+            active_dyn_node: root_dyn_node,
+            inherited_road: root_road.cloned().map(Rc::new),
+            inherited_cull_mode: root_cull_mode,
+        });
+
+        while let Some(Frame {
+            obj,
+            parent_xf,
+            active_dyn_node,
+            inherited_road,
+            inherited_cull_mode,
+        }) = stack.pop()
+        {
+            let (node, mesh): (&ReNode, Option<&MeshData>) = match &obj.kind {
+                ReObjectKind::Relement(n) => (n, None),
+                ReObjectKind::ReTriList { node, mesh } | ReObjectKind::ReTriStrip { node, mesh } => {
+                    (node, Some(mesh))
+                }
+                _ => continue,
+            };
+
+            let mut rest_rot = node.rot_3x3;
+            let mut rest_trans = node.trans;
+            let mut rest_scale = node.scale;
+            let mut prs_anim: Option<DynamicPrsAnim> = None;
+            let mut vis_anim: Option<DynamicVisAnim> = None;
+
+            for prop in node.properties.iter().flatten() {
+                match &prop.kind {
+                    ReObjectKind::VisTontroller {
+                        base,
+                        keys: Some(track),
+                    } if vis_track_varies(track) => {
+                        let (start_ms, end_ms) = key_track_time_range(track).unwrap_or((0.0, 0.0));
+                        vis_anim = Some(DynamicVisAnim {
+                            header: base.header,
+                            start_ms,
+                            end_ms,
+                            track: track.clone(),
+                        });
+                    }
+                    ReObjectKind::PRSTontroller {
+                        base,
+                        pos,
+                        rot,
+                        scale,
+                        params,
+                    } => {
+                        let mut p_dyn = None;
+                        let mut r_dyn = None;
+                        let mut s_dyn = None;
+                        if let Some(tr) = pos {
+                            if vec3_track_varies(tr) {
+                                let (s0, e0) = prs_subtrack_range(tr, params[0], params[1]);
+                                p_dyn = Some(DynamicSubTrack {
+                                    start_ms: s0,
+                                    end_ms: e0,
+                                    track: tr.clone(),
+                                });
+                            } else if let Some(v) = eval_vec3_track(tr, 0.0) {
+                                rest_trans = v;
+                            }
+                        }
+                        if let Some(tr) = rot {
+                            if quat_track_varies(tr) {
+                                let (s0, e0) = prs_subtrack_range(tr, params[2], params[3]);
+                                r_dyn = Some(DynamicSubTrack {
+                                    start_ms: s0,
+                                    end_ms: e0,
+                                    track: tr.clone(),
+                                });
+                            } else if let Some(q) = eval_quat_xyzw_track(tr, 0.0) {
+                                rest_rot = mat3_to_row_major(Mat3::from_quat(Quat::from_array(q)));
+                            }
+                        }
+                        if let Some(tr) = scale {
+                            if vec3_track_varies(tr) {
+                                let (s0, e0) = prs_subtrack_range(tr, params[4], params[5]);
+                                s_dyn = Some(DynamicSubTrack {
+                                    start_ms: s0,
+                                    end_ms: e0,
+                                    track: tr.clone(),
+                                });
+                            } else if let Some(v) = eval_vec3_track(tr, 0.0) {
+                                rest_scale = v;
+                            }
+                        }
+                        if p_dyn.is_some() || r_dyn.is_some() || s_dyn.is_some() {
+                            prs_anim = Some(DynamicPrsAnim {
+                                header: base.header,
+                                pos: p_dyn,
+                                rot: r_dyn,
+                                scale: s_dyn,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
             }
-            _ => return,
-        };
 
-        let world = parent_world * local_matrix(node.rot_3x3, node.trans, node.scale);
+            let (next_xf, next_dyn_node) = if prs_anim.is_some() || vis_anim.is_some() {
+                let new_idx = self.dyn_nodes.len();
+                self.dyn_nodes.push(DynamicAnimNode {
+                    name: node.name.clone(),
+                    parent: active_dyn_node,
+                    pre_xf: parent_xf,
+                    rest_rot_3x3: rest_rot,
+                    rest_trans,
+                    rest_scale,
+                    prs: prs_anim,
+                    vis: vis_anim,
+                });
+                (Mat4::IDENTITY, Some(new_idx))
+            } else {
+                (
+                    parent_xf * local_matrix(rest_rot, rest_trans, rest_scale),
+                    active_dyn_node,
+                )
+            };
 
-        // Per `FUN_005cb770` (`0x5cba7a`): read `BackFaceProperty` (`properties[4]` or scan).
-        // Only `mode == 3` (`D3DCULL_CW`) swaps `(i1, i2)` so stored triangle normals face front.
-        let local_cull = node
-            .properties
-            .get(4)
-            .and_then(|p| p.as_ref())
-            .and_then(|p| match p.kind {
-                ReObjectKind::BackFaceProperty(m) => Some(m),
-                _ => None,
-            })
-            .or_else(|| {
-                node.properties.iter().flatten().find_map(|p| match p.kind {
+            // Per `FUN_005cb770` (`0x5cba7a`): read `BackFaceProperty` (`properties[4]` or scan).
+            // Only `mode == 3` (`D3DCULL_CW`) swaps `(i1, i2)` so stored triangle normals face front.
+            let local_cull = node
+                .properties
+                .get(4)
+                .and_then(|p| p.as_ref())
+                .and_then(|p| match p.kind {
                     ReObjectKind::BackFaceProperty(m) => Some(m),
                     _ => None,
                 })
-            });
-        let active_cull = local_cull.unwrap_or(inherited_cull_mode);
+                .or_else(|| {
+                    node.properties.iter().flatten().find_map(|p| match p.kind {
+                        ReObjectKind::BackFaceProperty(m) => Some(m),
+                        _ => None,
+                    })
+                });
+            let active_cull = local_cull.unwrap_or(inherited_cull_mode);
 
-        // Per `0x5cb78c..0x5cba6e`, inspect slot 7 (`TexProperty`) first; if absent, check any
-        // `TexProperty` / `node.extra_xml`, and only inherit when no `TexProperty` overrides it.
-        let slot7_tex = node
-            .properties
-            .get(7)
-            .and_then(|p| p.as_ref())
-            .and_then(|p| match &p.kind {
-                ReObjectKind::TexProperty(tp) => Some(tp),
-                _ => None,
-            });
-        let local_tag = slot7_tex
-            .and_then(|tp| tp.extra_xml.as_ref())
-            .and_then(parse_road_tag)
-            .or_else(|| node.extra_xml.as_ref().and_then(parse_road_tag))
-            .or_else(|| {
-                node.properties.iter().flatten().find_map(|p| {
-                    if let ReObjectKind::TexProperty(tp) = &p.kind {
-                        tp.extra_xml.as_ref().and_then(parse_road_tag)
-                    } else {
-                        None
-                    }
-                })
-            });
+            // Per `0x5cb78c..0x5cba6e`, inspect slot 7 (`TexProperty`) first; if absent, check any
+            // `TexProperty` / `node.extra_xml`, and only inherit when no `TexProperty` overrides it.
+            let slot7_tex = node
+                .properties
+                .get(7)
+                .and_then(|p| p.as_ref())
+                .and_then(|p| match &p.kind {
+                    ReObjectKind::TexProperty(tp) => Some(tp),
+                    _ => None,
+                });
+            let local_tag = slot7_tex
+                .and_then(|tp| tp.extra_xml.as_ref())
+                .and_then(parse_road_tag)
+                .or_else(|| node.extra_xml.as_ref().and_then(parse_road_tag))
+                .or_else(|| {
+                    node.properties.iter().flatten().find_map(|p| {
+                        if let ReObjectKind::TexProperty(tp) = &p.kind {
+                            tp.extra_xml.as_ref().and_then(parse_road_tag)
+                        } else {
+                            None
+                        }
+                    })
+                });
 
-        let owned_tag;
-        let active_road = if local_tag.is_some() {
-            owned_tag = local_tag;
-            owned_tag.as_ref()
-        } else if slot7_tex.is_some() {
-            None
-        } else {
-            inherited_road
-        };
+            let active_road = if let Some(tag) = local_tag {
+                Some(Rc::new(tag))
+            } else if slot7_tex.is_some() {
+                None
+            } else {
+                inherited_road
+            };
 
-        if let (Some(mesh_data), Some(road_info)) = (mesh, active_road)
-            && (!road_info.movable || SurfaceKind::from_tag(&road_info.tag).is_zone_effect())
-        {
-            self.extract_scene_mesh(
-                mesh_data,
-                world,
-                &road_info.tag,
-                &node.name,
-                active_cull == 3,
-            );
-        }
+            if let (Some(mesh_data), Some(road_info)) = (mesh, active_road.as_deref())
+                && (!road_info.movable || SurfaceKind::from_tag(&road_info.tag).is_zone_effect())
+            {
+                self.extract_scene_mesh(
+                    mesh_data,
+                    next_xf,
+                    next_dyn_node,
+                    &road_info.tag,
+                    &node.name,
+                    active_cull == 3,
+                );
+            }
 
-        for child in &node.children {
-            self.collect_scene(child, world, active_road, active_cull);
+            for child in node.children.iter().rev() {
+                stack.push(Frame {
+                    obj: child,
+                    parent_xf: next_xf,
+                    active_dyn_node: next_dyn_node,
+                    inherited_road: active_road.clone(),
+                    inherited_cull_mode: active_cull,
+                });
+            }
         }
     }
 
     fn extract_scene_mesh(
         &mut self,
         mesh: &MeshData,
-        world: Mat4,
+        xf: Mat4,
+        dyn_node: Option<usize>,
         tag: &str,
         node_name: &str,
         flip_winding: bool,
     ) {
         let effective_tag = if tag.is_empty() { node_name } else { tag };
         let uv0_set = mesh.uv_sets.first().map(|v| v.as_slice());
+        let dyn_target = dyn_node.map(|node_idx| {
+            let obs_idx = self.get_or_create_dynamic_obstacle(node_idx);
+            let tag_idx = self.dynamic_obstacles[obs_idx].intern_tag(effective_tag);
+            let surface = SurfaceKind::from_tag(effective_tag);
+            (obs_idx, tag_idx, surface)
+        });
         let emit = |this: &mut Self, i0: u16, i1: u16, i2: u16| {
             let (Some(&p0), Some(&p1), Some(&p2)) = (
                 mesh.positions.get(i0 as usize),
@@ -1348,15 +1958,26 @@ impl TrackCollisionWorld {
             ) else {
                 return;
             };
-            let v0 = world.transform_point3(Vec3::from_array(p0));
-            let v1 = world.transform_point3(Vec3::from_array(p1));
-            let v2 = world.transform_point3(Vec3::from_array(p2));
+            let v0 = xf.transform_point3(Vec3::from_array(p0));
+            let v1 = xf.transform_point3(Vec3::from_array(p1));
+            let v2 = xf.transform_point3(Vec3::from_array(p2));
             let tri_uvs = uv0_set.and_then(|uvs| {
                 let u0 = uvs.get(i0 as usize)?;
                 let u1 = uvs.get(i1 as usize)?;
                 let u2 = uvs.get(i2 as usize)?;
                 Some([Vec2::from_array(*u0), Vec2::from_array(*u1), Vec2::from_array(*u2)])
             });
+            if let Some((obs_idx, tag_idx, surface)) = dyn_target {
+                this.dynamic_obstacles[obs_idx].local_tris.push(DynamicLocalTri {
+                    v0,
+                    v1,
+                    v2,
+                    uvs: tri_uvs,
+                    surface,
+                    tag_idx,
+                });
+                return;
+            }
             if let Some(mut tri) = CollisionTri::new_with_uvs(
                 v0,
                 v1,
@@ -1494,6 +2115,208 @@ pub fn mat3_from_row_major(r: &[f32; 9]) -> Mat3 {
     )
 }
 
+#[inline]
+fn mat3_to_row_major(m: Mat3) -> [f32; 9] {
+    [
+        m.x_axis.x, m.y_axis.x, m.z_axis.x,
+        m.x_axis.y, m.y_axis.y, m.z_axis.y,
+        m.x_axis.z, m.y_axis.z, m.z_axis.z,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn consider_ray_tri(
+    tri: &CollisionTri,
+    tri_index: usize,
+    origin: Vec3,
+    ray_vec: Vec3,
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+    include_steep: bool,
+    best: &mut Option<RayHitCompact>,
+) {
+    if !include_steep
+        && tri.surface != SurfaceKind::MagneticRoad
+        && tri.normal.z.abs() < DRIVABLE_NORMAL_Z_MIN
+    {
+        return;
+    }
+    if tri.aabb_max.z < min_z
+        || tri.aabb_min.z > max_z
+        || tri.aabb_max.x < min_x
+        || tri.aabb_min.x > max_x
+        || tri.aabb_max.y < min_y
+        || tri.aabb_min.y > max_y
+    {
+        return;
+    }
+    if let Some(t) = intersect_segment_triangle(origin, ray_vec, tri.v0, tri.v1, tri.v2) {
+        if t <= 0.0 || t >= 1.0 {
+            return;
+        }
+        let better = match *best {
+            None => true,
+            Some(b) => {
+                // Prefer special zone pads (`BS`/`JM`/`DJ`/`MZ`/`MR`/`DF`) over coplanar
+                // road geometry within 1e-3 of ray fraction so trigger planes never lose ties.
+                const TIE_EPS: f32 = 1e-3;
+                if tri.surface.is_special() && !b.surface.is_special() {
+                    t <= b.t + TIE_EPS
+                } else if !tri.surface.is_special() && b.surface.is_special() {
+                    t + TIE_EPS < b.t
+                } else {
+                    t <= b.t
+                }
+            }
+        };
+        if better {
+            // Ensure road ray normal opposes the ray vector (`dot(n, ray_vec) <= 0`)
+            // so downward rays always get an upward-facing surface normal.
+            let n = if tri.normal.dot(ray_vec) > 0.0 {
+                -tri.normal
+            } else {
+                tri.normal
+            };
+            *best = Some(RayHitCompact {
+                point: origin + ray_vec * t,
+                normal: n,
+                pad_dir: tri.pad_dir,
+                t,
+                tri_index,
+                surface: tri.surface,
+                is_mesh_wall: tri.is_wall_mesh,
+            });
+        }
+    }
+}
+
+#[inline]
+fn test_obb_tri(
+    tri: &CollisionTri,
+    tri_index: usize,
+    center: Vec3,
+    rot: Mat3,
+    inv_rot: Mat3,
+    half_extents: Vec3,
+) -> Option<ObbContact> {
+    let a = inv_rot * (tri.v0 - center);
+    let b = inv_rot * (tri.v1 - center);
+    let c = inv_rot * (tri.v2 - center);
+    if !obb_intersects_tri_local(half_extents, a, b, c) {
+        return None;
+    }
+    let raw_local_n = (b - a).cross(c - a).normalize_or_zero();
+    let p_on_tri = closest_point_on_triangle(Vec3::ZERO, a, b, c);
+    let to_center = -p_on_tri;
+    // For `<road>` scene meshes (`FUN_005cb770` + `FUN_005cced0`), preserve the
+    // exact authored single-sided front-face normal (after `BackFace(3)` winding
+    // swap) so buried back-facing ramp/seam lips (e.g. `village_I01` bell tower 1F
+    // `발판@s0`) never turn into two-sided invisible blockades!
+    // Explicit `ToMesh` walls keep two-sided orientation toward chassis center.
+    let (local_n, world_n) = if tri.from_road_scene {
+        let ln = if raw_local_n.length_squared() > 1e-6 {
+            raw_local_n
+        } else {
+            to_center.normalize_or(Vec3::Z)
+        };
+        (ln, tri.normal)
+    } else {
+        let ln = if raw_local_n.length_squared() > 1e-6 {
+            if to_center.dot(raw_local_n) < 0.0 {
+                -raw_local_n
+            } else {
+                raw_local_n
+            }
+        } else {
+            to_center.normalize_or(Vec3::Z)
+        };
+        (ln, (rot * ln).normalize_or(tri.normal))
+    };
+    let world_contact = center + rot * p_on_tri;
+    // Exact OBB support extent along the oriented contact normal.
+    let obb_extent = local_n.x.abs() * half_extents.x
+        + local_n.y.abs() * half_extents.y
+        + local_n.z.abs() * half_extents.z;
+    let signed_dist = to_center.dot(local_n);
+    let pen = (obb_extent - signed_dist).max(0.0);
+    Some(ObbContact {
+        center: world_contact,
+        normal: world_n,
+        tri_index,
+        surface: tri.surface,
+        penetration: pen,
+        single_sided: tri.from_road_scene,
+        tri_max_z: tri.aabb_max.z,
+    })
+}
+
+fn append_dynamic_obb_contacts(
+    obstacles: &[DynamicObstacle],
+    walls: bool,
+    center: Vec3,
+    rot: Mat3,
+    half_extents: Vec3,
+    hits: &mut Vec<ObbContact>,
+) {
+    let abs_x = rot.x_axis.x.abs() * half_extents.x
+        + rot.y_axis.x.abs() * half_extents.y
+        + rot.z_axis.x.abs() * half_extents.z;
+    let abs_y = rot.x_axis.y.abs() * half_extents.x
+        + rot.y_axis.y.abs() * half_extents.y
+        + rot.z_axis.y.abs() * half_extents.z;
+    let abs_z = rot.x_axis.z.abs() * half_extents.x
+        + rot.y_axis.z.abs() * half_extents.y
+        + rot.z_axis.z.abs() * half_extents.z;
+
+    let min_x = center.x - abs_x;
+    let min_y = center.y - abs_y;
+    let min_z = center.z - abs_z;
+    let max_x = center.x + abs_x;
+    let max_y = center.y + abs_y;
+    let max_z = center.z + abs_z;
+
+    let inv_rot = rot.transpose();
+    for (obs_idx, obs) in obstacles.iter().enumerate() {
+        if !obs.visible
+            || obs.aabb_max.z < min_z
+            || obs.aabb_min.z > max_z
+            || obs.aabb_max.x < min_x
+            || obs.aabb_min.x > max_x
+            || obs.aabb_max.y < min_y
+            || obs.aabb_min.y > max_y
+        {
+            continue;
+        }
+        let tris = if walls { &obs.wall_tris } else { &obs.road_tris };
+        for (local_idx, tri) in tris.iter().enumerate() {
+            if tri.aabb_max.z < min_z
+                || tri.aabb_min.z > max_z
+                || tri.aabb_max.x < min_x
+                || tri.aabb_min.x > max_x
+                || tri.aabb_max.y < min_y
+                || tri.aabb_min.y > max_y
+            {
+                continue;
+            }
+            if let Some(contact) = test_obb_tri(
+                tri,
+                encode_dyn_tri_index(obs_idx, local_idx),
+                center,
+                rot,
+                inv_rot,
+                half_extents,
+            ) {
+                hits.push(contact);
+            }
+        }
+    }
+}
+
 fn query_obb_in_grid_into(
     tris: &[CollisionTri],
     grid: &SpatialGrid2D,
@@ -1545,53 +2368,8 @@ fn query_obb_in_grid_into(
                 if multi_cell && hits.iter().any(|h| h.tri_index == idx) {
                     continue;
                 }
-                let a = inv_rot * (tri.v0 - center);
-                let b = inv_rot * (tri.v1 - center);
-                let c = inv_rot * (tri.v2 - center);
-                if obb_intersects_tri_local(half_extents, a, b, c) {
-                    let raw_local_n = (b - a).cross(c - a).normalize_or_zero();
-                    let p_on_tri = closest_point_on_triangle(Vec3::ZERO, a, b, c);
-                    let to_center = -p_on_tri;
-                    // For `<road>` scene meshes (`FUN_005cb770` + `FUN_005cced0`), preserve the
-                    // exact authored single-sided front-face normal (after `BackFace(3)` winding
-                    // swap) so buried back-facing ramp/seam lips (e.g. `village_I01` bell tower 1F
-                    // `발판@s0`) never turn into two-sided invisible blockades!
-                    // Explicit `ToMesh` walls keep two-sided orientation toward chassis center.
-                    let (local_n, world_n) = if tri.from_road_scene {
-                        let ln = if raw_local_n.length_squared() > 1e-6 {
-                            raw_local_n
-                        } else {
-                            to_center.normalize_or(Vec3::Z)
-                        };
-                        (ln, tri.normal)
-                    } else {
-                        let ln = if raw_local_n.length_squared() > 1e-6 {
-                            if to_center.dot(raw_local_n) < 0.0 {
-                                -raw_local_n
-                            } else {
-                                raw_local_n
-                            }
-                        } else {
-                            to_center.normalize_or(Vec3::Z)
-                        };
-                        (ln, (rot * ln).normalize_or(tri.normal))
-                    };
-                    let world_contact = center + rot * p_on_tri;
-                    // Exact OBB support extent along the oriented contact normal.
-                    let obb_extent = local_n.x.abs() * half_extents.x
-                        + local_n.y.abs() * half_extents.y
-                        + local_n.z.abs() * half_extents.z;
-                    let signed_dist = to_center.dot(local_n);
-                    let pen = (obb_extent - signed_dist).max(0.0);
-                    hits.push(ObbContact {
-                        center: world_contact,
-                        normal: world_n,
-                        tri_index: idx,
-                        surface: tri.surface,
-                        penetration: pen,
-                        single_sided: tri.from_road_scene,
-                        tri_max_z: tri.aabb_max.z,
-                    });
+                if let Some(contact) = test_obb_tri(tri, idx, center, rot, inv_rot, half_extents) {
+                    hits.push(contact);
                 }
             }
         }

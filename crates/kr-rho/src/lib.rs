@@ -1,3 +1,4 @@
+pub mod anim;
 pub mod binxml;
 pub mod crypto;
 pub mod krp;

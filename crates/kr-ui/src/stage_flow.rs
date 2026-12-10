@@ -3351,7 +3351,10 @@ impl KartRiderSession {
         } = *self;
 
         let dt_ms = (dt_sec * 1000.0).clamp(0.0, 100.0);
-        *track_anim_elapsed_ms += dt_ms;
+        // Lock track/skydome visual animations to the exact interpolated `world.now_ms` clock
+        // so moving obstacles (auto-closing doors, hydraulic presses, bridges) stay 1:1 synced
+        // with `TrackCollisionWorld::update_dynamic_obstacles(world.now_ms)` with zero drift.
+        *track_anim_elapsed_ms = t_sec * 1000.0;
         sky_animator.apply(queue, gpu_scene, *track_anim_elapsed_ms);
         track_animator.apply(queue, gpu_scene, *track_anim_elapsed_ms);
         let player_finished = world.player_finished;

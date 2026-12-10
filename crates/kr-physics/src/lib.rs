@@ -2245,4 +2245,145 @@ mod tests {
         );
         assert!(kc.n2o_activated_last_step);
     }
+
+    #[test]
+    fn factory_c001_auto_closable_doors_open_and_close_dynamically() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).unwrap();
+        let tb = vfs.read("KartRider/track/factory_C001/track.1s").unwrap();
+        let tobj = kr_rho::parse_reobject(&tb).unwrap();
+        let mut tc = TrackCollisionWorld::from_track(&tobj);
+
+        let obs_names: Vec<&str> = tc.dynamic_obstacles().iter().map(|o| o.name.as_str()).collect();
+        assert!(
+            obs_names.iter().any(|n| n.contains("mo_door1"))
+                && obs_names.iter().any(|n| n.contains("mo_door2")),
+            "factory_C001 must track mo_door1 and mo_door2 as dynamic obstacles, got {obs_names:?}"
+        );
+
+        let mut scratch = Vec::new();
+        let probe_z = 21.5f32;
+        let probe_x0 = 255.0f32;
+        let probe_ray = Vec3::new(22.0, 0.0, 0.0);
+
+        // 1) At t = 0 ms (closed): every ray across the doorway y = 488..498 hits mo_door1/mo_door2.
+        tc.update_dynamic_obstacles(0.0);
+        for y in [488.0f32, 491.0, 493.7, 496.0, 498.0] {
+            let hit = tc
+                .raycast_track(Vec3::new(probe_x0, y, probe_z), probe_ray, true)
+                .unwrap_or_else(|| panic!("expected closed door hit at t=0 y={y}"));
+            assert!(
+                hit.tag.contains("mo_door"),
+                "expected mo_door hit at t=0 y={y}, got tag={:?} at {:?}",
+                hit.tag,
+                hit.point
+            );
+            assert!(
+                tc.raycast_lateral_wall_dist(Vec3::new(probe_x0, y, probe_z), Vec3::X, 22.0, &mut scratch)
+                    .is_some(),
+                "lateral wall ray must detect closed door at t=0 y={y}"
+            );
+        }
+        assert!(
+            !tc.query_obb_walls(
+                Vec3::new(266.2, 493.7, probe_z),
+                Mat3::IDENTITY,
+                Vec3::new(3.0, 1.0, 1.0),
+                &mut scratch,
+            )
+            .is_empty(),
+            "OBB wall query must detect closed door at t=0"
+        );
+
+        // 2) At t = 5000 ms (wide open 3333..8333 ms): ZERO invisible barrier across doorway y = 487..501!
+        tc.update_dynamic_obstacles(5000.0);
+        for y in [487.0f32, 490.0, 493.7, 497.0, 501.0] {
+            let hit = tc.raycast_track(Vec3::new(probe_x0, y, probe_z), probe_ray, true);
+            assert!(
+                hit.is_none(),
+                "doorway must be clear at t=5000ms y={y}, but hit {:?}",
+                hit
+            );
+            assert!(
+                tc.raycast_lateral_wall_dist(Vec3::new(probe_x0, y, probe_z), Vec3::X, 22.0, &mut scratch)
+                    .is_none(),
+                "lateral wall ray must be clear through open doorway at t=5000ms y={y}"
+            );
+        }
+        assert!(
+            tc.query_obb_walls(
+                Vec3::new(266.2, 493.7, probe_z),
+                Mat3::IDENTITY,
+                Vec3::new(3.0, 1.0, 1.0),
+                &mut scratch,
+            )
+            .is_empty(),
+            "OBB wall query must find zero barrier in open doorway at t=5000ms"
+        );
+
+        // 3) At t = 9950 ms (slammed closed again): doorway blocks again!
+        tc.update_dynamic_obstacles(9950.0);
+        for y in [488.0f32, 493.7, 498.0] {
+            let hit = tc
+                .raycast_track(Vec3::new(probe_x0, y, probe_z), probe_ray, true)
+                .unwrap_or_else(|| panic!("expected re-closed door hit at t=9950ms y={y}"));
+            assert!(
+                hit.tag.contains("mo_door"),
+                "expected mo_door hit at t=9950ms y={y}, got tag={:?}",
+                hit.tag
+            );
+        }
+
+        // 4) Drive a Practice kart (`kart_id = 0`) from factory_C001's `start` straight through the
+        //    doorway: closed door (frozen t=0) blocks it, while live animated door (starting at GO!
+        //    t=3000ms) lets it drive cleanly past x > 310 with zero invisible barrier!
+        let start = tc.primary_start().expect("factory_C001 start").clone();
+        let spec = KartPhysSpec::rider_school(0).expect("practice kart spec");
+        let gas = KartInput { throttle: 1.0, ..Default::default() };
+
+        tc.update_dynamic_obstacles(0.0);
+        let mut kart_closed = GoPlayKart::new(spec);
+        kart_closed.spawn_at(&start, Some(&tc));
+        for _ in 0..250 {
+            kart_closed.update(16, gas, &tc);
+        }
+        assert!(
+            kart_closed.pos.x < 267.0,
+            "frozen closed door at t=0 must block kart before x=267, got pos={:?}",
+            kart_closed.pos
+        );
+
+        let mut kart_open = GoPlayKart::new(spec);
+        tc.update_dynamic_obstacles(3000.0);
+        kart_open.spawn_at(&start, Some(&tc));
+        let mut t_ms = 3000.0f32;
+        for _ in 0..300 {
+            t_ms += 16.0;
+            tc.update_dynamic_obstacles(t_ms);
+            kart_open.update(16, gas, &tc);
+        }
+        assert!(
+            kart_open.pos.x > 320.0 && kart_open.vel.x > 30.0,
+            "practice kart must drive straight through open auto-closable door past x>320 at full speed, got pos={:?} vel={:?}",
+            kart_open.pos,
+            kart_open.vel
+        );
+
+        // 5) Verify static open archway `mo_door10` at [320.2, 118.9] remains clear across y=113..131.
+        for y in [114.0f32, 120.0, 126.0, 130.0] {
+            let hit = tc.raycast_track(
+                Vec3::new(310.0, y, 22.0),
+                Vec3::new(22.0, 0.0, 0.0),
+                true,
+            );
+            assert!(
+                hit.is_none(),
+                "mo_door10 archway at y={y} must remain open, hit {:?}",
+                hit
+            );
+        }
+    }
 }

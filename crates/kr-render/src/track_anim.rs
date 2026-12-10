@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use kr_rho::{KeyTrack, ReNode, ReObject, TontrollerKey, reobject::ReObjectKind};
 
 use crate::renderer::GpuScene;
@@ -33,41 +33,7 @@ use crate::scene::{
 };
 
 /// Evaluates native KartRider `Tontroller::computeTime` (`0x8840f0..0x8842f0`).
-pub fn eval_tontroller_time(header: [u32; 8], start_ms: f32, end_ms: f32, elapsed_ms: f32) -> f32 {
-    let duration = end_ms - start_ms;
-    if !duration.is_finite() || duration <= 1e-3 {
-        return start_ms;
-    }
-    let raw_freq = f32::from_bits(header[4]);
-    let freq = if raw_freq.is_finite() && raw_freq > 1e-4 && raw_freq < 1000.0 {
-        raw_freq
-    } else {
-        1.0
-    };
-    let phase = if header[5] < 10_000_000 {
-        header[5] as f32
-    } else {
-        0.0
-    };
-    let raw = (elapsed_ms.max(0.0) + phase) * freq;
-    match header[1] {
-        // 0 = LOOP (`0x884224`)
-        0 => start_ms + raw.rem_euclid(duration),
-        // 1 = PING_PONG (`0x88427d`)
-        1 => {
-            let cycle = (raw / duration).floor() as i64;
-            let rem = raw.rem_euclid(duration);
-            if (cycle & 1) == 0 {
-                start_ms + rem
-            } else {
-                end_ms - rem
-            }
-        }
-        // 2 = CLAMP (`0x884240`)
-        2 => raw.clamp(start_ms, end_ms),
-        _ => start_ms + raw.rem_euclid(duration),
-    }
-}
+pub use kr_rho::anim::eval_tontroller_time;
 
 /// Computes the exact native D3D9 2x3 affine UV transform matrix from `TexProperty::apply`
 /// (`0x887051..0x8871cf`), returning `(uv_u, uv_v)` rows:
@@ -1453,174 +1419,10 @@ fn mat3_to_row_major(m: Mat3) -> [f32; 9] {
     ]
 }
 
-fn key_time(k: &TontrollerKey) -> Option<f32> {
-    match *k {
-        TontrollerKey::Float { time, .. }
-        | TontrollerKey::FloatTcb { time, .. }
-        | TontrollerKey::Vec3 { time, .. }
-        | TontrollerKey::Vec3Tcb { time, .. }
-        | TontrollerKey::Quat { time, .. }
-        | TontrollerKey::QuatTcb { time, .. }
-        | TontrollerKey::Color { time, .. }
-        | TontrollerKey::Vis { time, .. } => Some(time),
-        _ => None,
-    }
-}
-
-/// Computes `[start_ms, end_ms]` matching `FloatTontroller::setTrack` (`0x5715a0`) & `PRSTontroller::setPos` (`0x70c580`).
-fn key_track_time_range(track: &KeyTrack) -> Option<(f32, f32)> {
-    if track.keys.is_empty() {
-        return None;
-    }
-    match &track.keys[0] {
-        TontrollerKey::Vec3Track { x, y, z } | TontrollerKey::EulerTrack { x, y, z } => {
-            let mut tmin = f32::INFINITY;
-            let mut tmax = f32::NEG_INFINITY;
-            for sub in [x.as_ref(), y.as_ref(), z.as_ref()] {
-                if let Some((a, b)) = key_track_time_range(sub) {
-                    if b > a {
-                        tmin = tmin.min(a);
-                        tmax = tmax.max(b);
-                    }
-                }
-            }
-            if tmin.is_finite() && tmax > tmin {
-                Some((tmin, tmax))
-            } else {
-                None
-            }
-        }
-        _ => {
-            if track.keys.len() <= 1 {
-                return None;
-            }
-            let first = key_time(track.keys.first()?)?;
-            let last = key_time(track.keys.last()?)?;
-            if last > first {
-                Some((first, last))
-            } else {
-                None
-            }
-        }
-    }
-}
-
-/// Resolves per-subtrack `[start_ms, end_ms]` for `PRSTontroller` (`params` holds u32 bit-patterns).
-fn prs_subtrack_range(track: &KeyTrack, param_start: f32, param_end: f32) -> (f32, f32) {
-    let ps = param_start.to_bits();
-    let pe = param_end.to_bits();
-    let key_span = key_track_time_range(track);
-    let is_compound = matches!(
-        track.keys.first(),
-        Some(TontrollerKey::Vec3Track { .. } | TontrollerKey::EulerTrack { .. })
-    );
-    if is_compound && pe > ps && pe < 10_000_000 {
-        // For EulerTrack / Vec3Track, `0x876ca0` preserves serialized `params` `[start, end]`.
-        let (ks, ke) = key_span.unwrap_or((ps as f32, pe as f32));
-        return ((ps as f32).min(ks), (pe as f32).max(ke));
-    }
-    if let Some((ks, ke)) = key_span {
-        return (ks, ke);
-    }
-    if pe > ps && pe < 10_000_000 {
-        (ps as f32, pe as f32)
-    } else {
-        (0.0, 0.0)
-    }
-}
-
-fn float_track_varies(track: &KeyTrack) -> bool {
-    if track.keys.len() <= 1 {
-        return false;
-    }
-    let mut first: Option<f32> = None;
-    for k in &track.keys {
-        if let TontrollerKey::Float { val, .. } | TontrollerKey::FloatTcb { val, .. } = *k {
-            if !val.is_finite() {
-                continue;
-            }
-            match first {
-                None => first = Some(val),
-                Some(v0) if (val - v0).abs() > 1e-5 => return true,
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
-fn vec3_track_varies(track: &KeyTrack) -> bool {
-    if track.keys.is_empty() {
-        return false;
-    }
-    if let TontrollerKey::Vec3Track { x, y, z } = &track.keys[0] {
-        return float_track_varies(x) || float_track_varies(y) || float_track_varies(z);
-    }
-    if track.keys.len() <= 1 {
-        return false;
-    }
-    let mut first: Option<Vec3> = None;
-    for k in &track.keys {
-        if let TontrollerKey::Vec3 { val, .. } | TontrollerKey::Vec3Tcb { val, .. } = *k {
-            let v = Vec3::from_array(val);
-            if !v.is_finite() {
-                continue;
-            }
-            match first {
-                None => first = Some(v),
-                Some(v0) if (v - v0).length_squared() > 1e-8 => return true,
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
-fn quat_track_varies(track: &KeyTrack) -> bool {
-    if track.keys.is_empty() {
-        return false;
-    }
-    if let TontrollerKey::EulerTrack { x, y, z } = &track.keys[0] {
-        return float_track_varies(x) || float_track_varies(y) || float_track_varies(z);
-    }
-    if track.keys.len() <= 1 {
-        return false;
-    }
-    let mut first: Option<Quat> = None;
-    for k in &track.keys {
-        if let TontrollerKey::Quat { val, .. } | TontrollerKey::QuatTcb { val, .. } = *k {
-            let q = Quat::from_xyzw(val[1], val[2], val[3], val[0]);
-            if !q.is_finite() || q.length_squared() <= 1e-6 {
-                continue;
-            }
-            let q = q.normalize();
-            match first {
-                None => first = Some(q),
-                Some(q0) if q0.dot(q).abs() < 0.999_999 => return true,
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
-fn vis_track_varies(track: &KeyTrack) -> bool {
-    if track.keys.len() <= 1 {
-        return false;
-    }
-    let mut first: Option<bool> = None;
-    for k in &track.keys {
-        if let TontrollerKey::Vis { visible, .. } = *k {
-            let b = visible != 0;
-            match first {
-                None => first = Some(b),
-                Some(b0) if b != b0 => return true,
-                _ => {}
-            }
-        }
-    }
-    false
-}
+use kr_rho::anim::{
+    float_track_varies, key_track_time_range, prs_subtrack_range, quat_track_varies,
+    vec3_track_varies, vis_track_varies,
+};
 
 fn color_track_varies(track: &KeyTrack) -> bool {
     if track.keys.len() <= 1 {
