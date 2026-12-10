@@ -107,6 +107,70 @@ impl ShadowMode {
     }
 }
 
+/// User-configurable graphics & performance settings shared between Web (`kr-web`) and Native Desktop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsSettings {
+    /// Resolution / render scale: `"fast"` | `"balanced"` | `"crisp"` | `"native"`.
+    pub scale: String,
+    /// Frame rate pacing: `"auto"` | `"vsync"` | `"cap120"` | `"cap60"` | `"cap30"` | `"unlocked"`.
+    pub fps_mode: String,
+    /// Anti-aliasing MSAA: `0` (Auto), `1` (Off / 1x), `4` (4x MSAA).
+    pub msaa: u8,
+    /// Anisotropic texture filtering: `0` (Auto), `1` (Off / 1x), `4` (4x), `8` (8x).
+    pub aniso: u8,
+    /// Graphics engine (Web): `"auto"` | `"webgpu"` | `"webgl2"`.
+    pub gpu_backend: String,
+    /// Render execution thread (Web): `"auto"` | `"worker"` | `"main"`.
+    pub worker_mode: String,
+    /// Performance & GPU telemetry overlay (`?diag=1` on Web).
+    pub diag_overlay: bool,
+    /// True in browser builds (shows WebGPU/WebGL2, Worker thread, Perf HUD, and Apply & Reload controls).
+    pub is_web: bool,
+    /// True when a reload/restart-required option (`msaa`, `aniso`, `gpu_backend`, `worker_mode`, `diag_overlay`)
+    /// differs from the currently active GPU session.
+    pub needs_reload: bool,
+    /// Live active hardware readout (e.g. `"WebGPU · 2400x1800 · 4xAA · 8xAF"`).
+    pub active_summary: String,
+}
+
+impl Default for GraphicsSettings {
+    fn default() -> Self {
+        Self {
+            scale: "balanced".to_string(),
+            fps_mode: "auto".to_string(),
+            msaa: 0,
+            aniso: 0,
+            gpu_backend: "auto".to_string(),
+            worker_mode: "auto".to_string(),
+            diag_overlay: false,
+            is_web: false,
+            needs_reload: false,
+            active_summary: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GraphicsBootSnapshot {
+    msaa: u8,
+    aniso: u8,
+    gpu_backend: String,
+    worker_mode: String,
+    diag_overlay: bool,
+}
+
+impl Default for GraphicsBootSnapshot {
+    fn default() -> Self {
+        Self {
+            msaa: 0,
+            aniso: 0,
+            gpu_backend: "auto".to_string(),
+            worker_mode: "auto".to_string(),
+            diag_overlay: false,
+        }
+    }
+}
+
 /// Platform-agnostic action emitted by in-canvas Lobby / Room UI clicks or keystrokes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
@@ -168,6 +232,8 @@ pub enum MenuAction {
         bgm_muted: bool,
         sfx_muted: bool,
     },
+    SetGraphics(GraphicsSettings),
+    ApplyGraphicsReload(GraphicsSettings),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +272,17 @@ enum MenuHitAction {
     FocusChatInput,
     SendChatButton,
     ToggleAudioPopup,
+    ToggleGraphicsPopup,
+    ConsumeGraphicsPopup,
+    SetGraphicsScale(&'static str),
+    SetGraphicsFps(&'static str),
+    SetGraphicsMsaa(u8),
+    SetGraphicsAniso(u8),
+    SetGraphicsBackend(&'static str),
+    SetGraphicsWorker(&'static str),
+    SetGraphicsDiag(bool),
+    ResetGraphicsDefaults,
+    ApplyGraphicsReload,
     ToggleMasterMute,
     ToggleBgmMute,
     ToggleSfxMute,
@@ -522,6 +599,9 @@ pub struct MenuState {
     pub status_notice: Option<String>,
     pub audio_enabled: bool,
     pub audio_popup_open: bool,
+    pub graphics_popup_open: bool,
+    pub graphics: GraphicsSettings,
+    boot_graphics: GraphicsBootSnapshot,
     pub master_volume: f32,
     pub bgm_volume: f32,
     pub sfx_volume: f32,
@@ -663,6 +743,9 @@ impl MenuState {
             status_notice: None,
             audio_enabled: true,
             audio_popup_open: false,
+            graphics_popup_open: false,
+            graphics: GraphicsSettings::default(),
+            boot_graphics: GraphicsBootSnapshot::default(),
             master_volume: 1.0,
             bgm_volume: 0.65,
             sfx_volume: 0.85,
@@ -839,6 +922,92 @@ impl MenuState {
             self.shadow_target_pref = self.shadow_mode;
             self.shadow_mode = ShadowMode::Off;
         }
+    }
+
+    /// Initializes the Graphics Settings panel state from the active boot configuration.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_graphics_boot(
+        &mut self,
+        is_web: bool,
+        scale: &str,
+        fps_mode: &str,
+        msaa: u8,
+        aniso: u8,
+        gpu_backend: &str,
+        worker_mode: &str,
+        diag_overlay: bool,
+        active_summary: String,
+    ) {
+        let norm_scale = match scale.trim().to_ascii_lowercase().as_str() {
+            "fast" | "720p" | "perf" => "fast",
+            "crisp" | "1440p" | "high" => "crisp",
+            "native" | "4k" | "retina" | "ultra" => "native",
+            _ => "balanced",
+        };
+        let norm_fps = match fps_mode.trim().to_ascii_lowercase().as_str() {
+            "vsync" | "lowlat" | "low-lat" => "vsync",
+            "120" | "120hz" | "cap120" => "cap120",
+            "60" | "60hz" | "cap60" => "cap60",
+            "30" | "30hz" | "cap30" => "cap30",
+            "unlocked" | "uncapped" | "max" => "unlocked",
+            _ => "auto",
+        };
+        let norm_msaa = match msaa {
+            1 => 1,
+            2.. => 4,
+            0 => 0,
+        };
+        let norm_aniso = match aniso {
+            1 => 1,
+            2..=4 => 4,
+            5.. => 8,
+            0 => 0,
+        };
+        let norm_gpu = match gpu_backend.trim().to_ascii_lowercase().as_str() {
+            "webgpu" => "webgpu",
+            "webgl2" | "webgl" | "gl" => "webgl2",
+            _ => "auto",
+        };
+        let norm_worker = match worker_mode.trim().to_ascii_lowercase().as_str() {
+            "worker" | "1" | "on" | "true" => "worker",
+            "main" | "0" | "off" | "false" => "main",
+            _ => "auto",
+        };
+        self.graphics = GraphicsSettings {
+            scale: norm_scale.to_string(),
+            fps_mode: norm_fps.to_string(),
+            msaa: norm_msaa,
+            aniso: norm_aniso,
+            gpu_backend: norm_gpu.to_string(),
+            worker_mode: norm_worker.to_string(),
+            diag_overlay,
+            is_web,
+            needs_reload: false,
+            active_summary,
+        };
+        self.boot_graphics = GraphicsBootSnapshot {
+            msaa: norm_msaa,
+            aniso: norm_aniso,
+            gpu_backend: norm_gpu.to_string(),
+            worker_mode: norm_worker.to_string(),
+            diag_overlay,
+        };
+    }
+
+    pub fn update_graphics_active_summary(&mut self, summary: String) {
+        self.graphics.active_summary = summary;
+    }
+
+    fn refresh_graphics_needs_reload(&mut self) {
+        let g = &self.graphics;
+        let b = &self.boot_graphics;
+        let mut dirty = g.msaa != b.msaa || g.aniso != b.aniso;
+        if g.is_web {
+            dirty |= g.gpu_backend != b.gpu_backend
+                || g.worker_mode != b.worker_mode
+                || g.diag_overlay != b.diag_overlay;
+        }
+        self.graphics.needs_reload = dirty;
     }
 
     pub fn cycle_shadow_target(&mut self) {
@@ -2253,6 +2422,10 @@ impl MenuState {
             self.dragging_audio_channel = None;
             return None;
         }
+        if self.graphics_popup_open {
+            self.graphics_popup_open = false;
+            return None;
+        }
         None
     }
 
@@ -2388,12 +2561,41 @@ impl MenuState {
             .map(|hb| hb.action.clone());
         let Some(hit) = hit else {
             self.chat_focused = false;
-            // Clicking outside the bottom-right audio popup dismisses it cleanly.
-            if self.audio_popup_open && self.modal == RoomModal::None {
+            // Clicking outside the bottom-right audio or graphics popup dismisses it cleanly.
+            if self.modal == RoomModal::None {
                 self.audio_popup_open = false;
+                self.graphics_popup_open = false;
             }
             return None;
         };
+        let is_gfx_hit = matches!(
+            hit,
+            MenuHitAction::ToggleGraphicsPopup
+                | MenuHitAction::ConsumeGraphicsPopup
+                | MenuHitAction::SetGraphicsScale(_)
+                | MenuHitAction::SetGraphicsFps(_)
+                | MenuHitAction::SetGraphicsMsaa(_)
+                | MenuHitAction::SetGraphicsAniso(_)
+                | MenuHitAction::SetGraphicsBackend(_)
+                | MenuHitAction::SetGraphicsWorker(_)
+                | MenuHitAction::SetGraphicsDiag(_)
+                | MenuHitAction::ResetGraphicsDefaults
+                | MenuHitAction::ApplyGraphicsReload
+        );
+        if self.graphics_popup_open && !is_gfx_hit {
+            self.graphics_popup_open = false;
+        }
+        let is_audio_hit = matches!(
+            hit,
+            MenuHitAction::ToggleAudioPopup
+                | MenuHitAction::ToggleMasterMute
+                | MenuHitAction::ToggleBgmMute
+                | MenuHitAction::ToggleSfxMute
+                | MenuHitAction::AudioSliderTrack(_)
+        );
+        if self.audio_popup_open && !is_audio_hit {
+            self.audio_popup_open = false;
+        }
         if !matches!(
             hit,
             MenuHitAction::FocusChatInput | MenuHitAction::SendChatButton
@@ -2722,7 +2924,67 @@ impl MenuState {
             }
             MenuHitAction::ToggleAudioPopup => {
                 self.audio_popup_open = !self.audio_popup_open;
+                if self.audio_popup_open {
+                    self.graphics_popup_open = false;
+                }
                 None
+            }
+            MenuHitAction::ToggleGraphicsPopup => {
+                self.graphics_popup_open = !self.graphics_popup_open;
+                if self.graphics_popup_open {
+                    self.audio_popup_open = false;
+                }
+                None
+            }
+            MenuHitAction::ConsumeGraphicsPopup => None,
+            MenuHitAction::SetGraphicsScale(s) => {
+                self.graphics.scale = s.to_string();
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::SetGraphicsFps(f) => {
+                self.graphics.fps_mode = f.to_string();
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::SetGraphicsMsaa(m) => {
+                self.graphics.msaa = m;
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::SetGraphicsAniso(a) => {
+                self.graphics.aniso = a;
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::SetGraphicsBackend(b) => {
+                self.graphics.gpu_backend = b.to_string();
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::SetGraphicsWorker(w) => {
+                self.graphics.worker_mode = w.to_string();
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::SetGraphicsDiag(on) => {
+                self.graphics.diag_overlay = on;
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::ResetGraphicsDefaults => {
+                self.graphics.scale = "balanced".to_string();
+                self.graphics.fps_mode = "auto".to_string();
+                self.graphics.msaa = 0;
+                self.graphics.aniso = 0;
+                self.graphics.gpu_backend = "auto".to_string();
+                self.graphics.worker_mode = "auto".to_string();
+                self.graphics.diag_overlay = false;
+                self.refresh_graphics_needs_reload();
+                Some(MenuAction::SetGraphics(self.graphics.clone()))
+            }
+            MenuHitAction::ApplyGraphicsReload => {
+                Some(MenuAction::ApplyGraphicsReload(self.graphics.clone()))
             }
             MenuHitAction::ToggleMasterMute => {
                 self.audio_enabled = !self.audio_enabled;
@@ -3451,9 +3713,11 @@ pub fn build_menu_quads(
     // Classic slim metallic silver-grey KartRider bottom toolbar (`y=564..596`) with compact Leave + Speaker icons
     build_bottom_taskbar(&mut q, &mut hits, menu, tex, &vp);
 
-    // Floating bottom-right Audio Adjusting Bar popup (appears when clicking the Audio button)
+    // Floating bottom-right Audio Adjusting Bar or Graphics Settings popup
     if menu.modal == RoomModal::None && menu.audio_popup_open {
         build_audio_popup(&mut q, &mut hits, menu, tex, &vp);
+    } else if menu.modal == RoomModal::None && menu.graphics_popup_open {
+        build_graphics_popup(&mut q, &mut hits, menu, tex, &vp);
     }
 
     // Active modal overlay (Track Picker, Kart Picker, Character Picker, Join Code, Edit Name)
@@ -7035,6 +7299,25 @@ fn build_bottom_taskbar(
         );
     }
 
+    // Graphics & Performance Settings button right beside the Volume button (`x=726`, Volume at `x=758`)
+    draw_icon_pill_button(
+        q,
+        hits,
+        menu,
+        vp,
+        726.0,
+        568.0,
+        26.0,
+        24.0,
+        if menu.graphics_popup_open || menu.graphics.needs_reload {
+            tex.hd.pill_gold
+        } else {
+            tex.hd.pill_blue
+        },
+        Some(tex.hd.icon_settings),
+        MenuHitAction::ToggleGraphicsPopup,
+    );
+
     let spk_icon = if menu.audio_enabled && menu.master_volume > 0.01 {
         Some(tex.hd.icon_speaker)
     } else {
@@ -7237,6 +7520,423 @@ fn build_audio_popup(
             9.5,
             None,
             mute_action,
+        );
+    }
+}
+
+fn build_graphics_popup(
+    q: &mut Vec<UiQuad>,
+    hits: &mut Vec<UiHitBox>,
+    menu: &MenuState,
+    tex: &UiTextures,
+    vp: &Vp,
+) {
+    let lang = menu.lang.as_str();
+    let gfx = &menu.graphics;
+    let is_web = gfx.is_web;
+    let row_count: usize = if is_web { 7 } else { 4 };
+    let row_step = 28.0f32;
+    let status_h = if gfx.active_summary.is_empty() { 0.0 } else { 22.0 };
+    let pw = 342.0f32;
+    let ph = 38.0 + status_h + row_count as f32 * row_step + 38.0;
+    let px = 786.0 - pw;
+    let py = (562.0 - ph).max(42.0);
+
+    // Absorb interior clicks so clicks on panel chrome do not hit lobby/room cards behind it.
+    hits.push(UiHitBox {
+        rect: vp.rect(px, py, pw, ph),
+        action: MenuHitAction::ConsumeGraphicsPopup,
+    });
+
+    draw_nine_slice(
+        q,
+        tex.hd.panel_chrome,
+        vp.x(px),
+        vp.y(py),
+        vp.l(pw),
+        vp.l(ph),
+        vp.l(16.0),
+        vp.l(16.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_nine_slice(
+        q,
+        tex.hd.title_bar,
+        vp.x(px + 8.0),
+        vp.y(py + 7.0),
+        vp.l(pw - 16.0),
+        vp.l(24.0),
+        vp.l(12.0),
+        vp.l(8.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_hd_text(
+        q,
+        tex.hd.ui_font,
+        vp.x(px + 18.0),
+        vp.y(py + 13.0),
+        vp.l(11.5),
+        t(lang, "menu.graphics_settings"),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        px + pw - 36.0,
+        py + 9.0,
+        24.0,
+        20.0,
+        tex.hd.pill_silver,
+        "X",
+        10.5,
+        None,
+        MenuHitAction::ToggleGraphicsPopup,
+    );
+
+    let mut cur_y = py + 36.0;
+    if !gfx.active_summary.is_empty() {
+        let sx = px + 12.0;
+        let sw = pw - 24.0;
+        let sh = 18.0;
+        q.push(UiQuad::rect(
+            vp.x(sx),
+            vp.y(cur_y),
+            vp.l(sw),
+            vp.l(sh),
+            [0.05, 0.14, 0.30, 0.90],
+        ));
+        let base_sz = 8.8f32;
+        let est_w = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(base_sz), &gfx.active_summary);
+        let max_w = vp.l(sw - 10.0);
+        let sz = if est_w > max_w && est_w > 1.0 {
+            (base_sz * (max_w / est_w)).max(7.2)
+        } else {
+            base_sz
+        };
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(sx + sw * 0.5),
+            vp.y(cur_y + (sh - sz) * 0.5),
+            vp.l(sz),
+            &gfx.active_summary,
+            [0.62, 0.95, 1.0, 1.0],
+        );
+        cur_y += status_h;
+    }
+
+    let opt_x0 = px + 102.0;
+    let opt_total_w = pw - 114.0; // 228 px
+    let opt_h = 21.0;
+    let opt_gap = 4.0;
+
+    // Helper closure to render a labelled segmented option row.
+    let mut draw_row = |label: &str, opts: &[(&str, bool, MenuHitAction)], row_y: f32| {
+        let lbl_sz = 9.8f32;
+        let lbl_est = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(lbl_sz), label);
+        let lbl_max = vp.l(84.0);
+        let lsz = if lbl_est > lbl_max && lbl_est > 1.0 {
+            (lbl_sz * (lbl_max / lbl_est)).max(8.0)
+        } else {
+            lbl_sz
+        };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(px + 13.0),
+            vp.y(row_y + (opt_h - lsz) * 0.5),
+            vp.l(lsz),
+            label,
+            [0.06, 0.13, 0.28, 1.0],
+        );
+        let count = opts.len().max(1);
+        let btn_w = (opt_total_w - opt_gap * (count - 1) as f32) / count as f32;
+        for (idx, (olbl, active, action)) in opts.iter().enumerate() {
+            let bx = opt_x0 + idx as f32 * (btn_w + opt_gap);
+            let pill = if *active {
+                tex.hd.pill_cyan
+            } else {
+                tex.hd.pill_silver
+            };
+            let base_t = 9.2f32;
+            let tw_est = measure_hd_text_for(tex.hd.ui_font, vp.l(base_t), olbl);
+            let tw_max = vp.l((btn_w - 6.0).max(12.0));
+            let tsz = if tw_est > tw_max && tw_est > 1.0 {
+                (base_t * (tw_max / tw_est)).max(7.4)
+            } else {
+                base_t
+            };
+            let hovered = menu.hover_action.as_ref() == Some(action);
+            let rect = vp.rect(bx, row_y, btn_w, opt_h);
+            let tint = if hovered {
+                [1.12, 1.12, 1.12, 1.0]
+            } else if *active {
+                [1.04, 1.04, 1.04, 1.0]
+            } else {
+                [0.95, 0.97, 1.0, 0.96]
+            };
+            draw_nine_slice(
+                q,
+                pill,
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                vp.l(7.0),
+                vp.l(7.0),
+                tint,
+            );
+            draw_hd_text_center(
+                q,
+                if *active { tex.hd.ui_font } else { tex.hd.ui_font_clean },
+                vp.x(bx + btn_w * 0.5),
+                vp.y(row_y + (opt_h - tsz) * 0.5),
+                vp.l(tsz),
+                olbl,
+                if *active {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    [0.14, 0.22, 0.36, 0.96]
+                },
+            );
+            hits.push(UiHitBox {
+                rect,
+                action: action.clone(),
+            });
+        }
+    };
+
+    // Row 1: Resolution / Render Scale (Live)
+    draw_row(
+        t(lang, "menu.gfx.resolution"),
+        &[
+            (
+                t(lang, "menu.gfx.scale_fast"),
+                gfx.scale == "fast",
+                MenuHitAction::SetGraphicsScale("fast"),
+            ),
+            (
+                t(lang, "menu.gfx.scale_balanced"),
+                gfx.scale == "balanced",
+                MenuHitAction::SetGraphicsScale("balanced"),
+            ),
+            (
+                t(lang, "menu.gfx.scale_crisp"),
+                gfx.scale == "crisp",
+                MenuHitAction::SetGraphicsScale("crisp"),
+            ),
+            (
+                t(lang, "menu.gfx.scale_native"),
+                gfx.scale == "native",
+                MenuHitAction::SetGraphicsScale("native"),
+            ),
+        ],
+        cur_y,
+    );
+    cur_y += row_step;
+
+    // Row 2: Frame Rate Cap / VSync (Live)
+    draw_row(
+        t(lang, "menu.gfx.fps"),
+        &[
+            (
+                t(lang, "menu.gfx.fps_auto"),
+                gfx.fps_mode == "auto",
+                MenuHitAction::SetGraphicsFps("auto"),
+            ),
+            (
+                t(lang, "menu.gfx.fps_vsync"),
+                gfx.fps_mode == "vsync",
+                MenuHitAction::SetGraphicsFps("vsync"),
+            ),
+            (
+                "60",
+                gfx.fps_mode == "cap60",
+                MenuHitAction::SetGraphicsFps("cap60"),
+            ),
+            (
+                "120",
+                gfx.fps_mode == "cap120",
+                MenuHitAction::SetGraphicsFps("cap120"),
+            ),
+            (
+                t(lang, "menu.gfx.fps_max"),
+                gfx.fps_mode == "unlocked",
+                MenuHitAction::SetGraphicsFps("unlocked"),
+            ),
+        ],
+        cur_y,
+    );
+    cur_y += row_step;
+
+    // Row 3: Anti-Aliasing (MSAA)
+    draw_row(
+        t(lang, "menu.gfx.msaa"),
+        &[
+            (
+                t(lang, "menu.gfx.auto"),
+                gfx.msaa == 0,
+                MenuHitAction::SetGraphicsMsaa(0),
+            ),
+            (
+                t(lang, "menu.gfx.off"),
+                gfx.msaa == 1,
+                MenuHitAction::SetGraphicsMsaa(1),
+            ),
+            ("4x", gfx.msaa >= 2, MenuHitAction::SetGraphicsMsaa(4)),
+        ],
+        cur_y,
+    );
+    cur_y += row_step;
+
+    // Row 4: Anisotropic Filtering (AF)
+    draw_row(
+        t(lang, "menu.gfx.aniso"),
+        &[
+            (
+                t(lang, "menu.gfx.auto"),
+                gfx.aniso == 0,
+                MenuHitAction::SetGraphicsAniso(0),
+            ),
+            (
+                t(lang, "menu.gfx.off"),
+                gfx.aniso == 1,
+                MenuHitAction::SetGraphicsAniso(1),
+            ),
+            ("4x", gfx.aniso == 4, MenuHitAction::SetGraphicsAniso(4)),
+            ("8x", gfx.aniso >= 8, MenuHitAction::SetGraphicsAniso(8)),
+        ],
+        cur_y,
+    );
+    cur_y += row_step;
+
+    if is_web {
+        // Row 5: Graphics Engine (WebGPU vs WebGL2)
+        draw_row(
+            t(lang, "menu.gfx.gpu"),
+            &[
+                (
+                    t(lang, "menu.gfx.auto"),
+                    gfx.gpu_backend == "auto",
+                    MenuHitAction::SetGraphicsBackend("auto"),
+                ),
+                (
+                    "WebGPU",
+                    gfx.gpu_backend == "webgpu",
+                    MenuHitAction::SetGraphicsBackend("webgpu"),
+                ),
+                (
+                    "WebGL2",
+                    gfx.gpu_backend == "webgl2",
+                    MenuHitAction::SetGraphicsBackend("webgl2"),
+                ),
+            ],
+            cur_y,
+        );
+        cur_y += row_step;
+
+        // Row 6: Render Thread (OffscreenCanvas Worker vs Main Thread)
+        draw_row(
+            t(lang, "menu.gfx.thread"),
+            &[
+                (
+                    t(lang, "menu.gfx.auto"),
+                    gfx.worker_mode == "auto",
+                    MenuHitAction::SetGraphicsWorker("auto"),
+                ),
+                (
+                    t(lang, "menu.gfx.thread_worker"),
+                    gfx.worker_mode == "worker",
+                    MenuHitAction::SetGraphicsWorker("worker"),
+                ),
+                (
+                    t(lang, "menu.gfx.thread_main"),
+                    gfx.worker_mode == "main",
+                    MenuHitAction::SetGraphicsWorker("main"),
+                ),
+            ],
+            cur_y,
+        );
+        cur_y += row_step;
+
+        // Row 7: Performance / GPU Telemetry HUD
+        draw_row(
+            t(lang, "menu.gfx.diag"),
+            &[
+                (
+                    t(lang, "menu.gfx.off"),
+                    !gfx.diag_overlay,
+                    MenuHitAction::SetGraphicsDiag(false),
+                ),
+                (
+                    t(lang, "menu.gfx.on"),
+                    gfx.diag_overlay,
+                    MenuHitAction::SetGraphicsDiag(true),
+                ),
+            ],
+            cur_y,
+        );
+        cur_y += row_step;
+    }
+
+    // Bottom footer: Reset Defaults on left + live status OR Apply & Reload button on right
+    let foot_y = cur_y + 4.0;
+    draw_pill_button(
+        q,
+        hits,
+        menu,
+        tex,
+        vp,
+        px + 13.0,
+        foot_y,
+        96.0,
+        22.0,
+        tex.hd.pill_silver,
+        t(lang, "menu.gfx.reset"),
+        9.4,
+        None,
+        MenuHitAction::ResetGraphicsDefaults,
+    );
+
+    if gfx.needs_reload && is_web {
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            px + pw - 146.0,
+            foot_y,
+            133.0,
+            22.0,
+            tex.hd.pill_gold,
+            t(lang, "menu.gfx.apply_reload"),
+            9.6,
+            None,
+            MenuHitAction::ApplyGraphicsReload,
+        );
+    } else if gfx.needs_reload {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(px + pw - 86.0),
+            vp.y(foot_y + 5.5),
+            vp.l(9.5),
+            t(lang, "menu.gfx.restart_to_apply"),
+            [0.82, 0.36, 0.04, 1.0],
+        );
+    } else {
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(px + pw - 78.0),
+            vp.y(foot_y + 5.5),
+            vp.l(9.5),
+            t(lang, "menu.gfx.applied_live"),
+            [0.08, 0.44, 0.32, 0.96],
         );
     }
 }
@@ -9645,18 +10345,80 @@ mod tests {
         menu.screen = MenuScreen::Lobby;
         hits.clear();
         build_bottom_taskbar(&mut q, &mut hits, &menu, &tex, &vp);
-        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.len(), 3);
         assert_eq!(hits[0].action, MenuHitAction::SignOut);
-        assert_eq!(hits[1].action, MenuHitAction::ToggleAudioPopup);
+        assert_eq!(hits[1].action, MenuHitAction::ToggleGraphicsPopup);
+        assert!((hits[1].rect[0] - 726.0).abs() < 0.5);
+        assert_eq!(hits[2].action, MenuHitAction::ToggleAudioPopup);
+        assert!((hits[2].rect[0] - 758.0).abs() < 0.5);
 
         menu.screen = MenuScreen::Room;
         hits.clear();
         build_bottom_taskbar(&mut q, &mut hits, &menu, &tex, &vp);
-        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.len(), 3);
         assert_eq!(hits[0].action, MenuHitAction::LeaveToLobby);
         assert!((hits[0].rect[0] - 16.0).abs() < 0.5);
-        assert_eq!(hits[1].action, MenuHitAction::ToggleAudioPopup);
-        assert!((hits[1].rect[0] - 758.0).abs() < 0.5);
+        assert_eq!(hits[1].action, MenuHitAction::ToggleGraphicsPopup);
+        assert!((hits[1].rect[0] - 726.0).abs() < 0.5);
+        assert_eq!(hits[2].action, MenuHitAction::ToggleAudioPopup);
+        assert!((hits[2].rect[0] - 758.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn bottom_right_graphics_popup_toggles_and_reload_tracking() {
+        let mut menu = test_menu();
+        menu.sync_graphics_boot(
+            true,
+            "balanced",
+            "auto",
+            0,
+            0,
+            "auto",
+            "auto",
+            false,
+            "WebGPU · 2400x1800 · 4xAA · 8xAF".into(),
+        );
+        assert!(!menu.graphics_popup_open);
+        assert!(!menu.graphics.needs_reload);
+
+        // Opening Graphics popup closes Audio popup and vice versa.
+        menu.audio_popup_open = true;
+        let _ = menu.dispatch_hit(MenuHitAction::ToggleGraphicsPopup);
+        assert!(menu.graphics_popup_open);
+        assert!(!menu.audio_popup_open);
+
+        // Live settings (Resolution / FPS) apply immediately without requiring reload.
+        let act = menu.dispatch_hit(MenuHitAction::SetGraphicsScale("fast"));
+        assert!(matches!(act, Some(MenuAction::SetGraphics(ref g)) if g.scale == "fast" && !g.needs_reload));
+        let act2 = menu.dispatch_hit(MenuHitAction::SetGraphicsFps("cap60"));
+        assert!(matches!(act2, Some(MenuAction::SetGraphics(ref g)) if g.fps_mode == "cap60" && !g.needs_reload));
+
+        // Boot-level settings (MSAA, AF, GPU engine, Worker, Diag) mark needs_reload=true,
+        // and reverting back to boot values clears needs_reload cleanly.
+        let act3 = menu.dispatch_hit(MenuHitAction::SetGraphicsBackend("webgl2"));
+        assert!(matches!(act3, Some(MenuAction::SetGraphics(ref g)) if g.gpu_backend == "webgl2" && g.needs_reload));
+        let act4 = menu.dispatch_hit(MenuHitAction::SetGraphicsBackend("auto"));
+        assert!(matches!(act4, Some(MenuAction::SetGraphics(ref g)) if g.gpu_backend == "auto" && !g.needs_reload));
+
+        let _ = menu.dispatch_hit(MenuHitAction::SetGraphicsMsaa(1));
+        assert!(menu.graphics.needs_reload);
+        let reload_act = menu.dispatch_hit(MenuHitAction::ApplyGraphicsReload);
+        assert!(matches!(reload_act, Some(MenuAction::ApplyGraphicsReload(ref g)) if g.msaa == 1));
+
+        // Reset restores defaults cleanly.
+        let reset_act = menu.dispatch_hit(MenuHitAction::ResetGraphicsDefaults);
+        assert!(matches!(
+            reset_act,
+            Some(MenuAction::SetGraphics(ref g))
+                if g.scale == "balanced"
+                    && g.fps_mode == "auto"
+                    && g.msaa == 0
+                    && g.aniso == 0
+                    && g.gpu_backend == "auto"
+                    && g.worker_mode == "auto"
+                    && !g.diag_overlay
+                    && !g.needs_reload
+        ));
     }
 
     #[test]

@@ -98,17 +98,24 @@ pub(crate) fn resolve_web_balanced_cap(
 
 /// Resolves the sampler anisotropic filtering clamp (`anisotropy_clamp`).
 ///
-/// Caps Intel/AMD macOS GPUs, AMD GPUs, WebGL2, and `1x` MSAA profiles at `4x` AF (cutting
-/// grazing-angle road TMU taps up to 4x while keeping track markings sharp). Apple Silicon Macs
-/// and high-bandwidth Windows/Linux WebGPU (`4x` MSAA) use `8x` AF.
+/// `requested` encoding passed from JS via `kr_web_set_aniso`:
+/// - `0`: automatic — caps Intel/AMD macOS GPUs, AMD GPUs, WebGL2, and `1x` MSAA profiles at
+///   `4x` AF (cutting grazing-angle road TMU taps up to 4x while keeping track markings sharp).
+///   Apple Silicon Macs and high-bandwidth Windows/Linux WebGPU (`4x` MSAA) use `8x` AF.
+/// - `1`: explicit `1x` (Off)
+/// - `2..=16`: explicit clamp (typically `4` or `8`).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn resolve_web_anisotropy(
+    requested: u16,
     is_webgl2: bool,
     is_macos: bool,
     is_amd: bool,
     is_intel: bool,
     max_msaa: u32,
 ) -> u16 {
+    if requested >= 1 {
+        return requested.clamp(1, 16);
+    }
     if is_webgl2 || (is_macos && (is_amd || is_intel)) || is_amd || max_msaa <= 1 {
         4
     } else {
@@ -167,13 +174,17 @@ mod msaa_tests {
 
     #[test]
     fn anisotropy_cap_scales_for_legacy_mac_amd_webgl2_and_apple_silicon() {
-        assert_eq!(resolve_web_anisotropy(false, true, true, false, 1), 4);
-        assert_eq!(resolve_web_anisotropy(false, true, false, true, 1), 4);
-        assert_eq!(resolve_web_anisotropy(false, true, false, false, 4), 8);
-        assert_eq!(resolve_web_anisotropy(true, true, false, false, 4), 4);
-        assert_eq!(resolve_web_anisotropy(false, false, true, false, 4), 4);
-        assert_eq!(resolve_web_anisotropy(false, false, false, false, 1), 4);
-        assert_eq!(resolve_web_anisotropy(false, false, false, false, 4), 8);
+        assert_eq!(resolve_web_anisotropy(0, false, true, true, false, 1), 4);
+        assert_eq!(resolve_web_anisotropy(0, false, true, false, true, 1), 4);
+        assert_eq!(resolve_web_anisotropy(0, false, true, false, false, 4), 8);
+        assert_eq!(resolve_web_anisotropy(0, true, true, false, false, 4), 4);
+        assert_eq!(resolve_web_anisotropy(0, false, false, true, false, 4), 4);
+        assert_eq!(resolve_web_anisotropy(0, false, false, false, false, 1), 4);
+        assert_eq!(resolve_web_anisotropy(0, false, false, false, false, 4), 8);
+        // Explicit user overrides always win over automatic profile defaults.
+        assert_eq!(resolve_web_anisotropy(1, false, false, false, false, 4), 1);
+        assert_eq!(resolve_web_anisotropy(4, false, false, false, false, 4), 4);
+        assert_eq!(resolve_web_anisotropy(8, true, true, true, false, 1), 8);
     }
 }
 
@@ -591,6 +602,10 @@ mod wasm_app {
         static SESSION_BLOCKED_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
         static HOST_IS_MACOS: Cell<bool> = const { Cell::new(false) };
         static REQUESTED_MAX_MSAA: Cell<u32> = const { Cell::new(0) };
+        static REQUESTED_MAX_ANISO: Cell<u16> = const { Cell::new(0) };
+        static REQUESTED_GPU_PREF: RefCell<String> = const { RefCell::new(String::new()) };
+        static REQUESTED_WORKER_PREF: RefCell<String> = const { RefCell::new(String::new()) };
+        static REQUESTED_DIAG_PREF: Cell<bool> = const { Cell::new(false) };
         static LAST_RAF_TS_MS: Cell<f64> = const { Cell::new(0.0) };
         static PERF_TELEMETRY: RefCell<PerfTelemetry> = RefCell::new(PerfTelemetry::default());
     }
@@ -896,6 +911,34 @@ mod wasm_app {
             _ => 4,
         };
         REQUESTED_MAX_MSAA.with(|c| c.set(normalized));
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_aniso(max_aniso: u16) {
+        let normalized = match max_aniso {
+            0 => 0,
+            1 => 1,
+            2..=4 => 4,
+            _ => 8,
+        };
+        REQUESTED_MAX_ANISO.with(|c| c.set(normalized));
+    }
+
+    #[wasm_bindgen]
+    pub fn kr_web_set_graphics_prefs(gpu_pref: &str, worker_mode: &str, diag_overlay: bool) {
+        let norm_gpu = match gpu_pref.trim().to_ascii_lowercase().as_str() {
+            "webgpu" => "webgpu",
+            "webgl2" | "webgl" | "gl" => "webgl2",
+            _ => "auto",
+        };
+        let norm_worker = match worker_mode.trim().to_ascii_lowercase().as_str() {
+            "worker" | "1" | "on" | "true" => "worker",
+            "main" | "0" | "off" | "false" => "main",
+            _ => "auto",
+        };
+        REQUESTED_GPU_PREF.with(|c| *c.borrow_mut() = norm_gpu.to_string());
+        REQUESTED_WORKER_PREF.with(|c| *c.borrow_mut() = norm_worker.to_string());
+        REQUESTED_DIAG_PREF.with(|c| c.set(diag_overlay));
     }
 
     #[wasm_bindgen]
@@ -1394,6 +1437,19 @@ mod wasm_app {
         out
     }
 
+    fn format_graphics_prefs_json(g: &kr_ui::menu_ui::GraphicsSettings) -> String {
+        format!(
+            "{{\"scale\":{},\"fpsMode\":{},\"msaa\":{},\"aniso\":{},\"gpuBackend\":{},\"workerMode\":{},\"diagOverlay\":{}}}",
+            json_escape(&g.scale),
+            json_escape(&g.fps_mode),
+            g.msaa,
+            g.aniso,
+            json_escape(&g.gpu_backend),
+            json_escape(&g.worker_mode),
+            if g.diag_overlay { "true" } else { "false" },
+        )
+    }
+
     fn parse_mode_str(s: &str) -> GameMode {
         match s.to_ascii_lowercase().as_str() {
             "item" | "itemindi" | "item_indi" => GameMode::ItemIndi,
@@ -1641,6 +1697,7 @@ mod wasm_app {
 
             let render_scale = RenderScale::parse(scale_mode);
             let fps_mode = FpsMode::parse(fps_mode);
+            let prefer_60_in_auto = fps_mode == FpsMode::AutoPrefer60;
             let is_macos = HOST_IS_MACOS.with(|c| c.get());
             let (init_w, init_h) = render_scale.cap_dimensions(raw_w, raw_h, false, is_macos, false, false);
             canvas_target.set_size(init_w, init_h);
@@ -1654,6 +1711,7 @@ mod wasm_app {
                 raw_size: (raw_w, raw_h),
                 pending_size: (init_w, init_h),
                 fps_mode,
+                prefer_60_in_auto,
                 render_scale,
                 is_macos,
                 is_amd_gpu: false,
@@ -2714,6 +2772,7 @@ mod wasm_app {
         raw_size: (u32, u32),
         pending_size: (u32, u32),
         fps_mode: FpsMode,
+        prefer_60_in_auto: bool,
         render_scale: RenderScale,
         is_macos: bool,
         is_amd_gpu: bool,
@@ -2943,7 +3002,9 @@ mod wasm_app {
             is_amd_gpu,
             is_intel_gpu,
         );
+        let requested_aniso = REQUESTED_MAX_ANISO.with(|c| c.get());
         let max_aniso = super::resolve_web_anisotropy(
+            requested_aniso,
             backend_name != "WebGPU",
             is_macos,
             is_amd_gpu,
@@ -3140,6 +3201,9 @@ mod wasm_app {
             let mut emit_open_campaign: Option<&'static str> = None;
             let mut emit_chat_submit = false;
             let mut emit_lang_changed: Option<String> = None;
+            let mut apply_graphics_live: Option<(FpsMode, RenderScale)> = None;
+            let mut emit_graphics_prefs: Option<String> = None;
+            let mut emit_graphics_reload: Option<String> = None;
 
             if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                 match action {
@@ -3538,12 +3602,46 @@ mod wasm_app {
                         sess.menu.lang = canon.clone();
                         emit_lang_changed = Some(canon);
                     }
+                    MenuAction::SetGraphics(g) => {
+                        let parsed_fps = if g.fps_mode == "auto" && self.prefer_60_in_auto {
+                            FpsMode::AutoPrefer60
+                        } else {
+                            FpsMode::parse(&g.fps_mode)
+                        };
+                        let parsed_scale = RenderScale::parse(&g.scale);
+                        apply_graphics_live = Some((parsed_fps, parsed_scale));
+                        emit_graphics_prefs = Some(format_graphics_prefs_json(&g));
+                    }
+                    MenuAction::ApplyGraphicsReload(g) => {
+                        emit_graphics_reload = Some(format_graphics_prefs_json(&g));
+                    }
                     MenuAction::SubmitLogin { .. } | MenuAction::ContinueOffline => {}
                 }
                 sess.ensure_menu_preview(gpu);
             }
             self.ensure_menu_char_packs();
             self.ensure_menu_track_previews();
+
+            if let Some((fps, scale)) = apply_graphics_live {
+                if self.fps_mode != fps {
+                    self.fps_mode = fps;
+                    self.display_clock.reset();
+                    self.frame_divider.reset();
+                    self.fps_window_frames = 0;
+                    self.fps_window_start = Instant::now();
+                }
+                if self.render_scale != scale {
+                    self.render_scale = scale;
+                    let (rw, rh) = self.raw_size;
+                    self.apply_surface_resize(rw, rh);
+                }
+            }
+            if let Some(j) = emit_graphics_prefs {
+                emit_status(&self.on_status, "graphics_prefs", &j);
+            }
+            if let Some(j) = emit_graphics_reload {
+                emit_status(&self.on_status, "graphics_reload", &j);
+            }
 
             if let Some(j) = audio_state_json {
                 emit_status(&self.on_status, "audio_state", &j);
@@ -4358,6 +4456,10 @@ mod wasm_app {
                     gpu.ensure_blur_target(w, h);
                     sess.camera.aspect = CLASSIC_ASPECT;
                 }
+                sess.menu.update_graphics_active_summary(format!(
+                    "{} · {}x{} · {}xAA · {}xAF",
+                    self.backend_name, cfg.width, cfg.height, gpu.msaa_samples, gpu.anisotropy_clamp
+                ));
             }
         }
 
@@ -4865,6 +4967,34 @@ mod wasm_app {
                     });
                     let (rw, rh) = self.raw_size;
                     self.apply_surface_resize(rw, rh);
+                    if let (Some(gpu), Some(cfg), Some(sess)) =
+                        (&self.gpu, &self.surface_cfg, &mut self.session)
+                    {
+                        let req_msaa = REQUESTED_MAX_MSAA.with(|c| c.get()) as u8;
+                        let req_aniso = REQUESTED_MAX_ANISO.with(|c| c.get()) as u8;
+                        let req_gpu = REQUESTED_GPU_PREF.with(|c| c.borrow().clone());
+                        let req_worker = REQUESTED_WORKER_PREF.with(|c| c.borrow().clone());
+                        let req_diag = REQUESTED_DIAG_PREF.with(|c| c.get());
+                        let summary = format!(
+                            "{} · {}x{} · {}xAA · {}xAF",
+                            self.backend_name,
+                            cfg.width,
+                            cfg.height,
+                            gpu.msaa_samples,
+                            gpu.anisotropy_clamp
+                        );
+                        sess.menu.sync_graphics_boot(
+                            true,
+                            self.render_scale.as_str(),
+                            self.fps_mode.as_str(),
+                            req_msaa,
+                            req_aniso,
+                            &req_gpu,
+                            &req_worker,
+                            req_diag,
+                            summary,
+                        );
+                    }
                     self.last_tick = now;
                     self.fps_window_start = now;
                     self.fps_window_frames = 0;
@@ -5063,6 +5193,18 @@ mod wasm_app {
                         self.render_scale = scale;
                         let (rw, rh) = self.raw_size;
                         self.apply_surface_resize(rw, rh);
+                    }
+                    if let Some(sess) = &mut self.session {
+                        sess.menu.graphics.scale = scale.as_str().to_string();
+                        sess.menu.graphics.fps_mode = match fps {
+                            FpsMode::Auto | FpsMode::AutoPrefer60 => "auto",
+                            FpsMode::LowLat | FpsMode::Vsync => "vsync",
+                            FpsMode::Cap120 => "cap120",
+                            FpsMode::Cap60 => "cap60",
+                            FpsMode::Cap30 => "cap30",
+                            FpsMode::Unlocked => "unlocked",
+                        }
+                        .to_string();
                     }
                     self.fps_window_frames = 0;
                     self.fps_window_start = Instant::now();

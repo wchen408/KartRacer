@@ -23,6 +23,10 @@ pub struct SavedSession {
     pub token: String,
     pub username: String,
     pub lang: String,
+    pub gfx_scale: String,
+    pub gfx_fps: String,
+    pub gfx_msaa: u8,
+    pub gfx_aniso: u8,
 }
 
 impl Default for SavedSession {
@@ -32,6 +36,10 @@ impl Default for SavedSession {
             token: String::new(),
             username: String::new(),
             lang: "zh-CN".to_string(),
+            gfx_scale: "balanced".to_string(),
+            gfx_fps: "auto".to_string(),
+            gfx_msaa: 0,
+            gfx_aniso: 0,
         }
     }
 }
@@ -78,6 +86,10 @@ pub fn load_saved_session() -> SavedSession {
         token: json_str(&raw, "token").unwrap_or_default(),
         username: json_str(&raw, "username").unwrap_or_default(),
         lang,
+        gfx_scale: json_str(&raw, "gfxScale").unwrap_or_else(|| "balanced".to_string()),
+        gfx_fps: json_str(&raw, "gfxFps").unwrap_or_else(|| "auto".to_string()),
+        gfx_msaa: json_u8(&raw, "gfxMsaa").unwrap_or(0),
+        gfx_aniso: json_u8(&raw, "gfxAniso").unwrap_or(0),
     }
 }
 
@@ -85,11 +97,15 @@ pub fn save_saved_session(sess: &SavedSession) {
     let dir = app_support_dir();
     let _ = fs::create_dir_all(&dir);
     let json = format!(
-        "{{\"serverUrl\":\"{}\",\"token\":\"{}\",\"username\":\"{}\",\"lang\":\"{}\"}}\n",
+        "{{\"serverUrl\":\"{}\",\"token\":\"{}\",\"username\":\"{}\",\"lang\":\"{}\",\"gfxScale\":\"{}\",\"gfxFps\":\"{}\",\"gfxMsaa\":{},\"gfxAniso\":{}}}\n",
         escape_json(&sess.server_url),
         escape_json(&sess.token),
         escape_json(&sess.username),
-        escape_json(&sess.lang)
+        escape_json(&sess.lang),
+        escape_json(&sess.gfx_scale),
+        escape_json(&sess.gfx_fps),
+        sess.gfx_msaa,
+        sess.gfx_aniso,
     );
     let _ = fs::write(session_file_path(), json);
 }
@@ -598,6 +614,19 @@ fn json_bool(json: &str, key: &str) -> Option<bool> {
     } else {
         None
     }
+}
+
+fn json_u8(json: &str, key: &str) -> Option<u8> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let rest = &json[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let val = rest[colon + 1..].trim_start();
+    let digits: String = val.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u8>().ok()
 }
 
 /// Extracts a balanced top-level JSON `{ ... }` slice for `"key": { ... }`.

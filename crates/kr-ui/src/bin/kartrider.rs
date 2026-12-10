@@ -353,6 +353,8 @@ struct CliArgs {
     speed_type: u8,
     target_fps: u32,
     present: PresentPref,
+    fps_explicit: bool,
+    present_explicit: bool,
     msaa: Option<u32>,
     kart_config: Option<PathBuf>,
     dump_kart_config: Option<PathBuf>,
@@ -438,6 +440,8 @@ fn parse_args() -> CliArgs {
         speed_type: 3,                     // S2 classic speed channel (`L2`)
         target_fps: 0,                     // 0 = follow display VSync when `--present vsync`
         present: PresentPref::Vsync,       // Tear-free 1-frame-latency hardware sync by default
+        fps_explicit: false,
+        present_explicit: false,
         msaa: None,                        // Auto: 1x on macOS Retina/AMD to prevent DPM VBlank misses
         kart_config: None,
         dump_kart_config: None,
@@ -548,8 +552,10 @@ fn parse_args() -> CliArgs {
             }
             "--fps" if i + 1 < args.len() => {
                 cli.target_fps = args[i + 1].parse().unwrap_or(0);
+                cli.fps_explicit = true;
                 if cli.target_fps == 0 {
                     cli.present = PresentPref::Immediate;
+                    cli.present_explicit = true;
                 }
                 i += 2;
             }
@@ -558,11 +564,14 @@ fn parse_args() -> CliArgs {
                     "immediate" | "uncapped" | "off" | "novsync" => PresentPref::Immediate,
                     _ => PresentPref::Vsync,
                 };
+                cli.present_explicit = true;
                 i += 2;
             }
             "--uncapped" => {
                 cli.present = PresentPref::Immediate;
                 cli.target_fps = 0;
+                cli.fps_explicit = true;
+                cli.present_explicit = true;
                 i += 1;
             }
             "--msaa" if i + 1 < args.len() => {
@@ -753,6 +762,12 @@ struct App {
     target_fps: u32,
     present_pref: PresentPref,
     msaa_pref: Option<u32>,
+    aniso_pref: u16,
+    gfx_scale: String,
+    gfx_fps_mode: String,
+    backend_label: &'static str,
+    is_legacy_mac_gpu: bool,
+    supported_present_modes: Vec<wgpu::PresentMode>,
     active_present_mode: wgpu::PresentMode,
     ws_client: Option<NativeWsClient>,
     online: Option<NativeOnlineClient>,
@@ -819,6 +834,67 @@ fn resolve_native_msaa_samples(
         return 1;
     }
     4
+}
+
+fn cap_native_render_dimensions(
+    scale: &str,
+    raw_w: u32,
+    raw_h: u32,
+    is_legacy_mac: bool,
+) -> (u32, u32) {
+    let raw_w = raw_w.max(16);
+    let raw_h = raw_h.max(16);
+    let (max_w, max_h) = match scale.trim().to_ascii_lowercase().as_str() {
+        "fast" | "720p" | "perf" => (1200u32, 900u32),
+        "crisp" | "1440p" | "high" => (2880u32, 2160u32),
+        "native" | "4k" | "retina" | "ultra" => return (raw_w, raw_h),
+        _ => {
+            if cfg!(target_os = "macos") && is_legacy_mac {
+                (1600u32, 1200u32)
+            } else {
+                (2400u32, 1800u32)
+            }
+        }
+    };
+    let w = raw_w as f32;
+    let h = raw_h as f32;
+    let s = (max_w as f32 / w).min(max_h as f32 / h).min(1.0);
+    (
+        (w * s).round().max(16.0) as u32,
+        (h * s).round().max(16.0) as u32,
+    )
+}
+
+fn choose_native_present_mode(
+    pref: PresentPref,
+    target_fps: u32,
+    supported: &[wgpu::PresentMode],
+) -> wgpu::PresentMode {
+    match pref {
+        PresentPref::Immediate => [
+            wgpu::PresentMode::Immediate,
+            wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::AutoNoVsync,
+            wgpu::PresentMode::AutoVsync,
+        ]
+        .into_iter()
+        .find(|m| supported.contains(m))
+        .unwrap_or(wgpu::PresentMode::AutoNoVsync),
+        PresentPref::Vsync => {
+            if target_fps == 0 && supported.contains(&wgpu::PresentMode::AutoVsync) {
+                wgpu::PresentMode::AutoVsync
+            } else {
+                [
+                    wgpu::PresentMode::Mailbox,
+                    wgpu::PresentMode::AutoVsync,
+                    wgpu::PresentMode::Fifo,
+                ]
+                .into_iter()
+                .find(|m| supported.contains(m))
+                .unwrap_or(wgpu::PresentMode::AutoVsync)
+            }
+        }
+    }
 }
 
 fn parse_mode_str(s: &str) -> GameMode {
@@ -1541,10 +1617,125 @@ fn run_headless_ws_session(
 impl App {
     fn map_cursor_to_overlay(&self, pos: (f64, f64)) -> (f32, f32) {
         if let Some(cfg) = &self.surface_cfg {
+            let (sx, sy) = if let Some(win) = &self.window {
+                let sz = win.inner_size();
+                (
+                    cfg.width as f64 / sz.width.max(1) as f64,
+                    cfg.height as f64 / sz.height.max(1) as f64,
+                )
+            } else {
+                (1.0, 1.0)
+            };
             let (vp_x, vp_y, _, _) = fit_classic_4_3_viewport(cfg.width, cfg.height);
-            (pos.0 as f32 - vp_x as f32, pos.1 as f32 - vp_y as f32)
+            (
+                (pos.0 * sx) as f32 - vp_x as f32,
+                (pos.1 * sy) as f32 - vp_y as f32,
+            )
         } else {
             (pos.0 as f32, pos.1 as f32)
+        }
+    }
+
+    fn uses_hardware_vsync_pacing(&self) -> bool {
+        let is_hardware_vsync = matches!(
+            self.active_present_mode,
+            wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
+        );
+        if !is_hardware_vsync {
+            return false;
+        }
+        let mon_hz = self
+            .last_monitor_mhz
+            .map(|m| m as f64 / 1000.0)
+            .unwrap_or(60.0);
+        self.target_fps == 0 || (self.target_fps as f64) >= (mon_hz - 2.0)
+    }
+
+    fn apply_native_surface_scale(&mut self, raw_w: u32, raw_h: u32) {
+        if raw_w == 0 || raw_h == 0 {
+            return;
+        }
+        let (target_w, target_h) = cap_native_render_dimensions(
+            &self.gfx_scale,
+            raw_w,
+            raw_h,
+            self.is_legacy_mac_gpu,
+        );
+        if let (Some(gpu), Some(surface), Some(cfg), Some(sess)) = (
+            &self.gpu,
+            &self.surface,
+            &mut self.surface_cfg,
+            &mut self.session,
+        ) {
+            let max_dim = gpu.device.limits().max_texture_dimension_2d.max(16);
+            let (w, h) = (target_w.min(max_dim), target_h.min(max_dim));
+            if cfg.width != w || cfg.height != h {
+                cfg.width = w;
+                cfg.height = h;
+                surface.configure(&gpu.device, cfg);
+                let dt = gpu.create_depth_texture(cfg.width, cfg.height);
+                self.depth_view = Some(dt.create_view(&wgpu::TextureViewDescriptor::default()));
+                gpu.ensure_blur_target(cfg.width, cfg.height);
+                sess.camera.aspect = CLASSIC_ASPECT;
+            }
+            sess.menu.update_graphics_active_summary(format!(
+                "{} · {}x{} · {}xAA · {}xAF",
+                self.backend_label, cfg.width, cfg.height, gpu.msaa_samples, gpu.anisotropy_clamp
+            ));
+        }
+    }
+
+    fn apply_native_fps_mode(&mut self, fps_mode: &str) {
+        let (pref, target_fps, norm_mode) = match fps_mode.trim().to_ascii_lowercase().as_str() {
+            "unlocked" | "uncapped" | "max" => (PresentPref::Immediate, 0u32, "unlocked"),
+            "cap120" | "120" | "120hz" => (PresentPref::Vsync, 120u32, "cap120"),
+            "cap60" | "60" | "60hz" => (PresentPref::Vsync, 60u32, "cap60"),
+            "cap30" | "30" | "30hz" => (PresentPref::Vsync, 30u32, "cap30"),
+            "vsync" => (PresentPref::Vsync, 0u32, "vsync"),
+            _ => (PresentPref::Vsync, 0u32, "auto"),
+        };
+        self.present_pref = pref;
+        self.target_fps = target_fps;
+        self.gfx_fps_mode = norm_mode.to_string();
+        let next_present = choose_native_present_mode(
+            self.present_pref,
+            self.target_fps,
+            &self.supported_present_modes,
+        );
+        if next_present != self.active_present_mode {
+            self.active_present_mode = next_present;
+            if let (Some(gpu), Some(surface), Some(cfg)) =
+                (&self.gpu, &self.surface, &mut self.surface_cfg)
+            {
+                cfg.present_mode = next_present;
+                surface.configure(&gpu.device, cfg);
+            }
+        }
+        let now = Instant::now();
+        self.display_clock.reanchor();
+        self.substep_accum.reset();
+        self.next_frame_at = now;
+        self.fps_window_start = now;
+        self.fps_window_frames = 0;
+        #[cfg(target_os = "macos")]
+        {
+            let use_dl = self.uses_hardware_vsync_pacing();
+            self.pending_vsync_ms = None;
+            if use_dl {
+                if self.display_link.is_none() {
+                    if let Some(ref win) = self.window {
+                        self.display_link = macos_display_link::MacDisplayLink::start(
+                            win,
+                            self.event_proxy.clone(),
+                        );
+                    }
+                }
+            } else {
+                self.display_link = None;
+            }
+        }
+        if let Some(ref win) = self.window {
+            win.request_redraw();
         }
     }
 
@@ -1718,6 +1909,29 @@ impl App {
     }
 
     fn execute_menu_action(&mut self, action: MenuAction) {
+        match action {
+            MenuAction::SetGraphics(g) | MenuAction::ApplyGraphicsReload(g) => {
+                let scale_changed = self.gfx_scale != g.scale;
+                let fps_changed = self.gfx_fps_mode != g.fps_mode;
+                self.gfx_scale = g.scale.clone();
+                self.saved_session.gfx_scale = g.scale;
+                self.saved_session.gfx_fps = g.fps_mode.clone();
+                self.saved_session.gfx_msaa = g.msaa;
+                self.saved_session.gfx_aniso = g.aniso;
+                save_saved_session(&self.saved_session);
+                if fps_changed {
+                    self.apply_native_fps_mode(&g.fps_mode);
+                }
+                if scale_changed {
+                    if let Some(win) = &self.window {
+                        let sz = win.inner_size();
+                        self.apply_native_surface_scale(sz.width, sz.height);
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
         let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) else {
             return;
         };
@@ -2142,6 +2356,7 @@ impl App {
                     !audio_enabled || sfx_muted,
                 );
             }
+            MenuAction::SetGraphics(_) | MenuAction::ApplyGraphicsReload(_) => {}
         }
         sess.ensure_menu_preview(gpu);
     }
@@ -2202,9 +2417,17 @@ impl ApplicationHandler<AppEvent> for App {
             .unwrap_or(caps.formats[0]);
 
         let size = window.inner_size();
-        let w = size.width.max(1);
-        let h = size.height.max(1);
         let adapter_info = adapter.get_info();
+        let legacy_mac = is_legacy_mac_gpu(adapter_info.vendor, &adapter_info.name);
+        self.is_legacy_mac_gpu = legacy_mac;
+        self.backend_label = match adapter_info.backend {
+            wgpu::Backend::Metal => "Metal",
+            wgpu::Backend::Vulkan => "Vulkan",
+            wgpu::Backend::Dx12 => "DX12",
+            wgpu::Backend::Gl => "GL",
+            wgpu::Backend::BrowserWebGpu => "WebGPU",
+            _ => "GPU",
+        };
         let target_msaa = resolve_native_msaa_samples(
             self.msaa_pref,
             cfg!(target_os = "macos"),
@@ -2212,10 +2435,9 @@ impl ApplicationHandler<AppEvent> for App {
             adapter_info.vendor,
             &adapter_info.name,
         );
-        let target_aniso: u16 = if (cfg!(target_os = "macos")
-            && is_legacy_mac_gpu(adapter_info.vendor, &adapter_info.name))
-            || target_msaa <= 1
-        {
+        let target_aniso: u16 = if self.aniso_pref >= 1 {
+            self.aniso_pref.clamp(1, 16)
+        } else if (cfg!(target_os = "macos") && legacy_mac) || target_msaa <= 1 {
             4
         } else {
             8
@@ -2227,30 +2449,23 @@ impl ApplicationHandler<AppEvent> for App {
             target_msaa,
             target_aniso,
         );
+        let max_dim = gpu.device.limits().max_texture_dimension_2d.max(16);
+        let (cap_w, cap_h) = cap_native_render_dimensions(
+            &self.gfx_scale,
+            size.width.max(1),
+            size.height.max(1),
+            legacy_mac,
+        );
+        let (w, h) = (cap_w.min(max_dim), cap_h.min(max_dim));
         // Hardware display sync (`AutoVsync` / `Fifo` — or `Mailbox` when exposed by GPU driver)
         // eliminates rolling-shutter scanline tearing and macOS CAMetalLayer 15ms drawable stalls.
         // Only select `Immediate` when explicitly requested via `--uncapped` / `--present immediate`.
-        let present_mode = match self.present_pref {
-            PresentPref::Immediate => [
-                wgpu::PresentMode::Immediate,
-                wgpu::PresentMode::Mailbox,
-                wgpu::PresentMode::AutoNoVsync,
-                wgpu::PresentMode::AutoVsync,
-            ]
-            .into_iter()
-            .find(|m| caps.present_modes.contains(m))
-            .unwrap_or(wgpu::PresentMode::AutoNoVsync),
-            PresentPref::Vsync => {
-                if self.target_fps == 0 && caps.present_modes.contains(&wgpu::PresentMode::AutoVsync) {
-                    wgpu::PresentMode::AutoVsync
-                } else {
-                    [wgpu::PresentMode::Mailbox, wgpu::PresentMode::AutoVsync, wgpu::PresentMode::Fifo]
-                        .into_iter()
-                        .find(|m| caps.present_modes.contains(m))
-                        .unwrap_or(wgpu::PresentMode::AutoVsync)
-                }
-            }
-        };
+        self.supported_present_modes = caps.present_modes.clone();
+        let present_mode = choose_native_present_mode(
+            self.present_pref,
+            self.target_fps,
+            &caps.present_modes,
+        );
         self.active_present_mode = present_mode;
         if self.bench.is_some() {
             println!(
@@ -2317,6 +2532,21 @@ impl ApplicationHandler<AppEvent> for App {
             session.sync_bgm_for_stage();
             session.ensure_menu_preview(&gpu);
         }
+        let active_summary = format!(
+            "{} · {}x{} · {}xAA · {}xAF",
+            self.backend_label, w, h, gpu.msaa_samples, gpu.anisotropy_clamp
+        );
+        session.menu.sync_graphics_boot(
+            false,
+            &self.gfx_scale,
+            &self.gfx_fps_mode,
+            self.msaa_pref.unwrap_or(0) as u8,
+            self.aniso_pref as u8,
+            "auto",
+            "auto",
+            false,
+            active_summary,
+        );
         // Pre-allocate the offscreen Nitro radial-blur target for exact physical Retina/4K size!
         gpu.ensure_blur_target(w, h);
 
@@ -2333,10 +2563,7 @@ impl ApplicationHandler<AppEvent> for App {
         self.substep_accum.reset();
         #[cfg(target_os = "macos")]
         {
-            let use_dl = matches!(
-                self.active_present_mode,
-                wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
-            ) && (self.target_fps == 0 || self.target_fps >= 58);
+            let use_dl = self.uses_hardware_vsync_pacing();
             self.pending_vsync_ms = None;
             self.display_link = if use_dl {
                 macos_display_link::MacDisplayLink::start(&window, self.event_proxy.clone())
@@ -2409,39 +2636,29 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             WindowEvent::Resized(new_size) => {
-                if let (Some(gpu), Some(surface), Some(cfg), Some(sess)) =
-                    (&self.gpu, &self.surface, &mut self.surface_cfg, &mut self.session)
-                {
-                    if new_size.width > 0 && new_size.height > 0 {
-                        // Cross-platform & window-manager fallback: if a windowed resize ever
-                        // deviates from exact 4:3 (e.g. tiling snap), immediately snap it back
-                        // while preserving the dominant dragged axis! Fullscreen/maximized
-                        // windows are instead centered with crisp pure-black 4:3 pillarboxes.
-                        if let Some(win) = &self.window {
-                            let ratio_err = ((new_size.width as f32 / new_size.height as f32) - CLASSIC_ASPECT).abs();
-                            if win.fullscreen().is_none() && !win.is_maximized() && ratio_err > 0.012 {
-                                let (sw, sh) = snap_to_classic_4_3(
-                                    new_size.width,
-                                    new_size.height,
-                                    cfg.width,
-                                    cfg.height,
-                                );
-                                if self.last_snapped_size != Some((sw, sh)) {
-                                    self.last_snapped_size = Some((sw, sh));
-                                    let _ = win.request_inner_size(PhysicalSize::new(sw, sh));
-                                }
-                            } else {
-                                self.last_snapped_size = None;
+                if new_size.width > 0 && new_size.height > 0 {
+                    // Cross-platform & window-manager fallback: if a windowed resize ever
+                    // deviates from exact 4:3 (e.g. tiling snap), immediately snap it back
+                    // while preserving the dominant dragged axis! Fullscreen/maximized
+                    // windows are instead centered with crisp pure-black 4:3 pillarboxes.
+                    if let (Some(win), Some(cfg)) = (&self.window, &self.surface_cfg) {
+                        let ratio_err = ((new_size.width as f32 / new_size.height as f32) - CLASSIC_ASPECT).abs();
+                        if win.fullscreen().is_none() && !win.is_maximized() && ratio_err > 0.012 {
+                            let (sw, sh) = snap_to_classic_4_3(
+                                new_size.width,
+                                new_size.height,
+                                cfg.width,
+                                cfg.height,
+                            );
+                            if self.last_snapped_size != Some((sw, sh)) {
+                                self.last_snapped_size = Some((sw, sh));
+                                let _ = win.request_inner_size(PhysicalSize::new(sw, sh));
                             }
+                        } else {
+                            self.last_snapped_size = None;
                         }
-                        cfg.width = new_size.width;
-                        cfg.height = new_size.height;
-                        surface.configure(&gpu.device, cfg);
-                        let dt = gpu.create_depth_texture(cfg.width, cfg.height);
-                        self.depth_view = Some(dt.create_view(&wgpu::TextureViewDescriptor::default()));
-                        gpu.ensure_blur_target(cfg.width, cfg.height);
-                        sess.camera.aspect = CLASSIC_ASPECT;
                     }
+                    self.apply_native_surface_scale(new_size.width, new_size.height);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2749,6 +2966,7 @@ impl ApplicationHandler<AppEvent> for App {
                         }
                     }
                 }
+                let use_display_clock = self.uses_hardware_vsync_pacing();
                 if let (Some(gpu), Some(sess), Some(surface), Some(cfg), Some(depth_view)) = (
                     &self.gpu,
                     &mut self.session,
@@ -2766,12 +2984,6 @@ impl ApplicationHandler<AppEvent> for App {
                             let tick_now = Instant::now();
                             let elapsed_us = (tick_now - self.last_tick).as_micros().min(100_000) as u64;
                             self.last_tick = tick_now;
-                            let is_hardware_vsync = matches!(
-                                self.active_present_mode,
-                                wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
-                            );
-                            let use_display_clock = is_hardware_vsync
-                                && (self.target_fps == 0 || self.target_fps >= 58);
                             let paced_us = if use_display_clock {
                                 #[cfg(target_os = "macos")]
                                 let ts_ms = if let Some(ref dl) = self.display_link {
@@ -3045,10 +3257,10 @@ impl ApplicationHandler<AppEvent> for App {
             self.active_present_mode,
             wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
         );
-        // Under hardware VSync (unless user asked for a sub-refresh software cap like `--fps 30`),
-        // let Metal/WindowServer pace frames via `ControlFlow::Wait` + `request_redraw()`.
-        // Never double-wait with a `WaitUntil` software sleep on top of `Fifo`!
-        if self.target_fps == 0 || (is_hardware_vsync && self.target_fps >= 58) {
+        // Under hardware VSync (unless user asked for a sub-refresh software cap like `cap60` on
+        // 120 Hz or `cap30`), let Metal/WindowServer pace frames via `ControlFlow::Wait` +
+        // `request_redraw()`. Never double-wait with a `WaitUntil` software sleep on top of `Fifo`!
+        if self.target_fps == 0 || self.uses_hardware_vsync_pacing() {
             if is_hardware_vsync {
                 event_loop.set_control_flow(ControlFlow::Wait);
                 #[cfg(target_os = "macos")]
@@ -3401,15 +3613,67 @@ fn main() {
         None
     };
     let saved_session = load_saved_session();
+    let (eff_present, eff_target_fps, eff_fps_mode) = if cli.fps_explicit || cli.present_explicit {
+        let mode = if cli.present == PresentPref::Immediate && cli.target_fps == 0 {
+            "unlocked"
+        } else if cli.target_fps == 120 {
+            "cap120"
+        } else if cli.target_fps == 60 {
+            "cap60"
+        } else if cli.target_fps == 30 {
+            "cap30"
+        } else {
+            "vsync"
+        };
+        (cli.present, cli.target_fps, mode.to_string())
+    } else {
+        match saved_session.gfx_fps.trim().to_ascii_lowercase().as_str() {
+            "unlocked" | "uncapped" | "max" => (PresentPref::Immediate, 0u32, "unlocked".to_string()),
+            "cap120" | "120" | "120hz" => (PresentPref::Vsync, 120u32, "cap120".to_string()),
+            "cap60" | "60" | "60hz" => (PresentPref::Vsync, 60u32, "cap60".to_string()),
+            "cap30" | "30" | "30hz" => (PresentPref::Vsync, 30u32, "cap30".to_string()),
+            "vsync" => (PresentPref::Vsync, 0u32, "vsync".to_string()),
+            _ => (PresentPref::Vsync, 0u32, "auto".to_string()),
+        }
+    };
+    let eff_msaa = cli.msaa.or_else(|| match saved_session.gfx_msaa {
+        1 => Some(1),
+        2.. => Some(4),
+        0 => None,
+    });
+    let eff_aniso: u16 = match saved_session.gfx_aniso {
+        1 => 1,
+        2..=4 => 4,
+        5.. => 8,
+        0 => 0,
+    };
+    let eff_scale = match saved_session.gfx_scale.trim().to_ascii_lowercase().as_str() {
+        "fast" | "720p" | "perf" => "fast",
+        "crisp" | "1440p" | "high" => "crisp",
+        "native" | "4k" | "retina" | "ultra" => "native",
+        _ => "balanced",
+    }
+    .to_string();
+    event_loop.set_control_flow(if eff_present == PresentPref::Immediate && eff_target_fps == 0 {
+        ControlFlow::Poll
+    } else {
+        ControlFlow::Wait
+    });
     let now = Instant::now();
     let mut app = App {
         data_dir,
         vfs,
         initial_cfg: cfg,
         kart_config_table,
-        target_fps: cli.target_fps,
-        present_pref: cli.present,
-        msaa_pref: cli.msaa,
+        target_fps: eff_target_fps,
+        present_pref: eff_present,
+        msaa_pref: eff_msaa,
+        aniso_pref: eff_aniso,
+        gfx_scale: eff_scale,
+        gfx_fps_mode: eff_fps_mode,
+        backend_label: "GPU",
+        is_legacy_mac_gpu: false,
+        supported_present_modes: Vec::new(),
         active_present_mode: wgpu::PresentMode::AutoVsync,
         ws_client,
         online,
@@ -3454,20 +3718,30 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_native_msaa_samples;
+    use super::{cap_native_render_dimensions, resolve_native_msaa_samples};
 
     #[test]
-    fn native_msaa_auto_disables_4x_on_macos_retina_and_amd_but_respects_override() {
-        // macOS Retina (Apple Silicon or Intel): auto -> 1x
-        assert_eq!(resolve_native_msaa_samples(None, true, 2.0, 0x106b, "Apple M3 Pro"), 1);
-        // macOS non-Retina external monitor on AMD Radeon Pro: auto -> 1x
+    fn native_msaa_auto_cuts_only_intel_amd_macs_and_respects_override() {
+        // Apple Silicon Retina: TBDR resolves 4x MSAA on-chip, so keep 4x
+        assert_eq!(resolve_native_msaa_samples(None, true, 2.0, 0x106b, "Apple M3 Pro"), 4);
+        // Intel/AMD macOS GPUs: auto -> 1x to prevent DPM VBlank spikes
         assert_eq!(resolve_native_msaa_samples(None, true, 1.0, 0x1002, "AMD Radeon Pro 5500M"), 1);
-        // macOS non-Retina 1x external monitor on Apple Silicon: auto -> 4x
-        assert_eq!(resolve_native_msaa_samples(None, true, 1.0, 0x106b, "Apple M3 Pro"), 4);
+        assert_eq!(resolve_native_msaa_samples(None, true, 2.0, 0x8086, "Intel UHD Graphics 630"), 1);
         // Non-macOS (Windows/Linux): auto -> 4x
         assert_eq!(resolve_native_msaa_samples(None, false, 2.0, 0x1002, "AMD Radeon RX 7800 XT"), 4);
-        // Explicit CLI overrides always win
+        // Explicit overrides always win
         assert_eq!(resolve_native_msaa_samples(Some(4), true, 2.0, 0x1002, "AMD Radeon Pro 5500M"), 4);
         assert_eq!(resolve_native_msaa_samples(Some(1), false, 1.0, 0x10de, "NVIDIA RTX 4080"), 1);
+    }
+
+    #[test]
+    fn native_render_scale_caps_cleanly() {
+        assert_eq!(cap_native_render_dimensions("fast", 2560, 1920, false), (1200, 900));
+        assert_eq!(cap_native_render_dimensions("balanced", 3200, 2400, false), (2400, 1800));
+        if cfg!(target_os = "macos") {
+            assert_eq!(cap_native_render_dimensions("balanced", 3200, 2400, true), (1600, 1200));
+        }
+        assert_eq!(cap_native_render_dimensions("crisp", 3840, 2880, true), (2880, 2160));
+        assert_eq!(cap_native_render_dimensions("native", 3840, 2880, true), (3840, 2880));
     }
 }

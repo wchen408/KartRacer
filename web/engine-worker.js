@@ -26,9 +26,11 @@ import init, {
   kr_web_room_ping_clock,
   kr_web_room_sync_stats,
   kr_web_send_chat,
+  kr_web_set_aniso,
   kr_web_set_campaign_open,
   kr_web_set_chat_focused,
   kr_web_set_diag_raf_hook,
+  kr_web_set_graphics_prefs,
   kr_web_set_host_os,
   kr_web_set_input_sab,
   kr_web_set_lang,
@@ -38,7 +40,7 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf80";
+} from "./pkg/kr_web.js?v=20261207-obf81";
 
 const CACHE_NAME = "kartrider-rho-v4";
 const AUDIO_RING_CAPACITY = 16384;
@@ -668,6 +670,12 @@ async function bootWorker(msg) {
     kr_web_set_host_os(Boolean(msg.isMacHost));
     kr_web_set_msaa(
       msg.initialAa === "1" ? 1 : msg.initialAa === "4" ? 4 : 0,
+    );
+    kr_web_set_aniso(Number(msg.initialAniso || 0));
+    kr_web_set_graphics_prefs(
+      msg.initialGpu || "auto",
+      msg.initialWorker || "auto",
+      Boolean(msg.diagEnabled),
     );
     const equippedChar = (msg.profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = msg.profile.equippedKartFolder || "practice0";

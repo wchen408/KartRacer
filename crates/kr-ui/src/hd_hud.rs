@@ -181,6 +181,8 @@ pub struct HdHudAssets {
     /// Retina vector-crisp speaker (喇叭) audio icon & muted variant.
     pub icon_speaker: UiTexMeta,
     pub icon_speaker_muted: UiTexMeta,
+    /// Retina vector-crisp gear (设置) graphics settings icon.
+    pub icon_settings: UiTexMeta,
     /// Retina PopKart in-race Esc menu icons (circular blue retry arrow & monitor+room return).
     pub icon_retry: UiTexMeta,
     pub icon_return_room: UiTexMeta,
@@ -243,6 +245,7 @@ impl HdHudAssets {
             icon_back: meta,
             icon_speaker: meta,
             icon_speaker_muted: meta,
+            icon_settings: meta,
             icon_retry: meta,
             icon_return_room: meta,
             icon_coin: meta,
@@ -663,6 +666,10 @@ impl HdHudAssets {
             &spk_muted_rgba,
         );
 
+        let settings_rgba = rasterize_settings_gear_icon(128);
+        let icon_settings =
+            ov.register_rgba_texture(dev, q, "__hd_icon_settings__", 128, 128, &settings_rgba);
+
         let retry_rgba = rasterize_retry_icon(128);
         let icon_retry =
             ov.register_rgba_texture(dev, q, "__hd_icon_retry__", 128, 128, &retry_rgba);
@@ -751,6 +758,7 @@ impl HdHudAssets {
             icon_back,
             icon_speaker,
             icon_speaker_muted,
+            icon_settings,
             icon_retry,
             icon_return_room,
             icon_coin,
@@ -3107,6 +3115,56 @@ fn rasterize_speaker_icon(sz: u32, muted: bool) -> Vec<u8> {
                 }
             }
 
+            if px[3] > 0.002 {
+                write_px(&mut buf, sz, x, y, px);
+            }
+        }
+    }
+    buf
+}
+
+/// Rasterizes a Retina 128x128 SDF 8-tooth gear icon matching `icon_speaker`'s crisp cobalt/white look.
+fn rasterize_settings_gear_icon(sz: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; (sz * sz * 4) as usize];
+    let f = sz as f32;
+    let aa = 1.4 / f;
+    const TEETH: f32 = 8.0;
+    const STEP: f32 = std::f32::consts::TAU / TEETH;
+
+    for y in 0..sz {
+        let ny = (y as f32 + 0.5) / f;
+        for x in 0..sz {
+            let nx = (x as f32 + 0.5) / f;
+            let dx = nx - 0.50;
+            let dy = ny - 0.50;
+            let r = (dx * dx + dy * dy).sqrt();
+            let ang = dy.atan2(dx);
+            let folded = ((ang + STEP * 0.5).rem_euclid(STEP)) - STEP * 0.5;
+            let tx = r * folded.cos();
+            let ty = r * folded.sin();
+            let d_ring = r - 0.285;
+            let d_tooth = sd_rounded_box(tx - 0.305, ty, 0.082, 0.056, 0.022);
+            let d_outer = d_ring.min(d_tooth);
+            let d_hole = 0.130 - r;
+            let d_gear = d_outer.max(d_hole);
+
+            let fill_a = 1.0 - smoothstep(-aa, aa, d_gear);
+            let outline_a = 1.0 - smoothstep(0.030 - aa, 0.030 + aa, d_gear);
+
+            let mut px = [0.0f32; 4];
+            if outline_a > 0.002 {
+                blend_over(&mut px, [0.04, 0.10, 0.22, outline_a * 0.92]);
+            }
+            if fill_a > 0.002 {
+                let hi = (1.0 - smoothstep(0.22, 0.72, ny)) * 0.14;
+                let rim_tint = smoothstep(0.22, 0.36, r);
+                let fill_rgb = [
+                    lerp(0.76, 0.95 + hi * 0.05, rim_tint),
+                    lerp(0.92, 0.98, rim_tint),
+                    1.0,
+                ];
+                blend_over(&mut px, [fill_rgb[0], fill_rgb[1], fill_rgb[2], fill_a]);
+            }
             if px[3] > 0.002 {
                 write_px(&mut buf, sz, x, y, px);
             }

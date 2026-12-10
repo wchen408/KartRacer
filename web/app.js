@@ -23,9 +23,11 @@ import init, {
   kr_web_room_ping_clock,
   kr_web_room_sync_stats,
   kr_web_send_chat,
+  kr_web_set_aniso,
   kr_web_set_campaign_open,
   kr_web_set_chat_focused,
   kr_web_set_diag_raf_hook,
+  kr_web_set_graphics_prefs,
   kr_web_set_host_os,
   kr_web_set_lang,
   kr_web_set_msaa,
@@ -34,23 +36,61 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261207-obf80";
-import { initCampaignUi } from "./campaign.js?v=20261207-obf80";
-import { i18n } from "./i18n.js?v=20261207-obf80";
+} from "./pkg/kr_web.js?v=20261207-obf81";
+import { initCampaignUi } from "./campaign.js?v=20261207-obf81";
+import { i18n } from "./i18n.js?v=20261207-obf81";
 
-const BUILD_VERSION = "20261207-obf80";
+const BUILD_VERSION = "20261207-obf81";
+const GRAPHICS_STORAGE_KEY = "kr_graphics_prefs_v1";
+
+function loadGraphicsPrefs() {
+  try {
+    const raw = localStorage.getItem(GRAPHICS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveGraphicsPrefs(prefs) {
+  if (!prefs || typeof prefs !== "object") return;
+  try {
+    localStorage.setItem(GRAPHICS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch (_) {}
+}
+
 const initParams = new URLSearchParams(window.location.search);
-const diagEnabled = initParams.get("diag") === "1";
-const workerParam = initParams.get("worker");
+const savedGraphicsPrefs = loadGraphicsPrefs();
+const diagEnabled = (() => {
+  if (initParams.has("diag")) {
+    const raw = (initParams.get("diag") || "").trim().toLowerCase();
+    return raw === "1" || raw === "true" || raw === "on";
+  }
+  return Boolean(savedGraphicsPrefs?.diagOverlay);
+})();
+const effectiveWorkerPref = (() => {
+  const raw = (initParams.get("worker") || "").trim().toLowerCase();
+  if (raw === "1" || raw === "worker" || raw === "on" || raw === "true") return "worker";
+  if (raw === "0" || raw === "main" || raw === "off" || raw === "false") return "main";
+  if (
+    savedGraphicsPrefs?.workerMode === "worker" ||
+    savedGraphicsPrefs?.workerMode === "main"
+  ) {
+    return savedGraphicsPrefs.workerMode;
+  }
+  return "auto";
+})();
 const canUseOffscreenWorker =
-  workerParam !== "0" &&
+  effectiveWorkerPref !== "main" &&
   typeof Worker === "function" &&
   typeof OffscreenCanvas === "function" &&
   typeof HTMLCanvasElement !== "undefined" &&
   typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
   typeof SharedArrayBuffer !== "undefined" &&
   Boolean(self.crossOriginIsolated) &&
-  (Boolean(navigator.gpu) || workerParam === "1");
+  (Boolean(navigator.gpu) || effectiveWorkerPref === "worker");
 const RACE_TRANSITION_ARTS = [
   `./assets/race-load-1.jpg?v=${BUILD_VERSION}`,
   `./assets/race-load-2.jpg?v=${BUILD_VERSION}`,
@@ -3051,6 +3091,24 @@ function handleRustStatus(kind, payload) {
       syncWorkerAudioState();
       campaignUi?.syncAudioPrefs?.({ ...audioPrefs, muted: audioMuted });
     } catch (_) {}
+  } else if (kind === "graphics_prefs") {
+    try {
+      saveGraphicsPrefs(JSON.parse(payload));
+    } catch (_) {}
+  } else if (kind === "graphics_reload") {
+    try {
+      saveGraphicsPrefs(JSON.parse(payload));
+    } catch (_) {}
+    handleTabUnload();
+    const nextUrl = new URL(window.location.href);
+    for (const key of ["gpu", "scale", "fps", "aa", "aniso", "worker", "diag"]) {
+      nextUrl.searchParams.delete(key);
+    }
+    if (nextUrl.toString() !== window.location.href) {
+      window.location.replace(nextUrl.toString());
+    } else {
+      window.location.reload();
+    }
   } else if (kind === "shop_buy") {
     try {
       const req = JSON.parse(payload);
@@ -3365,18 +3423,35 @@ async function bootGameWithProfile(profile) {
   startLoadingLeaseHeartbeat();
 
   const params = new URLSearchParams(window.location.search);
+  const savedGfx = loadGraphicsPrefs();
   const initialTrack = params.get("track") || "village_R01";
   const initialRoom = (params.get("room") || "").trim().toUpperCase();
-  const initialGpu = params.get("gpu") || "auto";
+  const rawGpuParam = (params.get("gpu") || "").trim().toLowerCase();
+  const initialGpu =
+    rawGpuParam ||
+    (savedGfx?.gpuBackend === "webgpu" || savedGfx?.gpuBackend === "webgl2"
+      ? savedGfx.gpuBackend
+      : "auto");
   const isMacHost =
     /Macintosh|Mac OS X/i.test(navigator.userAgent || "") ||
     navigator.platform === "MacIntel";
   const rawScaleParam = (params.get("scale") || "").trim().toLowerCase();
-  const initialScale = rawScaleParam || "balanced";
-  const rawFpsParam = params.get("fps");
+  const initialScale =
+    rawScaleParam ||
+    (savedGfx?.scale && ["fast", "balanced", "crisp", "native"].includes(savedGfx.scale)
+      ? savedGfx.scale
+      : "balanced");
+  const rawFpsParam = (params.get("fps") || "").trim().toLowerCase();
+  const savedFps =
+    savedGfx?.fpsMode &&
+    ["auto", "vsync", "cap120", "cap60", "cap30", "unlocked"].includes(savedGfx.fpsMode)
+      ? savedGfx.fpsMode
+      : "";
   const isFirefox = /Firefox\//i.test(navigator.userAgent || "");
-  const initialFps = (rawFpsParam || (isFirefox ? "auto-ff" : "auto")).trim().toLowerCase();
-  const rawAaParam = (params.get("aa") || "auto").trim().toLowerCase();
+  const resolvedFpsBase = rawFpsParam || savedFps || "auto";
+  const initialFps =
+    resolvedFpsBase === "auto" && isFirefox ? "auto-ff" : resolvedFpsBase;
+  const rawAaParam = (params.get("aa") || "").trim().toLowerCase();
   const initialAa = (() => {
     if (
       rawAaParam === "off" ||
@@ -3389,7 +3464,36 @@ async function bootGameWithProfile(profile) {
     if (rawAaParam === "4" || rawAaParam === "4x" || rawAaParam === "on") {
       return "4";
     }
+    if (rawAaParam === "auto") {
+      return "auto";
+    }
+    if (savedGfx?.msaa === 1) return "1";
+    if (savedGfx?.msaa >= 2) return "4";
     return "auto";
+  })();
+  const rawAnisoParam = (params.get("aniso") || "").trim().toLowerCase();
+  const initialAniso = (() => {
+    if (rawAnisoParam === "off" || rawAnisoParam === "1" || rawAnisoParam === "1x") {
+      return 1;
+    }
+    if (rawAnisoParam === "4" || rawAnisoParam === "4x") {
+      return 4;
+    }
+    if (
+      rawAnisoParam === "8" ||
+      rawAnisoParam === "8x" ||
+      rawAnisoParam === "16" ||
+      rawAnisoParam === "16x"
+    ) {
+      return 8;
+    }
+    if (rawAnisoParam === "auto" || rawAnisoParam === "0") {
+      return 0;
+    }
+    if (savedGfx?.aniso === 1 || savedGfx?.aniso === 4 || savedGfx?.aniso === 8) {
+      return savedGfx.aniso;
+    }
+    return 0;
   })();
 
   // Pass raw DPR-scaled canvas pixels to Rust, which is the single source of truth for
@@ -3499,7 +3603,7 @@ async function bootGameWithProfile(profile) {
           type: "boot",
           origin: window.location.origin,
           sessionToken,
-          allowWebglWorker: workerParam === "1",
+          allowWebglWorker: effectiveWorkerPref === "worker",
           diagEnabled,
           perfHintDismissed,
           lang: currentLang,
@@ -3511,6 +3615,8 @@ async function bootGameWithProfile(profile) {
           initialFps,
           initialScale,
           initialAa,
+          initialAniso,
+          initialWorker: effectiveWorkerPref,
           isMacHost,
           corePacks: CORE_PACKS,
           rawW,
@@ -3569,6 +3675,8 @@ async function bootGameWithProfile(profile) {
     kr_web_set_msaa(
       initialAa === "1" ? 1 : initialAa === "4" ? 4 : 0,
     );
+    kr_web_set_aniso(initialAniso);
+    kr_web_set_graphics_prefs(initialGpu, effectiveWorkerPref, Boolean(diagEnabled));
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "practice0";
 
