@@ -175,8 +175,10 @@ fn vs_outline(v: VsIn) -> @builtin(position) vec4<f32> {
         perp_ndc = vec2<f32>(p_px.x / aspect, p_px.y);
     }
     let dist = length(world_p - frame.camera_pos.xyz);
-    // ~2.1px crisp ink line near player kart, gently tapering to ~1.2px for distant rivals.
-    let half_w = mix(0.0019, 0.0011, clamp((dist - 4.5) / 26.0, 0.0, 1.0));
+    // ~2.1px crisp ink line near player kart, gently tapering to ~1.2px and fading smoothly to 0
+    // across 48..75 m so CPU outline culling beyond 75 m never snaps or pops on distant rivals.
+    let dist_fade = 1.0 - smoothstep(48.0, 75.0, dist);
+    let half_w = mix(0.0019, 0.0011, clamp((dist - 4.5) / 26.0, 0.0, 1.0)) * dist_fade;
     clip_p.x = clip_p.x + perp_ndc.x * v.uv.x * half_w * clip_p.w;
     clip_p.y = clip_p.y + perp_ndc.y * v.uv.x * half_w * clip_p.w;
     // Slight Reverse-Z clip-space bias toward camera (`+` toward `1.0`) per `0x8a5970` so panel lines stay razor-sharp.

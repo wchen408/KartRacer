@@ -25,7 +25,7 @@ use std::rc::Rc;
 use glam::{Mat3, Mat4, Vec3};
 use kr_rho::{KeyTrack, ReNode, ReObject, TontrollerKey, reobject::ReObjectKind};
 
-use crate::renderer::GpuScene;
+use crate::renderer::{Frustum, GpuScene};
 use crate::scene::{
     CompiledScene, DummyMarker, MaterialState, SceneBuilder, apply_property, eval_color_track,
     eval_float_track, eval_quat_track, eval_vec3_track, eval_vis_track, local_matrix,
@@ -310,7 +310,30 @@ impl TrackAnimator {
 
     /// Evaluates every animated node and material channel at `elapsed_ms` and pushes dirty GPU uniforms.
     pub fn apply(&mut self, queue: &wgpu::Queue, gpu_scene: &mut GpuScene, elapsed_ms: f32) {
-        self.apply_with_parent(queue, gpu_scene, Mat4::IDENTITY, None, elapsed_ms);
+        self.apply_with_parent_frustum(queue, gpu_scene, Mat4::IDENTITY, None, elapsed_ms, None);
+    }
+
+    /// Evaluates animated track nodes & material channels with view-frustum culling:
+    /// - Moving PRS nodes are evaluated in O(log N) and their NEW world bounding sphere is tested
+    ///   against `frustum`; off-frustum groups are hidden without mutating `SceneGroup`'s cached
+    ///   GPU uniforms or dirtying `draw_u_buf` (avoiding stale-pose bugs when re-entering view).
+    /// - Stationary `node = None` UV/alpha/color groups test their static sphere BEFORE even
+    ///   evaluating curves, skipping off-screen waterfalls/fog/pads completely.
+    pub fn apply_with_frustum(
+        &mut self,
+        queue: &wgpu::Queue,
+        gpu_scene: &mut GpuScene,
+        elapsed_ms: f32,
+        frustum: &Frustum,
+    ) {
+        self.apply_with_parent_frustum(
+            queue,
+            gpu_scene,
+            Mat4::IDENTITY,
+            None,
+            elapsed_ms,
+            Some(frustum),
+        );
     }
 
     /// Evaluates every animated node and material channel under an arbitrary `parent_world` root
@@ -324,6 +347,18 @@ impl TrackAnimator {
         parent_world: Mat4,
         cam_eye_up: Option<(Vec3, Vec3)>,
         elapsed_ms: f32,
+    ) {
+        self.apply_with_parent_frustum(queue, gpu_scene, parent_world, cam_eye_up, elapsed_ms, None);
+    }
+
+    fn apply_with_parent_frustum(
+        &mut self,
+        queue: &wgpu::Queue,
+        gpu_scene: &mut GpuScene,
+        parent_world: Mat4,
+        cam_eye_up: Option<(Vec3, Vec3)>,
+        elapsed_ms: f32,
+        frustum: Option<&Frustum>,
     ) {
         if self.groups.is_empty() {
             return;
@@ -381,11 +416,22 @@ impl TrackAnimator {
                 Some(ni) if ni < self.node_worlds_scratch.len() => self.node_worlds_scratch[ni],
                 _ => (parent_world, true),
             };
-            gpu_scene.set_group_visible(grp, vis);
             if !vis {
+                gpu_scene.set_group_visible(grp, false);
                 continue;
             }
-            if g.node_idx.is_some() || has_parent {
+            let moves = g.node_idx.is_some() || has_parent;
+            if let Some(fr) = frustum {
+                let model_opt = moves.then_some(world_m);
+                if !gpu_scene.group_bounds_in_frustum(grp, model_opt, fr) {
+                    // Hide off-frustum group WITHOUT touching its cached GPU transform/UV/tint so
+                    // `draw_u_buf` stays clean AND re-entering the frustum uploads the exact pose.
+                    gpu_scene.set_group_visible(grp, false);
+                    continue;
+                }
+            }
+            gpu_scene.set_group_visible(grp, true);
+            if moves {
                 gpu_scene.set_group_transform(queue, grp, world_m);
             }
             if let Some(ref uv) = g.uv_anim {

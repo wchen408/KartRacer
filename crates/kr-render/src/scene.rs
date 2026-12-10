@@ -1035,16 +1035,52 @@ pub fn eval_color_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> {
     if track.keys.is_empty() {
         return None;
     }
+    let key_time = |k: &TontrollerKey| -> Option<f32> {
+        match *k {
+            TontrollerKey::Color { time, .. } => Some(time),
+            _ => None,
+        }
+    };
     let extract = |k: &TontrollerKey| -> Option<(f32, [f32; 4])> {
         match *k {
             TontrollerKey::Color { time, rgba, .. } => Some((time, unpack_d3d_color(rgba))),
             _ => None,
         }
     };
-    let mut prev = extract(&track.keys[0])?;
-    if time_ms <= prev.0 {
-        return Some(prev.1);
+    let first = extract(&track.keys[0])?;
+    if time_ms <= first.0 || track.keys.len() == 1 {
+        return Some(first.1);
     }
+    let keys = &track.keys;
+    if track.interp == 3 {
+        let idx = keys.partition_point(|k| key_time(k).is_some_and(|t| t <= time_ms));
+        if idx > 0 {
+            if let Some((_, val)) = extract(&keys[idx - 1]) {
+                return Some(val);
+            }
+        }
+    } else {
+        let idx = keys.partition_point(|k| key_time(k).is_some_and(|t| t < time_ms));
+        if idx >= keys.len() {
+            if let Some((_, val)) = extract(&keys[keys.len() - 1]) {
+                return Some(val);
+            }
+        } else if idx > 0 {
+            if let (Some(prev), Some(cur)) = (extract(&keys[idx - 1]), extract(&keys[idx])) {
+                if prev.0 <= cur.0 {
+                    let span = (cur.0 - prev.0).max(1e-4);
+                    let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
+                    return Some([
+                        prev.1[0] + (cur.1[0] - prev.1[0]) * t,
+                        prev.1[1] + (cur.1[1] - prev.1[1]) * t,
+                        prev.1[2] + (cur.1[2] - prev.1[2]) * t,
+                        prev.1[3] + (cur.1[3] - prev.1[3]) * t,
+                    ]);
+                }
+            }
+        }
+    }
+    let mut prev = first;
     for k in track.keys.iter().skip(1) {
         if let Some(cur) = extract(k) {
             if track.interp == 3 {

@@ -1879,6 +1879,7 @@ mod wasm_app {
                 mission_result_emitted: false,
                 last_room_chat_json: String::new(),
                 last_room_unicode_json: String::new(),
+                pending_bgm_decode: None,
             };
 
             install_persistent_raf_loop();
@@ -2883,6 +2884,13 @@ mod wasm_app {
         last_emitted_note: String,
     }
 
+    struct PendingBgmDecode {
+        launch_gen: u64,
+        expected_track_id: String,
+        path: String,
+        decoder: kr_audio::IncrementalAudioDecoder,
+    }
+
     struct WebEngine {
         raw_size: (u32, u32),
         pending_size: (u32, u32),
@@ -2943,6 +2951,9 @@ mod wasm_app {
         mission_result_emitted: bool,
         last_room_chat_json: String,
         last_room_unicode_json: String,
+        /// Late-arriving cold-network Ogg Vorbis BGM decoded incrementally (~1.5 ms/frame after
+        /// `present()`) so 450 KB–4.2 MB BGM packs NEVER drop a live race frame.
+        pending_bgm_decode: Option<PendingBgmDecode>,
     }
 
     /// Requests a WebGPU adapter BEFORE creating a `GPUCanvasContext` surface on the canvas.
@@ -3643,6 +3654,7 @@ mod wasm_app {
                     }
                     MenuAction::RaceReturnToRoom => {
                         self.launch_gen = self.launch_gen.wrapping_add(1);
+                        self.pending_bgm_decode = None;
                         self.loading_packs = false;
                         self.pending_room_cfg = None;
                         self.mission_result_emitted = false;
@@ -3692,6 +3704,7 @@ mod wasm_app {
                     }
                     MenuAction::RaceForfeitToLobby => {
                         self.launch_gen = self.launch_gen.wrapping_add(1);
+                        self.pending_bgm_decode = None;
                         self.loading_packs = false;
                         self.pending_room_cfg = None;
                         self.mission_result_emitted = false;
@@ -4391,6 +4404,7 @@ mod wasm_app {
 
         fn launch_race_config_with_watch(&mut self, mut cfg: RaceConfig, watch_run_id: Option<i64>) {
             self.launch_gen = self.launch_gen.wrapping_add(1);
+            self.pending_bgm_decode = None;
             self.mission_result_emitted = false;
             self.mission_hud_last_emit_ms = 0;
             let Some(sess) = &mut self.session else {
@@ -5031,6 +5045,49 @@ mod wasm_app {
                             self.fps_window_frames = 0;
                             self.fps_window_start = Instant::now();
                         }
+                        // Step any late-arriving cold-network Ogg Vorbis BGM decode incrementally
+                        // AFTER `present()` and AFTER `ema_work_ms`, gated on remaining frame
+                        // headroom so 450 KB–4.2 MB BGM tracks never drop a live race frame!
+                        if let Some(mut job) = self.pending_bgm_decode.take() {
+                            let still_valid = job.launch_gen == self.launch_gen
+                                && !sess.menu.open
+                                && !sess.bgm_suppressed
+                                && sess.award_podium.is_none()
+                                && !sess.world.player_finished
+                                && sess.world.phase != RacePhase::Finished
+                                && sess.world.config.track_id == job.expected_track_id;
+                            if still_valid {
+                                if frame_start.elapsed().as_micros() < 8_000 {
+                                    let dec_t0 = Instant::now();
+                                    let mut done_clip = None;
+                                    let mut failed = false;
+                                    while dec_t0.elapsed().as_micros() < 1_500 {
+                                        match job.decoder.step_packets(8) {
+                                            Ok(Some(clip)) => {
+                                                done_clip = Some(Arc::new(clip));
+                                                break;
+                                            }
+                                            Ok(None) => {}
+                                            Err(_) => {
+                                                failed = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if let Some(clip) = done_clip {
+                                        sess.apply_decoded_race_bgm(
+                                            &job.path,
+                                            &job.expected_track_id,
+                                            clip,
+                                        );
+                                    } else if !failed {
+                                        self.pending_bgm_decode = Some(job);
+                                    }
+                                } else {
+                                    self.pending_bgm_decode = Some(job);
+                                }
+                            }
+                        }
                     }
                     wgpu::CurrentSurfaceTexture::Lost
                     | wgpu::CurrentSurfaceTexture::Outdated => {
@@ -5388,11 +5445,24 @@ mod wasm_app {
                         }
                         if launch_gen == self.launch_gen && !sess.menu.open {
                             if sess.bgm_suppressed {
-                                // Decode Ogg Vorbis into the audio bank cache behind the loading
-                                // overlay so unmasking on `3-2-1-GO!` never stalls a live frame.
+                                // Still behind `#race-transition` overlay: decode synchronously so
+                                // BGM starts immediately with zero stall on `3-2-1-GO!`.
                                 sess.prewarm_race_bgm();
-                            } else {
-                                sess.sync_bgm_for_stage();
+                            } else if let Some(path) = sess.resolve_active_race_bgm_path() {
+                                if sess.bank.is_cached(&path) {
+                                    sess.sync_bgm_for_stage();
+                                } else if let Ok((resolved, decoder)) =
+                                    sess.bank.open_incremental(&sess.vfs, &path)
+                                {
+                                    // Cold-network mid-race arrival: decode incrementally across
+                                    // frames (~1.5 ms/frame after `present()`) for zero frame drops!
+                                    self.pending_bgm_decode = Some(PendingBgmDecode {
+                                        launch_gen,
+                                        expected_track_id: sess.world.config.track_id.clone(),
+                                        path: resolved,
+                                        decoder,
+                                    });
+                                }
                             }
                         }
                     }
@@ -5553,6 +5623,7 @@ mod wasm_app {
                     }
                 }
                 WebEvent::KickedFromRoom(reason) => {
+                    self.pending_bgm_decode = None;
                     self.input = InputState::default();
                     if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                         sess.mixer.stop_engine();
@@ -5575,6 +5646,7 @@ mod wasm_app {
                     emit_status(&self.on_status, "room_left", "");
                 }
                 WebEvent::SessionBlocked(reason) => {
+                    self.pending_bgm_decode = None;
                     self.session_blocked_reason = Some(reason.clone());
                     self.input = InputState::default();
                     if let Some(sess) = &mut self.session {
@@ -5627,6 +5699,7 @@ mod wasm_app {
                 }
                 WebEvent::StartMission(mcfg) => {
                     self.launch_gen = self.launch_gen.wrapping_add(1);
+                    self.pending_bgm_decode = None;
                     self.campaign_overlay_open = false;
                     self.loading_packs = false;
                     self.pending_room_cfg = None;
@@ -5655,6 +5728,7 @@ mod wasm_app {
                 }
                 WebEvent::ReturnToLobby => {
                     self.launch_gen = self.launch_gen.wrapping_add(1);
+                    self.pending_bgm_decode = None;
                     self.loading_packs = false;
                     self.pending_room_cfg = None;
                     Self::dismiss_race_transition(
@@ -5691,6 +5765,7 @@ mod wasm_app {
                 WebEvent::SetCampaignOverlayOpen(open) => {
                     self.campaign_overlay_open = open;
                     if open {
+                        self.pending_bgm_decode = None;
                         self.input = InputState::default();
                         if let Some(sess) = &mut self.session {
                             sess.mixer.stop_engine();

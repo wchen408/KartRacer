@@ -5,7 +5,7 @@ pub mod decoder;
 pub mod mixer;
 
 pub use bank::AudioBank;
-pub use decoder::{AudioClip, AudioError, decode_audio_bytes};
+pub use decoder::{AudioClip, AudioError, IncrementalAudioDecoder, decode_audio_bytes};
 pub use mixer::{AudioMixer, AudioOutput, SpatialEmitter, trigger_cue};
 
 pub fn crate_ready() -> bool {
@@ -106,7 +106,7 @@ mod tests {
         let clip = std::sync::Arc::new(AudioClip {
             sample_rate: 48_000,
             channels: 1,
-            samples: vec![0.8f32; 480].into(),
+            samples: std::sync::Arc::new(vec![0.8f32; 480]),
         });
         let mixer = AudioMixer::new();
         mixer.set_volumes(1.0, 1.0, 1.0, false, false);
@@ -136,12 +136,12 @@ mod tests {
         let long_clip = std::sync::Arc::new(AudioClip {
             sample_rate: sr,
             channels: 1,
-            samples: vec![0.6f32; (sr as usize) * 4].into(),
+            samples: std::sync::Arc::new(vec![0.6f32; (sr as usize) * 4]),
         });
         let short_clip = std::sync::Arc::new(AudioClip {
             sample_rate: sr,
             channels: 1,
-            samples: vec![0.6f32; 480].into(), // 10 ms one-shot
+            samples: std::sync::Arc::new(vec![0.6f32; 480]), // 10 ms one-shot
         });
         let mixer = AudioMixer::new();
         mixer.set_volumes(1.0, 1.0, 1.0, false, false);
@@ -197,5 +197,31 @@ mod tests {
             post_buf.iter().all(|&s| s == 0.0),
             "no residual drift samples may play after drift stops"
         );
+    }
+
+    #[test]
+    fn incremental_decoder_matches_full_decode_bit_for_bit() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(&data_dir).expect("mount data dir");
+        let mut bank = AudioBank::from_vfs(&vfs);
+        let bgm_tracks = bank.bgm_tracks_for_theme("village");
+        let path = bgm_tracks[0].clone();
+        let (resolved, mut inc) = bank.open_incremental(&vfs, &path).expect("open incremental");
+        let mut steps = 0usize;
+        let inc_clip = loop {
+            steps += 1;
+            if let Some(clip) = inc.step_packets(8).expect("step") {
+                break std::sync::Arc::new(clip);
+            }
+        };
+        assert!(steps > 5, "expected multiple incremental steps, got {steps}");
+        let full_clip = bank.load(&vfs, &path).expect("full load");
+        assert_eq!(inc_clip.sample_rate, full_clip.sample_rate);
+        assert_eq!(inc_clip.channels, full_clip.channels);
+        assert_eq!(inc_clip.samples.as_slice(), full_clip.samples.as_slice());
+        assert!(bank.is_cached(&resolved));
     }
 }

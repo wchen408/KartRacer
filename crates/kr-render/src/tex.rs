@@ -2,10 +2,42 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use kr_rho::Vfs;
 
-/// Decoded RGBA8 texture with mip-friendly dimensions and alpha stats.
+/// Native GPU block-compressed texture format for DDS textures uploaded without CPU decompression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BcFormat {
+    /// DXT1 (`BC1` sRGB, 8 bytes per 4×4 block; strictly opaque when uploaded natively).
+    Bc1Srgb,
+    /// DXT2 / DXT3 (`BC2` sRGB, 16 bytes per 4×4 block, explicit 4-bit alpha).
+    Bc2Srgb,
+    /// DXT4 / DXT5 (`BC3` sRGB, 16 bytes per 4×4 block, interpolated 8-bit alpha).
+    Bc3Srgb,
+}
+
+impl BcFormat {
+    #[inline]
+    pub fn block_bytes(self) -> u32 {
+        match self {
+            Self::Bc1Srgb => 8,
+            Self::Bc2Srgb | Self::Bc3Srgb => 16,
+        }
+    }
+}
+
+/// Pre-compressed DDS mip chain ready for direct `Bc1`/`Bc2`/`Bc3` GPU upload.
+#[derive(Debug, Clone)]
+pub struct BcTextureData {
+    pub format: BcFormat,
+    pub width: u32,
+    pub height: u32,
+    /// `(mip_width, mip_height, raw_block_bytes)` starting at mip 0.
+    pub mips: Vec<(u32, u32, Vec<u8>)>,
+}
+
+/// Decoded RGBA8 (or native BC1/BC2/BC3 compressed) texture with mip-friendly dimensions and alpha stats.
 #[derive(Debug, Clone)]
 pub struct DecodedTexture {
     pub width: u32,
@@ -13,6 +45,9 @@ pub struct DecodedTexture {
     pub rgba8: Vec<u8>,
     pub has_alpha: bool,
     pub source_path: String,
+    /// Present when a multi-mip DXT1/DXT3/DXT5 `.dds` passed all native-BC safety checks
+    /// (4×4 aligned, valid mip chain, no `#FF00FF` chroma-key, no DXT1 1-bit alpha fringe).
+    pub bc: Option<BcTextureData>,
 }
 
 /// Fast stem -> candidate VFS paths index + per-context search precedence.
@@ -71,18 +106,38 @@ impl<'a> TextureResolver<'a> {
         theme: Option<&str>,
         extra_dirs: &[&str],
     ) -> Option<DecodedTexture> {
+        self.load_with_bc(name, track_id, theme, extra_dirs, false)
+    }
+
+    /// Like [`Self::load`], optionally keeping eligible multi-mip DXT1/DXT3/DXT5 `.dds` textures
+    /// in native GPU block-compressed format (`DecodedTexture::bc = Some(...)`) instead of
+    /// decompressing to 4–8× larger RGBA8.
+    pub fn load_with_bc(
+        &mut self,
+        name: &str,
+        track_id: Option<&str>,
+        theme: Option<&str>,
+        extra_dirs: &[&str],
+        allow_bc: bool,
+    ) -> Option<DecodedTexture> {
         let cache_key = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|bc={}",
             track_id.unwrap_or(""),
             theme.unwrap_or(""),
             extra_dirs.join(","),
-            name.to_ascii_lowercase()
+            name.to_ascii_lowercase(),
+            allow_bc as u8,
         );
         if let Some(hit) = self.cache.get(&cache_key) {
             return hit.clone();
         }
         let decoded = self.resolve_path(name, track_id, theme, extra_dirs).and_then(|p| {
             let bytes = self.vfs.read(&p).ok()?;
+            if allow_bc {
+                if let Some(bc_tex) = try_parse_native_bc_dds(&bytes, &p) {
+                    return Some(bc_tex);
+                }
+            }
             decode_image_bytes(&bytes, &p)
         });
         self.cache.insert(cache_key, decoded.clone());
@@ -139,6 +194,7 @@ impl<'a> TextureResolver<'a> {
             rgba8,
             has_alpha: has_cutout,
             source_path: p,
+            bc: None,
         })
     }
 
@@ -303,6 +359,7 @@ pub fn decode_image_bytes(bytes: &[u8], source_path: &str) -> Option<DecodedText
         rgba8,
         has_alpha,
         source_path: source_path.to_string(),
+        bc: None,
     })
 }
 
@@ -485,27 +542,51 @@ fn dilate_transparent_rgb(width: u32, height: u32, rgba: &mut [u8]) {
     }
 }
 
+/// Cached 256-entry exact sRGB `u8` -> linear `f32` LUT (eliminates per-texture `powf(2.4)`).
+pub(crate) fn srgb_u8_to_lin_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0f32; 256];
+        for (i, slot) in table.iter_mut().enumerate() {
+            let x = i as f32 / 255.0;
+            *slot = if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            };
+        }
+        table
+    })
+}
+
+/// Fast piecewise linear -> sRGB `u8` converter using the exact linear segment `<= 0.0031308`
+/// and a cached 4096-entry LUT above it (`<= 1` LSB max error, zero software `powf(1/2.4)`).
+#[inline]
+pub(crate) fn lin_to_srgb_u8_fast(v: f32) -> u8 {
+    static LUT: OnceLock<[u8; 4096]> = OnceLock::new();
+    let x = v.clamp(0.0, 1.0);
+    if x <= 0.0031308 {
+        return (x * 12.92 * 255.0 + 0.5) as u8;
+    }
+    let table = LUT.get_or_init(|| {
+        let mut t = [0u8; 4096];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let f = i as f32 / 4095.0;
+            let s = if f <= 0.0031308 {
+                f * 12.92
+            } else {
+                1.055 * f.powf(1.0 / 2.4) - 0.055
+            };
+            *slot = (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        t
+    });
+    table[(x * 4095.0 + 0.5) as usize]
+}
+
 /// Build full 2x2 gamma-correct (linear-light) alpha-weighted box-filtered mip chain starting from mip 0.
 pub fn build_mip_chain(width: u32, height: u32, base_rgba: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
-    let mut srgb_to_lin = [0.0f32; 256];
-    for (i, slot) in srgb_to_lin.iter_mut().enumerate() {
-        let x = i as f32 / 255.0;
-        *slot = if x <= 0.04045 {
-            x / 12.92
-        } else {
-            ((x + 0.055) / 1.055).powf(2.4)
-        };
-    }
-    #[inline]
-    fn lin_to_srgb_u8(v: f32) -> u8 {
-        let x = v.clamp(0.0, 1.0);
-        let s = if x <= 0.0031308 {
-            x * 12.92
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        };
-        (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
-    }
+    let srgb_to_lin = srgb_u8_to_lin_lut();
 
     let mut mips = vec![(width, height, base_rgba.to_vec())];
     let mut w = width;
@@ -545,7 +626,7 @@ pub fn build_mip_chain(width: u32, height: u32, base_rgba: &[u8]) -> Vec<(u32, u
                     } else {
                         rgb_u[c] * 0.25
                     };
-                    next[o + c] = lin_to_srgb_u8(avg_lin);
+                    next[o + c] = lin_to_srgb_u8_fast(avg_lin);
                 }
                 next[o + 3] = ((a_sum + 2) / 4).min(255) as u8;
             }
@@ -555,6 +636,132 @@ pub fn build_mip_chain(width: u32, height: u32, base_rgba: &[u8]) -> Vec<(u32, u
         h = nh;
     }
     mips
+}
+
+#[inline]
+fn rgb565_is_magenta_chroma(c: u16) -> bool {
+    let r = (((c >> 11) & 31) as u32 * 255 + 15) / 31;
+    let g = (((c >> 5) & 63) as u32 * 255 + 31) / 63;
+    let b = ((c & 31) as u32 * 255 + 15) / 31;
+    r >= 240 && g <= 20 && b >= 240
+}
+
+/// Parses a multi-mip DXT1/DXT2/DXT3/DXT4/DXT5 `.dds` into raw native GPU block-compressed data
+/// when all 5 safety checks pass (4×4 aligned base size, >= 2 valid mip levels, exact byte length,
+/// no `#FF00FF` chroma-key endpoints, and no DXT1 1-bit alpha cutouts that need RGB dilation).
+pub fn try_parse_native_bc_dds(bytes: &[u8], source_path: &str) -> Option<DecodedTexture> {
+    if bytes.len() < 128 || &bytes[0..4] != b"DDS " {
+        return None;
+    }
+    if u32_le(bytes, 4) != 124 {
+        return None;
+    }
+    let height = u32_le(bytes, 12);
+    let width = u32_le(bytes, 16);
+    if width < 4 || height < 4 || width > 8192 || height > 8192 || width % 4 != 0 || height % 4 != 0
+    {
+        return None;
+    }
+    // Require a real multi-level mip chain in the DDS file; single-mip DDS fall back to RGBA8 + mipgen
+    // so distant roads and signs retain smooth trilinear/anisotropic mipmapping.
+    let raw_mip_count = u32_le(bytes, 28);
+    if raw_mip_count < 2 {
+        return None;
+    }
+    let pf_flags = u32_le(bytes, 80);
+    if (pf_flags & 0x4) == 0 {
+        return None;
+    }
+    let format = match &bytes[84..88] {
+        b"DXT1" => BcFormat::Bc1Srgb,
+        b"DXT2" | b"DXT3" => BcFormat::Bc2Srgb,
+        b"DXT4" | b"DXT5" => BcFormat::Bc3Srgb,
+        _ => return None,
+    };
+    let max_mips = (width.max(height) as f32).log2().floor() as u32 + 1;
+    let mip_count = raw_mip_count.min(max_mips);
+    let block_bytes = format.block_bytes() as usize;
+    let src = &bytes[128..];
+
+    let mut mips = Vec::with_capacity(mip_count as usize);
+    let mut off = 0usize;
+    let (mut mw, mut mh) = (width, height);
+    for _ in 0..mip_count {
+        let bx = mw.div_ceil(4) as usize;
+        let by = mh.div_ceil(4) as usize;
+        let len = bx.checked_mul(by)?.checked_mul(block_bytes)?;
+        let end = off.checked_add(len)?;
+        if end > src.len() {
+            return None;
+        }
+        mips.push((mw, mh, src[off..end].to_vec()));
+        off = end;
+        mw = (mw / 2).max(1);
+        mh = (mh / 2).max(1);
+    }
+
+    // Scan mip-0 block headers for `#FF00FF` chroma-key, DXT1 1-bit alpha cutouts, and `has_alpha`.
+    let mip0 = &mips[0].2;
+    let mut has_alpha = false;
+    match format {
+        BcFormat::Bc1Srgb => {
+            for blk in mip0.chunks_exact(8) {
+                let c0 = u16_le(blk, 0);
+                let c1 = u16_le(blk, 2);
+                if rgb565_is_magenta_chroma(c0) || rgb565_is_magenta_chroma(c1) {
+                    return None;
+                }
+                if c0 <= c1 {
+                    let bits = u32_le(blk, 4);
+                    // Reject DXT1 1-bit alpha cutout blocks so RGBA8 decode can dilate RGB around
+                    // transparent pixels and avoid dark bilinear fringes.
+                    for i in 0..16 {
+                        if ((bits >> (i * 2)) & 3) == 3 {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        BcFormat::Bc2Srgb => {
+            for blk in mip0.chunks_exact(16) {
+                let c0 = u16_le(blk, 8);
+                let c1 = u16_le(blk, 10);
+                if rgb565_is_magenta_chroma(c0) || rgb565_is_magenta_chroma(c1) {
+                    return None;
+                }
+                if !has_alpha && blk[0..8].iter().any(|&b| b != 0xFF) {
+                    has_alpha = true;
+                }
+            }
+        }
+        BcFormat::Bc3Srgb => {
+            for blk in mip0.chunks_exact(16) {
+                let c0 = u16_le(blk, 8);
+                let c1 = u16_le(blk, 10);
+                if rgb565_is_magenta_chroma(c0) || rgb565_is_magenta_chroma(c1) {
+                    return None;
+                }
+                if !has_alpha && (blk[0] < 250 || blk[1] < 250) {
+                    has_alpha = true;
+                }
+            }
+        }
+    }
+
+    Some(DecodedTexture {
+        width,
+        height,
+        rgba8: Vec::new(),
+        has_alpha,
+        source_path: source_path.to_string(),
+        bc: Some(BcTextureData {
+            format,
+            width,
+            height,
+            mips,
+        }),
+    })
 }
 
 fn u32_le(b: &[u8], off: usize) -> u32 {
@@ -996,5 +1203,80 @@ mod tests {
             }
         }
         walk_kart(&kart);
+    }
+
+    #[test]
+    fn fast_srgb_lut_and_native_bc_dds_guards() {
+        // 1) Verify fast piecewise linear->sRGB LUT matches exact formula within <= 1 LSB across [0..1].
+        for i in 0..=4096 {
+            let x = i as f32 / 4096.0;
+            let exact = {
+                let s = if x <= 0.0031308 {
+                    x * 12.92
+                } else {
+                    1.055 * x.powf(1.0 / 2.4) - 0.055
+                };
+                (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+            };
+            let fast = lin_to_srgb_u8_fast(x);
+            assert!(
+                fast.abs_diff(exact) <= 1,
+                "LUT drift > 1 LSB at x={x}: exact={exact}, fast={fast}"
+            );
+        }
+
+        // 2) Verify native BC DDS parser on real theme_china.rho textures:
+        //    - Multi-mip opaque DXT1 and DXT3 textures parse into `Bc1Srgb` / `Bc2Srgb`.
+        //    - Single-mip DDS (`dwMipMapCount <= 1`) and DXT1 1-bit alpha reject cleanly to None.
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(&data_dir).expect("vfs");
+        let mut resolver = TextureResolver::new(&vfs);
+        let mut bc1_cnt = 0usize;
+        let mut bc2_cnt = 0usize;
+        let mut bc3_cnt = 0usize;
+        let mut fallback_cnt = 0usize;
+        for pack in vfs.packs() {
+            if !pack.meta.file_name.eq_ignore_ascii_case("theme_china.rho") {
+                continue;
+            }
+            for entry in pack.archive.files() {
+                if !entry.ext.eq_ignore_ascii_case("dds") {
+                    continue;
+                }
+                let prefix = pack.meta.vfs_prefix.trim_end_matches('/');
+                let full = format!("{prefix}/{}", entry.rel_path);
+                if let Ok(bytes) = vfs.read(&full) {
+                    if let Some(dec) = try_parse_native_bc_dds(&bytes, &full) {
+                        let bc = dec.bc.expect("bc present");
+                        assert!(bc.mips.len() >= 2, "{full} must have >=2 mips");
+                        assert!(bc.width % 4 == 0 && bc.height % 4 == 0);
+                        match bc.format {
+                            BcFormat::Bc1Srgb => {
+                                assert!(!dec.has_alpha, "native BC1 must be opaque");
+                                bc1_cnt += 1;
+                            }
+                            BcFormat::Bc2Srgb => bc2_cnt += 1,
+                            BcFormat::Bc3Srgb => bc3_cnt += 1,
+                        }
+                    } else {
+                        fallback_cnt += 1;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "theme_china.rho native BC coverage: bc1={bc1_cnt}, bc2={bc2_cnt}, bc3={bc3_cnt}, fallback={fallback_cnt}"
+        );
+        assert!(
+            bc1_cnt > 100 && bc2_cnt >= 4 && fallback_cnt > 0,
+            "expected substantial BC1/BC2 coverage + guard fallbacks in theme_china.rho (bc1={bc1_cnt}, bc2={bc2_cnt}, bc3={bc3_cnt}, fallback={fallback_cnt})"
+        );
+        let loaded = resolver
+            .load_with_bc("cement01", Some("village_R01"), Some("village"), &[], true)
+            .expect("cement01");
+        assert!(loaded.width >= 4 && loaded.height >= 4);
     }
 }

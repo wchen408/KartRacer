@@ -16,7 +16,9 @@ use crate::camera::{Camera, fit_classic_4_3_viewport};
 use crate::camera::{RENDER_HEIGHT, RENDER_WIDTH};
 use crate::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
 use crate::scene::{CompiledScene, DrawBatch, MaterialState, MeshVertex, ToonOutlineBatch};
-use crate::tex::{DecodedTexture, TextureResolver, build_mip_chain, decode_image_bytes};
+use crate::tex::{
+    BcFormat, BcTextureData, DecodedTexture, TextureResolver, build_mip_chain, decode_image_bytes,
+};
 use crate::upscale::{GpuVillageUpscaler, UpscaleBatch};
 
 #[repr(C)]
@@ -69,12 +71,12 @@ impl Default for RenderOptions {
     }
 }
 
-struct Frustum {
+pub struct Frustum {
     planes: [Vec4; 6],
 }
 
 impl Frustum {
-    fn from_view_proj(vp: Mat4) -> Self {
+    pub fn from_view_proj(vp: Mat4) -> Self {
         let r0 = vp.row(0);
         let r1 = vp.row(1);
         let r2 = vp.row(2);
@@ -96,7 +98,7 @@ impl Frustum {
     }
 
     #[inline]
-    fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
+    pub fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
         if !radius.is_finite() {
             return true;
         }
@@ -377,6 +379,76 @@ pub fn live_scene_texture_stats() -> TextureVramStats {
 impl GpuScene {
     pub fn group_count(&self) -> usize {
         self.groups.len()
+    }
+
+    /// Tests whether any mesh or outline inside `group_idx` intersects `frustum`, using `model`
+    /// (for moving animated groups whose new transform hasn't been uploaded yet) or the group's
+    /// current static world bounding spheres (`model == None`).
+    pub fn group_bounds_in_frustum(
+        &self,
+        group_idx: usize,
+        model: Option<Mat4>,
+        frustum: &Frustum,
+    ) -> bool {
+        let Some(g) = self.groups.get(group_idx) else {
+            return false;
+        };
+        if let Some(m) = model {
+            let scale_max = m
+                .x_axis
+                .truncate()
+                .length()
+                .max(m.y_axis.truncate().length())
+                .max(m.z_axis.truncate().length())
+                .max(1.0);
+            for mesh in &self.opaque[g.opaque.clone()] {
+                if mesh.index_count > 0
+                    && frustum.intersects_sphere(
+                        m.transform_point3(mesh.local_center),
+                        mesh.local_radius * scale_max,
+                    )
+                {
+                    return true;
+                }
+            }
+            for mesh in &self.transparent[g.transparent.clone()] {
+                if mesh.index_count > 0
+                    && frustum.intersects_sphere(
+                        m.transform_point3(mesh.local_center),
+                        mesh.local_radius * scale_max,
+                    )
+                {
+                    return true;
+                }
+            }
+            for ol in &self.outlines[g.outlines.clone()] {
+                if ol.index_count > 0
+                    && frustum.intersects_sphere(
+                        m.transform_point3(ol.local_center),
+                        ol.local_radius * scale_max,
+                    )
+                {
+                    return true;
+                }
+            }
+        } else {
+            for mesh in &self.opaque[g.opaque.clone()] {
+                if mesh.index_count > 0 && frustum.intersects_sphere(mesh.center, mesh.radius) {
+                    return true;
+                }
+            }
+            for mesh in &self.transparent[g.transparent.clone()] {
+                if mesh.index_count > 0 && frustum.intersects_sphere(mesh.center, mesh.radius) {
+                    return true;
+                }
+            }
+            for ol in &self.outlines[g.outlines.clone()] {
+                if ol.index_count > 0 && frustum.intersects_sphere(ol.center, ol.radius) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn set_group_visible(&mut self, group_idx: usize, visible: bool) {
@@ -684,6 +756,9 @@ pub struct KrGpu {
     /// scene is not rendered through MSAA (an MSAA color target already lives in VRAM and only
     /// its resolve touches the canvas).
     pub offscreen_compose: bool,
+    /// True when the active GPU device enabled `TEXTURE_COMPRESSION_BC` for direct BC1/BC2/BC3
+    /// compressed DDS uploads (4–8× smaller VRAM and zero CPU decompression on non-village tracks).
+    pub supports_bc: bool,
     uniform_align: u32,
     frame_buf: wgpu::Buffer,
     preview_frame_staging: wgpu::Buffer,
@@ -909,10 +984,11 @@ impl KrGpu {
         } else {
             wgpu::Limits::default()
         };
+        let optional_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("kr-render-device"),
-                required_features: wgpu::Features::empty(),
+                required_features: optional_features,
                 required_limits,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: wgpu::MemoryHints::Performance,
@@ -920,6 +996,9 @@ impl KrGpu {
             })
             .await
             .map_err(|e| format!("failed to open GPU device: {e}"))?;
+        let supports_bc = device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("kr-shader"),
@@ -1389,6 +1468,7 @@ impl KrGpu {
             msaa_samples,
             anisotropy_clamp,
             offscreen_compose: false,
+            supports_bc,
             uniform_align,
             frame_buf,
             preview_frame_staging,
@@ -1519,6 +1599,7 @@ impl KrGpu {
             rgba8: vec![255; 16],
             has_alpha: false,
             source_path: "<fallback-white>".to_string(),
+            bc: None,
         };
         let (fallback_tex, fallback_view) = self.upload_texture(&fallback_dec);
 
@@ -1528,9 +1609,18 @@ impl KrGpu {
         let mut samplers: HashMap<(u32, u32), wgpu::Sampler> = HashMap::new();
 
         let stride = self.uniform_align as usize;
+        // Outlines only read `draw_u.model`, so whenever a scene has at least one mesh batch they
+        // share that mesh's uniform slot & bind group (saving ~32 KB of `draw_u_buf` dirty bytes
+        // per frame and ~100+ BindGroup allocations without dynamic-offset JS/WASM overhead).
         let total_slots: usize = scenes
             .iter()
-            .map(|(s, ..)| s.batches.len() + s.toon_outlines.len())
+            .map(|(s, ..)| {
+                if s.batches.is_empty() {
+                    s.toon_outlines.len()
+                } else {
+                    s.batches.len()
+                }
+            })
             .sum::<usize>()
             .max(1);
         let mut draw_u_cpu = vec![0u8; total_slots * stride];
@@ -1626,6 +1716,7 @@ impl KrGpu {
                         paint_tag,
                     );
                     if !tex_views.contains_key(&key) {
+                        let allow_bc = self.supports_bc && !is_village_world && !mat.paint_blend;
                         let loaded = if mat.paint_blend {
                             resolver.load_paint_masked(
                                 tname,
@@ -1635,7 +1726,7 @@ impl KrGpu {
                                 mat.diffuse_color,
                             )
                         } else {
-                            resolver.load(tname, *track_id, *theme, extra_dirs)
+                            resolver.load_with_bc(tname, *track_id, *theme, extra_dirs, allow_bc)
                         };
                         if let Some(dec) = loaded {
                             let ha = dec.has_alpha;
@@ -1654,6 +1745,8 @@ impl KrGpu {
                                     rep_u,
                                     rep_v,
                                 )
+                            } else if let Some(ref bc) = dec.bc {
+                                self.upload_bc_texture(bc, &dec.source_path)
                             } else {
                                 self.upload_texture(&dec)
                             };
@@ -1725,22 +1818,42 @@ impl KrGpu {
                 }
             }
 
+            let shared_ol_slot_bg = if op_start < opaque.len() {
+                Some((opaque[op_start].slot_offset, opaque[op_start].bind_group.clone()))
+            } else if tr_start < transparent.len() {
+                Some((
+                    transparent[tr_start].slot_offset,
+                    transparent[tr_start].bind_group.clone(),
+                ))
+            } else {
+                None
+            };
             for ol in &scene.toon_outlines {
-                let sampler = samplers
-                    .entry((1, 1))
-                    .or_insert_with(|| self.create_sampler(1, 1));
-                let slot_offset = (next_slot * stride) as u32;
-                next_slot += 1;
-                outlines.push(self.create_gpu_outline(
-                    ol,
-                    &fallback_view,
-                    sampler,
-                    &draw_u_buf,
-                    slot_offset,
-                    &mut draw_u_cpu,
-                    &mut mega_verts,
-                    &mut mega_indices,
-                ));
+                if let Some((slot_offset, ref shared_bg)) = shared_ol_slot_bg {
+                    outlines.push(self.create_gpu_outline_shared(
+                        ol,
+                        slot_offset,
+                        shared_bg.clone(),
+                        &mut mega_verts,
+                        &mut mega_indices,
+                    ));
+                } else {
+                    let sampler = samplers
+                        .entry((1, 1))
+                        .or_insert_with(|| self.create_sampler(1, 1));
+                    let slot_offset = (next_slot * stride) as u32;
+                    next_slot += 1;
+                    outlines.push(self.create_gpu_outline(
+                        ol,
+                        &fallback_view,
+                        sampler,
+                        &draw_u_buf,
+                        slot_offset,
+                        &mut draw_u_cpu,
+                        &mut mega_verts,
+                        &mut mega_indices,
+                    ));
+                }
             }
 
             groups.push(SceneGroup {
@@ -1971,6 +2084,61 @@ impl KrGpu {
             _textures: textures,
             tex_stats,
         }
+    }
+
+    fn upload_bc_texture(
+        &self,
+        bc: &BcTextureData,
+        source_path: &str,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let format = match bc.format {
+            BcFormat::Bc1Srgb => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+            BcFormat::Bc2Srgb => wgpu::TextureFormat::Bc2RgbaUnormSrgb,
+            BcFormat::Bc3Srgb => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
+        };
+        let mip_count = bc.mips.len() as u32;
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(source_path),
+            size: wgpu::Extent3d {
+                width: bc.width,
+                height: bc.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let block_bytes = bc.format.block_bytes();
+        for (level, (mw, mh, data)) in bc.mips.iter().enumerate() {
+            // WebGPU & wgpu-core require block-aligned physical copy extents on BC mips (including
+            // 2×2 and 1×1 tail mips, whose physical block extent is 4×4!).
+            let bx = mw.div_ceil(4);
+            let by = mh.div_ceil(4);
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bx * block_bytes),
+                    rows_per_image: Some(by),
+                },
+                wgpu::Extent3d {
+                    width: bx * 4,
+                    height: by * 4,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        (tex, view)
     }
 
     fn upload_texture(&self, dec: &DecodedTexture) -> (wgpu::Texture, wgpu::TextureView) {
@@ -2261,6 +2429,48 @@ impl KrGpu {
             visible: true,
             local_center: batch.center,
             center: batch.center,
+            local_radius,
+            radius: local_radius,
+        }
+    }
+
+    fn create_gpu_outline_shared(
+        &self,
+        ol: &ToonOutlineBatch,
+        slot_offset: u32,
+        bind_group: wgpu::BindGroup,
+        mega_verts: &mut Vec<MeshVertex>,
+        mega_indices: &mut Vec<u32>,
+    ) -> GpuOutline {
+        let base_v = mega_verts.len() as u32;
+        mega_verts.extend_from_slice(&ol.vertices);
+        let index_first = mega_indices.len() as u32;
+        mega_indices.extend(ol.indices.iter().map(|&i| i + base_v));
+        let mut bmin = Vec3::splat(f32::INFINITY);
+        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        for v in &ol.vertices {
+            let p = Vec3::from_array(v.pos);
+            bmin = bmin.min(p);
+            bmax = bmax.max(p);
+        }
+        let (local_center, local_radius) = if bmin.x.is_finite() {
+            let c = 0.5 * (bmin + bmax);
+            let mut max_r2 = 0.0f32;
+            for v in &ol.vertices {
+                max_r2 = max_r2.max((Vec3::from_array(v.pos) - c).length_squared());
+            }
+            (c, max_r2.sqrt().max(0.25))
+        } else {
+            (Vec3::ZERO, f32::INFINITY)
+        };
+        GpuOutline {
+            index_first,
+            index_count: ol.indices.len() as u32,
+            slot_offset,
+            bind_group,
+            visible: true,
+            local_center,
+            center: local_center,
             local_radius,
             radius: local_radius,
         }
@@ -3019,6 +3229,10 @@ impl KrGpu {
         }
 
         // Smooth inverted-hull silhouette outlines on single-sided toon faces (`0x8a4340`).
+        // Cull distant sub-pixel outlines beyond 75 m (+ bounding radius), matching `vs_outline`'s
+        // smooth 48..75 m fade-out so distant rival karts save draw calls without popping.
+        const OUTLINE_CULL_DIST: f32 = 75.0;
+        let cam_eye = camera.eye;
         if !scene.hull_draw_order.is_empty() {
             pass.set_pipeline(&self.pipe_toon_hull);
             for &idx in &scene.hull_draw_order {
@@ -3028,6 +3242,12 @@ impl KrGpu {
                     || !frustum.intersects_sphere(mesh.center, mesh.radius)
                 {
                     continue;
+                }
+                if mesh.radius.is_finite() {
+                    let max_d = OUTLINE_CULL_DIST + mesh.radius;
+                    if mesh.center.distance_squared(cam_eye) > max_d * max_d {
+                        continue;
+                    }
                 }
                 pass.set_bind_group(1, &mesh.bind_group, &[]);
                 if mesh.dyn_vert_offset.is_some() {
@@ -3060,6 +3280,12 @@ impl KrGpu {
                     || !frustum.intersects_sphere(ol.center, ol.radius)
                 {
                     continue;
+                }
+                if ol.radius.is_finite() {
+                    let max_d = OUTLINE_CULL_DIST + ol.radius;
+                    if ol.center.distance_squared(cam_eye) > max_d * max_d {
+                        continue;
+                    }
                 }
                 pass.set_bind_group(1, &ol.bind_group, &[]);
                 if bound_vb != 1 {

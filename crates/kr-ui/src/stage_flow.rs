@@ -16,11 +16,11 @@ use kr_game::{
 #[cfg(not(target_arch = "wasm32"))]
 use kr_launcher::profile::load_rider_state;
 use kr_physics::{BoostKind, KartConfigTable, KartInput, KartKey, KartKeyEvent};
-use kr_render::camera::{
-    CLASSIC_ASPECT, Camera, RENDER_HEIGHT, RENDER_WIDTH, fit_classic_4_3_viewport,
-};
+use kr_render::camera::{CLASSIC_ASPECT, Camera, fit_classic_4_3_viewport};
+#[cfg(not(target_arch = "wasm32"))]
+use kr_render::camera::{RENDER_HEIGHT, RENDER_WIDTH};
 use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
-use kr_render::renderer::{GpuScene, KrGpu, RenderOptions};
+use kr_render::renderer::{Frustum, GpuScene, KrGpu, RenderOptions};
 use kr_render::scene::{
     AnimatedKartModule, CharEvalScratch, CharacterClip, CompiledKartParts, CompiledScene,
     DrawBatch, KartPortAnchor, LiveCharacterRig, MaterialState, MeshVertex,
@@ -1249,9 +1249,8 @@ impl KartRiderSession {
         }
     }
 
-    /// Decodes the active race / mission track BGM into `self.bank`'s PCM cache without starting
-    /// playback so unmasking audio on `3-2-1-GO!` has zero synchronous Vorbis decode stall.
-    pub fn prewarm_race_bgm(&mut self) {
+    /// Resolves the active race/mission BGM VFS path (without decoding).
+    pub fn resolve_active_race_bgm_path(&self) -> Option<String> {
         let track_id = self.world.config.track_id.clone();
         let mission_bgm = self.world.mission.as_ref().and_then(|m| {
             if m.config.source_kind == "license" {
@@ -1264,9 +1263,41 @@ impl KartRiderSession {
                 None
             }
         });
-        if let Some(path) = mission_bgm.or_else(|| self.resolve_track_bgm_path(&track_id)) {
+        mission_bgm.or_else(|| self.resolve_track_bgm_path(&track_id))
+    }
+
+    /// Decodes the active race / mission track BGM into `self.bank`'s PCM cache without starting
+    /// playback so unmasking audio on `3-2-1-GO!` has zero synchronous Vorbis decode stall.
+    pub fn prewarm_race_bgm(&mut self) {
+        if let Some(path) = self.resolve_active_race_bgm_path() {
             let _ = self.bank.load(&self.vfs, &path);
         }
+    }
+
+    /// Caches a clip produced by incremental BGM decoding and starts playback iff the session is
+    /// still actively racing on `expected_track_id` with audio unsuppressed.
+    pub fn apply_decoded_race_bgm(
+        &mut self,
+        path: &str,
+        expected_track_id: &str,
+        clip: Arc<kr_audio::AudioClip>,
+    ) {
+        self.bank.insert_cached(path, Arc::clone(&clip));
+        if self.bgm_suppressed
+            || self.menu.open
+            || self.award_podium.is_some()
+            || self.world.player_finished
+            || self.world.phase == RacePhase::Finished
+            || self.world.config.track_id != expected_track_id
+        {
+            return;
+        }
+        if matches!(&self.active_bgm, ActiveBgmState::Track(id) if id == expected_track_id) {
+            return;
+        }
+        self.mixer.play_bgm(clip, 0.45);
+        self.active_bgm = ActiveBgmState::Track(expected_track_id.to_string());
+        self.active_bgm_path = Some(path.to_string());
     }
 
     /// Keeps BGM cleanly synchronized with the active stage using zero per-frame allocations:
@@ -3478,9 +3509,9 @@ impl KartRiderSession {
         // Lock track/skydome visual animations to the exact interpolated `world.now_ms` clock
         // so moving obstacles (auto-closing doors, hydraulic presses, bridges) stay 1:1 synced
         // with `TrackCollisionWorld::update_dynamic_obstacles(world.now_ms)` with zero drift.
+        // Track & sky animators apply right after camera finalization so off-frustum animated
+        // groups (e.g. china_R05's 162 dynamic props/waterfalls) skip `draw_u_buf` writes.
         *track_anim_elapsed_ms = t_sec * 1000.0;
-        sky_animator.apply(queue, gpu_scene, *track_anim_elapsed_ms);
-        track_animator.apply(queue, gpu_scene, *track_anim_elapsed_ms);
         let player_finished = world.player_finished;
         let race_finished = player_finished || world.phase == RacePhase::Finished;
         let player_won = race_finished && world.player_won_finish();
@@ -4515,6 +4546,13 @@ impl KartRiderSession {
             camera.fovy_rad = 2.0 * (half_h.tan() / (4.0 / 3.0)).atan();
         }
 
+        // 4a0) Animated skydome + frustum-culled animated track props/waterfalls/fog (applied right
+        //      after camera finalization so off-screen animated groups skip `draw_u_buf` uploads!).
+        sky_animator.apply(queue, gpu_scene, *track_anim_elapsed_ms);
+        let anim_frustum =
+            Frustum::from_view_proj(camera.view_proj(render_opts.left_handed_world));
+        track_animator.apply_with_frustum(queue, gpu_scene, *track_anim_elapsed_ms, &anim_frustum);
+
         // 4a) Live 3D Rocket Impact Explosions (`item/rocket/item02.1s`, `1500 ms` `Affect` state)
         //     updated right after camera finalization so `Plane01` (`ro-boom-2`) billboard faces `camera.eye`!
         active_explosions.retain(|e| now_ms < e.started_at_ms.saturating_add(e.duration_ms));
@@ -5373,6 +5411,47 @@ impl KartRiderSession {
         anim.wheel_spin =
             (anim.wheel_spin + (speed_ms / 0.34) * dt_sec).rem_euclid(std::f32::consts::TAU);
         let spin = anim.wheel_spin;
+        // Advance smooth animation state even when off-screen so re-entering view has zero pop.
+        let wants_open = is_boosting && matches!(boost_kind, BoostKind::Normal | BoostKind::Team);
+        let step_t = (dt_sec * 1000.0) / rig.transform_duration_ms.max(150.0);
+        if wants_open {
+            anim.transform_t = (anim.transform_t + step_t).min(1.0);
+        } else {
+            anim.transform_t = (anim.transform_t - step_t * 1.15).max(0.0);
+        }
+        let steer_a = 1.0 - (-14.0 * dt_sec).exp();
+        let boost_a = 1.0 - (-8.0 * dt_sec).exp();
+        anim.steer_smooth += (steer_rad - anim.steer_smooth) * steer_a;
+        anim.boost_smooth += ((if is_boosting { 1.0 } else { 0.0 }) - anim.boost_smooth) * boost_a;
+        if finished {
+            anim.finish_anim_ms += dt_sec * 1000.0;
+        } else {
+            anim.finish_anim_ms = 0.0;
+        }
+
+        let dist_sq_cam = pos.distance_squared(cam_eye);
+        let cam_look = (cam_target - cam_eye).normalize_or(Vec3::Y);
+        let behind_camera = dist_sq_cam > 18.0 * 18.0 && (pos - cam_eye).dot(cam_look) < -8.0;
+        if behind_camera && anim.pose_initialized {
+            // Opponent is well behind the camera: hide its rig WITHOUT dirtying ~15-20 `draw_u_buf`
+            // transform slots per kart (slashing `writeBuffer` IPC payload in 8-kart races).
+            set_rig_visible(gpu_scene, rig, false);
+            anim.prev_skid_pair = None;
+            return;
+        }
+        // Restore core rig parts when returning from behind-camera culling (conditional subparts
+        // such as shadow, transform_mods, face, flames, and sparks set visibility below).
+        gpu_scene.set_group_visible(rig.body_group, true);
+        for w in rig.wheel_groups.iter().flatten() {
+            gpu_scene.set_group_visible(w.1, true);
+        }
+        if let Some((_, grp)) = rig.handle_group {
+            gpu_scene.set_group_visible(grp, true);
+        }
+        if let Some(grp) = rig.char_group {
+            gpu_scene.set_group_visible(grp, true);
+        }
+
         let up = up.normalize_or(Vec3::Z);
         let fwd = forward.normalize_or(Vec3::Y);
         let base_mat = kart_model_matrix(pos + up * rig.z_lift, fwd, up);
@@ -5394,13 +5473,6 @@ impl KartRiderSession {
         gpu_scene.set_group_transform(queue, rig.shadow_group, shadow_mat);
 
         // Smooth booster transformation wings (`mod1..6`) opening & closing cleanly on Normal/Team N2O!
-        let wants_open = is_boosting && matches!(boost_kind, BoostKind::Normal | BoostKind::Team);
-        let step_t = (dt_sec * 1000.0) / rig.transform_duration_ms.max(150.0);
-        if wants_open {
-            anim.transform_t = (anim.transform_t + step_t).min(1.0);
-        } else {
-            anim.transform_t = (anim.transform_t - step_t * 1.15).max(0.0);
-        }
         let anim_ms = anim.transform_t * rig.transform_duration_ms;
         Self::update_transform_modules_into(
             gpu_scene,
@@ -5431,19 +5503,6 @@ impl KartRiderSession {
         }
 
         // Live skinned character driver (head turn, steering arms, drift torso lean, boost crouch, win/lose)!
-        let steer_a = 1.0 - (-14.0 * dt_sec).exp();
-        let boost_a = 1.0 - (-8.0 * dt_sec).exp();
-        anim.steer_smooth += (steer_rad - anim.steer_smooth) * steer_a;
-        anim.boost_smooth += ((if is_boosting { 1.0 } else { 0.0 }) - anim.boost_smooth) * boost_a;
-        if finished {
-            anim.finish_anim_ms += dt_sec * 1000.0;
-        } else {
-            anim.finish_anim_ms = 0.0;
-        }
-
-        let dist_sq_cam = pos.distance_squared(cam_eye);
-        let cam_look = (cam_target - cam_eye).normalize_or(Vec3::Y);
-        let behind_camera = dist_sq_cam > 18.0 * 18.0 && (pos - cam_eye).dot(cam_look) < -6.0;
         if let Some(cgrp) = rig.char_group {
             let c_mat = chassis_world
                 * Mat4::from_translation(rig.seat_pos)

@@ -2690,15 +2690,10 @@ pub fn build_race_hud_quads_with_summaries(
 
     // 6) Active item status / Countdown / Wrong Way / Finish center banners
     let lang = crate::ui_i18n::hud_lang();
-    let mode_label = crate::ui_i18n::mode_label(world.config.mode, lang);
-    let track_disp = crate::ui_i18n::track_display_label(&world.config.track_id, "", lang);
-    let kart_id_s = world.config.kart_id.to_string();
-    let mode_str_owned = crate::ui_i18n::t_fmt(
-        lang,
-        "hud.mode_tag",
-        &[("track", &track_disp), ("mode", mode_label), ("kart_id", &kart_id_s)],
-    );
-    let mode_str = mode_str_owned.as_str();
+    thread_local! {
+        static MODE_TAG_CACHE: RefCell<Option<(String, GameMode, i16, &'static str, String)>> =
+            const { RefCell::new(None) };
+    }
     let hint = if is_item_mode {
         crate::ui_i18n::t(lang, "hud.hint.item")
     } else {
@@ -2711,8 +2706,40 @@ pub fn build_race_hud_quads_with_summaries(
     let bar_y = vh - bar_h + (bar_h - bar_font) * 0.5;
     q.push(UiQuad::rect(0.0, vh - bar_h, vw, bar_h, [0.02, 0.05, 0.11, 0.72]));
     q.push(UiQuad::rect(0.0, vh - bar_h, vw, 1.5 * bar_s, [0.36, 0.68, 1.0, 0.32]));
-    draw_hd_text(q, tex.hd.ui_font, bar_pad, bar_y, bar_font, mode_str, [0.64, 0.90, 1.0, 1.0]);
-    let tag_w = measure_hd_text_for(tex.hd.ui_font, bar_font, mode_str);
+    let tag_w = MODE_TAG_CACHE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let hit = borrow.as_ref().is_some_and(|(tid, m, kid, l, _)| {
+            tid == &world.config.track_id
+                && *m == world.config.mode
+                && *kid == world.config.kart_id
+                && *l == lang
+        });
+        if !hit {
+            let mode_label = crate::ui_i18n::mode_label(world.config.mode, lang);
+            let track_disp = crate::ui_i18n::track_display_label(&world.config.track_id, "", lang);
+            let mut kart_id_s = StackStr::<8>::new();
+            let _ = write!(kart_id_s, "{}", world.config.kart_id);
+            let formatted = crate::ui_i18n::t_fmt(
+                lang,
+                "hud.mode_tag",
+                &[
+                    ("track", &track_disp),
+                    ("mode", mode_label),
+                    ("kart_id", kart_id_s.as_str()),
+                ],
+            );
+            *borrow = Some((
+                world.config.track_id.clone(),
+                world.config.mode,
+                world.config.kart_id,
+                lang,
+                formatted,
+            ));
+        }
+        let mode_str = borrow.as_ref().expect("cached").4.as_str();
+        draw_hd_text(q, tex.hd.ui_font, bar_pad, bar_y, bar_font, mode_str, [0.64, 0.90, 1.0, 1.0]);
+        measure_hd_text_for(tex.hd.ui_font, bar_font, mode_str)
+    });
     let hw = measure_hd_text_for(tex.hd.ui_font, bar_font, hint);
     draw_hd_text(
         q,

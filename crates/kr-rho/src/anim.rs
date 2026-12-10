@@ -243,10 +243,37 @@ pub fn eval_float_track(track: &KeyTrack, time_ms: f32) -> Option<f32> {
             _ => None,
         }
     };
-    let mut prev = extract(&track.keys[0])?;
-    if time_ms <= prev.0 {
-        return Some(prev.1);
+    let first = extract(&track.keys[0])?;
+    if time_ms <= first.0 || track.keys.len() == 1 {
+        return Some(first.1);
     }
+    // Fast O(log N) binary search for sorted homogeneous tracks (huge win on china_R05's 48k keys).
+    let keys = &track.keys;
+    if track.interp == 3 {
+        let idx = keys.partition_point(|k| extract(k).is_some_and(|(t, _)| t <= time_ms));
+        if idx > 0 {
+            if let Some((_, val)) = extract(&keys[idx - 1]) {
+                return Some(val);
+            }
+        }
+    } else {
+        let idx = keys.partition_point(|k| extract(k).is_some_and(|(t, _)| t < time_ms));
+        if idx >= keys.len() {
+            if let Some((_, val)) = extract(&keys[keys.len() - 1]) {
+                return Some(val);
+            }
+        } else if idx > 0 {
+            if let (Some(prev), Some(cur)) = (extract(&keys[idx - 1]), extract(&keys[idx])) {
+                if prev.0 <= cur.0 {
+                    let span = (cur.0 - prev.0).max(1e-4);
+                    let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
+                    return Some(prev.1 + (cur.1 - prev.1) * t);
+                }
+            }
+        }
+    }
+    // Fallback linear scan for any heterogeneous or unsorted tracks.
+    let mut prev = first;
     for k in track.keys.iter().skip(1) {
         if let Some(cur) = extract(k) {
             if track.interp == 3 {
@@ -286,10 +313,45 @@ pub fn eval_vec3_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 3]> {
             _ => None,
         }
     };
-    let mut prev = extract(&track.keys[0])?;
-    if time_ms <= prev.0 {
-        return Some(prev.1);
+    let key_time = |k: &TontrollerKey| -> Option<f32> {
+        match *k {
+            TontrollerKey::Vec3 { time, .. } | TontrollerKey::Vec3Tcb { time, .. } => Some(time),
+            _ => None,
+        }
+    };
+    let first = extract(&track.keys[0])?;
+    if time_ms <= first.0 || track.keys.len() == 1 {
+        return Some(first.1);
     }
+    let keys = &track.keys;
+    if track.interp == 3 {
+        let idx = keys.partition_point(|k| key_time(k).is_some_and(|t| t <= time_ms));
+        if idx > 0 {
+            if let Some((_, val)) = extract(&keys[idx - 1]) {
+                return Some(val);
+            }
+        }
+    } else {
+        let idx = keys.partition_point(|k| key_time(k).is_some_and(|t| t < time_ms));
+        if idx >= keys.len() {
+            if let Some((_, val)) = extract(&keys[keys.len() - 1]) {
+                return Some(val);
+            }
+        } else if idx > 0 {
+            if let (Some(prev), Some(cur)) = (extract(&keys[idx - 1]), extract(&keys[idx])) {
+                if prev.0 <= cur.0 {
+                    let span = (cur.0 - prev.0).max(1e-4);
+                    let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
+                    return Some([
+                        prev.1[0] + (cur.1[0] - prev.1[0]) * t,
+                        prev.1[1] + (cur.1[1] - prev.1[1]) * t,
+                        prev.1[2] + (cur.1[2] - prev.1[2]) * t,
+                    ]);
+                }
+            }
+        }
+    }
+    let mut prev = first;
     for k in track.keys.iter().skip(1) {
         if let Some(cur) = extract(k) {
             if track.interp == 3 {
@@ -314,6 +376,36 @@ pub fn eval_vec3_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 3]> {
     Some(prev.1)
 }
 
+#[inline]
+fn slerp_quat_xyzw(q0: [f32; 4], q1_in: [f32; 4], t: f32) -> [f32; 4] {
+    let mut q1 = q1_in;
+    let mut dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
+    if dot < 0.0 {
+        dot = -dot;
+        q1 = [-q1[0], -q1[1], -q1[2], -q1[3]];
+    }
+    let out = if dot > 0.9995 {
+        [
+            q0[0] + (q1[0] - q0[0]) * t,
+            q0[1] + (q1[1] - q0[1]) * t,
+            q0[2] + (q1[2] - q0[2]) * t,
+            q0[3] + (q1[3] - q0[3]) * t,
+        ]
+    } else {
+        let theta = dot.clamp(-1.0, 1.0).acos();
+        let inv_sin = theta.sin().recip();
+        let w0 = ((1.0 - t) * theta).sin() * inv_sin;
+        let w1 = (t * theta).sin() * inv_sin;
+        [
+            q0[0] * w0 + q1[0] * w1,
+            q0[1] * w0 + q1[1] * w1,
+            q0[2] * w0 + q1[2] * w1,
+            q0[3] * w0 + q1[3] * w1,
+        ]
+    };
+    normalize_quat_xyzw(out).unwrap_or(q0)
+}
+
 /// Evaluates a quaternion keyframe track (or ZYX Euler track) and returns normalized `[x, y, z, w]`.
 pub fn eval_quat_xyzw_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> {
     if track.keys.is_empty() {
@@ -334,6 +426,12 @@ pub fn eval_quat_xyzw_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> 
             cz * cy * cx + sz * sy * sx,
         ]);
     }
+    let key_time = |k: &TontrollerKey| -> Option<f32> {
+        match *k {
+            TontrollerKey::Quat { time, .. } | TontrollerKey::QuatTcb { time, .. } => Some(time),
+            _ => None,
+        }
+    };
     let extract = |k: &TontrollerKey| -> Option<(f32, [f32; 4])> {
         match *k {
             // KartRider stores quaternions as `[w, x, y, z]`.
@@ -343,10 +441,36 @@ pub fn eval_quat_xyzw_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> 
             _ => None,
         }
     };
-    let mut prev = extract(&track.keys[0])?;
-    if time_ms <= prev.0 {
-        return Some(prev.1);
+    let first = extract(&track.keys[0])?;
+    if time_ms <= first.0 || track.keys.len() == 1 {
+        return Some(first.1);
     }
+    // Binary search on timestamps ONLY — avoids calling `sqrt().recip()` on every skipped key!
+    let keys = &track.keys;
+    if track.interp == 3 {
+        let idx = keys.partition_point(|k| key_time(k).is_some_and(|t| t <= time_ms));
+        if idx > 0 {
+            if let Some((_, q)) = extract(&keys[idx - 1]) {
+                return Some(q);
+            }
+        }
+    } else {
+        let idx = keys.partition_point(|k| key_time(k).is_some_and(|t| t < time_ms));
+        if idx >= keys.len() {
+            if let Some((_, q)) = extract(&keys[keys.len() - 1]) {
+                return Some(q);
+            }
+        } else if idx > 0 {
+            if let (Some(prev), Some(cur)) = (extract(&keys[idx - 1]), extract(&keys[idx])) {
+                if prev.0 <= cur.0 {
+                    let span = (cur.0 - prev.0).max(1e-4);
+                    let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
+                    return Some(slerp_quat_xyzw(prev.1, cur.1, t));
+                }
+            }
+        }
+    }
+    let mut prev = first;
     for k in track.keys.iter().skip(1) {
         if let Some(cur) = extract(k) {
             if track.interp == 3 {
@@ -359,35 +483,7 @@ pub fn eval_quat_xyzw_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> 
             if time_ms <= cur.0 {
                 let span = (cur.0 - prev.0).max(1e-4);
                 let t = ((time_ms - prev.0) / span).clamp(0.0, 1.0);
-                let mut q1 = cur.1;
-                let mut dot = prev.1[0] * q1[0]
-                    + prev.1[1] * q1[1]
-                    + prev.1[2] * q1[2]
-                    + prev.1[3] * q1[3];
-                if dot < 0.0 {
-                    dot = -dot;
-                    q1 = [-q1[0], -q1[1], -q1[2], -q1[3]];
-                }
-                let out = if dot > 0.9995 {
-                    [
-                        prev.1[0] + (q1[0] - prev.1[0]) * t,
-                        prev.1[1] + (q1[1] - prev.1[1]) * t,
-                        prev.1[2] + (q1[2] - prev.1[2]) * t,
-                        prev.1[3] + (q1[3] - prev.1[3]) * t,
-                    ]
-                } else {
-                    let theta = dot.clamp(-1.0, 1.0).acos();
-                    let inv_sin = theta.sin().recip();
-                    let w0 = ((1.0 - t) * theta).sin() * inv_sin;
-                    let w1 = (t * theta).sin() * inv_sin;
-                    [
-                        prev.1[0] * w0 + q1[0] * w1,
-                        prev.1[1] * w0 + q1[1] * w1,
-                        prev.1[2] * w0 + q1[2] * w1,
-                        prev.1[3] * w0 + q1[3] * w1,
-                    ]
-                };
-                return normalize_quat_xyzw(out).or(Some(prev.1));
+                return Some(slerp_quat_xyzw(prev.1, cur.1, t));
             }
             prev = cur;
         }
@@ -396,6 +492,23 @@ pub fn eval_quat_xyzw_track(track: &KeyTrack, time_ms: f32) -> Option<[f32; 4]> 
 }
 
 pub fn eval_vis_track(track: &KeyTrack, time_ms: f32) -> Option<bool> {
+    if track.keys.is_empty() {
+        return None;
+    }
+    if let TontrollerKey::Vis { time: t0, visible: v0, .. } = track.keys[0] {
+        if track.keys.len() == 1 || t0 > time_ms + 1e-3 {
+            return Some(v0 != 0);
+        }
+        let idx = track.keys.partition_point(|k| match *k {
+            TontrollerKey::Vis { time, .. } => time <= time_ms + 1e-3,
+            _ => false,
+        });
+        if idx > 0 {
+            if let TontrollerKey::Vis { visible, .. } = track.keys[idx - 1] {
+                return Some(visible != 0);
+            }
+        }
+    }
     let mut found: Option<bool> = None;
     for k in &track.keys {
         if let TontrollerKey::Vis { time, visible, .. } = *k {
@@ -407,4 +520,49 @@ pub fn eval_vis_track(track: &KeyTrack, time_ms: f32) -> Option<bool> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_search_track_eval_matches_boundaries_and_step_mode() {
+        let float_lin = KeyTrack {
+            interp: 1,
+            keys: vec![
+                TontrollerKey::Float { time: 100.0, val: 1.0, in_t: 0.0, out_t: 0.0 },
+                TontrollerKey::Float { time: 200.0, val: 3.0, in_t: 0.0, out_t: 0.0 },
+                TontrollerKey::Float { time: 200.0, val: 9.0, in_t: 0.0, out_t: 0.0 },
+                TontrollerKey::Float { time: 400.0, val: 13.0, in_t: 0.0, out_t: 0.0 },
+            ],
+        };
+        assert_eq!(eval_float_track(&float_lin, 0.0), Some(1.0));
+        assert_eq!(eval_float_track(&float_lin, 150.0), Some(2.0));
+        // Duplicate timestamp hits first matching key (exact linear-scan parity).
+        assert_eq!(eval_float_track(&float_lin, 200.0), Some(3.0));
+        assert_eq!(eval_float_track(&float_lin, 300.0), Some(11.0));
+        assert_eq!(eval_float_track(&float_lin, 999.0), Some(13.0));
+
+        let float_step = KeyTrack {
+            interp: 3,
+            keys: float_lin.keys.clone(),
+        };
+        assert_eq!(eval_float_track(&float_step, 199.9), Some(1.0));
+        assert_eq!(eval_float_track(&float_step, 200.0), Some(9.0));
+        assert_eq!(eval_float_track(&float_step, 500.0), Some(13.0));
+
+        let vis = KeyTrack {
+            interp: 3,
+            keys: vec![
+                TontrollerKey::Vis { time: 100.0, visible: 0, t: 0.0, c: 0.0, b: 0.0 },
+                TontrollerKey::Vis { time: 300.0, visible: 1, t: 0.0, c: 0.0, b: 0.0 },
+                TontrollerKey::Vis { time: 500.0, visible: 0, t: 0.0, c: 0.0, b: 0.0 },
+            ],
+        };
+        assert_eq!(eval_vis_track(&vis, 0.0), Some(false));
+        assert_eq!(eval_vis_track(&vis, 299.0), Some(false));
+        assert_eq!(eval_vis_track(&vis, 300.0), Some(true));
+        assert_eq!(eval_vis_track(&vis, 500.0), Some(false));
+    }
 }

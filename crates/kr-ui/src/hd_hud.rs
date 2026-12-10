@@ -3745,36 +3745,55 @@ pub fn draw_hd_text(
     let cjk_pad_u = 1.0 / CJK_ATLAS_W as f32;
     let cjk_pad_v = 1.0 / CJK_ATLAS_H as f32;
 
+    // Fast path for pure ASCII or non-UI fonts: single pass, 1 texture batch.
+    if !is_ui || cjk_tex_id.is_none() || text.is_ascii() {
+        for ch in text.chars() {
+            let (slot_opt, adv_ratio) = if is_ui {
+                (kart_ui_slot(ch), kart_ui_advance_ratio(ch))
+            } else {
+                (glyph_slot(ch).map(|s| s as u32), glyph_advance_ratio(ch))
+            };
+            let adv = adv_ratio * height_px;
+            if ch != ' ' {
+                if let Some(slot) = slot_opt {
+                    let col = slot % cols;
+                    let row = slot / cols;
+                    let u0 = col as f32 * cell_u + pad_u;
+                    let v0 = row as f32 * cell_v + pad_v;
+                    let u1 = (col + 1) as f32 * cell_u - pad_u;
+                    let v1 = (row + 1) as f32 * cell_v - pad_v;
+                    let gx = cx + (adv - height_px) * 0.5;
+                    quads.push(UiQuad::sprite(
+                        font.id,
+                        gx,
+                        sy,
+                        height_px,
+                        height_px,
+                        [u0, v0, u1, v1],
+                        color,
+                    ));
+                }
+            }
+            cx += adv;
+        }
+        return;
+    }
+
+    // Two-pass emit for mixed CJK + ASCII strings (non-overlapping horizontal columns):
+    // emits all ASCII glyphs (font.id) first, then all CJK glyphs (cjk_id), collapsing alternating
+    // bind-group switches from up to 2N draw calls down to <= 2 per string!
+    let cjk_id = cjk_tex_id.expect("checked above");
+    let mut has_cjk = false;
+    let start_x = cx;
     for ch in text.chars() {
-        if is_ui && ch as u32 > 0x7E {
-            if let (Some(cjk_id), Some((slot, adv_ratio))) = (cjk_tex_id, cjk_slot(ch)) {
-                let adv = adv_ratio * height_px;
-                let col = slot % CJK_COLS;
-                let row = slot / CJK_COLS;
-                let u0 = col as f32 * cjk_cell_u + cjk_pad_u;
-                let v0 = row as f32 * cjk_cell_v + cjk_pad_v;
-                let u1 = (col + 1) as f32 * cjk_cell_u - cjk_pad_u;
-                let v1 = (row + 1) as f32 * cjk_cell_v - cjk_pad_v;
-                let gsz = height_px * 1.06;
-                let gx = cx + (adv - gsz) * 0.5;
-                quads.push(UiQuad::sprite(
-                    cjk_id,
-                    gx,
-                    sy - height_px * 0.04,
-                    gsz,
-                    gsz,
-                    [u0, v0, u1, v1],
-                    color,
-                ));
-                cx += adv;
+        if ch as u32 > 0x7E {
+            if let Some((_, adv_ratio)) = cjk_slot(ch) {
+                has_cjk = true;
+                cx += adv_ratio * height_px;
                 continue;
             }
         }
-        let (slot_opt, adv_ratio) = if is_ui {
-            (kart_ui_slot(ch), kart_ui_advance_ratio(ch))
-        } else {
-            (glyph_slot(ch).map(|s| s as u32), glyph_advance_ratio(ch))
-        };
+        let (slot_opt, adv_ratio) = (kart_ui_slot(ch), kart_ui_advance_ratio(ch));
         let adv = adv_ratio * height_px;
         if ch != ' ' {
             if let Some(slot) = slot_opt {
@@ -3797,6 +3816,37 @@ pub fn draw_hd_text(
             }
         }
         cx += adv;
+    }
+    if has_cjk {
+        let mut cx2 = start_x;
+        let gsz = height_px * 1.06;
+        let gy = sy - height_px * 0.04;
+        for ch in text.chars() {
+            if ch as u32 > 0x7E {
+                if let Some((slot, adv_ratio)) = cjk_slot(ch) {
+                    let adv = adv_ratio * height_px;
+                    let col = slot % CJK_COLS;
+                    let row = slot / CJK_COLS;
+                    let u0 = col as f32 * cjk_cell_u + cjk_pad_u;
+                    let v0 = row as f32 * cjk_cell_v + cjk_pad_v;
+                    let u1 = (col + 1) as f32 * cjk_cell_u - cjk_pad_u;
+                    let v1 = (row + 1) as f32 * cjk_cell_v - cjk_pad_v;
+                    let gx = cx2 + (adv - gsz) * 0.5;
+                    quads.push(UiQuad::sprite(
+                        cjk_id,
+                        gx,
+                        gy,
+                        gsz,
+                        gsz,
+                        [u0, v0, u1, v1],
+                        color,
+                    ));
+                    cx2 += adv;
+                    continue;
+                }
+            }
+            cx2 += kart_ui_advance_ratio(ch) * height_px;
+        }
     }
 }
 

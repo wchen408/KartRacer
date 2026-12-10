@@ -1506,40 +1506,15 @@ pub fn upscale_ui_rgba_4x(src_rgba: &[u8], sw_u32: u32, sh_u32: u32) -> (u32, u3
     (dw as u32, dh as u32, out)
 }
 
-/// Exact sRGB -> linear float conversion for gamma-correct mipmap filtering (no dark stroke thinning!).
-#[inline]
-fn srgb_u8_to_lin(v: u8) -> f32 {
-    let x = v as f32 / 255.0;
-    if x <= 0.04045 {
-        x / 12.92
-    } else {
-        ((x + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// Exact linear float -> sRGB u8 conversion.
-#[inline]
-fn lin_to_srgb_u8(v: f32) -> u8 {
-    let x = v.clamp(0.0, 1.0);
-    let s = if x <= 0.0031308 {
-        x * 12.92
-    } else {
-        1.055 * x.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-}
-
 /// Gamma-correct premultiplied 2×2 downsample for silky Retina UI & font mipmap levels
-/// without gamma darkening or dark alpha-fringe halos.
+/// without gamma darkening or dark alpha-fringe halos. Uses cached piecewise sRGB LUTs to
+/// eliminate software `powf(1/2.4)` calls per pixel during boot & race loading.
 fn downsample_premul_2x(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let nw = (w / 2).max(1) as usize;
     let nh = (h / 2).max(1) as usize;
     let sw = w as usize;
     let sh = h as usize;
-    let mut lut = [0.0f32; 256];
-    for (i, slot) in lut.iter_mut().enumerate() {
-        *slot = srgb_u8_to_lin(i as u8);
-    }
+    let lut = crate::tex::srgb_u8_to_lin_lut();
     let mut out = vec![0u8; nw * nh * 4];
     for y in 0..nh {
         let sy0 = (y * 2).min(sh - 1);
@@ -1568,9 +1543,9 @@ fn downsample_premul_2x(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
             let dst = (y * nw + x) * 4;
             if a > 1e-4 {
                 let inv = 1.0 / pa.max(1e-4);
-                out[dst] = lin_to_srgb_u8(pr * inv);
-                out[dst + 1] = lin_to_srgb_u8(pg * inv);
-                out[dst + 2] = lin_to_srgb_u8(pb * inv);
+                out[dst] = crate::tex::lin_to_srgb_u8_fast(pr * inv);
+                out[dst + 1] = crate::tex::lin_to_srgb_u8_fast(pg * inv);
+                out[dst + 2] = crate::tex::lin_to_srgb_u8_fast(pb * inv);
                 out[dst + 3] = (a * 255.0 + 0.5) as u8;
             } else {
                 // Keep transparent neighbors neutral-clean from opaque average if any
