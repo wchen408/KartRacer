@@ -3881,6 +3881,11 @@ impl RaceWorld {
         self.player_progress.section_id = safe_sec;
         self.player_progress.section_progress = safe_s;
         let sec = &self.course.sections[safe_sec];
+        // Credit every sector band already behind the respawn point. A recovery on the final lap
+        // past the first band would otherwise leave `lap_sector_mask` stuck and (on the lap-gain
+        // path) make the finish line unreachable for the rest of the lap.
+        self.course
+            .resync_sector_mask_from_section(&mut self.player_progress, safe_sec, safe_s);
         self.player_progress.total_progress = ((self.player_progress.lap - 1) as f32)
             * self.course.primary_loop_length
             + sec.cumulative_dist
@@ -4098,12 +4103,10 @@ impl RaceWorld {
         self.player_progress.has_left_start = true;
         self.player_progress.section_id = sec_id;
         self.player_progress.section_progress = sec_s;
+        self.course
+            .resync_sector_mask_from_section(&mut self.player_progress, sec_id, sec_s);
         let sec = &self.course.sections[sec_id];
         let dist_in_lap = sec.cumulative_dist + sec_s;
-        if self.course.primary_loop_length > 1.0 && dist_in_lap >= self.course.primary_loop_length * 0.5
-        {
-            self.player_progress.lap_sector_mask = 0b111;
-        }
         self.player_progress.total_progress = ((self.player_progress.lap - 1) as f32)
             * self.course.primary_loop_length
             + dist_in_lap;
@@ -4138,12 +4141,10 @@ impl RaceWorld {
         // Pin exact requested section_id so branching/overlapping sections never pick an adjacent road.
         self.player_progress.section_id = sec_idx;
         self.player_progress.section_progress = s;
+        self.course
+            .resync_sector_mask_from_section(&mut self.player_progress, sec_idx, s);
         let sec = &self.course.sections[sec_idx];
         let dist_in_lap = sec.cumulative_dist + s;
-        if self.course.primary_loop_length > 1.0 && dist_in_lap >= self.course.primary_loop_length * 0.5
-        {
-            self.player_progress.lap_sector_mask = 0b111;
-        }
         self.player_progress.total_progress = ((self.player_progress.lap - 1) as f32)
             * self.course.primary_loop_length
             + dist_in_lap;
@@ -4160,6 +4161,45 @@ impl RaceWorld {
             .course
             .step_backward_no_wrap(warp_idx, 0.0, lead_m.max(2.0));
         self.debug_teleport_to_section(sec_id, sec_s, speed_kmh, 1)
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY) drives the course tracker with an explicit
+    /// movement segment, exactly like the real fixed-step sim does, without any physics/lap forcing.
+    ///
+    /// Returns `true` if that segment crossed the finish line (`CourseStepEvents::finished_race`).
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_drive_segment(&mut self, from: Vec3, to: Vec3) -> bool {
+        let fwd = (to - from).normalize_or(self.player.forward);
+        self.player_progress.section_id = self
+            .player_progress
+            .section_id
+            .min(self.course.sections.len().saturating_sub(1));
+        let ce = self.course.update_kart(
+            &mut self.player_progress,
+            from,
+            to,
+            fwd,
+            fwd * 30.0,
+            self.now_ms,
+        );
+        self.player_prev_pos = to;
+        self.player.pos = to;
+        ce.finished_race
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY) current `lap_sector_mask` for assertions.
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_sector_mask(&self) -> u8 {
+        self.player_progress.lap_sector_mask
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY) index of the `final="end"` portal, if any.
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_final_portal_section(&self) -> Option<usize> {
+        self.course
+            .sections
+            .iter()
+            .position(|s| s.is_final_portal)
     }
 
     pub fn racer_pos(&self, idx: usize) -> Vec3 {

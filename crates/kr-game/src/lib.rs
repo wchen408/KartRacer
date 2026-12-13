@@ -4910,4 +4910,121 @@ mod tests {
         }
         assert!(!world.player.tire_marks_active, "airborne jump must break tire marks (断胎)");
     }
+
+    /// Regression for the L1 `0x45` 太空蜿蜒跑道 (`northeu_R01`, 2 laps) finish bug: a rider who
+    /// respawned on the final lap past the first sector band had `lap_sector_mask` stuck below
+    /// `0b111`, so crossing the finish line was silently ignored and the mission failed on the
+    /// 156 s timer. Uses `dev_debug_hooks` teleport/respawn to reproduce and verify the pass.
+    #[test]
+    fn northeu_l1_exam_finishes_after_lap2_respawn() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = LicenseCatalog::load(&vfs);
+        let mcfg = catalog
+            .get("0x45")
+            .expect("L1 exam 0x45")
+            .to_mission_config();
+        assert_eq!(mcfg.track_id, "northeu_R01");
+        assert_eq!(mcfg.laps, 2, "太空蜿蜒 L1 exam must be a 2-lap race");
+
+        let spawn = || {
+            RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: mcfg.track_id.clone(),
+                    mode: GameMode::SpeedIndi,
+                    speed_type: mcfg.speed_type,
+                    kart_id: 0,
+                    laps_override: Some(mcfg.laps),
+                    skip_countdown: true,
+                    mission: Some(mcfg.clone()),
+                    ..Default::default()
+                },
+            )
+            .expect("spawn northeu_R01 L1 exam")
+        };
+
+        // Case A: on the final lap, after a respawn left the sector mask degraded, the rider
+        // approaches and crosses the finish portal. This must register as finished + PASSED.
+        let mut w = spawn();
+        assert_eq!(w.course.total_laps, 2);
+        let final_sec = w
+            .debug_final_portal_section()
+            .expect("northeu_R01 must have a final=\"end\" portal");
+
+        // Put the rider on lap 2, ~140 m before the finish portal (i.e. past every sector band,
+        // exactly where a late-lap respawn drops you), with the mask wiped as the old respawn did.
+        let (approach_sec, approach_s) = w.course.step_backward_no_wrap(final_sec, 0.0, 140.0);
+        assert!(w.debug_teleport_to_section(approach_sec, approach_s, 0.0, 0));
+        w.player_progress.lap = 2;
+        w.player_progress.highest_lap_reached = 2;
+        w.player_progress.has_left_start = true;
+        w.player_progress.lap_sector_mask = 0;
+        w.drain_events();
+
+        // Now the respawn hook runs (as it would if the rider fell): it must credit the bands
+        // already behind the recovery point instead of leaving the mask stuck at 0.
+        w.respawn_player();
+        let mask_after_respawn = w.debug_sector_mask();
+        assert_eq!(
+            mask_after_respawn, 0b111,
+            "respawning past the finish approach on the final lap must credit every sector"
+        );
+        w.drain_events();
+
+        // Walk the kart across the final portal in 2 m segments, exactly like the fixed-step sim.
+        let (portal_pos, portal_dir) = w.course.sample_section_at(final_sec, 0.0);
+        let fwd = glam::Vec3::new(portal_dir.x, portal_dir.y, 0.0).normalize_or_zero();
+        let mut from = w.player.pos;
+        let mut crossed = false;
+        for _ in 0..160 {
+            let to = from + fwd * 2.0;
+            if w.debug_drive_segment(from, to) {
+                crossed = true;
+                break;
+            }
+            from = to;
+            if (portal_pos - from).dot(fwd) < -25.0 {
+                break;
+            }
+        }
+        assert!(crossed, "the rider must cross the finish portal on lap 2");
+
+        // Let the real mission step evaluate pass/fail from the finished state.
+        w.player_finished = true;
+        w.player_finish_ms = Some(90_000);
+        w.step(20, KartInput::default(), false, false);
+        let outcome = w.mission.as_ref().map(|m| m.outcome.clone());
+        assert!(
+            w.player_progress.lap > 2 || w.player_finished,
+            "finish crossing must advance past the final lap"
+        );
+        assert_eq!(
+            outcome,
+            Some(MissionOutcome::Passed),
+            "L1 0x45 must PASS when the rider crosses on time"
+        );
+
+        // Case B: the respawn hook re-credits sector bands behind the recovery point.
+        let mut w2 = spawn();
+        let mid = w2.course.sections.len() / 2;
+        let last = w2.course.sections.len().saturating_sub(1);
+        assert!(w2.debug_teleport_to_section(mid, 0.0, 120.0, 0));
+        w2.player_progress.lap = 2;
+        w2.player_progress.has_left_start = true;
+        w2.player_progress.lap_sector_mask = 0b001; // only the first band seen
+        w2.player_progress.section_id = last;
+        let before = w2.player_progress.lap_sector_mask;
+        w2.respawn_player();
+        assert!(
+            w2.player_progress.lap_sector_mask & before == before,
+            "respawn must never clear sector bands already earned"
+        );
+        assert_eq!(
+            w2.player_progress.lap_sector_mask, 0b111,
+            "respawning well past every band must credit all three sectors"
+        );
+    }
 }

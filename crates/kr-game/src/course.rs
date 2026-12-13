@@ -1351,24 +1351,48 @@ impl CourseGraph {
     /// Update monotonic per-lap sector progression (`0b001 -> 0b010 -> 0b100`) while on a valid
     /// forward lap (`lap >= 1`). Prevents reverse-crossing and finish-line-farming exploits while
     /// accommodating multi-branch tracks, shortcuts, and `final="end"` ski-lift tracks (e.g. `ice_R01`).
+    ///
+    /// The three bands are **independent**, not chained: reaching a later band implies the rider
+    /// legitimately covered the earlier distance, so every already-passed band is filled in too.
+    /// Chaining them previously let a single missed sample in the `8%..=55%` band void all three bits
+    /// (e.g. a respawn on lap 2 past `55%` of `northeu_R01`), making the finish line uncompletable.
     fn record_sector_progress(&self, state: &mut KartCourseProgress, dist_along_loop: f32) {
-        if state.lap < 1 || self.primary_loop_length <= 1.0 {
+        if state.lap < 1 {
             return;
         }
-        if self.sections.len() < 4 {
+        if self.primary_loop_length <= 1.0 || self.sections.len() < 4 {
+            // Degenerate/short course graphs have no meaningful sectors; never block laps on them.
             state.lap_sector_mask = 0b111;
             return;
         }
         let frac = (dist_along_loop / self.primary_loop_length).clamp(0.0, 1.05);
-        if (0.08..=0.55).contains(&frac) {
+        if frac >= 0.08 {
             state.lap_sector_mask |= 0b001;
         }
-        if (state.lap_sector_mask & 0b001) != 0 && (0.25..=0.80).contains(&frac) {
+        if frac >= 0.25 {
             state.lap_sector_mask |= 0b010;
         }
-        if (state.lap_sector_mask & 0b010) != 0 && (0.48..=1.05).contains(&frac) {
+        if frac >= 0.48 {
             state.lap_sector_mask |= 0b100;
         }
+    }
+
+    /// Re-derives `lap_sector_mask` for a rider that was repositioned onto `(sec_idx, sec_s)`
+    /// (respawn / reset / teleport) without having driven the intermediate track.
+    ///
+    /// Every band already behind the new position is credited, so a recovery or reset on the final
+    /// lap can never leave the mask stuck below `0b111` and silently make the finish line a no-op.
+    pub fn resync_sector_mask_from_section(
+        &self,
+        state: &mut KartCourseProgress,
+        sec_idx: usize,
+        sec_s: f32,
+    ) {
+        let Some(sec) = self.sections.get(sec_idx) else {
+            return;
+        };
+        let dist_in_lap = sec.cumulative_dist + sec_s.max(0.0);
+        self.record_sector_progress(state, dist_in_lap);
     }
 
     /// Process a forward crossing of edge `from -> to`, enforcing symmetric reverse accounting
@@ -1414,6 +1438,17 @@ impl CourseGraph {
             } else if state.lap < state.highest_lap_reached {
                 // Re-crossing into a lap that was already legitimately reached before reversing.
                 state.lap += 1;
+            } else if state.has_left_start && state.lap == self.total_laps {
+                // Final-lap start-line crossing always finishes (see the `is_final` branch below for
+                // why the sector mask must not gate the finish itself).
+                let prev_lap = state.lap;
+                state.lap += 1;
+                state.highest_lap_reached = state.highest_lap_reached.max(state.lap);
+                state.lap_sector_mask = 0;
+                ev.lap_changed = Some((prev_lap, state.lap));
+                if state.lap > self.total_laps {
+                    ev.finished_race = true;
+                }
             } else if state.has_left_start && state.lap_sector_mask == 0b111 {
                 let prev_lap = state.lap;
                 state.lap += 1;
@@ -1427,10 +1462,13 @@ impl CourseGraph {
                 // Crossed start/finish without completing the track circuit: reject lap gain.
                 state.lap_sector_mask = 0;
             }
-        } else if is_final
-            && state.lap == self.total_laps
-            && (state.lap_sector_mask == 0b111 || self.sections.len() <= 4)
-        {
+        } else if is_final && state.lap >= self.total_laps {
+            // Crossing the `final="end"` portal while on the final lap finishes the race, exactly as
+            // `GoCourse::update` does (`edge_completes_lap`: `is_final_portal && lap == total_laps`).
+            // The sector mask is an anti-farm guard for *crediting laps*, not for *finishing*: gating
+            // the finish on it made the line a silent no-op whenever a band was missed (e.g. a lap-2
+            // respawn past 55% of `northeu_R01` / 太空蜿蜒跑道), so the mission ran out of time instead
+            // of passing even though the rider crossed on time.
             let prev_lap = state.lap;
             state.lap += 1;
             state.highest_lap_reached = state.highest_lap_reached.max(state.lap);
