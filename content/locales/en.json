@@ -92,6 +92,7 @@
   "hud.mission.exit": "EXIT",
   "hud.mission.incoming": "INCOMING! PRESS CTRL SHIELD",
   "hud.mission.lbl_cp": "CP",
+  "hud.mission.lbl_gate": "ARCH",
   "hud.mission.lbl_gap": "GAP",
   "hud.mission.lbl_hits": "HITS",
   "hud.mission.lbl_keys": "KEYS",

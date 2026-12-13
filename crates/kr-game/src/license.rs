@@ -136,6 +136,10 @@ pub struct LicenseExamSpec {
     pub mission_kind: MissionKind,
     pub special_drill: String,
     pub target_hits_needed: u8,
+    /// Ordered arch/gate fractions along the loop (`checkPoint` list, `0..=1`).
+    pub gate_progress: Vec<f32>,
+    /// Number of arches the rider must pass in order (`mission_count`); `0` = no gate check.
+    pub gate_count: u8,
     pub rivals: Vec<LicenseRivalTemplate>,
     pub practice_rules: PracticeKartRules,
 }
@@ -250,6 +254,8 @@ impl LicenseExamSpec {
             speed_type: self.speed_type,
             time_limit_ms: self.time_limit_ms,
             checkpoint_bonuses_ms: Vec::new(),
+            gate_progress: self.gate_progress.clone(),
+            gate_count: self.gate_count,
             max_collisions: 0,
             distance_m: 30.0,
             start_offset_ms: 0,
@@ -738,6 +744,11 @@ fn parse_licenses_json(root: &JsonValue, loc: &LocaleTable) -> LicenseCatalog {
                 mission_kind: MissionKind::from_str(ev.get_str("missionKind").unwrap_or("time_attack")),
                 special_drill: ev.get_str("specialDrill").unwrap_or("").to_string(),
                 target_hits_needed: ev.get_u8("targetHitsNeeded").unwrap_or(0),
+                gate_progress: ev
+                    .get("gateProgress")
+                    .map(|v| v.as_f32_vec())
+                    .unwrap_or_default(),
+                gate_count: ev.get_u8("gateCount").unwrap_or(0),
                 rivals,
                 practice_rules: practice_rules.clone(),
             });

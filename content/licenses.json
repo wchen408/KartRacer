@@ -2173,9 +2173,11 @@
       "rewardLucci": 1000,
       "rewardRp": 200,
       "rewardKartId": null,
-      "missionKind": "time_attack",
+      "missionKind": "checkpoint",
       "specialDrill": "",
       "targetHitsNeeded": 0,
+      "gateCount": 6,
+      "gateProgress": [0.16, 0.32, 0.48, 0.63, 0.78, 0.92],
       "rivals": []
     },
     {

@@ -5027,4 +5027,95 @@ mod tests {
             "respawning well past every band must credit all three sectors"
         );
     }
+
+    /// `0x44` 连续过弯练习 (`ice_C001`) must require every arch to be passed **in order**:
+    /// finishing on time with an arch skipped has to FAIL, and clearing them all must PASS.
+    #[test]
+    fn ice_c001_l1_exam_requires_all_arches_in_order() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = LicenseCatalog::load(&vfs);
+        let exam = catalog.get("0x44").expect("L1 exam 0x44");
+        assert_eq!(exam.track_id, "ice_C001");
+        assert!(exam.gate_count > 0, "0x44 must declare a gate count");
+        assert_eq!(
+            exam.gate_progress.len(),
+            exam.gate_count as usize,
+            "every declared arch needs a position"
+        );
+        let mcfg = exam.to_mission_config();
+        assert_eq!(mcfg.gate_count, exam.gate_count);
+
+        let spawn = || {
+            RaceWorld::from_vfs(
+                &vfs,
+                RaceConfig {
+                    track_id: mcfg.track_id.clone(),
+                    mode: GameMode::TimeAttack,
+                    speed_type: mcfg.speed_type,
+                    kart_id: 0,
+                    laps_override: Some(mcfg.laps.max(1)),
+                    skip_countdown: true,
+                    mission: Some(mcfg.clone()),
+                    ..Default::default()
+                },
+            )
+            .expect("spawn ice_C001 L1 exam")
+        };
+        let loop_len = spawn().course.primary_loop_length;
+        let total_gates = mcfg.gate_count as usize;
+
+        // A) Skipping every arch and crossing the line on time MUST fail.
+        let mut skip = spawn();
+        skip.debug_set_lap_progress(1, loop_len * 0.99);
+        skip.player_finished = true;
+        skip.player_finish_ms = Some(40_000);
+        skip.step(20, KartInput::default(), false, false);
+        let (cleared_n, total_n, gates_cleared, _) = skip.debug_gate_state();
+        assert_eq!(total_n, total_gates);
+        assert!(!gates_cleared, "1 arch of {total_n} must not count as cleared");
+        assert!(
+            matches!(
+                skip.mission.as_ref().unwrap().outcome,
+                MissionOutcome::Failed(_)
+            ),
+            "crossing the line without passing all arches must FAIL, got {:?}",
+            skip.mission.as_ref().unwrap().outcome
+        );
+        assert_eq!(cleared_n, 0, "no arch was crossed");
+
+        // B) Passing every arch in order, then finishing, MUST pass.
+        let mut ok = spawn();
+        for i in 0..total_gates {
+            let frac = mcfg.gate_progress[i];
+            ok.debug_set_lap_progress(1, loop_len * (frac + 0.005));
+            ok.step(20, KartInput::default(), false, false);
+            let (idx, _, _, missed) = ok.debug_gate_state();
+            assert_eq!(idx, i + 1, "arch {} must be credited in order", i + 1);
+            assert!(!missed, "no arch should be reported missed when driving in order");
+            ok.drain_events();
+        }
+        let (idx, _, gates_cleared, _) = ok.debug_gate_state();
+        assert!(gates_cleared, "all {total_gates} arches cleared (cursor {idx})");
+        ok.debug_set_lap_progress(1, loop_len * 0.99);
+        ok.player_finished = true;
+        ok.player_finish_ms = Some(50_000);
+        ok.step(20, KartInput::default(), false, false);
+        assert_eq!(
+            ok.mission.as_ref().unwrap().outcome,
+            MissionOutcome::Passed,
+            "clearing every arch and finishing on time must PASS"
+        );
+
+        // C) Arch order is strict: jumping straight past a later arch must not credit the earlier ones.
+        let mut out_of_order = spawn();
+        out_of_order.debug_set_lap_progress(1, loop_len * (mcfg.gate_progress[2] + 0.01));
+        out_of_order.step(20, KartInput::default(), false, false);
+        let (idx, _, cleared, _) = out_of_order.debug_gate_state();
+        assert_eq!(idx, 1, "only the first arch is credited when it is the next one due");
+        assert!(!cleared);
+        let _ = total_gates;
+    }
 }

@@ -92,6 +92,7 @@
   "hud.mission.exit": "退出",
   "hud.mission.incoming": "攻击来袭！快按 Ctrl 防御",
   "hud.mission.lbl_cp": "检查点",
+  "hud.mission.lbl_gate": "拱门",
   "hud.mission.lbl_gap": "距离",
   "hud.mission.lbl_hits": "碰撞",
   "hud.mission.lbl_keys": "操控",

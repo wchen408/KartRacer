@@ -133,6 +133,13 @@ pub struct MissionConfig {
     pub time_limit_ms: u32,
     /// Per-checkpoint bonus ms (`checkPoint.bml` `timeValue`).
     pub checkpoint_bonuses_ms: Vec<u32>,
+    /// Ordered check-point gate progress fractions (`0..=1` along the primary loop), mirroring the
+    /// original `SnCheckPointStage` `checkPoint` list. Each gate is the next section index the rider
+    /// must reach, in order; all of them must be passed before the finish line counts.
+    pub gate_progress: Vec<f32>,
+    /// Number of gates that must be passed (`mission_count` in the original stage BML).
+    /// `0` = no gate requirement (legacy/unused).
+    pub gate_count: u8,
     /// Maximum allowed wall collisions for `Delivery` (`0` = no collision cap unless Delivery).
     pub max_collisions: u32,
     /// Chase/escape gap threshold in meters (`Tracing` / `Escape`).
@@ -178,6 +185,8 @@ impl Default for MissionConfig {
             speed_type: 1,
             time_limit_ms: 0,
             checkpoint_bonuses_ms: Vec::new(),
+            gate_progress: Vec::new(),
+            gate_count: 0,
             max_collisions: 0,
             distance_m: 25.0,
             start_offset_ms: 0,
@@ -255,6 +264,15 @@ impl MissionConfig {
             let _ = write!(s, "{b}");
         }
         s.push_str("],");
+        s.push_str("\"gateProgress\":[");
+        for (i, g) in self.gate_progress.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            let _ = write!(s, "{g:.4}");
+        }
+        s.push_str("],");
+        let _ = write!(s, "\"gateCount\":{},", self.gate_count);
         let _ = write!(
             s,
             "\"maxCollisions\":{},\"distanceM\":{:.1},\"startOffsetMs\":{},",
@@ -339,6 +357,8 @@ impl MissionConfig {
             speed_type: json_i64(json, "speedType").unwrap_or(1).clamp(0, 3) as u8,
             time_limit_ms: json_i64(json, "timeLimitMs").unwrap_or(0).max(0) as u32,
             checkpoint_bonuses_ms: json_u32_array(json, "checkpointBonusesMs"),
+            gate_progress: parse_json_f32_array(json, "gateProgress"),
+            gate_count: json_i64(json, "gateCount").unwrap_or(0).clamp(0, 255) as u8,
             max_collisions: json_i64(json, "maxCollisions").unwrap_or(0).max(0) as u32,
             distance_m: parse_json_f32(json, "distanceM").unwrap_or(25.0),
             start_offset_ms: json_i64(json, "startOffsetMs").unwrap_or(0) as i32,
@@ -417,6 +437,14 @@ pub struct ActiveMission {
     pub drift_time_ms: u32,
     pub checkpoint_idx: usize,
     pub checkpoint_thresholds_m: Vec<f32>,
+    /// Next gate index the rider must reach (ordered, like `SnCheckPointStage` `+0x4a7`).
+    pub gate_idx: usize,
+    /// Gate thresholds in meters along the primary loop, ascending.
+    pub gate_thresholds_m: Vec<f32>,
+    /// True once every gate has been passed (original `+0x5cc`).
+    pub gates_cleared: bool,
+    /// True if a later gate was passed while an earlier one was still outstanding (`+0x5cd`).
+    pub gate_missed: bool,
     pub last_bonus_ms: u32,
     pub last_bonus_at_ms: u32,
     pub rival_gap_m: Option<f32>,
@@ -459,6 +487,18 @@ impl ActiveMission {
         } else {
             0
         };
+        // Ordered gate thresholds along the primary loop (original `SnCheckPointStage` `checkPoint`).
+        // Only meaningful when `gate_count > 0`; the first `gate_count` fractions are used, sorted so
+        // the "next gate" is always strictly ahead of the rider.
+        let mut gate_thresholds_m: Vec<f32> = Vec::new();
+        if config.gate_count > 0 && !config.gate_progress.is_empty() {
+            let span = total_race_distance_m.max(400.0);
+            let n = (config.gate_count as usize).min(config.gate_progress.len());
+            for i in 0..n {
+                let frac = config.gate_progress[i].clamp(0.0, 1.0);
+                gate_thresholds_m.push(span * frac);
+            }
+        }
         Self {
             config,
             outcome: MissionOutcome::Active,
@@ -487,6 +527,10 @@ impl ActiveMission {
             drift_time_ms: 0,
             checkpoint_idx: 0,
             checkpoint_thresholds_m,
+            gate_idx: 0,
+            gate_thresholds_m,
+            gates_cleared: false,
+            gate_missed: false,
             last_bonus_ms: 0,
             last_bonus_at_ms: 0,
             rival_gap_m: None,
@@ -502,6 +546,36 @@ impl ActiveMission {
     pub fn set_hint(&mut self, text: impl Into<String>, duration_ms: u32) {
         self.hint_banner = Some(text.into());
         self.hint_until_ms = self.elapsed_ms.saturating_add(duration_ms);
+    }
+
+    /// True when this mission enforces an ordered arch/gate sequence.
+    #[inline]
+    pub fn has_gates(&self) -> bool {
+        !self.gate_thresholds_m.is_empty()
+    }
+
+    /// Advances the ordered gate cursor for the rider's distance along the primary loop
+    /// (port of `SnCheckPointStage` `0x4aea00`: `+0x4a6`/`+0x4a7`/`+0x4a8`).
+    ///
+    /// - Passing the **next** gate advances the cursor (and emits `MissionCheckpoint`).
+    /// - Reaching a gate **beyond** the next one means an earlier arch was skipped → `gate_missed`.
+    ///
+    /// Returns `true` if a gate was newly passed this call.
+    pub fn update_gates(&mut self, dist_along_loop_m: f32) -> bool {
+        if !self.has_gates() || self.gates_cleared {
+            return false;
+        }
+        let d = dist_along_loop_m.max(0.0);
+        // Only the *next* gate can be credited: the rider has to physically reach it in order.
+        // (Passing a distant arch after a respawn must not silently credit the skipped ones.)
+        if self.gate_idx < self.gate_thresholds_m.len()
+            && d >= self.gate_thresholds_m[self.gate_idx]
+        {
+            self.gate_idx += 1;
+            self.gates_cleared = self.gate_idx >= self.gate_thresholds_m.len();
+            return true;
+        }
+        false
     }
 
     pub fn active_hint(&self) -> Option<&str> {
@@ -586,6 +660,14 @@ impl ActiveMission {
                 0
             }
         );
+        let _ = write!(
+            s,
+            "\"gateIdx\":{},\"gateTotal\":{},\"gatesCleared\":{},\"gateMissed\":{},",
+            self.gate_idx,
+            self.gate_thresholds_m.len(),
+            self.gates_cleared,
+            self.gate_missed
+        );
         match self.rival_gap_m {
             Some(gap) => {
                 let _ = write!(
@@ -650,6 +732,29 @@ fn parse_json_f32(json: &str, key: &str) -> Option<f32> {
         .find(|c: char| !matches!(c, '0'..='9' | '-' | '+' | '.' | 'e' | 'E'))
         .unwrap_or(val.len());
     val[..end].parse::<f32>().ok()
+}
+
+fn parse_json_f32_array(json: &str, key: &str) -> Vec<f32> {
+    let needle = format!("\"{key}\"");
+    let Some(pos) = json.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &json[pos + needle.len()..];
+    let Some(colon) = rest.find(':') else {
+        return Vec::new();
+    };
+    let val = rest[colon + 1..].trim_start();
+    let Some(open) = val.strip_prefix('[') else {
+        return Vec::new();
+    };
+    let Some(close) = open.find(']') else {
+        return Vec::new();
+    };
+    open[..close]
+        .split(',')
+        .filter_map(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .collect()
 }
 
 fn parse_json_str_array(json: &str, key: &str) -> Vec<String> {

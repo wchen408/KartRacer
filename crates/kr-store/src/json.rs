@@ -256,6 +256,18 @@ impl JsonValue {
             .unwrap_or_default()
     }
 
+    /// Numeric array as `f32` (JSON numbers are `f64`; non-finite values are dropped).
+    pub fn as_f32_vec(&self) -> Vec<f32> {
+        self.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_f64().map(|f| f as f32))
+                    .filter(|f| f.is_finite())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn as_u8_vec(&self) -> Vec<u8> {
         self.as_array()
             .map(|a| a.iter().filter_map(JsonValue::as_u8).collect())

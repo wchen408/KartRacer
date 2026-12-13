@@ -2654,6 +2654,41 @@ impl RaceWorld {
             }
         }
 
+        // 1b. Ordered arch/gate sequence (`SnCheckPointStage` `0x4aea00`). The rider must reach every
+        // arch in order before the finish line counts; skipping one fails the exam even on time.
+        if m.has_gates() && !self.player_finished {
+            let loop_len = self.course.primary_loop_length.max(1.0);
+            let d_in_lap = (self.player_progress.total_progress
+                - (self.player_progress.lap.saturating_sub(1).max(0) as f32) * loop_len)
+                .clamp(0.0, loop_len * 1.05);
+            let total = m.gate_thresholds_m.len();
+            let before = m.gate_idx;
+            if m.update_gates(d_in_lap) && m.gate_idx != before {
+                let bonus = m
+                    .config
+                    .checkpoint_bonuses_ms
+                    .get(before)
+                    .copied()
+                    .unwrap_or(0);
+                if bonus > 0 {
+                    if let Some(rem) = m.time_remaining_ms.as_mut() {
+                        *rem = rem.saturating_add(bonus);
+                        if *rem > 10_000 {
+                            m.last_countdown_sec = 11;
+                        }
+                    }
+                    m.last_bonus_ms = bonus;
+                    m.last_bonus_at_ms = m.elapsed_ms;
+                }
+                self.events.push(RaceEvent::MissionCheckpoint { bonus_ms: bonus });
+                if m.gates_cleared {
+                    m.set_hint("所有拱门已通过！冲向终点线！", 3000);
+                } else {
+                    m.set_hint(format!("拱门 {}/{} 已通过！", m.gate_idx, total), 2200);
+                }
+            }
+        }
+
         // 2. CheckPoint bonus gates (`checkPoint.bml`).
         if m.config.kind == MissionKind::CheckPoint && !self.player_finished {
             let p_dist = self.player_progress.total_progress;
@@ -3112,6 +3147,11 @@ impl RaceWorld {
             });
 
             let fail_reason = match m.config.special_drill.as_str() {
+                _ if m.has_gates() && !m.gates_cleared => Some(format!(
+                    "未通过全部拱门 ({}/{})，请依次穿过所有拱门后再冲线！",
+                    m.gate_idx,
+                    m.gate_thresholds_m.len()
+                )),
                 "item_pickup" if m.items_picked_up == 0 => {
                     Some("未吃到道具箱！请驾驶赛车撞击赛道上的道具箱再冲线！".to_string())
                 }
@@ -4200,6 +4240,94 @@ impl RaceWorld {
             .sections
             .iter()
             .position(|s| s.is_final_portal)
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY) forces the rider's distance along the current
+    /// lap, so gate sequencing can be exercised without driving the whole track.
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_set_lap_progress(&mut self, lap: i32, dist_in_lap_m: f32) {
+        // Find the real course section nearest that arc-length so `update_kart` recomputes a
+        // consistent `total_progress` on the next step instead of snapping back to the old section.
+        let target = dist_in_lap_m.max(0.0);
+        let mut best = (0usize, f32::INFINITY);
+        for (i, s) in self.course.sections.iter().enumerate() {
+            let err = (s.cumulative_dist - target).abs();
+            if err < best.1 {
+                best = (i, err);
+            }
+        }
+        let sec = best.0;
+        let local = (target - self.course.sections[sec].cumulative_dist)
+            .clamp(0.0, self.course.sections[sec].length);
+        self.player_progress.lap = lap.max(1);
+        self.player_progress.highest_lap_reached =
+            self.player_progress.highest_lap_reached.max(self.player_progress.lap);
+        self.player_progress.has_left_start = true;
+        self.player_progress.section_id = sec;
+        self.player_progress.section_progress = local;
+        let (pt, dir) = self.course.sample_section_at(sec, local);
+        self.player.pos = pt;
+        self.player_prev_pos = pt;
+        self.player.forward = dir.normalize_or(self.player.forward);
+        self.course
+            .resync_sector_mask_from_section(&mut self.player_progress, sec, local);
+        self.player_progress.total_progress =
+            ((self.player_progress.lap - 1) as f32) * self.course.primary_loop_length
+                + self.course.sections[sec].cumulative_dist
+                + local;
+    }
+
+    /// Feature-gated (`dev_debug_hooks` / `test` ONLY) current gate cursor / total, for assertions.
+    #[cfg(any(test, feature = "dev_debug_hooks"))]
+    pub fn debug_gate_state(&self) -> (usize, usize, bool, bool) {
+        self.mission
+            .as_ref()
+            .map(|m| {
+                (
+                    m.gate_idx,
+                    m.gate_thresholds_m.len(),
+                    m.gates_cleared,
+                    m.gate_missed,
+                )
+            })
+            .unwrap_or((0, 0, false, false))
+    }
+
+    /// Screen-space bearing (radians, 0 = straight ahead, +π/2 = right) from the rider to the next
+    /// arch at `gate_frac` along the current lap. Used by the mission HUD arrow, mirroring the
+    /// original `SnCheckPointStage`/`SurroundCameraman` targeting of the next check point.
+    ///
+    /// Returns `None` when the track has no usable course graph.
+    pub fn gate_bearing_rad(&self, gate_frac: f32) -> Option<f32> {
+        let secs = &self.course.sections;
+        if secs.is_empty() {
+            return None;
+        }
+        let target_d = gate_frac.clamp(0.0, 1.0) * self.course.primary_loop_length;
+        // Nearest section to the requested arc-length along the lap.
+        let sec = secs
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (a.cumulative_dist - target_d)
+                    .abs()
+                    .partial_cmp(&(b.cumulative_dist - target_d).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)?;
+        let (target, _) = self.course.sample_section_at(sec, 0.0);
+        let to = target - self.player.pos;
+        let planar = Vec3::new(to.x, to.y, 0.0);
+        if planar.length_squared() < 1e-4 {
+            return Some(0.0);
+        }
+        let fwd = Vec3::new(self.player.forward.x, self.player.forward.y, 0.0).normalize_or_zero();
+        if fwd.length_squared() < 1e-6 {
+            return Some(0.0);
+        }
+        let right = Vec3::new(fwd.y, -fwd.x, 0.0);
+        let d = planar.normalize();
+        Some(d.dot(right).atan2(d.dot(fwd)))
     }
 
     pub fn racer_pos(&self, idx: usize) -> Vec3 {
