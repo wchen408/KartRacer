@@ -138,6 +138,9 @@ struct GpuMesh {
     /// Translucent drivable road piece (`<road>`-tagged, flat): drawn before every other translucent mesh
     /// so boost/jump pads, their chevrons, decals and shadows on it are never painted over.
     alpha_road: bool,
+    /// Translucent road-surface pad/marking overlay (boost / jump pad assembly incl. the `B` cube,
+    /// chevrons): drawn after every other translucent layer so it always paints on top of the road.
+    surface_overlay: bool,
     sort_bias: f32,
     visible: bool,
     local_center: Vec3,
@@ -2372,6 +2375,8 @@ impl KrGpu {
                 || batch.name == "fx_skid_marks"
                 || batch.name.to_ascii_lowercase().contains("shadow"));
         let alpha_road = transparent && !is_decal && crate::scene::is_translucent_road_floor(batch);
+        let surface_overlay =
+            transparent && !is_decal && crate::scene::is_translucent_surface_overlay(batch);
         let pipe_id = if transparent {
             if multiply {
                 3
@@ -2431,6 +2436,7 @@ impl KrGpu {
             depth_prepass: mat.depth_prepass,
             is_decal,
             alpha_road,
+            surface_overlay,
             sort_bias: mat.sort_bias,
             visible: true,
             local_center: batch.center,
@@ -3116,7 +3122,9 @@ impl KrGpu {
             // 0.04-0.35 above nearly opaque `noi04_road_d` / `no_r01_road_k-3` pieces with
             // `alphaBias` 6000, which otherwise always sorted after the pads (bias 0) and, with no
             // depth write on translucent meshes, painted over the footplates and chevrons.
-            let rank = |m: &GpuMesh| crate::scene::translucent_draw_rank(m.alpha_road, m.is_decal);
+            let rank = |m: &GpuMesh| {
+                crate::scene::translucent_draw_rank(m.alpha_road, m.is_decal, m.surface_overlay)
+            };
             match rank(ma).cmp(&rank(mb)) {
                 std::cmp::Ordering::Equal if ma.is_decal => {
                     (ma.pipe_id, ma.tex_sort_id, a).cmp(&(mb.pipe_id, mb.tex_sort_id, b))
@@ -3128,7 +3136,6 @@ impl KrGpu {
                 ord => ord,
             }
         });
-
         let msaa_guard = if self.msaa_samples > 1 {
             let ext = scene_target_view.texture().size();
             let key = (ext.width.max(1), ext.height.max(1));

@@ -2984,13 +2984,46 @@ pub fn is_translucent_road_floor(batch: &DrawBatch) -> bool {
         && is_floor_batch(&batch.vertices, &batch.indices)
 }
 
-/// Draw group of a translucent mesh: translucent road floors first, then projected decals, then
-/// everything else back to front.
-pub fn translucent_draw_rank(alpha_road: bool, is_decal: bool) -> u8 {
+/// Substrings of textures that are road-surface decorations — boost / jump pad assemblies
+/// (`부스터존발판` footplate, `부스터존` zone frame + rotating `B` cube, `점프존발판`, `점프존1`,
+/// chevrons / direction stencils) — rather than a drivable road surface.
+pub const SURFACE_OVERLAY_KEYWORDS: [&str; 7] =
+    ["booster", "부스터", "jump", "점프", "arrow", "화살", "방향표시"];
+
+/// A translucent road-surface overlay: a boost / jump pad assembly (footplate, zone frame, `B` cube,
+/// chevron / direction stencil) whose texture marks it as a decoration on the road.
+///
+/// These must draw AFTER every other translucent layer. Translucent meshes do not write depth, so
+/// their order is the `-dist + alphaBias` painter sort; a translucent background mesh can sort after
+/// a pad even though it is far behind it — on `northeu_R01` the `터널` tunnel tube
+/// (`Object16@s0`, alphaBias 6000) and `no_r01_f-1` (`Object163353@s0`, alphaBias 6000) are drawn
+/// after boost `21` / `31` and blend over the belt (the "colour stripe covers the pad").
+/// Giving the overlays the last rank keeps the pad painted on top of the road regardless.
+pub fn is_translucent_surface_overlay(batch: &DrawBatch) -> bool {
+    let m = &batch.material;
+    if !m.alpha_blend || m.is_decal || m.depth_prepass || batch.billboard_mode {
+        return false;
+    }
+    if m.dst_blend == 2 || (m.src_blend == 1 && m.dst_blend == 3) {
+        return false;
+    }
+    if is_translucent_road_floor(batch) {
+        return false;
+    }
+    let t = m.texture_name.as_deref().unwrap_or("").to_ascii_lowercase();
+    SURFACE_OVERLAY_KEYWORDS.iter().any(|k| t.contains(k))
+}
+
+/// Draw group of a translucent mesh: translucent road floors first (0), projected decals (1), then
+/// every other translucent mesh back to front (2), and finally road-surface pad/marking overlays (3)
+/// so boost / jump pads always paint on top of whatever translucent geometry lies behind them.
+pub fn translucent_draw_rank(alpha_road: bool, is_decal: bool, surface_overlay: bool) -> u8 {
     if alpha_road {
         0
     } else if is_decal {
         1
+    } else if surface_overlay {
+        3
     } else {
         2
     }
@@ -3038,7 +3071,7 @@ mod translucent_floor_tests {
                 pad.name,
                 tex(pad)
             );
-            let pad_rank = translucent_draw_rank(false, pad.material.is_decal);
+            let pad_rank = translucent_draw_rank(false, pad.material.is_decal, is_translucent_surface_overlay(pad));
             // Any translucent road piece directly under this pad draws first.
             let under = roads.iter().any(|r| {
                 let (lo, hi) = r.vertices.iter().fold(
@@ -3053,9 +3086,45 @@ mod translucent_floor_tests {
             });
             if under {
                 on_translucent_road += 1;
-                assert!(translucent_draw_rank(true, false) < pad_rank);
+                assert!(translucent_draw_rank(true, false, false) < pad_rank);
             }
         }
         assert!(on_translucent_road >= 6, "pads on translucent road: {on_translucent_road}");
+
+        // Every pad assembly piece is a top-layer surface overlay, so a translucent background
+        // mesh that sorts AFTER the pad in the -dist+bias order (northeu_R01's `터널` tunnel tube
+        // and `no_r01_f-1`, both alphaBias 6000) still draws BEFORE the pad and cannot cover it.
+        for pad in &pads {
+            assert!(
+                is_translucent_surface_overlay(pad),
+                "{} ({}) must be a surface overlay",
+                pad.name,
+                tex(pad)
+            );
+            let pad_rank =
+                translucent_draw_rank(false, pad.material.is_decal, is_translucent_surface_overlay(pad));
+            assert_eq!(pad_rank, 3);
+        }
+        for t in ["터널", "no_r01_f-1"] {
+            let blockers: Vec<&DrawBatch> =
+                scene.batches.iter().filter(|b| tex(b) == t && b.material.alpha_blend).collect();
+            assert!(!blockers.is_empty(), "expected translucent {t} background blocker");
+            for b in blockers {
+                assert!(
+                    !is_translucent_surface_overlay(b),
+                    "{} ({t}) is background geometry, not a surface overlay",
+                    b.name
+                );
+                assert!(
+                    translucent_draw_rank(
+                        is_translucent_road_floor(b),
+                        b.material.is_decal,
+                        is_translucent_surface_overlay(b)
+                    ) < 3,
+                    "{} ({t}) must draw before the pad overlay",
+                    b.name
+                );
+            }
+        }
     }
 }
