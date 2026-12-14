@@ -98,7 +98,13 @@ jobs:
           mkdir -p dist-oci
           cp target/release/kartrider dist-oci/kartrider
           cp -a web dist-oci/web
-          tar -czf "/tmp/kartrider-bundle-${SHORT_SHA}.tar.gz" -C dist-oci kartrider web
+          # Ship `content/` too: the server prefers an external content root (`KR_CONTENT_DIR`,
+          # `./content`, or next to the binary) over its embedded copy, so without this the stale
+          # checkout in the systemd `WorkingDirectory` silently overrode every content change
+          # (e.g. the `0x44` gate data & `hud.mission.lbl_gate`). The release slot content/ then
+          # wins over the working directory, because `KR_CONTENT_DIR` is set by the slot env file.
+          cp -a content dist-oci/content
+          tar -czf "/tmp/kartrider-bundle-${SHORT_SHA}.tar.gz" -C dist-oci kartrider web content
           ls -lh "/tmp/kartrider-bundle-${SHORT_SHA}.tar.gz"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "subject=${SUBJECT}" >> "$GITHUB_OUTPUT"
