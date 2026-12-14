@@ -68,6 +68,10 @@ impl TeamId {
 }
 
 /// Authentic KartRider SpeedTeam finish points by 1-based rank (`1st..8th`, Retire = `0`).
+/// How far past an arch (along the course) the rider may get without driving through it before the
+/// arch counts as missed.
+const ARCH_MISS_MARGIN_M: f32 = 20.0;
+
 pub const SPEED_TEAM_POINTS: [u32; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
 
 #[inline]
@@ -638,6 +642,11 @@ pub struct RaceWorld {
     /// Authoritative server remaining ms before the room returns to Waiting Lobby.
     pub server_finish_countdown_ms: Option<u32>,
     player_prev_pos: Vec3,
+    /// Check-point arches of the active gate mission, ordered along the course (track geometry).
+    pub arch_gates: Vec<crate::course::ArchGate>,
+    /// Player position at the previous arch check (`None` right after a respawn/teleport, so a
+    /// reposition can never count as driving through an arch).
+    gate_check_pos: Option<Vec3>,
     last_wall_sfx_ms: u32,
     last_bump_sfx_ms: u32,
 
@@ -1061,6 +1070,18 @@ impl RaceWorld {
             let total_dist = course.primary_loop_length * (total_laps.max(1) as f32);
             ActiveMission::new_with_coins(mcfg, total_dist, lucci_count)
         });
+        // Ordered check-point arches: read from the track geometry; fall back to synthesized arches at
+        // the configured fractions only on tracks that have none placed.
+        let mut active_mission = active_mission;
+        let mut arch_gates = Vec::new();
+        if let Some(m) = active_mission.as_mut().filter(|m| m.config.gate_count > 0) {
+            arch_gates = course.collect_arch_gates(root);
+            if arch_gates.is_empty() && !m.config.gate_progress.is_empty() {
+                arch_gates = course.arch_gates_at_fractions(&m.config.gate_progress, 30.0);
+            }
+            arch_gates.truncate(m.config.gate_count as usize);
+            m.set_gate_distances(arch_gates.iter().map(|g| g.dist_m).collect());
+        }
 
         let phase = if config.skip_countdown {
             RacePhase::Racing
@@ -1140,6 +1161,8 @@ impl RaceWorld {
             prev_item_held: false,
             triggered_road_zones: Vec::new(),
             player_prev_pos: player.pos,
+            arch_gates,
+            gate_check_pos: None,
             player,
             player_progress: prog,
             player_inventory,
@@ -2654,38 +2677,60 @@ impl RaceWorld {
             }
         }
 
-        // 1b. Ordered arch/gate sequence (`SnCheckPointStage` `0x4aea00`). The rider must reach every
-        // arch in order before the finish line counts; skipping one fails the exam even on time.
+        // 1b. Ordered check-point arches. The rider has to physically drive through every arch (between
+        // its posts) in order; driving around one, or through a later one first, marks it missed and
+        // the exam fails at the finish line even on time.
         if m.has_gates() && !self.player_finished {
+            let pos = self.player.pos;
+            let from = self.gate_check_pos.replace(pos);
+            let total = m.gate_thresholds_m.len();
             let loop_len = self.course.primary_loop_length.max(1.0);
             let d_in_lap = (self.player_progress.total_progress
                 - (self.player_progress.lap.saturating_sub(1).max(0) as f32) * loop_len)
                 .clamp(0.0, loop_len * 1.05);
-            let total = m.gate_thresholds_m.len();
-            let before = m.gate_idx;
-            if m.update_gates(d_in_lap) && m.gate_idx != before {
-                let bonus = m
-                    .config
-                    .checkpoint_bonuses_ms
-                    .get(before)
-                    .copied()
-                    .unwrap_or(0);
-                if bonus > 0 {
-                    if let Some(rem) = m.time_remaining_ms.as_mut() {
-                        *rem = rem.saturating_add(bonus);
-                        if *rem > 10_000 {
-                            m.last_countdown_sec = 11;
+            let mut guard = 0;
+            while m.gate_idx < total.min(self.arch_gates.len()) && guard < total {
+                guard += 1;
+                let next = self.arch_gates[m.gate_idx];
+                let crossed_next = from.is_some_and(|f| next.crossed_by(f, pos));
+                let crossed_later = from.is_some_and(|f| {
+                    self.arch_gates[m.gate_idx + 1..]
+                        .iter()
+                        .any(|g| g.crossed_by(f, pos))
+                });
+                if crossed_next {
+                    let before = m.gate_idx;
+                    m.pass_next_gate();
+                    let bonus = m
+                        .config
+                        .checkpoint_bonuses_ms
+                        .get(before)
+                        .copied()
+                        .unwrap_or(0);
+                    if bonus > 0 {
+                        if let Some(rem) = m.time_remaining_ms.as_mut() {
+                            *rem = rem.saturating_add(bonus);
+                            if *rem > 10_000 {
+                                m.last_countdown_sec = 11;
+                            }
                         }
+                        m.last_bonus_ms = bonus;
+                        m.last_bonus_at_ms = m.elapsed_ms;
                     }
-                    m.last_bonus_ms = bonus;
-                    m.last_bonus_at_ms = m.elapsed_ms;
+                    self.events.push(RaceEvent::MissionCheckpoint { bonus_ms: bonus });
+                    if m.gates_cleared {
+                        m.set_hint("所有拱门已通过！冲向终点线！", 3000);
+                    } else {
+                        m.set_hint(format!("拱门 {}/{} 已通过！", m.gate_idx, total), 2200);
+                    }
+                    break;
+                } else if crossed_later || d_in_lap > next.dist_m + ARCH_MISS_MARGIN_M {
+                    m.miss_next_gate();
+                    m.set_hint(format!("错过了第 {} 个拱门！", m.gate_idx), 2500);
+                    // Re-check the same move against the following arch.
+                    continue;
                 }
-                self.events.push(RaceEvent::MissionCheckpoint { bonus_ms: bonus });
-                if m.gates_cleared {
-                    m.set_hint("所有拱门已通过！冲向终点线！", 3000);
-                } else {
-                    m.set_hint(format!("拱门 {}/{} 已通过！", m.gate_idx, total), 2200);
-                }
+                break;
             }
         }
 
@@ -3149,7 +3194,7 @@ impl RaceWorld {
             let fail_reason = match m.config.special_drill.as_str() {
                 _ if m.has_gates() && !m.gates_cleared => Some(format!(
                     "未通过全部拱门 ({}/{})，请依次穿过所有拱门后再冲线！",
-                    m.gate_idx,
+                    m.gates_passed(),
                     m.gate_thresholds_m.len()
                 )),
                 "item_pickup" if m.items_picked_up == 0 => {
@@ -3900,6 +3945,11 @@ impl RaceWorld {
     }
 
     pub fn respawn_player(&mut self) {
+        // Where the rider actually was on this lap before recovering (caps sector re-crediting).
+        let prev_dist_in_lap = self
+            .course
+            .dist_in_lap(self.player_progress.section_id, self.player_progress.section_progress)
+            .unwrap_or(0.0);
         let (safe_sec, safe_s, safe_pos, safe_dir) = self.find_safe_respawn_pose();
         let pose = pose_from_pos_dir_up("respawn", safe_pos + Vec3::Z * 0.45, safe_dir, Vec3::Z);
         // Preserve already-banked N2O gauge across respawn (original KartRider only discards
@@ -3914,6 +3964,7 @@ impl RaceWorld {
         self.player.spawn_at(&pose, Some(&self.track));
         self.player.drift_gauge = saved_drift_gauge;
         self.player_prev_pos = self.player.pos;
+        self.gate_check_pos = None;
         if self.player_progress.lap <= 0 {
             self.player_progress.lap = 1;
             self.player_progress.lap_sector_mask = 0;
@@ -3921,11 +3972,15 @@ impl RaceWorld {
         self.player_progress.section_id = safe_sec;
         self.player_progress.section_progress = safe_s;
         let sec = &self.course.sections[safe_sec];
-        // Credit every sector band already behind the respawn point. A recovery on the final lap
-        // past the first band would otherwise leave `lap_sector_mask` stuck and (on the lap-gain
-        // path) make the finish line unreachable for the rest of the lap.
-        self.course
-            .resync_sector_mask_from_section(&mut self.player_progress, safe_sec, safe_s);
+        // Credit every sector band already behind the respawn point (but not beyond where the rider
+        // really was). A recovery on the final lap past the first band would otherwise leave
+        // `lap_sector_mask` stuck and make the finish line unreachable for the rest of the lap.
+        self.course.resync_sector_mask_after_respawn(
+            &mut self.player_progress,
+            safe_sec,
+            safe_s,
+            prev_dist_in_lap,
+        );
         self.player_progress.total_progress = ((self.player_progress.lap - 1) as f32)
             * self.course.primary_loop_length
             + sec.cumulative_dist
@@ -4143,6 +4198,7 @@ impl RaceWorld {
         self.player_progress.has_left_start = true;
         self.player_progress.section_id = sec_id;
         self.player_progress.section_progress = sec_s;
+        self.gate_check_pos = None;
         self.course
             .resync_sector_mask_from_section(&mut self.player_progress, sec_id, sec_s);
         let sec = &self.course.sections[sec_id];
@@ -4181,6 +4237,7 @@ impl RaceWorld {
         // Pin exact requested section_id so branching/overlapping sections never pick an adjacent road.
         self.player_progress.section_id = sec_idx;
         self.player_progress.section_progress = s;
+        self.gate_check_pos = None;
         self.course
             .resync_sector_mask_from_section(&mut self.player_progress, sec_idx, s);
         let sec = &self.course.sections[sec_idx];
@@ -4265,6 +4322,7 @@ impl RaceWorld {
         self.player_progress.has_left_start = true;
         self.player_progress.section_id = sec;
         self.player_progress.section_progress = local;
+        self.gate_check_pos = None;
         let (pt, dir) = self.course.sample_section_at(sec, local);
         self.player.pos = pt;
         self.player_prev_pos = pt;
@@ -4293,30 +4351,14 @@ impl RaceWorld {
             .unwrap_or((0, 0, false, false))
     }
 
-    /// Screen-space bearing (radians, 0 = straight ahead, +π/2 = right) from the rider to the next
-    /// arch at `gate_frac` along the current lap. Used by the mission HUD arrow, mirroring the
-    /// original `SnCheckPointStage`/`SurroundCameraman` targeting of the next check point.
+    /// Screen-space bearing (radians, 0 = straight ahead, +π/2 = right) from the rider to the centre
+    /// of the next arch still to drive through. Used by the mission HUD arrow.
     ///
-    /// Returns `None` when the track has no usable course graph.
-    pub fn gate_bearing_rad(&self, gate_frac: f32) -> Option<f32> {
-        let secs = &self.course.sections;
-        if secs.is_empty() {
-            return None;
-        }
-        let target_d = gate_frac.clamp(0.0, 1.0) * self.course.primary_loop_length;
-        // Nearest section to the requested arc-length along the lap.
-        let sec = secs
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (a.cumulative_dist - target_d)
-                    .abs()
-                    .partial_cmp(&(b.cumulative_dist - target_d).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(i, _)| i)?;
-        let (target, _) = self.course.sample_section_at(sec, 0.0);
-        let to = target - self.player.pos;
+    /// Returns `None` when there is no gate mission or every arch has been dealt with.
+    pub fn next_arch_bearing_rad(&self) -> Option<f32> {
+        let m = self.mission.as_ref()?;
+        let gate = self.arch_gates.get(m.gate_idx)?;
+        let to = gate.center - self.player.pos;
         let planar = Vec3::new(to.x, to.y, 0.0);
         if planar.length_squared() < 1e-4 {
             return Some(0.0);

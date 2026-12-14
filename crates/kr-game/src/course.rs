@@ -1348,20 +1348,45 @@ impl CourseGraph {
         best_sq.sqrt()
     }
 
-    /// Update monotonic per-lap sector progression (`0b001 -> 0b010 -> 0b100`) while on a valid
-    /// forward lap (`lap >= 1`). Prevents reverse-crossing and finish-line-farming exploits while
-    /// accommodating multi-branch tracks, shortcuts, and `final="end"` ski-lift tracks (e.g. `ice_R01`).
+    /// Update per-lap sector progression while on a valid forward lap (`lap >= 1`). Prevents
+    /// reverse-crossing and finish-line-farming exploits while accommodating multi-branch tracks,
+    /// shortcuts, and `final="end"` ski-lift tracks (e.g. `ice_R01`).
     ///
-    /// The three bands are **independent**, not chained: reaching a later band implies the rider
-    /// legitimately covered the earlier distance, so every already-passed band is filled in too.
-    /// Chaining them previously let a single missed sample in the `8%..=55%` band void all three bits
-    /// (e.g. a respawn on lap 2 past `55%` of `northeu_R01`), making the finish line uncompletable.
+    /// Driving samples only credit the band they actually fall in (`8%..=55%`, `25%..=80%`,
+    /// `48%..=105%`). The bands are no longer chained, so one missed band no longer voids the later
+    /// ones, but a single sample near the end of the loop (e.g. a kart placed just behind the start
+    /// line) can only ever credit the last band and therefore cannot complete a lap on its own.
+    /// Repositioning (respawn/reset) credits skipped bands through [`Self::credit_sectors_up_to`].
     fn record_sector_progress(&self, state: &mut KartCourseProgress, dist_along_loop: f32) {
         if state.lap < 1 {
             return;
         }
         if self.primary_loop_length <= 1.0 || self.sections.len() < 4 {
             // Degenerate/short course graphs have no meaningful sectors; never block laps on them.
+            state.lap_sector_mask = 0b111;
+            return;
+        }
+        let frac = (dist_along_loop / self.primary_loop_length).clamp(0.0, 1.05);
+        if (0.08..=0.55).contains(&frac) {
+            state.lap_sector_mask |= 0b001;
+        }
+        if (0.25..=0.80).contains(&frac) {
+            state.lap_sector_mask |= 0b010;
+        }
+        if (0.48..=1.05).contains(&frac) {
+            state.lap_sector_mask |= 0b100;
+        }
+    }
+
+    /// Credits every sector band whose start lies at or behind `dist_along_loop` on the current lap.
+    ///
+    /// Only for riders that legitimately covered that distance but were repositioned without
+    /// sampling it (respawn on a later band, debug teleports).
+    fn credit_sectors_up_to(&self, state: &mut KartCourseProgress, dist_along_loop: f32) {
+        if state.lap < 1 {
+            return;
+        }
+        if self.primary_loop_length <= 1.0 || self.sections.len() < 4 {
             state.lap_sector_mask = 0b111;
             return;
         }
@@ -1377,22 +1402,42 @@ impl CourseGraph {
         }
     }
 
+    /// Distance along the primary loop of `(sec_idx, sec_s)`, or `None` for an unknown section.
+    pub fn dist_in_lap(&self, sec_idx: usize, sec_s: f32) -> Option<f32> {
+        self.sections
+            .get(sec_idx)
+            .map(|sec| sec.cumulative_dist + sec_s.max(0.0))
+    }
+
     /// Re-derives `lap_sector_mask` for a rider that was repositioned onto `(sec_idx, sec_s)`
-    /// (respawn / reset / teleport) without having driven the intermediate track.
+    /// without having driven the intermediate track (debug teleports).
     ///
-    /// Every band already behind the new position is credited, so a recovery or reset on the final
-    /// lap can never leave the mask stuck below `0b111` and silently make the finish line a no-op.
+    /// Every band behind the new position is credited.
     pub fn resync_sector_mask_from_section(
         &self,
         state: &mut KartCourseProgress,
         sec_idx: usize,
         sec_s: f32,
     ) {
-        let Some(sec) = self.sections.get(sec_idx) else {
-            return;
-        };
-        let dist_in_lap = sec.cumulative_dist + sec_s.max(0.0);
-        self.record_sector_progress(state, dist_in_lap);
+        if let Some(d) = self.dist_in_lap(sec_idx, sec_s) {
+            self.credit_sectors_up_to(state, d);
+        }
+    }
+
+    /// Respawn variant of [`Self::resync_sector_mask_from_section`]: credits the bands behind the
+    /// recovery point, but never beyond `prev_dist_in_lap` (where the rider actually was before the
+    /// respawn). A respawn that lands *ahead* of the rider (e.g. a stale safe-road snapshot from the
+    /// end of the previous lap) therefore cannot pre-credit a lap it never drove.
+    pub fn resync_sector_mask_after_respawn(
+        &self,
+        state: &mut KartCourseProgress,
+        sec_idx: usize,
+        sec_s: f32,
+        prev_dist_in_lap: f32,
+    ) {
+        if let Some(d) = self.dist_in_lap(sec_idx, sec_s) {
+            self.credit_sectors_up_to(state, d.min(prev_dist_in_lap.max(0.0)));
+        }
     }
 
     /// Process a forward crossing of edge `from -> to`, enforcing symmetric reverse accounting
@@ -1438,17 +1483,6 @@ impl CourseGraph {
             } else if state.lap < state.highest_lap_reached {
                 // Re-crossing into a lap that was already legitimately reached before reversing.
                 state.lap += 1;
-            } else if state.has_left_start && state.lap == self.total_laps {
-                // Final-lap start-line crossing always finishes (see the `is_final` branch below for
-                // why the sector mask must not gate the finish itself).
-                let prev_lap = state.lap;
-                state.lap += 1;
-                state.highest_lap_reached = state.highest_lap_reached.max(state.lap);
-                state.lap_sector_mask = 0;
-                ev.lap_changed = Some((prev_lap, state.lap));
-                if state.lap > self.total_laps {
-                    ev.finished_race = true;
-                }
             } else if state.has_left_start && state.lap_sector_mask == 0b111 {
                 let prev_lap = state.lap;
                 state.lap += 1;
@@ -1462,13 +1496,14 @@ impl CourseGraph {
                 // Crossed start/finish without completing the track circuit: reject lap gain.
                 state.lap_sector_mask = 0;
             }
-        } else if is_final && state.lap >= self.total_laps {
-            // Crossing the `final="end"` portal while on the final lap finishes the race, exactly as
-            // `GoCourse::update` does (`edge_completes_lap`: `is_final_portal && lap == total_laps`).
-            // The sector mask is an anti-farm guard for *crediting laps*, not for *finishing*: gating
-            // the finish on it made the line a silent no-op whenever a band was missed (e.g. a lap-2
-            // respawn past 55% of `northeu_R01` / 太空蜿蜒跑道), so the mission ran out of time instead
-            // of passing even though the rider crossed on time.
+        } else if is_final
+            && state.lap >= self.total_laps
+            && (state.lap_sector_mask == 0b111 || self.sections.len() <= 4)
+        {
+            // Crossing the `final="end"` portal on the final lap finishes the race once the lap was
+            // actually driven. The `northeu_R01` (太空蜿蜒跑道) lap-2 respawn no-op is fixed at its root:
+            // unchained bands plus `resync_sector_mask_after_respawn` re-crediting the bands behind
+            // the recovery point, so the sector guard can stay on the finish line.
             let prev_lap = state.lap;
             state.lap += 1;
             state.highest_lap_reached = state.highest_lap_reached.max(state.lap);
@@ -2934,5 +2969,228 @@ fn build_ai_path(
         samples,
         total_length,
         is_closed_loop,
+    }
+}
+
+/// One physical check-point arch (two posts with a banner across the road), in world space.
+///
+/// The kart must drive forward through the segment `a..b` (between the posts) to pass it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArchGate {
+    /// Ground-level post positions (ends of the crossing segment).
+    pub a: Vec3,
+    pub b: Vec3,
+    /// Midpoint of the arch (HUD arrow target).
+    pub center: Vec3,
+    /// Course travel direction at the arch.
+    pub forward: Vec3,
+    /// Distance along the primary loop of the arch (ordering + "drove past it" detection).
+    pub dist_m: f32,
+}
+
+impl ArchGate {
+    /// True if the planar move `from -> to` passes forward through the arch between its posts.
+    pub fn crossed_by(&self, from: Vec3, to: Vec3) -> bool {
+        let fwd = Vec3::new(self.forward.x, self.forward.y, 0.0);
+        if (to - from).dot(fwd) <= 0.0 {
+            return false;
+        }
+        segments_intersect_2d(from, to, self.a, self.b)
+    }
+}
+
+fn segments_intersect_2d(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> bool {
+    let cross = |o: Vec3, a: Vec3, b: Vec3| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+    let d1 = cross(q0, q1, p0);
+    let d2 = cross(q0, q1, p1);
+    let d3 = cross(p0, p1, q0);
+    let d4 = cross(p0, p1, q1);
+    (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
+}
+
+/// Banner textures of the check-point arches (`ice_C001` 连续过弯练习: orange/black checkered
+/// `ad14` / `ad16` banners hung between `stick02` posts).
+const ARCH_POST_TEXTURE: &str = "stick02";
+const ARCH_BANNER_TEXTURES: [&str; 2] = ["ad14", "ad16"];
+/// Plausible span between an arch's posts (world units); rejects large `stick02` fence props.
+const ARCH_MIN_SPAN: f32 = 25.0;
+const ARCH_MAX_SPAN: f32 = 100.0;
+/// An arch must stand over the course: its centre within this planar distance of the centreline.
+const ARCH_MAX_CENTERLINE_DIST: f32 = 30.0;
+
+impl CourseGraph {
+    /// Finds the check-point arches placed in the track scene (posts + banner meshes sharing one
+    /// object name, e.g. `Object10@s0` `stick02` + `Object10@s1` `ad14`), ordered along the course.
+    ///
+    /// Positions come straight from the track geometry, so no per-exam fractions are needed.
+    pub fn collect_arch_gates(&self, root: &ReObject) -> Vec<ArchGate> {
+        let ReObjectKind::TrackContainer { scene, objects, .. } = &root.kind else {
+            return Vec::new();
+        };
+        // base object name -> (all textures, post vertices in world space)
+        let mut groups: HashMap<String, (HashSet<String>, Vec<Vec3>)> = HashMap::new();
+        collect_mesh_groups(scene, Mat4::IDENTITY, &mut groups);
+        for o in objects {
+            collect_mesh_groups(o, Mat4::IDENTITY, &mut groups);
+        }
+
+        let mut gates = Vec::new();
+        for (tex, posts) in groups.values() {
+            let is_arch = tex.contains(ARCH_POST_TEXTURE)
+                && ARCH_BANNER_TEXTURES.iter().any(|t| tex.contains(*t));
+            if !is_arch || posts.len() < 2 {
+                continue;
+            }
+            // Principal planar axis of the post geometry = the line across the road.
+            let n = posts.len() as f32;
+            let mean = posts.iter().fold(Vec3::ZERO, |acc, p| acc + *p) / n;
+            let (mut sxx, mut sxy, mut syy) = (0.0f32, 0.0f32, 0.0f32);
+            for p in posts {
+                let (dx, dy) = (p.x - mean.x, p.y - mean.y);
+                sxx += dx * dx;
+                sxy += dx * dy;
+                syy += dy * dy;
+            }
+            let angle = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+            let axis = Vec3::new(angle.cos(), angle.sin(), 0.0);
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            let mut z_min = f32::MAX;
+            for p in posts {
+                let t = (*p - mean).dot(axis);
+                lo = lo.min(t);
+                hi = hi.max(t);
+                z_min = z_min.min(p.z);
+            }
+            let span = hi - lo;
+            if !(ARCH_MIN_SPAN..=ARCH_MAX_SPAN).contains(&span) {
+                continue;
+            }
+            let ground = Vec3::new(mean.x, mean.y, z_min);
+            let a = ground + axis * lo;
+            let b = ground + axis * hi;
+            let center = (a + b) * 0.5;
+            let Some((dist_m, planar_dist, forward)) = self.project_to_course(center) else {
+                continue;
+            };
+            if planar_dist > ARCH_MAX_CENTERLINE_DIST {
+                continue;
+            }
+            gates.push(ArchGate {
+                a,
+                b,
+                center,
+                forward,
+                dist_m,
+            });
+        }
+        gates.sort_by(|x, y| x.dist_m.total_cmp(&y.dist_m));
+        gates
+    }
+
+    /// Synthesizes arches perpendicular to the course at the given loop fractions (legacy configs
+    /// that only declare `gateProgress`).
+    pub fn arch_gates_at_fractions(&self, fractions: &[f32], half_width: f32) -> Vec<ArchGate> {
+        let mut out: Vec<ArchGate> = fractions
+            .iter()
+            .filter_map(|f| {
+                let d = f.clamp(0.0, 1.0) * self.primary_loop_length;
+                let (sec, s) = self.locate_dist_in_lap(d)?;
+                let (p, dir) = self.sample_section_at(sec, s);
+                let fwd = Vec3::new(dir.x, dir.y, 0.0).normalize_or(Vec3::X);
+                let side = Vec3::new(-fwd.y, fwd.x, 0.0);
+                Some(ArchGate {
+                    a: p - side * half_width,
+                    b: p + side * half_width,
+                    center: p,
+                    forward: fwd,
+                    dist_m: d,
+                })
+            })
+            .collect();
+        out.sort_by(|x, y| x.dist_m.total_cmp(&y.dist_m));
+        out
+    }
+
+    /// `(section, local_s)` at distance `d` along the primary loop.
+    fn locate_dist_in_lap(&self, d: f32) -> Option<(usize, f32)> {
+        self.sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| d >= s.cumulative_dist && d <= s.cumulative_dist + s.length)
+            .map(|(i, s)| (i, d - s.cumulative_dist))
+            .next()
+    }
+
+    /// Nearest course point to `p` (planar): `(distance along loop, planar distance, direction)`.
+    fn project_to_course(&self, p: Vec3) -> Option<(f32, f32, Vec3)> {
+        let mut best: Option<(f32, f32, Vec3)> = None;
+        for (i, sec) in self.sections.iter().enumerate() {
+            let mut s = 0.0f32;
+            loop {
+                let (q, dir) = self.sample_section_at(i, s);
+                let d = Vec3::new(q.x - p.x, q.y - p.y, 0.0).length();
+                if best.is_none_or(|b| d < b.1) {
+                    let fwd = Vec3::new(dir.x, dir.y, 0.0).normalize_or(Vec3::X);
+                    best = Some((sec.cumulative_dist + s, d, fwd));
+                }
+                if s >= sec.length {
+                    break;
+                }
+                s = (s + 1.0).min(sec.length);
+            }
+        }
+        best
+    }
+}
+
+fn base_object_name(name: &str) -> &str {
+    match name.rfind('@') {
+        Some(i) if name[i + 1..].starts_with('s') => &name[..i],
+        _ => name,
+    }
+}
+
+fn collect_mesh_groups(
+    obj: &ReObject,
+    parent_world: Mat4,
+    groups: &mut HashMap<String, (HashSet<String>, Vec<Vec3>)>,
+) {
+    let (node, mesh) = match &obj.kind {
+        ReObjectKind::Relement(n) | ReObjectKind::ReBillboard(n) => (n, None),
+        ReObjectKind::ReToonRigid { node, .. } | ReObjectKind::ReToonSkinned { node, .. } => {
+            (node, None)
+        }
+        ReObjectKind::ReTriList { node, mesh } | ReObjectKind::ReTriStrip { node, mesh } => {
+            (node, Some(mesh))
+        }
+        _ => return,
+    };
+    let world = parent_world * node_local_mat4(node);
+    if let Some(mesh) = mesh {
+        let textures: Vec<String> = node
+            .properties
+            .iter()
+            .flatten()
+            .filter_map(|p| match &p.kind {
+                ReObjectKind::TexProperty(t) => t.texture_name.clone(),
+                _ => None,
+            })
+            .collect();
+        if !textures.is_empty() {
+            let entry = groups
+                .entry(base_object_name(&node.name).to_string())
+                .or_default();
+            if textures.iter().any(|t| t == ARCH_POST_TEXTURE) {
+                entry.1.extend(
+                    mesh.positions
+                        .iter()
+                        .map(|v| world.transform_point3(Vec3::from_array(*v))),
+                );
+            }
+            entry.0.extend(textures);
+        }
+    }
+    for ch in &node.children {
+        collect_mesh_groups(ch, world, groups);
     }
 }

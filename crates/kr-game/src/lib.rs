@@ -5028,8 +5028,9 @@ mod tests {
         );
     }
 
-    /// `0x44` 连续过弯练习 (`ice_C001`) must require every arch to be passed **in order**:
-    /// finishing on time with an arch skipped has to FAIL, and clearing them all must PASS.
+    /// `0x44` 连续过弯练习 (`ice_C001`): the six checkered arches are read from the track geometry and
+    /// must be driven through in order. Driving the course through every arch passes; going around
+    /// one arch, or jumping past the arches, fails at the finish line even on time.
     #[test]
     fn ice_c001_l1_exam_requires_all_arches_in_order() {
         if !data_dir().join("aaa.pk").exists() {
@@ -5039,14 +5040,12 @@ mod tests {
         let catalog = LicenseCatalog::load(&vfs);
         let exam = catalog.get("0x44").expect("L1 exam 0x44");
         assert_eq!(exam.track_id, "ice_C001");
-        assert!(exam.gate_count > 0, "0x44 must declare a gate count");
-        assert_eq!(
-            exam.gate_progress.len(),
-            exam.gate_count as usize,
-            "every declared arch needs a position"
+        assert_eq!(exam.gate_count, 6, "0x44 has six arches");
+        assert!(
+            exam.gate_progress.is_empty(),
+            "arch positions must come from the track, not hand-written fractions"
         );
         let mcfg = exam.to_mission_config();
-        assert_eq!(mcfg.gate_count, exam.gate_count);
 
         let spawn = || {
             RaceWorld::from_vfs(
@@ -5064,58 +5063,139 @@ mod tests {
             )
             .expect("spawn ice_C001 L1 exam")
         };
-        let loop_len = spawn().course.primary_loop_length;
-        let total_gates = mcfg.gate_count as usize;
 
-        // A) Skipping every arch and crossing the line on time MUST fail.
-        let mut skip = spawn();
-        skip.debug_set_lap_progress(1, loop_len * 0.99);
-        skip.player_finished = true;
-        skip.player_finish_ms = Some(40_000);
-        skip.step(20, KartInput::default(), false, false);
-        let (cleared_n, total_n, gates_cleared, _) = skip.debug_gate_state();
-        assert_eq!(total_n, total_gates);
-        assert!(!gates_cleared, "1 arch of {total_n} must not count as cleared");
-        assert!(
-            matches!(
-                skip.mission.as_ref().unwrap().outcome,
-                MissionOutcome::Failed(_)
-            ),
-            "crossing the line without passing all arches must FAIL, got {:?}",
-            skip.mission.as_ref().unwrap().outcome
-        );
-        assert_eq!(cleared_n, 0, "no arch was crossed");
-
-        // B) Passing every arch in order, then finishing, MUST pass.
-        let mut ok = spawn();
-        for i in 0..total_gates {
-            let frac = mcfg.gate_progress[i];
-            ok.debug_set_lap_progress(1, loop_len * (frac + 0.005));
-            ok.step(20, KartInput::default(), false, false);
-            let (idx, _, _, missed) = ok.debug_gate_state();
-            assert_eq!(idx, i + 1, "arch {} must be credited in order", i + 1);
-            assert!(!missed, "no arch should be reported missed when driving in order");
-            ok.drain_events();
+        // The arches found in the track: six, ordered, each straddling the course centreline.
+        let w = spawn();
+        let loop_len = w.course.primary_loop_length;
+        assert_eq!(w.arch_gates.len(), 6, "six arches in ice_C001: {:?}", w.arch_gates);
+        let fracs: Vec<f32> = w.arch_gates.iter().map(|g| g.dist_m / loop_len).collect();
+        for pair in fracs.windows(2) {
+            assert!(pair[0] < pair[1], "arches ordered along the course: {fracs:?}");
         }
-        let (idx, _, gates_cleared, _) = ok.debug_gate_state();
-        assert!(gates_cleared, "all {total_gates} arches cleared (cursor {idx})");
-        ok.debug_set_lap_progress(1, loop_len * 0.99);
-        ok.player_finished = true;
-        ok.player_finish_ms = Some(50_000);
-        ok.step(20, KartInput::default(), false, false);
+        for (got, want) in fracs.iter().zip([0.559f32, 0.595, 0.639, 0.724, 0.793, 0.896]) {
+            assert!((got - want).abs() < 0.01, "arch fractions {fracs:?}");
+        }
+        for g in &w.arch_gates {
+            let span = (g.b - g.a).truncate().length();
+            assert!((25.0..=100.0).contains(&span), "arch span {span}");
+        }
         assert_eq!(
-            ok.mission.as_ref().unwrap().outcome,
-            MissionOutcome::Passed,
-            "clearing every arch and finishing on time must PASS"
+            w.mission.as_ref().unwrap().gate_thresholds_m,
+            w.arch_gates.iter().map(|g| g.dist_m).collect::<Vec<_>>()
         );
 
-        // C) Arch order is strict: jumping straight past a later arch must not credit the earlier ones.
-        let mut out_of_order = spawn();
-        out_of_order.debug_set_lap_progress(1, loop_len * (mcfg.gate_progress[2] + 0.01));
-        out_of_order.step(20, KartInput::default(), false, false);
-        let (idx, _, cleared, _) = out_of_order.debug_gate_state();
-        assert_eq!(idx, 1, "only the first arch is credited when it is the next one due");
-        assert!(!cleared);
-        let _ = total_gates;
+        // Centreline path from the start to the end of the course, with an optional lateral offset.
+        let path = |w: &RaceWorld, offset_at: &dyn Fn(f32) -> f32| -> Vec<glam::Vec3> {
+            let mut pts = Vec::new();
+            let mut d = 1.0f32;
+            while d < loop_len * 0.995 {
+                let (sec, s) = w
+                    .course
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .find(|(_, x)| d >= x.cumulative_dist && d <= x.cumulative_dist + x.length)
+                    .map(|(i, x)| (i, d - x.cumulative_dist))
+                    .unwrap();
+                let (p, dir) = w.course.sample_section_at(sec, s);
+                let fwd = glam::Vec3::new(dir.x, dir.y, 0.0).normalize_or_zero();
+                let side = glam::Vec3::new(-fwd.y, fwd.x, 0.0);
+                pts.push(p + side * offset_at(d));
+                d += 2.0;
+            }
+            pts
+        };
+        let drive = |w: &mut RaceWorld, pts: &[glam::Vec3]| {
+            for pair in pts.windows(2) {
+                w.debug_drive_segment(pair[0], pair[1]);
+                w.step(20, KartInput::default(), false, false);
+                w.drain_events();
+            }
+        };
+        let finish = |w: &mut RaceWorld| {
+            w.player_finished = true;
+            w.player_finish_ms = Some(45_000);
+            w.step(20, KartInput::default(), false, false);
+            w.mission.as_ref().unwrap().outcome.clone()
+        };
+
+        // A) Driving the course through every arch passes.
+        let mut ok = spawn();
+        let pts = path(&ok, &|_| 0.0);
+        drive(&mut ok, &pts);
+        let (idx, total, cleared, missed) = ok.debug_gate_state();
+        assert_eq!((idx, total, cleared, missed), (6, 6, true, false), "all arches driven through");
+        assert_eq!(finish(&mut ok), MissionOutcome::Passed);
+
+        // B) Going around the third arch (outside its posts) misses it and fails at the finish.
+        let mut around = spawn();
+        let g3 = around.arch_gates[2];
+        let half = (g3.b - g3.a).truncate().length() * 0.5;
+        let pts = path(&around, &|d| if (d - g3.dist_m).abs() < 12.0 { half + 15.0 } else { 0.0 });
+        drive(&mut around, &pts);
+        let m = around.mission.as_ref().unwrap();
+        assert!(m.gate_missed, "driving around arch 3 must mark it missed");
+        assert_eq!(m.gates_passed(), 5);
+        assert!(!m.gates_cleared);
+        assert!(matches!(finish(&mut around), MissionOutcome::Failed(_)));
+
+        // C) Jumping past the arches (teleport / respawn landing ahead) credits none of them.
+        let mut jump = spawn();
+        jump.debug_set_lap_progress(1, loop_len * 0.95);
+        for _ in 0..10 {
+            jump.step(20, KartInput::default(), false, false);
+        }
+        let m = jump.mission.as_ref().unwrap();
+        assert_eq!(m.gates_passed(), 0, "no arch may be credited without driving through it");
+        assert!(m.gate_missed);
+        assert!(matches!(finish(&mut jump), MissionOutcome::Failed(_)));
+    }
+
+    /// Anti-farm regression for the `0x45` finish fix: a kart that is merely *placed* just behind the
+    /// start line (no reverse crossing, lap not driven) must neither gain a lap nor finish the race
+    /// when it drives forward across the line, on lap 1 or on the final lap. A respawn that lands
+    /// ahead of where the rider really was must not pre-credit sector bands either.
+    #[test]
+    fn start_line_cannot_be_farmed_by_repositioning() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = TrackCatalog::load(&vfs);
+        for tid in ["village_R01", "desert_R01", "forest_R02", "northeu_R01"] {
+            let meta = catalog.get(tid).expect("track meta");
+            let bytes = vfs
+                .read(&format!("track/{}/track.1s", meta.folder))
+                .expect("read track.1s");
+            let root = kr_rho::parse_reobject(&bytes).expect("parse track");
+            let course = CourseGraph::from_track(&root, meta.laps.max(2)).expect("CourseGraph");
+            let start_sec = &course.sections[course.start_section];
+            let s_norm = start_sec.portal_normal.normalize_or_zero();
+            let before = start_sec.portal_center - s_norm * 3.0;
+            let after = start_sec.portal_center + s_norm * 3.0;
+            let behind = *start_sec.prevs.first().unwrap_or(&course.start_section);
+
+            for lap in [1, course.total_laps] {
+                let mut p = KartCourseProgress::at_start(&course);
+                p.lap = lap;
+                p.highest_lap_reached = lap;
+                p.has_left_start = true;
+                p.lap_sector_mask = 0;
+                p.section_id = behind;
+                let ev = course.update_kart(&mut p, before, after, s_norm, s_norm * 20.0, 9_000);
+                assert!(ev.lap_changed.is_none(), "{tid}: lap {lap} credited without driving it");
+                assert!(!ev.finished_race, "{tid}: lap {lap} finished without driving it");
+                assert_eq!(p.lap, lap, "{tid}: lap counter moved");
+            }
+
+            // Respawn landing near the end of the loop while the rider was really near its start.
+            let mut p = KartCourseProgress::at_start(&course);
+            p.has_left_start = true;
+            let end_d = course.dist_in_lap(behind, 0.0).unwrap();
+            course.resync_sector_mask_after_respawn(&mut p, behind, 0.0, 5.0);
+            assert_eq!(p.lap_sector_mask, 0, "{tid}: respawn ahead of the rider credited sectors");
+            course.resync_sector_mask_after_respawn(&mut p, behind, 0.0, end_d + 1.0);
+            assert_eq!(p.lap_sector_mask, 0b111, "{tid}: respawn behind the rider must credit sectors");
+        }
     }
 }

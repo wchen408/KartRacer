@@ -3488,12 +3488,12 @@ fn format_mission_hud_strings(
             m.checkpoint_thresholds_m.len()
         );
     } else if m.has_gates() {
-        // Ordered arch counter, mirroring `SnCheckPointStage`'s `lapinfo` (`MyPos` / `TotalNum`).
+        // Ordered arch counter (`passed / total`).
         let lbl = crate::ui_i18n::t(lang, "hud.mission.lbl_gate");
         let _ = write!(
             metric_out,
             "{lbl} {}/{}",
-            m.gate_idx,
+            m.gates_passed(),
             m.gate_thresholds_m.len()
         );
         metric_warn = m.gate_missed;
@@ -3745,15 +3745,10 @@ fn append_mission_hud_quads(
         title.as_str(),
         [1.0, 0.92, 0.42, 1.0],
     );
-    // Next-arch bearing arrow (port of the original `SurroundCameraman` gate targeting):
-    // a small chevron ringed around the player that rotates toward the next uncrossed arch.
-    if let Some(m) = world.mission.as_ref().filter(|m| m.has_gates() && !m.gates_cleared) {
-        let next_frac = m
-            .gate_thresholds_m
-            .get(m.gate_idx)
-            .copied()
-            .unwrap_or(0.0);
-        if let Some(bearing) = world.gate_bearing_rad(next_frac) {
+    // Next-arch bearing arrow: a small chevron ringed around the player that rotates toward the
+    // centre of the next arch still to drive through (positions read from the track geometry).
+    if world.mission.as_ref().is_some_and(|m| m.has_gates() && !m.gates_cleared) {
+        if let Some(bearing) = world.next_arch_bearing_rad() {
             let pulse = 0.80 + 0.20 * (world.now_ms as f32 * 0.006).sin().abs();
             let cx = vw * 0.5;
             let cy = vh * 0.62;

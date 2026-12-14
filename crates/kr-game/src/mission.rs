@@ -133,12 +133,11 @@ pub struct MissionConfig {
     pub time_limit_ms: u32,
     /// Per-checkpoint bonus ms (`checkPoint.bml` `timeValue`).
     pub checkpoint_bonuses_ms: Vec<u32>,
-    /// Ordered check-point gate progress fractions (`0..=1` along the primary loop), mirroring the
-    /// original `SnCheckPointStage` `checkPoint` list. Each gate is the next section index the rider
-    /// must reach, in order; all of them must be passed before the finish line counts.
+    /// Optional fallback arch positions as loop fractions (`0..=1`). Normally left empty: the arches
+    /// are read from the track geometry (`CourseGraph::collect_arch_gates`) and these fractions are
+    /// only used to synthesize arches on tracks that have none placed.
     pub gate_progress: Vec<f32>,
-    /// Number of gates that must be passed (`mission_count` in the original stage BML).
-    /// `0` = no gate requirement (legacy/unused).
+    /// Number of arches the rider must drive through, in order. `0` = no gate requirement.
     pub gate_count: u8,
     /// Maximum allowed wall collisions for `Delivery` (`0` = no collision cap unless Delivery).
     pub max_collisions: u32,
@@ -437,14 +436,16 @@ pub struct ActiveMission {
     pub drift_time_ms: u32,
     pub checkpoint_idx: usize,
     pub checkpoint_thresholds_m: Vec<f32>,
-    /// Next gate index the rider must reach (ordered, like `SnCheckPointStage` `+0x4a7`).
+    /// Index of the next arch the rider must drive through (passed + missed so far).
     pub gate_idx: usize,
     /// Gate thresholds in meters along the primary loop, ascending.
     pub gate_thresholds_m: Vec<f32>,
-    /// True once every gate has been passed (original `+0x5cc`).
+    /// True once every arch has been driven through in order with none missed.
     pub gates_cleared: bool,
-    /// True if a later gate was passed while an earlier one was still outstanding (`+0x5cd`).
+    /// True once any arch was skipped; the exam then fails at the finish.
     pub gate_missed: bool,
+    /// How many arches were skipped.
+    pub gates_missed_count: usize,
     pub last_bonus_ms: u32,
     pub last_bonus_at_ms: u32,
     pub rival_gap_m: Option<f32>,
@@ -487,9 +488,8 @@ impl ActiveMission {
         } else {
             0
         };
-        // Ordered gate thresholds along the primary loop (original `SnCheckPointStage` `checkPoint`).
-        // Only meaningful when `gate_count > 0`; the first `gate_count` fractions are used, sorted so
-        // the "next gate" is always strictly ahead of the rider.
+        // Provisional gate distances from fallback fractions; `RaceWorld` replaces them with the
+        // arches found in the track geometry (`set_gate_distances`).
         let mut gate_thresholds_m: Vec<f32> = Vec::new();
         if config.gate_count > 0 && !config.gate_progress.is_empty() {
             let span = total_race_distance_m.max(400.0);
@@ -531,6 +531,7 @@ impl ActiveMission {
             gate_thresholds_m,
             gates_cleared: false,
             gate_missed: false,
+            gates_missed_count: 0,
             last_bonus_ms: 0,
             last_bonus_at_ms: 0,
             rival_gap_m: None,
@@ -554,28 +555,43 @@ impl ActiveMission {
         !self.gate_thresholds_m.is_empty()
     }
 
-    /// Advances the ordered gate cursor for the rider's distance along the primary loop
-    /// (port of `SnCheckPointStage` `0x4aea00`: `+0x4a6`/`+0x4a7`/`+0x4a8`).
-    ///
-    /// - Passing the **next** gate advances the cursor (and emits `MissionCheckpoint`).
-    /// - Reaching a gate **beyond** the next one means an earlier arch was skipped → `gate_missed`.
-    ///
-    /// Returns `true` if a gate was newly passed this call.
-    pub fn update_gates(&mut self, dist_along_loop_m: f32) -> bool {
-        if !self.has_gates() || self.gates_cleared {
+    /// Replaces the gate list with the arches actually placed on the track (`dist_m` along the loop,
+    /// ascending). Resets gate progress.
+    pub fn set_gate_distances(&mut self, dists_m: Vec<f32>) {
+        self.gate_thresholds_m = dists_m;
+        self.gate_idx = 0;
+        self.gates_cleared = false;
+        self.gate_missed = false;
+        self.gates_missed_count = 0;
+    }
+
+    /// The rider drove forward through the **next** arch: advance the ordered cursor.
+    /// Returns `true` if a gate was newly passed.
+    pub fn pass_next_gate(&mut self) -> bool {
+        if !self.has_gates() || self.gate_idx >= self.gate_thresholds_m.len() {
             return false;
         }
-        let d = dist_along_loop_m.max(0.0);
-        // Only the *next* gate can be credited: the rider has to physically reach it in order.
-        // (Passing a distant arch after a respawn must not silently credit the skipped ones.)
-        if self.gate_idx < self.gate_thresholds_m.len()
-            && d >= self.gate_thresholds_m[self.gate_idx]
-        {
-            self.gate_idx += 1;
-            self.gates_cleared = self.gate_idx >= self.gate_thresholds_m.len();
-            return true;
+        self.gate_idx += 1;
+        self.gates_cleared = self.gate_idx >= self.gate_thresholds_m.len() && !self.gate_missed;
+        true
+    }
+
+    /// The rider skipped the next arch (drove around it, or through a later one first): flag the
+    /// miss and move the cursor past it so the HUD points at the following arch.
+    /// A missed arch can never be made up, so the exam fails at the finish line.
+    pub fn miss_next_gate(&mut self) {
+        if !self.has_gates() || self.gate_idx >= self.gate_thresholds_m.len() {
+            return;
         }
-        false
+        self.gate_missed = true;
+        self.gates_missed_count += 1;
+        self.gate_idx += 1;
+        self.gates_cleared = false;
+    }
+
+    /// Number of arches actually driven through (missed ones excluded).
+    pub fn gates_passed(&self) -> usize {
+        self.gate_idx.saturating_sub(self.gates_missed_count)
     }
 
     pub fn active_hint(&self) -> Option<&str> {
