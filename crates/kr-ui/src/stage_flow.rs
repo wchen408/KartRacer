@@ -4370,8 +4370,8 @@ impl KartRiderSession {
                     let to = target - p_pose.pos;
                     let fwd = p_pose.forward;
                     let dir = if to.truncate().length_squared() > 1e-3 { to } else { fwd };
-                    // The model's tip points along its local +Y.
-                    let yaw = (-dir.x).atan2(dir.y);
+                    // The model's tip points along its local -Y (the narrow +Y end is the handle).
+                    let yaw = dir.x.atan2(-dir.y);
                     let bob = 0.15 * (t_sec * 3.0).sin();
                     let m = Mat4::from_translation(
                         p_pose.pos + Vec3::Z * (GUIDE_ARROW_LIFT + bob) + fwd * GUIDE_ARROW_AHEAD,
