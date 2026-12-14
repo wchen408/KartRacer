@@ -356,6 +356,15 @@ impl AiKart {
         }
     }
 
+    /// Neutralise the generic AI-cast personality for a scripted mission rival (license boss):
+    /// exact authored speed at `pace_factor = 1.0` on the plain `ai_path` centreline
+    /// (`lane_offset = 0`). The cast personality otherwise adds a ±2 m lane offset and ±3 %
+    /// pace factor, making the boss hold a slightly different, slower line than the original.
+    pub fn use_authored_mission_pace(&mut self) {
+        self.pace_factor = 1.0;
+        self.lane_offset = 0.0;
+    }
+
     pub fn trigger_boost(&mut self, duration_ms: u32, now_ms: u32, mul: f32) {
         self.trigger_boost_kind(duration_ms, now_ms, mul, BoostKind::Normal);
     }

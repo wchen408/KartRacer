@@ -938,6 +938,9 @@ impl RaceWorld {
                 // Map mission `difficulty_pt` (`0..=200`) cleanly to AI cruise speed (`26..=62 m/s`).
                 let speed_ms = if mr.is_target_dummy {
                     0.0
+                } else if let Some(s) = mr.explicit_speed_ms {
+                    // Original challenge data (ChallengeItemStage per-rival speed vector): exact.
+                    s
                 } else {
                     (28.0 + (mr.difficulty_pt as f32) * 0.22).clamp(28.0, 62.0)
                 };
@@ -961,6 +964,13 @@ impl RaceWorld {
                 ai.char_name = mr.char_name.clone();
                 ai.team = mr.team;
                 ai.is_stationary_target = mr.is_target_dummy;
+                // Mission rivals (license bosses) are scripted at an exact authored speed on the
+                // plain `ai_path` centreline. The generic AI-cast personality (pace ±3 %, lane
+                // ±2 m, plus its weave/apex-pull) would make the boss hold a slightly different
+                // line than the original and slow it below the challenge data speed.
+                if !mr.is_target_dummy {
+                    ai.use_authored_mission_pace();
+                }
                 if mr.is_target_dummy {
                     let mid = config
                         .mission

@@ -92,6 +92,10 @@ pub struct MissionRivalSpec {
     pub is_target_dummy: bool,
     /// Optional explicit world position override (e.g. from `ToDummy` target).
     pub dummy_name: Option<String>,
+    /// Explicit AI cruise speed (m/s) from the original challenge data: the per-rival speed vector
+    /// that `ChallengeItemStage` pushes (`0x738600`, e.g. 0x33 → 52.0). When `None`, the
+    /// `difficulty_pt` mapping is used.
+    pub explicit_speed_ms: Option<f32>,
 }
 
 impl Default for MissionRivalSpec {
@@ -105,6 +109,7 @@ impl Default for MissionRivalSpec {
             start_lead_m: 0.0,
             is_target_dummy: false,
             dummy_name: None,
+            explicit_speed_ms: None,
         }
     }
 }
@@ -886,6 +891,7 @@ fn parse_rivals_array(json: &str) -> Vec<MissionRivalSpec> {
             start_lead_m: parse_json_f32(obj, "startLeadM").unwrap_or(0.0),
             is_target_dummy: parse_json_bool(obj, "isTargetDummy").unwrap_or(false),
             dummy_name: json_str(obj, "dummyName"),
+            explicit_speed_ms: parse_json_f32(obj, "speedMs"),
         });
         cur = &body[end + 1..];
     }

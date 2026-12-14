@@ -357,6 +357,7 @@ impl StoryCatalog {
                         start_lead_m: rt.start_lead_m,
                         is_target_dummy: rt.is_target_dummy,
                         dummy_name: rt.dummy_name.clone(),
+                        explicit_speed_ms: None,
                     }
                 })
                 .collect();
@@ -820,6 +821,7 @@ fn parse_step_json(
             start_lead_m: rt.start_lead_m,
             is_target_dummy: rt.is_target_dummy,
             dummy_name: rt.dummy_name.clone(),
+            explicit_speed_ms: None,
         })
         .collect();
 

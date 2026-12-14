@@ -1896,7 +1896,8 @@
           "team": 1,
           "startLeadM": 55,
           "isTargetDummy": false,
-          "dummyName": null
+          "dummyName": null,
+          "speedMs": 52.0
         }
       ]
     },
@@ -1943,7 +1944,8 @@
           "team": 0,
           "startLeadM": 15,
           "isTargetDummy": false,
-          "dummyName": null
+          "dummyName": null,
+          "speedMs": 52.0
         },
         {
           "nameKey": "license.exam.0x34.rival.1",
@@ -1953,7 +1955,8 @@
           "team": 1,
           "startLeadM": 36,
           "isTargetDummy": false,
-          "dummyName": null
+          "dummyName": null,
+          "speedMs": 55.0
         },
         {
           "nameKey": "license.exam.0x34.rival.2",
@@ -1963,7 +1966,8 @@
           "team": 1,
           "startLeadM": 44,
           "isTargetDummy": false,
-          "dummyName": null
+          "dummyName": null,
+          "speedMs": 55.0
         }
       ]
     },

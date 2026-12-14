@@ -91,6 +91,9 @@ pub struct LicenseRivalTemplate {
     pub start_lead_m: f32,
     pub is_target_dummy: bool,
     pub dummy_name: Option<String>,
+    /// Explicit AI cruise speed (m/s) from the original challenge data (see
+    /// `MissionRivalSpec::explicit_speed_ms`); `None` = derive from `difficulty_pt`.
+    pub explicit_speed_ms: Option<f32>,
 }
 
 /// Complete specification of a single Driver License exam loaded from `content/licenses.json`.
@@ -238,6 +241,7 @@ impl LicenseExamSpec {
                 start_lead_m: r.start_lead_m,
                 is_target_dummy: r.is_target_dummy,
                 dummy_name: r.dummy_name.clone(),
+                explicit_speed_ms: r.explicit_speed_ms,
             })
             .collect();
 
@@ -697,6 +701,7 @@ fn parse_licenses_json(root: &JsonValue, loc: &LocaleTable) -> LicenseCatalog {
                             start_lead_m: r.get_f32("startLeadM").unwrap_or(0.0),
                             is_target_dummy: r.get_bool("isTargetDummy").unwrap_or(false),
                             dummy_name: r.get_str("dummyName").map(str::to_string),
+                            explicit_speed_ms: r.get_f32("speedMs"),
                         })
                         .collect()
                 })
