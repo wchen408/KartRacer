@@ -515,14 +515,27 @@ impl<'a> Parser<'a> {
 
 /// Resolves an external `content/` override directory on native targets (`KR_CONTENT_DIR`,
 /// `./content`, or adjacent to the executable). Always returns `None` on `wasm32`.
+///
+/// When `KR_CONTENT_DIR` is set it is authoritative: if it does not point at a directory the
+/// embedded content is used (with a one-time warning) instead of silently falling back to whatever
+/// `./content` the working directory happens to hold, which on the blue-green host is a stale
+/// checkout that used to override every content change.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn external_content_root() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
-    if let Ok(dir) = std::env::var("KR_CONTENT_DIR") {
+    if let Some(dir) = std::env::var_os("KR_CONTENT_DIR").filter(|d| !d.is_empty()) {
         let p = PathBuf::from(dir);
         if p.is_dir() {
             return Some(p);
         }
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!(
+                "[content] KR_CONTENT_DIR={} is not a directory; using embedded content",
+                p.display()
+            );
+        });
+        return None;
     }
     let cwd = PathBuf::from("content");
     if cwd.is_dir() {
