@@ -1410,7 +1410,7 @@ async fn dispatch_api(
         let Some(finish_time_ms) = json_i64(&body_str, "finishTimeMs").map(|v| v.max(0) as u32) else {
             return write_json_err(writer, 400, "Bad Request", "finishTimeMs is required", req.keep_alive);
         };
-        let mode = json_str(&body_str, "mode").unwrap_or_else(|| "speed".to_string());
+        let mode = json_str(&body_str, "mode").unwrap_or_default();
         let speed_type = canonical_speed_type(
             json_i64(&body_str, "speedType")
                 .unwrap_or(SPEED_CHANNEL_ROOKIE as i64)

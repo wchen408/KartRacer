@@ -384,6 +384,12 @@ pub trait PlayerStore: Send + Sync {
     ) -> Result<StoryCompleteResp, String>;
 }
 
+// Native and web clients send speed/item. Older clients also used explicit solo aliases.
+const SOLO_MODES: &[&str] = &[
+    "speed", "speedindi", "speed_indi", "item", "itemindi", "item_indi",
+    "time", "timeattack", "time_attack",
+];
+
 pub struct SqliteStore {
     db: Mutex<RawDb>,
     unlock_all: bool,
@@ -627,6 +633,39 @@ impl SqliteStore {
                   VALUES ('cleanup_village_r01_yo_twcc_v1', '1');
                  COMMIT;",
             )?;
+        }
+        // Team N2O makes times incomparable. Keep history and payouts, but rebuild
+        // record flags and standings from solo finishes. Only current PBs store ghosts.
+        let solo_migrated = {
+            let mut st = db.prepare("SELECT 1 FROM schema_meta WHERE key = 'solo_records_v1'")?;
+            st.step_row()?
+        };
+        if !solo_migrated {
+            let modes = SOLO_MODES.join("', '");
+            db.exec(&format!(
+                "BEGIN IMMEDIATE;
+                 CREATE TEMP TABLE solo_results AS
+                 SELECT id,
+                        ROW_NUMBER() OVER (PARTITION BY player_id, lower(track_id), speed_type
+                                           ORDER BY finish_time_ms, id) AS place,
+                        MIN(finish_time_ms) OVER (PARTITION BY player_id, lower(track_id), speed_type
+                                                  ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_best
+                 FROM race_runs WHERE lower(trim(mode)) IN ('{modes}');
+                 UPDATE race_runs SET is_pb = id IN (
+                     SELECT r.id FROM race_runs r JOIN solo_results s ON s.id = r.id
+                     WHERE s.prior_best IS NULL OR r.finish_time_ms < s.prior_best
+                 );
+                 DELETE FROM track_records
+                 WHERE best_run_id NOT IN (SELECT id FROM solo_results WHERE place = 1);
+                 INSERT OR IGNORE INTO track_records
+                   (player_id, track_id, speed_type, best_time_ms, best_run_id, kart_id, kart_folder, char_name, ghost_blob, updated_at)
+                 SELECT r.player_id, r.track_id, r.speed_type, r.finish_time_ms, r.id,
+                        r.kart_id, r.kart_folder, r.char_name, NULL, r.created_at
+                 FROM race_runs r JOIN solo_results s ON s.id = r.id WHERE s.place = 1;
+                 DROP TABLE solo_results;
+                 INSERT OR REPLACE INTO schema_meta (key, val) VALUES ('solo_records_v1', '1');
+                 COMMIT;"
+            ))?;
         }
         Ok(Self {
             db: Mutex::new(db),
@@ -1076,8 +1115,9 @@ impl PlayerStore for SqliteStore {
                 }
             };
 
-            let is_pb = prev_pb.map(|b| req.finish_time_ms < b).unwrap_or(true);
-            let is_server_record = prev_wr.map(|w| req.finish_time_ms < w).unwrap_or(true);
+            let solo = SOLO_MODES.contains(&req.mode.trim().to_ascii_lowercase().as_str());
+            let is_pb = solo && prev_pb.map(|b| req.finish_time_ms < b).unwrap_or(true);
+            let is_server_record = solo && prev_wr.map(|w| req.finish_time_ms < w).unwrap_or(true);
             let (lucci_earned, rp_earned) =
                 compute_race_rewards(&req.mode, req.rank.max(1), is_pb, is_server_record);
 
@@ -2303,6 +2343,56 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn only_solo_runs_set_records_and_legacy_team_bests_are_replaced() {
+        let path = std::env::temp_dir().join(format!("kr_solo_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = SqliteStore::open(&path, false).unwrap();
+        let player = store.login_or_register("solo", Some("pass1234")).unwrap();
+        let submit = |mode: &str, finish_time_ms| {
+            store.submit_run(&player.token, SubmitRunReq {
+                track_id: "village_R01".into(),
+                mode: mode.into(),
+                speed_type: 3,
+                kart_id: 23,
+                kart_folder: "cottonE2".into(),
+                char_name: "dao".into(),
+                finish_time_ms,
+                lap_splits_ms: vec![finish_time_ms],
+                rank: 1,
+                ghost_bytes: Some(vec![1, 2]),
+            }).unwrap()
+        };
+        let solo = submit("speed", 120_000);
+        assert!(solo.is_pb && solo.is_server_record);
+        for mode in ["speedteam", "itemteam", "speed_team", "item_team", "", "unknown"] {
+            let run = submit(mode, 90_000);
+            assert!(!run.is_pb && !run.is_server_record);
+            assert!(run.lucci_earned > 0);
+        }
+        let board = store.track_leaderboard(Some(&player.token), "village_R01", 3, 10).unwrap();
+        assert_eq!(board.top_records[0].best_time_ms, 120_000);
+        assert_eq!(board.recent_runs.len(), 7);
+        assert_eq!(store.load_ghost_by_run_id(solo.run_id).unwrap(), Some(vec![1, 2]));
+
+        // Simulate an old team PB followed by a slower solo run.
+        store.db.lock().unwrap().exec(
+            "UPDATE race_runs SET mode = 'speedteam' WHERE is_pb = 1;
+             DELETE FROM schema_meta WHERE key = 'solo_records_v1';"
+        ).unwrap();
+        assert!(!submit("time_attack", 130_000).is_pb);
+        drop(store);
+        let store = SqliteStore::open(&path, false).unwrap();
+        let board = store.track_leaderboard(Some(&player.token), "village_R01", 3, 10).unwrap();
+        assert_eq!(board.top_records.len(), 1);
+        assert_eq!(board.top_records[0].best_time_ms, 130_000);
+        assert!(board.recent_runs[0].is_pb);
+        assert!(board.recent_runs[1..].iter().all(|run| !run.is_pb));
+        assert!(store.load_ghost_by_run_id(solo.run_id).unwrap().is_none());
+        drop(store);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
