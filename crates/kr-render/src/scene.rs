@@ -42,6 +42,9 @@ pub struct MaterialState {
     /// that drapes millimetres above opaque rock/road geometry and requires hardware depth bias
     /// plus deterministic pre-water draw ordering so it never Z-fights or flips draw order.
     pub is_decal: bool,
+    /// `<property><road .../></property>` on the `TexProperty`. Translucent, horizontal pieces with this
+    /// tag are drawn before other translucent meshes, so pads, decals and shadows on them stay visible.
+    pub road_surface: bool,
 }
 
 impl Default for MaterialState {
@@ -68,6 +71,7 @@ impl Default for MaterialState {
             depth_prepass: false,
             sort_bias: 0.0,
             is_decal: false,
+            road_surface: false,
         }
     }
 }
@@ -182,6 +186,7 @@ impl CompiledScene {
             ignore_tex_alpha: bool,
             depth_prepass: bool,
             is_decal: bool,
+            road_surface: bool,
             sort_bias_bits: u32,
             is_sky: bool,
             diffuse_rgba: [u8; 4],
@@ -226,6 +231,7 @@ impl CompiledScene {
                 ignore_tex_alpha: b.material.ignore_tex_alpha,
                 depth_prepass: b.material.depth_prepass,
                 is_decal: b.material.is_decal,
+                road_surface: b.material.road_surface,
                 sort_bias_bits: if b.material.sort_bias == 0.0 {
                     0
                 } else {
@@ -2542,6 +2548,13 @@ pub(crate) fn apply_property(mat: &mut MaterialState, prop: &ReObject) {
             }
             mat.wrap_u = tp.wrap_u;
             mat.wrap_v = tp.wrap_v;
+            if tp
+                .extra_xml
+                .as_ref()
+                .is_some_and(|x| x.children.iter().any(|c| c.name.eq_ignore_ascii_case("road")))
+            {
+                mat.road_surface = true;
+            }
         }
         ReObjectKind::AlphaProperty(AlphaPropData {
             blend_enable,
@@ -2896,5 +2909,153 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// True when a batch is a floor: at least `FLOOR_MIN_UP_FRACTION` of its triangle area faces straight
+/// up or down (`|n.z| >= 0.8`). Only such `<road>`-tagged translucent pieces are drawn first as floors;
+/// the same tag also sits on fences, glass, waterfalls and rails, which keep the distance sort.
+pub fn is_floor_batch(vertices: &[MeshVertex], indices: &[u32]) -> bool {
+    const FLOOR_MIN_UP_FRACTION: f32 = 0.9;
+    let (mut up, mut total) = (0.0f32, 0.0f32);
+    for t in indices.chunks_exact(3) {
+        let (Some(a), Some(b), Some(c)) = (
+            vertices.get(t[0] as usize),
+            vertices.get(t[1] as usize),
+            vertices.get(t[2] as usize),
+        ) else {
+            continue;
+        };
+        let (a, b, c) = (
+            Vec3::from_array(a.pos),
+            Vec3::from_array(b.pos),
+            Vec3::from_array(c.pos),
+        );
+        let n = (b - a).cross(c - a);
+        let area2 = n.length();
+        if area2 <= 1e-8 {
+            continue;
+        }
+        total += area2;
+        if (n.z / area2).abs() >= 0.8 {
+            up += area2;
+        }
+    }
+    total > 0.0 && up / total >= FLOOR_MIN_UP_FRACTION
+}
+
+/// Textures that carry the `<road>` tag but are not a drivable road surface (water, fog, smoke, glows,
+/// shadows, invisible trigger plates), which must keep the normal translucent sort.
+pub fn is_non_road_surface_texture(tex: &str) -> bool {
+    const NOT_ROAD: [&str; 25] = [
+        // effects and environment
+        "transparency", "water", "sea", "fog", "smoke", "cloud", "fire", "light", "glow", "shadow",
+        "그림자", "사라져버려", "빛", "icicle", "gost",
+        // props
+        "rail", "fence", "glas",
+        // pads and painted markings that lie ON the road and must draw after it
+        "booster", "부스터", "jump", "점프", "arrow", "화살", "방향표시",
+    ];
+    let t = tex.to_ascii_lowercase();
+    NOT_ROAD.iter().any(|w| t.contains(w))
+}
+
+/// Translucent `<road>` floors with an authored sort bias above this (rails, glows, water effects at
+/// 9000+) keep their authored order instead of being drawn first.
+pub const ALPHA_ROAD_MAX_SORT_BIAS: f32 = 6000.0;
+
+/// A translucent, drivable road piece: alpha-blended, `<road>`-tagged, flat, not an effect/pad/marking.
+/// These are drawn before every other translucent mesh (see [`translucent_draw_rank`]), because they
+/// are the floor that boost/jump pads, chevrons, decals and shadows lie on.
+pub fn is_translucent_road_floor(batch: &DrawBatch) -> bool {
+    let m = &batch.material;
+    let additive = m.dst_blend == 2;
+    let multiply = m.src_blend == 1 && m.dst_blend == 3;
+    m.alpha_blend
+        && m.road_surface
+        && m.sort_bias <= ALPHA_ROAD_MAX_SORT_BIAS
+        && !m.depth_prepass
+        && !m.is_decal
+        && !additive
+        && !multiply
+        && !batch.billboard_mode
+        && !batch.name.starts_with("fx_")
+        && !m.texture_name.as_deref().is_some_and(is_non_road_surface_texture)
+        && is_floor_batch(&batch.vertices, &batch.indices)
+}
+
+/// Draw group of a translucent mesh: translucent road floors first, then projected decals, then
+/// everything else back to front.
+pub fn translucent_draw_rank(alpha_road: bool, is_decal: bool) -> u8 {
+    if alpha_road {
+        0
+    } else if is_decal {
+        1
+    } else {
+        2
+    }
+}
+
+#[cfg(test)]
+mod translucent_floor_tests {
+    use super::*;
+
+    /// northeu_R01 (太空蜿蜒跑道): every boost pad footplate (`부스터존발판`), boost zone (`부스터존`) and
+    /// chevron sits on a translucent road piece with `alphaBias` 6000. The road pieces must be drawn
+    /// before the pads, or the road paints over them (the "disappearing bottom piece").
+    #[test]
+    fn northeu_boost_pads_draw_after_the_translucent_road_under_them() {
+        let dir = kr_rho::default_data_dir();
+        if !dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::vfs::Vfs::open_data_dir(dir).expect("mount data");
+        let bytes = vfs.read("track/northeu_R01/track.1s").expect("northeu_R01 track");
+        let root = kr_rho::parse_reobject(&bytes).expect("parse track");
+        let scene = compile_scene(&root, Mat4::IDENTITY);
+
+        let tex = |b: &DrawBatch| b.material.texture_name.clone().unwrap_or_default();
+        let roads: Vec<&DrawBatch> = scene
+            .batches
+            .iter()
+            .filter(|b| is_translucent_road_floor(b))
+            .collect();
+        for t in ["noi04_road_d", "no_r01_road_k-3"] {
+            assert!(roads.iter().any(|b| tex(b) == t), "{t} must be a translucent road floor");
+        }
+
+        let pads: Vec<&DrawBatch> = scene
+            .batches
+            .iter()
+            .filter(|b| matches!(tex(b).as_str(), "부스터존발판" | "부스터존" | "점프존발판"))
+            .collect();
+        assert!(pads.len() >= 16, "boost/jump pad batches: {}", pads.len());
+        let mut on_translucent_road = 0;
+        for pad in &pads {
+            assert!(
+                !is_translucent_road_floor(pad),
+                "{} ({}) must not be treated as road",
+                pad.name,
+                tex(pad)
+            );
+            let pad_rank = translucent_draw_rank(false, pad.material.is_decal);
+            // Any translucent road piece directly under this pad draws first.
+            let under = roads.iter().any(|r| {
+                let (lo, hi) = r.vertices.iter().fold(
+                    (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+                    |(lo, hi), v| {
+                        let p = Vec3::from_array(v.pos);
+                        (lo.min(p), hi.max(p))
+                    },
+                );
+                let c = pad.center;
+                c.x >= lo.x && c.x <= hi.x && c.y >= lo.y && c.y <= hi.y && c.z >= lo.z - 1.0
+            });
+            if under {
+                on_translucent_road += 1;
+                assert!(translucent_draw_rank(true, false) < pad_rank);
+            }
+        }
+        assert!(on_translucent_road >= 6, "pads on translucent road: {on_translucent_road}");
     }
 }

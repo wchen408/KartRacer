@@ -135,6 +135,9 @@ struct GpuMesh {
     z_write: bool,
     depth_prepass: bool,
     is_decal: bool,
+    /// Translucent drivable road piece (`<road>`-tagged, flat): drawn before every other translucent mesh
+    /// so boost/jump pads, their chevrons, decals and shadows on it are never painted over.
+    alpha_road: bool,
     sort_bias: f32,
     visible: bool,
     local_center: Vec3,
@@ -166,6 +169,7 @@ pub struct SceneGroup {
     pub tint: [f32; 4],
     pub uv_mat: [[f32; 4]; 2],
 }
+
 
 const DRAW_U_BLOCK_BYTES: usize = 4096;
 #[cfg(target_arch = "wasm32")]
@@ -2367,6 +2371,7 @@ impl KrGpu {
                 || multiply
                 || batch.name == "fx_skid_marks"
                 || batch.name.to_ascii_lowercase().contains("shadow"));
+        let alpha_road = transparent && !is_decal && crate::scene::is_translucent_road_floor(batch);
         let pipe_id = if transparent {
             if multiply {
                 3
@@ -2425,6 +2430,7 @@ impl KrGpu {
             z_write: mat.z_write,
             depth_prepass: mat.depth_prepass,
             is_decal,
+            alpha_road,
             sort_bias: mat.sort_bias,
             visible: true,
             local_center: batch.center,
@@ -3106,14 +3112,20 @@ impl KrGpu {
             // Projected surface decals (`ShadowCollection`, skid marks, ground shadows) always
             // render first directly onto opaque rock/road surfaces in deterministic state order
             // so they never pop in front of waterfalls/water/fog or flip order when overlapping.
-            match (ma.is_decal, mb.is_decal) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                (true, true) => (ma.pipe_id, ma.tex_sort_id, a).cmp(&(mb.pipe_id, mb.tex_sort_id, b)),
-                (false, false) => ka
+            // Translucent road pieces draw first: they are the floor. On northeu_R01 the boost pads sit
+            // 0.04-0.35 above nearly opaque `noi04_road_d` / `no_r01_road_k-3` pieces with
+            // `alphaBias` 6000, which otherwise always sorted after the pads (bias 0) and, with no
+            // depth write on translucent meshes, painted over the footplates and chevrons.
+            let rank = |m: &GpuMesh| crate::scene::translucent_draw_rank(m.alpha_road, m.is_decal);
+            match rank(ma).cmp(&rank(mb)) {
+                std::cmp::Ordering::Equal if ma.is_decal => {
+                    (ma.pipe_id, ma.tex_sort_id, a).cmp(&(mb.pipe_id, mb.tex_sort_id, b))
+                }
+                std::cmp::Ordering::Equal => ka
                     .partial_cmp(&kb)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.cmp(&b)),
+                ord => ord,
             }
         });
 
