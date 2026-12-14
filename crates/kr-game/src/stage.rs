@@ -4351,25 +4351,17 @@ impl RaceWorld {
             .unwrap_or((0, 0, false, false))
     }
 
-    /// Screen-space bearing (radians, 0 = straight ahead, +π/2 = right) from the rider to the centre
-    /// of the next arch still to drive through. Used by the mission HUD arrow.
-    ///
-    /// Returns `None` when there is no gate mission or every arch has been dealt with.
-    pub fn next_arch_bearing_rad(&self) -> Option<f32> {
+    /// Centre of the next arch the 3D guide arrow should point at, or `None` when the arrow is off
+    /// (no gate mission, guide limit reached per `disappearArrowIdx`, race over).
+    pub fn guide_arrow_target(&self) -> Option<Vec3> {
         let m = self.mission.as_ref()?;
-        let gate = self.arch_gates.get(m.gate_idx)?;
-        let to = gate.center - self.player.pos;
-        let planar = Vec3::new(to.x, to.y, 0.0);
-        if planar.length_squared() < 1e-4 {
-            return Some(0.0);
+        if m.outcome != MissionOutcome::Active || self.player_finished {
+            return None;
         }
-        let fwd = Vec3::new(self.player.forward.x, self.player.forward.y, 0.0).normalize_or_zero();
-        if fwd.length_squared() < 1e-6 {
-            return Some(0.0);
+        if m.gate_idx >= m.config.arrow_gate_limit as usize {
+            return None;
         }
-        let right = Vec3::new(fwd.y, -fwd.x, 0.0);
-        let d = planar.normalize();
-        Some(d.dot(right).atan2(d.dot(fwd)))
+        self.arch_gates.get(m.gate_idx).map(|g| g.center)
     }
 
     pub fn racer_pos(&self, idx: usize) -> Vec3 {

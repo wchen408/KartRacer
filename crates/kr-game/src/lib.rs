@@ -4911,126 +4911,104 @@ mod tests {
         assert!(!world.player.tire_marks_active, "airborne jump must break tire marks (断胎)");
     }
 
-    /// Regression for the L1 `0x45` 太空蜿蜒跑道 (`northeu_R01`, 2 laps) finish bug: a rider who
-    /// respawned on the final lap past the first sector band had `lap_sector_mask` stuck below
-    /// `0b111`, so crossing the finish line was silently ignored and the mission failed on the
-    /// 156 s timer. Uses `dev_debug_hooks` teleport/respawn to reproduce and verify the pass.
+    /// `0x45` 太空蜿蜒跑道 (`northeu_R01`): the track is a single lap ending at its `final="end"` portal
+    /// (both recorded ghosts finish there in one lap, ~143 s best). The exam used to ask for 2 laps, so
+    /// crossing the finish line did nothing and the 156 s timer ran out. Driving the course once from
+    /// the start line, including a respawn on the way, must finish the race and pass the exam.
     #[test]
-    fn northeu_l1_exam_finishes_after_lap2_respawn() {
+    fn northeu_l1_exam_finishes_on_one_lap() {
         if !data_dir().join("aaa.pk").exists() {
             return;
         }
         let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
         let catalog = LicenseCatalog::load(&vfs);
-        let mcfg = catalog
-            .get("0x45")
-            .expect("L1 exam 0x45")
-            .to_mission_config();
+        let mcfg = catalog.get("0x45").expect("L1 exam 0x45").to_mission_config();
         assert_eq!(mcfg.track_id, "northeu_R01");
-        assert_eq!(mcfg.laps, 2, "太空蜿蜒 L1 exam must be a 2-lap race");
+        let track_laps = TrackCatalog::load(&vfs).get("northeu_R01").unwrap().laps;
+        assert_eq!(mcfg.laps, track_laps, "太空蜿蜒 is a one-lap course");
 
-        let spawn = || {
-            RaceWorld::from_vfs(
-                &vfs,
-                RaceConfig {
-                    track_id: mcfg.track_id.clone(),
-                    mode: GameMode::SpeedIndi,
-                    speed_type: mcfg.speed_type,
-                    kart_id: 0,
-                    laps_override: Some(mcfg.laps),
-                    skip_countdown: true,
-                    mission: Some(mcfg.clone()),
-                    ..Default::default()
-                },
-            )
-            .expect("spawn northeu_R01 L1 exam")
-        };
+        let mut w = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: mcfg.track_id.clone(),
+                mode: GameMode::SpeedIndi,
+                speed_type: mcfg.speed_type,
+                kart_id: 0,
+                laps_override: Some(mcfg.laps),
+                skip_countdown: true,
+                mission: Some(mcfg.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("spawn northeu_R01 L1 exam");
+        assert_eq!(w.course.total_laps, 1);
+        let final_sec = w.debug_final_portal_section().expect("final=\"end\" portal");
 
-        // Case A: on the final lap, after a respawn left the sector mask degraded, the rider
-        // approaches and crosses the finish portal. This must register as finished + PASSED.
-        let mut w = spawn();
-        assert_eq!(w.course.total_laps, 2);
-        let final_sec = w
-            .debug_final_portal_section()
-            .expect("northeu_R01 must have a final=\"end\" portal");
-
-        // Put the rider on lap 2, ~140 m before the finish portal (i.e. past every sector band,
-        // exactly where a late-lap respawn drops you), with the mask wiped as the old respawn did.
-        let (approach_sec, approach_s) = w.course.step_backward_no_wrap(final_sec, 0.0, 140.0);
-        assert!(w.debug_teleport_to_section(approach_sec, approach_s, 0.0, 0));
-        w.player_progress.lap = 2;
-        w.player_progress.highest_lap_reached = 2;
-        w.player_progress.has_left_start = true;
-        w.player_progress.lap_sector_mask = 0;
-        w.drain_events();
-
-        // Now the respawn hook runs (as it would if the rider fell): it must credit the bands
-        // already behind the recovery point instead of leaving the mask stuck at 0.
-        w.respawn_player();
-        let mask_after_respawn = w.debug_sector_mask();
-        assert_eq!(
-            mask_after_respawn, 0b111,
-            "respawning past the finish approach on the final lap must credit every sector"
-        );
-        w.drain_events();
-
-        // Walk the kart across the final portal in 2 m segments, exactly like the fixed-step sim.
-        let (portal_pos, portal_dir) = w.course.sample_section_at(final_sec, 0.0);
-        let fwd = glam::Vec3::new(portal_dir.x, portal_dir.y, 0.0).normalize_or_zero();
-        let mut from = w.player.pos;
-        let mut crossed = false;
-        for _ in 0..160 {
-            let to = from + fwd * 2.0;
-            if w.debug_drive_segment(from, to) {
-                crossed = true;
+        // Drive the centreline from the start line, respawning once halfway.
+        let mut sec = w.course.start_section;
+        let mut s = 0.5f32;
+        let (mut prev, _) = w.course.sample_section_at(sec, s);
+        let mut finished = false;
+        let mut respawned = false;
+        for _ in 0..20_000 {
+            s += 2.0;
+            while s > w.course.sections[sec].length {
+                s -= w.course.sections[sec].length;
+                sec = w.course.sections[sec].nexts[0];
+            }
+            let (p, _) = w.course.sample_section_at(sec, s);
+            if w.debug_drive_segment(prev, p) {
+                finished = true;
                 break;
             }
-            from = to;
-            if (portal_pos - from).dot(fwd) < -25.0 {
-                break;
+            prev = p;
+            if !respawned && sec == final_sec / 2 {
+                w.respawn_player();
+                prev = w.player.pos;
+                respawned = true;
             }
         }
-        assert!(crossed, "the rider must cross the finish portal on lap 2");
+        assert!(respawned);
+        assert!(finished, "crossing the finish portal on lap 1 must finish the race");
+        assert_eq!(w.player_progress.section_id, final_sec);
 
-        // Let the real mission step evaluate pass/fail from the finished state.
         w.player_finished = true;
-        w.player_finish_ms = Some(90_000);
+        w.player_finish_ms = Some(140_000);
         w.step(20, KartInput::default(), false, false);
-        let outcome = w.mission.as_ref().map(|m| m.outcome.clone());
-        assert!(
-            w.player_progress.lap > 2 || w.player_finished,
-            "finish crossing must advance past the final lap"
-        );
         assert_eq!(
-            outcome,
+            w.mission.as_ref().map(|m| m.outcome.clone()),
             Some(MissionOutcome::Passed),
-            "L1 0x45 must PASS when the rider crosses on time"
-        );
-
-        // Case B: the respawn hook re-credits sector bands behind the recovery point.
-        let mut w2 = spawn();
-        let mid = w2.course.sections.len() / 2;
-        let last = w2.course.sections.len().saturating_sub(1);
-        assert!(w2.debug_teleport_to_section(mid, 0.0, 120.0, 0));
-        w2.player_progress.lap = 2;
-        w2.player_progress.has_left_start = true;
-        w2.player_progress.lap_sector_mask = 0b001; // only the first band seen
-        w2.player_progress.section_id = last;
-        let before = w2.player_progress.lap_sector_mask;
-        w2.respawn_player();
-        assert!(
-            w2.player_progress.lap_sector_mask & before == before,
-            "respawn must never clear sector bands already earned"
-        );
-        assert_eq!(
-            w2.player_progress.lap_sector_mask, 0b111,
-            "respawning well past every band must credit all three sectors"
+            "L1 0x45 must PASS when the rider crosses the finish line on time"
         );
     }
 
-    /// `0x44` 连续过弯练习 (`ice_C001`): the six checkered arches are read from the track geometry and
-    /// must be driven through in order. Driving the course through every arch passes; going around
-    /// one arch, or jumping past the arches, fails at the finish line even on time.
+    /// No license exam may ask for more laps than its track has (the `0x45` bug).
+    #[test]
+    fn license_exam_laps_never_exceed_track_laps() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let tracks = TrackCatalog::load(&vfs);
+        let exams = LicenseCatalog::load(&vfs);
+        for exam in (1..=6).flat_map(|t| exams.exams_for_tier(t)) {
+            if let Some(meta) = tracks.get(&exam.track_id) {
+                assert!(
+                    exam.laps <= meta.laps,
+                    "{} on {} asks for {} laps but the track has {}",
+                    exam.id,
+                    exam.track_id,
+                    exam.laps,
+                    meta.laps
+                );
+            }
+        }
+    }
+
+    /// `0x44` 连续过弯练习 (`ice_C001`): the 15 arches (9 downhill slalom gates + 6 checkered banner arches
+    /// in the curves) are read from the track geometry and must be driven through in order. Driving
+    /// the course through every arch passes; going around one arch, or jumping past the arches, fails
+    /// at the finish line even on time. The guide arrow points at the next arch for the first 10.
     #[test]
     fn ice_c001_l1_exam_requires_all_arches_in_order() {
         if !data_dir().join("aaa.pk").exists() {
@@ -5040,7 +5018,8 @@ mod tests {
         let catalog = LicenseCatalog::load(&vfs);
         let exam = catalog.get("0x44").expect("L1 exam 0x44");
         assert_eq!(exam.track_id, "ice_C001");
-        assert_eq!(exam.gate_count, 6, "0x44 has six arches");
+        assert_eq!(exam.gate_count, 15, "0x44 has 15 arches");
+        assert_eq!(exam.arrow_gate_limit, 10, "challenge.xml disappearArrowIdx='10'");
         assert!(
             exam.gate_progress.is_empty(),
             "arch positions must come from the track, not hand-written fractions"
@@ -5064,20 +5043,24 @@ mod tests {
             .expect("spawn ice_C001 L1 exam")
         };
 
-        // The arches found in the track: six, ordered, each straddling the course centreline.
+        // The arches found in the track: 15, ordered, each straddling the course centreline.
         let w = spawn();
         let loop_len = w.course.primary_loop_length;
-        assert_eq!(w.arch_gates.len(), 6, "six arches in ice_C001: {:?}", w.arch_gates);
+        assert_eq!(w.arch_gates.len(), 15, "15 arches in ice_C001: {:?}", w.arch_gates);
         let fracs: Vec<f32> = w.arch_gates.iter().map(|g| g.dist_m / loop_len).collect();
         for pair in fracs.windows(2) {
             assert!(pair[0] < pair[1], "arches ordered along the course: {fracs:?}");
         }
-        for (got, want) in fracs.iter().zip([0.559f32, 0.595, 0.639, 0.724, 0.793, 0.896]) {
+        let want_fracs = [
+            0.049f32, 0.084, 0.113, 0.177, 0.221, 0.264, 0.339, 0.388, 0.519, // downhill slalom
+            0.558, 0.595, 0.639, 0.725, 0.793, 0.896, // checkered banner arches
+        ];
+        for (got, want) in fracs.iter().zip(want_fracs) {
             assert!((got - want).abs() < 0.01, "arch fractions {fracs:?}");
         }
         for g in &w.arch_gates {
             let span = (g.b - g.a).truncate().length();
-            assert!((25.0..=100.0).contains(&span), "arch span {span}");
+            assert!((12.0..=100.0).contains(&span), "arch span {span}");
         }
         assert_eq!(
             w.mission.as_ref().unwrap().gate_thresholds_m,
@@ -5119,15 +5102,33 @@ mod tests {
             w.mission.as_ref().unwrap().outcome.clone()
         };
 
-        // A) Driving the course through every arch passes.
+        // A) Driving the course through every arch passes; the guide arrow follows the next arch
+        //    for the first 10 and then disappears.
         let mut ok = spawn();
+        assert_eq!(ok.guide_arrow_target(), Some(ok.arch_gates[0].center));
         let pts = path(&ok, &|_| 0.0);
-        drive(&mut ok, &pts);
+        let mut arrow_seen = Vec::new();
+        for pair in pts.windows(2) {
+            ok.debug_drive_segment(pair[0], pair[1]);
+            ok.step(20, KartInput::default(), false, false);
+            ok.drain_events();
+            let idx = ok.debug_gate_state().0;
+            if arrow_seen.len() <= idx {
+                arrow_seen.push(ok.guide_arrow_target());
+            }
+        }
+        for (i, t) in arrow_seen.iter().enumerate() {
+            if i < 10 {
+                assert_eq!(*t, Some(ok.arch_gates[i].center), "arrow points at arch {}", i + 1);
+            } else {
+                assert_eq!(*t, None, "arrow gone from arch {} on (disappearArrowIdx)", i + 1);
+            }
+        }
         let (idx, total, cleared, missed) = ok.debug_gate_state();
-        assert_eq!((idx, total, cleared, missed), (6, 6, true, false), "all arches driven through");
+        assert_eq!((idx, total, cleared, missed), (15, 15, true, false), "all arches driven through");
         assert_eq!(finish(&mut ok), MissionOutcome::Passed);
 
-        // B) Going around the third arch (outside its posts) misses it and fails at the finish.
+        // B) Going around the third arch (a downhill slalom gate) misses it and fails at the finish.
         let mut around = spawn();
         let g3 = around.arch_gates[2];
         let half = (g3.b - g3.a).truncate().length() * 0.5;
@@ -5135,7 +5136,7 @@ mod tests {
         drive(&mut around, &pts);
         let m = around.mission.as_ref().unwrap();
         assert!(m.gate_missed, "driving around arch 3 must mark it missed");
-        assert_eq!(m.gates_passed(), 5);
+        assert_eq!(m.gates_passed(), 14);
         assert!(!m.gates_cleared);
         assert!(matches!(finish(&mut around), MissionOutcome::Failed(_)));
 

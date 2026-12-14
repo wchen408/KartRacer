@@ -3745,31 +3745,6 @@ fn append_mission_hud_quads(
         title.as_str(),
         [1.0, 0.92, 0.42, 1.0],
     );
-    // Next-arch bearing arrow: a small chevron ringed around the player that rotates toward the
-    // centre of the next arch still to drive through (positions read from the track geometry).
-    if world.mission.as_ref().is_some_and(|m| m.has_gates() && !m.gates_cleared) {
-        if let Some(bearing) = world.next_arch_bearing_rad() {
-            let pulse = 0.80 + 0.20 * (world.now_ms as f32 * 0.006).sin().abs();
-            let cx = vw * 0.5;
-            let cy = vh * 0.62;
-            let ring_r = (vh * 0.085).clamp(46.0, 110.0);
-            let az = 24.0 * s;
-            // Direction on screen: +X right, -Y forward/up.
-            let (sa, ca) = bearing.sin_cos();
-            let ax = cx + ring_r * sa;
-            let ay = cy - ring_r * ca;
-            let tip = UiQuad::rect(ax - az * 0.5, ay - az * 0.5, az, az, [1.0, 0.86, 0.24, pulse]);
-            q.push(tip);
-            // Faint halo to keep it readable over snow.
-            q.push(UiQuad::rect(
-                ax - az * 0.95,
-                ay - az * 0.95,
-                az * 1.9,
-                az * 1.9,
-                [1.0, 0.86, 0.24, 0.10 * pulse],
-            ));
-        }
-    }
     if !obj.as_str().is_empty() {
         draw_hd_text(
             q,

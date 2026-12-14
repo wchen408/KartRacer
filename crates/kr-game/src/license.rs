@@ -140,6 +140,9 @@ pub struct LicenseExamSpec {
     pub gate_progress: Vec<f32>,
     /// Number of arches the rider must pass in order (`mission_count`); `0` = no gate check.
     pub gate_count: u8,
+    /// The guide arrow points at the next arch only while fewer than this many arches have been
+    /// dealt with (`challenge.xml` `disappearArrowIdx`); `0` = no guide arrow.
+    pub arrow_gate_limit: u8,
     pub rivals: Vec<LicenseRivalTemplate>,
     pub practice_rules: PracticeKartRules,
 }
@@ -256,6 +259,7 @@ impl LicenseExamSpec {
             checkpoint_bonuses_ms: Vec::new(),
             gate_progress: self.gate_progress.clone(),
             gate_count: self.gate_count,
+            arrow_gate_limit: self.arrow_gate_limit,
             max_collisions: 0,
             distance_m: 30.0,
             start_offset_ms: 0,
@@ -749,6 +753,7 @@ fn parse_licenses_json(root: &JsonValue, loc: &LocaleTable) -> LicenseCatalog {
                     .map(|v| v.as_f32_vec())
                     .unwrap_or_default(),
                 gate_count: ev.get_u8("gateCount").unwrap_or(0),
+                arrow_gate_limit: ev.get_u8("disappearArrowIdx").unwrap_or(0),
                 rivals,
                 practice_rules: practice_rules.clone(),
             });

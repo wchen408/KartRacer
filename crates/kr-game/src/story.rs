@@ -847,6 +847,7 @@ fn parse_step_json(
             .map(JsonValue::as_f32_vec)
             .unwrap_or_default(),
         gate_count: m.get_u8("gateCount").unwrap_or(0),
+        arrow_gate_limit: m.get_u8("disappearArrowIdx").unwrap_or(0),
         max_collisions: m.get_u32("maxCollisions").unwrap_or(0),
         distance_m: m.get_f32("distanceM").unwrap_or(25.0),
         start_offset_ms: m.get_i32("startOffsetMs").unwrap_or(0),

@@ -139,6 +139,9 @@ pub struct MissionConfig {
     pub gate_progress: Vec<f32>,
     /// Number of arches the rider must drive through, in order. `0` = no gate requirement.
     pub gate_count: u8,
+    /// The 3D guide arrow points at the next arch while fewer than this many arches have been
+    /// dealt with (`challenge.xml` `disappearArrowIdx`); `0` = no guide arrow.
+    pub arrow_gate_limit: u8,
     /// Maximum allowed wall collisions for `Delivery` (`0` = no collision cap unless Delivery).
     pub max_collisions: u32,
     /// Chase/escape gap threshold in meters (`Tracing` / `Escape`).
@@ -186,6 +189,7 @@ impl Default for MissionConfig {
             checkpoint_bonuses_ms: Vec::new(),
             gate_progress: Vec::new(),
             gate_count: 0,
+            arrow_gate_limit: 0,
             max_collisions: 0,
             distance_m: 25.0,
             start_offset_ms: 0,
@@ -272,6 +276,7 @@ impl MissionConfig {
         }
         s.push_str("],");
         let _ = write!(s, "\"gateCount\":{},", self.gate_count);
+        let _ = write!(s, "\"arrowGateLimit\":{},", self.arrow_gate_limit);
         let _ = write!(
             s,
             "\"maxCollisions\":{},\"distanceM\":{:.1},\"startOffsetMs\":{},",
@@ -358,6 +363,7 @@ impl MissionConfig {
             checkpoint_bonuses_ms: json_u32_array(json, "checkpointBonusesMs"),
             gate_progress: parse_json_f32_array(json, "gateProgress"),
             gate_count: json_i64(json, "gateCount").unwrap_or(0).clamp(0, 255) as u8,
+            arrow_gate_limit: json_i64(json, "arrowGateLimit").unwrap_or(0).clamp(0, 255) as u8,
             max_collisions: json_i64(json, "maxCollisions").unwrap_or(0).max(0) as u32,
             distance_m: parse_json_f32(json, "distanceM").unwrap_or(25.0),
             start_offset_ms: json_i64(json, "startOffsetMs").unwrap_or(0) as i32,

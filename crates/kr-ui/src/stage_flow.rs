@@ -259,6 +259,11 @@ fn level_rot_from_forward(fwd: Vec3) -> Mat3 {
 }
 
 /// Maximum discrete press/release transitions buffered per frame (`0x5aa680` DirectInput FIFO = 32).
+/// Guide arrow placement over the player kart (world units) and size relative to the shipped model.
+const GUIDE_ARROW_LIFT: f32 = 3.2;
+const GUIDE_ARROW_AHEAD: f32 = 1.5;
+const GUIDE_ARROW_SCALE: f32 = 0.8;
+
 const MAX_KEY_EVENTS: usize = 32;
 
 #[derive(Debug, Clone, Copy)]
@@ -708,6 +713,9 @@ pub struct KartRiderSession {
     /// 3D Red Flag & Scoring Zone beacon (`item/teamFlag/{RedFlag,zoneFlag}.1s`) for `0x26`.
     pub flag_group: Option<usize>,
     pub flag_zone_group: Option<usize>,
+    /// Original 3D guide arrow (`stage/challengeL1/arrow.1s`) that floats over the kart and points at
+    /// the next check-point arch (`0x44` `arrow='true'`), with the model's local centre.
+    pub guide_arrow_group: Option<(usize, Vec3)>,
     /// Per-AI native target dummy 3D model group + Z lift (`stage/challengeItem/{target2,target,iron,scaver,brodi}.1s`).
     pub target_dummy_groups: Vec<Option<(usize, f32)>>,
     pub kart_z_lifts: Vec<f32>,
@@ -1036,6 +1044,7 @@ impl KartRiderSession {
             cube_is_native_1s: false,
             flag_group: None,
             flag_zone_group: None,
+            guide_arrow_group: None,
             target_dummy_groups: Vec::new(),
             kart_z_lifts: Vec::new(),
             skid_mark_group: None,
@@ -1161,6 +1170,7 @@ impl KartRiderSession {
         self.item_fx = ItemFxPools::default();
         self.flag_group = None;
         self.flag_zone_group = None;
+        self.guide_arrow_group = None;
         self.target_dummy_groups.clear();
         self.skid_mark_group = None;
         self.drift_smoke_group = None;
@@ -1510,6 +1520,7 @@ impl KartRiderSession {
             for extra_pack in [
                 "stage_challengeItem.rho",
                 "stage_challengeFlag.rho",
+                "stage_challengeL1.rho",
             ] {
                 for arch in &self.vfs.manifest().archives {
                     if arch.file_name.eq_ignore_ascii_case(extra_pack)
@@ -2796,6 +2807,30 @@ impl KartRiderSession {
             }
         }
 
+        // Original 3D guide arrow for ordered check-point arches (`0x44`, `stage/challengeL1/arrow.1s`).
+        let mut guide_arrow_group = None;
+        if self
+            .world
+            .mission
+            .as_ref()
+            .is_some_and(|m| m.config.arrow_gate_limit > 0)
+            && !self.world.arch_gates.is_empty()
+        {
+            if let Some((sc, _)) = load_vfs_1s_prop(&self.vfs, "stage/challengeL1/arrow.1s") {
+                let centre = (sc.bounds_min + sc.bounds_max) * 0.5;
+                guide_arrow_group = Some((owned_scenes.len(), centre));
+                owned_scenes.push((
+                    sc,
+                    None,
+                    None,
+                    vec![
+                        "KartRider/stage/challengeL1".to_string(),
+                        "stage/challengeL1".to_string(),
+                    ],
+                ));
+            }
+        }
+
         // Authentic native 3D target dummies (`stage/challengeItem/{target2,target,iron,scaver,brodi}.1s`)
         // for stationary Driver License item exam targets (`0x04`, `0x11`, `0x14`, `0x16`, `0x17`, `0x31`)!
         let mut target_dummy_groups: Vec<Option<(usize, f32)>> =
@@ -2971,6 +3006,7 @@ impl KartRiderSession {
         self.cube_is_native_1s = cube_is_native_1s;
         self.flag_group = flag_group;
         self.flag_zone_group = flag_zone_group;
+        self.guide_arrow_group = guide_arrow_group;
         for slot in &self.missile_slots {
             slot.set_visible(&mut self.gpu_scene, false);
         }
@@ -3485,6 +3521,7 @@ impl KartRiderSession {
             cube_is_native_1s,
             flag_group,
             flag_zone_group,
+            guide_arrow_group,
             ref target_dummy_groups,
             ref mut camera,
             ref mut cam_initialized,
@@ -4322,6 +4359,29 @@ impl KartRiderSession {
         }
         for slot in &mut item_fx.wf_missile_slots[wf_m_slot..] {
             slot.set_visible(gpu_scene, false);
+        }
+
+        // 3d) Original 3D guide arrow floating over the kart, pointing at the next arch to drive
+        //     through (`0x44` `arrow='true'`; hidden from `disappearArrowIdx` on).
+        if let Some((agrp, centre)) = guide_arrow_group {
+            match world.guide_arrow_target() {
+                Some(target) => {
+                    gpu_scene.set_group_visible(agrp, true);
+                    let to = target - p_pose.pos;
+                    let fwd = p_pose.forward;
+                    let dir = if to.truncate().length_squared() > 1e-3 { to } else { fwd };
+                    // The model's tip points along its local +Y.
+                    let yaw = (-dir.x).atan2(dir.y);
+                    let bob = 0.15 * (t_sec * 3.0).sin();
+                    let m = Mat4::from_translation(
+                        p_pose.pos + Vec3::Z * (GUIDE_ARROW_LIFT + bob) + fwd * GUIDE_ARROW_AHEAD,
+                    ) * Mat4::from_rotation_z(yaw)
+                        * Mat4::from_scale(Vec3::splat(GUIDE_ARROW_SCALE))
+                        * Mat4::from_translation(-centre);
+                    gpu_scene.set_group_transform(queue, agrp, m);
+                }
+                None => gpu_scene.set_group_visible(agrp, false),
+            }
         }
 
         // 3e) 3D Flag & Scoring Zone Beacon (`0x26` `village_C113`, `item/teamFlag/{RedFlag,zoneFlag}.1s`)

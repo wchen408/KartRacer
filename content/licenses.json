@@ -2176,7 +2176,8 @@
       "missionKind": "checkpoint",
       "specialDrill": "",
       "targetHitsNeeded": 0,
-      "gateCount": 6,
+      "gateCount": 15,
+      "disappearArrowIdx": 10,
       "rivals": []
     },
     {
@@ -2194,7 +2195,7 @@
       "rewardLabelKey": "license.exam.0x45.rewardLabel",
       "requireExamId": "0x44",
       "trackId": "northeu_R01",
-      "laps": 2,
+      "laps": 1,
       "gameType": "speed",
       "timeLimitMs": 156000,
       "itemSlotCnt": 2,

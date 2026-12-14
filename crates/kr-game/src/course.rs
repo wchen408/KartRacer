@@ -3012,9 +3012,17 @@ fn segments_intersect_2d(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> bool {
 /// `ad14` / `ad16` banners hung between `stick02` posts).
 const ARCH_POST_TEXTURE: &str = "stick02";
 const ARCH_BANNER_TEXTURES: [&str; 2] = ["ad14", "ad16"];
-/// Plausible span between an arch's posts (world units); rejects large `stick02` fence props.
-const ARCH_MIN_SPAN: f32 = 25.0;
+/// Plausible span between an arch's two posts (world units): the downhill slalom gates are ~22 apart,
+/// the checkered banner arches in the curves ~45-55.
+const ARCH_MIN_SPAN: f32 = 12.0;
 const ARCH_MAX_SPAN: f32 = 100.0;
+/// The two posts of one arch sit at almost the same distance along the course.
+const ARCH_MAX_POST_DIST_DELTA: f32 = 25.0;
+/// Vertices closer than this (planar) belong to the same post.
+const ARCH_POST_CLUSTER_RADIUS: f32 = 6.0;
+/// A post is a tall thin pole: ignore flat or wide clusters (banner cloth, ropes).
+const ARCH_POST_MIN_HEIGHT: f32 = 8.0;
+const ARCH_POST_MAX_WIDTH: f32 = 12.0;
 /// An arch must stand over the course: its centre within this planar distance of the centreline.
 const ARCH_MAX_CENTERLINE_DIST: f32 = 30.0;
 
@@ -3035,53 +3043,63 @@ impl CourseGraph {
         }
 
         let mut gates = Vec::new();
-        for (tex, posts) in groups.values() {
+        for (tex, verts) in groups.values() {
             let is_arch = tex.contains(ARCH_POST_TEXTURE)
                 && ARCH_BANNER_TEXTURES.iter().any(|t| tex.contains(*t));
-            if !is_arch || posts.len() < 2 {
+            if !is_arch || verts.len() < 2 {
                 continue;
             }
-            // Principal planar axis of the post geometry = the line across the road.
-            let n = posts.len() as f32;
-            let mean = posts.iter().fold(Vec3::ZERO, |acc, p| acc + *p) / n;
-            let (mut sxx, mut sxy, mut syy) = (0.0f32, 0.0f32, 0.0f32);
-            for p in posts {
-                let (dx, dy) = (p.x - mean.x, p.y - mean.y);
-                sxx += dx * dx;
-                sxy += dx * dy;
-                syy += dy * dy;
+            // One object can hold many arches in a single merged mesh (the downhill `p02` slalom
+            // gates are 9 arches in one mesh), so split the post geometry into individual posts by
+            // planar proximity, then pair posts that stand across the course from each other.
+            let posts = cluster_posts(verts);
+            let mut used = vec![false; posts.len()];
+            let projected: Vec<Option<(f32, f32, Vec3)>> =
+                posts.iter().map(|p| self.project_to_course(*p)).collect();
+            for i in 0..posts.len() {
+                if used[i] {
+                    continue;
+                }
+                let Some((di, _, _)) = projected[i] else {
+                    continue;
+                };
+                let mut best: Option<(usize, f32)> = None;
+                for j in 0..posts.len() {
+                    if j == i || used[j] {
+                        continue;
+                    }
+                    let Some((dj, _, _)) = projected[j] else {
+                        continue;
+                    };
+                    let span = (posts[j] - posts[i]).truncate().length();
+                    if !(ARCH_MIN_SPAN..=ARCH_MAX_SPAN).contains(&span) || (dj - di).abs() > ARCH_MAX_POST_DIST_DELTA {
+                        continue;
+                    }
+                    if best.is_none_or(|b| span < b.1) {
+                        best = Some((j, span));
+                    }
+                }
+                let Some((j, _)) = best else {
+                    continue;
+                };
+                let (a, b) = (posts[i], posts[j]);
+                let center = (a + b) * 0.5;
+                let Some((dist_m, planar_dist, forward)) = self.project_to_course(center) else {
+                    continue;
+                };
+                if planar_dist > ARCH_MAX_CENTERLINE_DIST {
+                    continue;
+                }
+                used[i] = true;
+                used[j] = true;
+                gates.push(ArchGate {
+                    a,
+                    b,
+                    center,
+                    forward,
+                    dist_m,
+                });
             }
-            let angle = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-            let axis = Vec3::new(angle.cos(), angle.sin(), 0.0);
-            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-            let mut z_min = f32::MAX;
-            for p in posts {
-                let t = (*p - mean).dot(axis);
-                lo = lo.min(t);
-                hi = hi.max(t);
-                z_min = z_min.min(p.z);
-            }
-            let span = hi - lo;
-            if !(ARCH_MIN_SPAN..=ARCH_MAX_SPAN).contains(&span) {
-                continue;
-            }
-            let ground = Vec3::new(mean.x, mean.y, z_min);
-            let a = ground + axis * lo;
-            let b = ground + axis * hi;
-            let center = (a + b) * 0.5;
-            let Some((dist_m, planar_dist, forward)) = self.project_to_course(center) else {
-                continue;
-            };
-            if planar_dist > ARCH_MAX_CENTERLINE_DIST {
-                continue;
-            }
-            gates.push(ArchGate {
-                a,
-                b,
-                center,
-                forward,
-                dist_m,
-            });
         }
         gates.sort_by(|x, y| x.dist_m.total_cmp(&y.dist_m));
         gates
@@ -3141,6 +3159,44 @@ impl CourseGraph {
         }
         best
     }
+}
+
+/// Splits post vertices into individual posts (planar single-link clustering) and returns each tall,
+/// thin post's ground point.
+fn cluster_posts(verts: &[Vec3]) -> Vec<Vec3> {
+    let mut clusters: Vec<Vec<Vec3>> = Vec::new();
+    for v in verts {
+        let near = |c: &Vec<Vec3>| {
+            c.iter()
+                .any(|q| (q.truncate() - v.truncate()).length() < ARCH_POST_CLUSTER_RADIUS)
+        };
+        let hits: Vec<usize> = clusters
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| near(c))
+            .map(|(i, _)| i)
+            .collect();
+        match hits.split_first() {
+            None => clusters.push(vec![*v]),
+            Some((&first, rest)) => {
+                clusters[first].push(*v);
+                for &h in rest.iter().rev() {
+                    let merged = clusters.remove(h);
+                    clusters[first].extend(merged);
+                }
+            }
+        }
+    }
+    clusters
+        .iter()
+        .filter_map(|c| {
+            let lo = c.iter().fold(Vec3::splat(f32::MAX), |a, v| a.min(*v));
+            let hi = c.iter().fold(Vec3::splat(f32::MIN), |a, v| a.max(*v));
+            let size = hi - lo;
+            (size.z >= ARCH_POST_MIN_HEIGHT && size.x.max(size.y) <= ARCH_POST_MAX_WIDTH)
+                .then(|| Vec3::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, lo.z))
+        })
+        .collect()
 }
 
 fn base_object_name(name: &str) -> &str {
