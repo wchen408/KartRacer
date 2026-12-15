@@ -25,7 +25,11 @@ use kr_render::camera::{
 };
 use kr_render::renderer::KrGpu;
 use kr_rho::Vfs;
-use kr_ui::display_clock::{DisplayClock, SubstepAccumulator};
+#[cfg(target_os = "macos")]
+use kr_ui::display_clock::DrawableWaitEvent;
+use kr_ui::display_clock::{
+    DisplayClock, DrawableWait, FrameDivider, RefreshGovernor, SubstepAccumulator,
+};
 use kr_ui::menu_ui::{MenuAction, MenuScreen, RoomModal};
 use kr_ui::native_online::{
     DEFAULT_SERVER_URL, NativeOnlineClient, OnlineCmd, OnlineEvent, SavedSession,
@@ -304,6 +308,7 @@ mod macos_display_link {
             self.pending.store(false, Ordering::Release);
         }
 
+
         /// Returns current monotonic time in milliseconds in the exact same `t0_mach` epoch as
         /// `AppEvent::VSync::host_time_ms` (used for expose/resize fallback redraws).
         pub fn now_ms(&self) -> f64 {
@@ -312,7 +317,19 @@ mod macos_display_link {
             ns as f64 / 1_000_000.0
         }
 
+        /// CGDirectDisplayID the link currently follows (`0` = default/all active displays).
+        pub fn display_id(&self) -> u32 {
+            self.current_display_id
+        }
+
+        /// CGDirectDisplayID of the screen the window is on right now.
+        pub fn window_display(window: &Window) -> Option<u32> {
+            window_display_id(window)
+        }
+
         /// Re-binds the `CVDisplayLink` oscillator whenever the window moves onto a different monitor.
+        /// Two 60 Hz panels are not phase-locked: driving frames from the wrong panel's vblank makes
+        /// `nextDrawable` wait for the other panel (measured 8..15 ms of added input latency).
         pub fn sync_screen(&mut self, window: &Window) -> bool {
             if let Some(did) = window_display_id(window) {
                 if did != self.current_display_id {
@@ -665,7 +682,25 @@ struct BenchRecorder {
     present_us: Vec<u64>,
     poll_us: Vec<u64>,
     zero_dt_frames: u32,
+    /// Display refreshes spanned by each rendered frame (1 = perfect cadence at the target).
+    refresh_spans: Vec<u32>,
+    /// Refreshes each frame was supposed to span (the cap's whole-refresh divisor).
+    expected_span: u32,
+    /// Frame deltas recorded while the player kart was yawing faster than `TURN_YAW_DPS`.
+    turn_deltas_us: Vec<u64>,
+    /// Refresh spans recorded during those sharp-turn frames.
+    turn_spans: Vec<u32>,
+    /// Keyboard event arrival -> the frame that sampled it (input latency inside the app).
+    key_to_sample_us: Vec<u64>,
+    /// Keyboard event arrival -> `queue.present()` returned for that frame.
+    key_to_present_us: Vec<u64>,
+    period_ms: f64,
+    gov_switches: u32,
+    queue_drains: u32,
 }
+
+/// Yaw rate above which a frame counts as a "sharp turn" for the pacing report.
+const TURN_YAW_DPS: f32 = 90.0;
 
 impl BenchRecorder {
     fn new(target_frames: u32) -> Self {
@@ -681,6 +716,15 @@ impl BenchRecorder {
             present_us: Vec::with_capacity(cap),
             poll_us: Vec::with_capacity(cap),
             zero_dt_frames: 0,
+            refresh_spans: Vec::with_capacity(cap),
+            expected_span: 1,
+            turn_deltas_us: Vec::new(),
+            turn_spans: Vec::new(),
+            key_to_sample_us: Vec::new(),
+            key_to_present_us: Vec::new(),
+            period_ms: 0.0,
+            gov_switches: 0,
+            queue_drains: 0,
         }
     }
 
@@ -751,7 +795,118 @@ impl BenchRecorder {
             pct(&mut self.poll_us, 0.95),
             self.poll_us.last().copied().unwrap_or(0)
         );
+        // Pacing quality: how many display refreshes each rendered frame actually spanned.
+        let exp = self.expected_span.max(1);
+        let span_hist = |spans: &[u32]| -> (usize, usize, usize) {
+            let on = spans.iter().filter(|&&r| r == exp).count();
+            let late = spans.iter().filter(|&&r| r > exp).count();
+            let early = spans.iter().filter(|&&r| r > 0 && r < exp).count();
+            (on, late, early)
+        };
+        let (on, late, early) = span_hist(&self.refresh_spans);
+        let hz = if self.period_ms > 0.0 { 1000.0 / self.period_ms } else { 0.0 };
+        println!(
+            "  vsync   : display={hz:.2}Hz target_span={exp} on_cadence={on} late(missed vblank)={late} early={early} of {}",
+            self.refresh_spans.len()
+        );
+        if self.gov_switches > 0 || self.queue_drains > 0 {
+            println!(
+                "  governor: auto half-rate switches={} stale-queue drains={}",
+                self.gov_switches, self.queue_drains
+            );
+        }
+        let tn = self.turn_deltas_us.len();
+        let (ton, tlate, _) = span_hist(&self.turn_spans);
+        println!(
+            "  turns   : frames(|yaw|>{TURN_YAW_DPS:.0}deg/s)={tn} on_cadence={ton} late={tlate} delta_us p50={} p95={} max={}",
+            pct(&mut self.turn_deltas_us, 0.50),
+            pct(&mut self.turn_deltas_us, 0.95),
+            self.turn_deltas_us.last().copied().unwrap_or(0)
+        );
+        if !self.key_to_sample_us.is_empty() {
+            println!(
+                "  input   : keys={} key->sample_us p50={} p95={} max={} key->present_us p50={} p95={} max={}",
+                self.key_to_sample_us.len(),
+                pct(&mut self.key_to_sample_us, 0.50),
+                pct(&mut self.key_to_sample_us, 0.95),
+                self.key_to_sample_us.last().copied().unwrap_or(0),
+                pct(&mut self.key_to_present_us, 0.50),
+                pct(&mut self.key_to_present_us, 0.95),
+                self.key_to_present_us.last().copied().unwrap_or(0)
+            );
+        }
     }
+}
+
+/// Optional per-frame CSV pacing trace (`KR_PACING_TRACE=/path/trace.csv`), written on exit or
+/// every 600 frames, so frame cadence can be correlated with steering/yaw on real hardware.
+struct PacingTrace {
+    path: PathBuf,
+    rows: Vec<String>,
+    flushed: usize,
+    t0: Instant,
+}
+
+impl PacingTrace {
+    fn from_env() -> Option<Self> {
+        let p = std::env::var_os("KR_PACING_TRACE")?;
+        let path = PathBuf::from(p);
+        let _ = std::fs::write(
+            &path,
+            "t_ms,delta_us,refreshes,expected_span,sim_ms,acq_us,step_us,ren_us,pres_us,speed_kmh,yaw_dps,key_to_sample_us,vsync_src,cb_lag_us,drains\n",
+        );
+        Some(Self { path, rows: Vec::new(), flushed: 0, t0: Instant::now() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(&mut self, delta_us: u64, refreshes: u32, exp: u32, sim_ms: u32, acq: u64, step: u64, ren: u64,
+            pres: u64, speed_kmh: f32, yaw_dps: f32, key_us: Option<u64>, vsync_src: u8, cb_lag_us: i64,
+            drains: u32) {
+        self.rows.push(format!(
+            "{:.3},{delta_us},{refreshes},{exp},{sim_ms},{acq},{step},{ren},{pres},{speed_kmh:.1},{yaw_dps:.1},{},{vsync_src},{cb_lag_us},{drains}",
+            self.t0.elapsed().as_secs_f64() * 1000.0,
+            key_us.map(|v| v.to_string()).unwrap_or_default()
+        ));
+        if self.rows.len() - self.flushed >= 600 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        use std::io::Write;
+        if self.flushed >= self.rows.len() {
+            return;
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&self.path) {
+            for r in &self.rows[self.flushed..] {
+                let _ = writeln!(f, "{r}");
+            }
+        }
+        self.flushed = self.rows.len();
+    }
+}
+
+impl Drop for PacingTrace {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+/// `true` when this x86_64 process runs translated by Rosetta 2 on Apple Silicon. macOS clamps
+/// `CVDisplayLink` to 60 Hz for translated processes, so ProMotion 120 Hz needs the arm64 slice.
+#[cfg(target_os = "macos")]
+fn running_under_rosetta() -> bool {
+    unsafe extern "C" {
+        fn sysctlbyname(name: *const std::ffi::c_char, oldp: *mut c_void, oldlenp: *mut usize,
+                        newp: *mut c_void, newlen: usize) -> i32;
+    }
+    let mut v: i32 = 0;
+    let mut len = std::mem::size_of::<i32>();
+    let rc = unsafe {
+        sysctlbyname(c"sysctl.proc_translated".as_ptr(), &mut v as *mut i32 as *mut c_void, &mut len,
+                     std::ptr::null_mut(), 0)
+    };
+    rc == 0 && v == 1
 }
 
 struct App {
@@ -798,6 +953,25 @@ struct App {
     display_link: Option<macos_display_link::MacDisplayLink>,
     #[cfg(target_os = "macos")]
     pending_vsync_ms: Option<f64>,
+    /// Whole-refresh divider so FPS caps (e.g. 60 on a 120 Hz ProMotion panel) render on exact
+    /// vblanks instead of a software timer that beats against VSync.
+    frame_divider: FrameDivider,
+    pacing_gov: RefreshGovernor,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    screen_check_frames: u32,
+    /// Latency-trap recovery: drains a stale queued frame (see `DrawableWait`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    dwait: DrawableWait,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    dwait_log_lines: u32,
+    /// Trace only: 1 = frame driven by a display-link vsync token, 0 = fallback redraw.
+    trace_vsync_src: u8,
+    /// Trace only: µs between the vblank timestamp and the start of this frame's handling.
+    trace_cb_lag_us: i64,
+    /// Arrival time of the oldest keyboard event not yet sampled by a frame.
+    key_pending_since: Option<Instant>,
+    prev_player_fwd: Option<glam::Vec3>,
+    pacing_trace: Option<PacingTrace>,
     fps_window_start: Instant,
     fps_window_frames: u32,
     ema_work_ms: f32,
@@ -1660,7 +1834,37 @@ impl App {
         }
     }
 
+    /// macOS: every VSync-presented mode (including FPS caps) is driven by `CVDisplayLink`, so a
+    /// cap renders on exact whole vblanks (60 on 120 Hz ProMotion = every 2nd refresh) instead of
+    /// a software timer that drifts against the display and judders.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn wants_display_link(&self) -> bool {
+        self.present_pref == PresentPref::Vsync
+            && matches!(
+                self.active_present_mode,
+                wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
+            )
+    }
+
+    /// Whole display refreshes per rendered frame for the active FPS cap (`1` = every vblank).
+    fn refreshes_per_frame(&self) -> u32 {
+        if self.target_fps == 0 {
+            if self.gfx_fps_mode == "auto" {
+                self.pacing_gov.divisor()
+            } else {
+                1
+            }
+        } else {
+            self.display_clock
+                .refreshes_per_frame(1000.0 / self.target_fps as f64)
+        }
+    }
+
     fn uses_hardware_vsync_pacing(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.display_link.is_some() {
+            return true;
+        }
         let is_hardware_vsync = matches!(
             self.active_present_mode,
             wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync
@@ -1741,9 +1945,12 @@ impl App {
         self.next_frame_at = now;
         self.fps_window_start = now;
         self.fps_window_frames = 0;
+        self.frame_divider.reset();
+        self.pacing_gov.reset();
+        self.dwait.reset();
         #[cfg(target_os = "macos")]
         {
-            let use_dl = self.uses_hardware_vsync_pacing();
+            let use_dl = self.wants_display_link();
             self.pending_vsync_ms = None;
             if use_dl {
                 if self.display_link.is_none() {
@@ -2537,6 +2744,13 @@ impl ApplicationHandler<AppEvent> for App {
             wgpu::Backend::BrowserWebGpu => "WebGPU",
             _ => "GPU",
         };
+        #[cfg(target_os = "macos")]
+        if adapter_info.backend == wgpu::Backend::Metal && running_under_rosetta() {
+            eprintln!(
+                "[pacing] WARNING: this x86_64 build is running under Rosetta 2. macOS clamps CVDisplayLink to 60 Hz for translated apps, so ProMotion 120 Hz needs the Apple Silicon (arm64 / universal) build."
+            );
+            self.backend_label = "Metal (Rosetta 60Hz)";
+        }
         let target_msaa = resolve_native_msaa_samples(
             self.msaa_pref,
             cfg!(target_os = "macos"),
@@ -2673,13 +2887,28 @@ impl ApplicationHandler<AppEvent> for App {
         self.substep_accum.reset();
         #[cfg(target_os = "macos")]
         {
-            let use_dl = self.uses_hardware_vsync_pacing();
+            let use_dl = self.wants_display_link();
             self.pending_vsync_ms = None;
             self.display_link = if use_dl {
                 macos_display_link::MacDisplayLink::start(&window, self.event_proxy.clone())
             } else {
                 None
             };
+        }
+        if self.bench.is_some() || self.pacing_trace.is_some() {
+            #[cfg(target_os = "macos")]
+            let dl_on = self.display_link.is_some();
+            #[cfg(not(target_os = "macos"))]
+            let dl_on = false;
+            println!(
+                "[pacing] monitor={:?}mHz present={:?} fps_mode={} target_fps={} display_link={} refreshes_per_frame={}",
+                self.last_monitor_mhz,
+                self.active_present_mode,
+                self.gfx_fps_mode,
+                self.target_fps,
+                dl_on,
+                self.refreshes_per_frame()
+            );
         }
         self.gpu = Some(gpu);
         self.session = Some(session);
@@ -3010,6 +3239,25 @@ impl ApplicationHandler<AppEvent> for App {
                     return;
                 }
 
+                if matches!(
+                    code,
+                    KeyCode::ArrowUp
+                        | KeyCode::ArrowDown
+                        | KeyCode::ArrowLeft
+                        | KeyCode::ArrowRight
+                        | KeyCode::KeyW
+                        | KeyCode::KeyA
+                        | KeyCode::KeyS
+                        | KeyCode::KeyD
+                        | KeyCode::ShiftLeft
+                        | KeyCode::ShiftRight
+                        | KeyCode::Space
+                        | KeyCode::ControlLeft
+                        | KeyCode::ControlRight
+                ) && self.key_pending_since.is_none()
+                {
+                    self.key_pending_since = Some(Instant::now());
+                }
                 match code {
                     KeyCode::ArrowUp => self.input.set_throttle_bit(1, down),
                     KeyCode::KeyW => self.input.set_throttle_bit(2, down),
@@ -3083,6 +3331,44 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                 }
                 let use_display_clock = self.uses_hardware_vsync_pacing();
+                let expected_span = self.refreshes_per_frame();
+                // macOS display-link pacing: count vblanks first and skip the vblanks a cap does
+                // not render on, without touching the swapchain (no extra queued drawable).
+                #[allow(unused_mut)]
+                let mut predecided: Option<(Option<u64>, u32)> = None;
+                // Windows can open on (or be dragged to) another monitor without a `Moved` event
+                // reaching us before the first frames; re-check which screen we are on twice a
+                // second so the display link always follows the panel that actually shows us.
+                #[cfg(target_os = "macos")]
+                if let (Some(dl), Some(win)) = (self.display_link.as_mut(), self.window.as_ref()) {
+                    if self.screen_check_frames == 0 {
+                        self.screen_check_frames = 30;
+                        if dl.sync_screen(win) {
+                            eprintln!("[pacing] display link re-bound to display {}", dl.display_id());
+                            self.display_clock.reanchor();
+                            self.frame_divider.reset();
+                            self.dwait.reset();
+                        }
+                    } else {
+                        self.screen_check_frames -= 1;
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(ref dl) = self.display_link {
+                    let token = self.pending_vsync_ms.take();
+                    let ts_ms = token.unwrap_or_else(|| dl.now_ms());
+                    self.trace_vsync_src = token.is_some() as u8;
+                    self.trace_cb_lag_us = ((dl.now_ms() - ts_ms) * 1000.0) as i64;
+                    let tick = self.display_clock.tick(ts_ms);
+                    match self.frame_divider.frame_due_span(tick, expected_span) {
+                        // `DrawableWait` may skip this vblank once to drain a stale queued frame.
+                        Some((us, spanned)) => match self.dwait.frame_due(us, spanned) {
+                            Some((us, spanned)) => predecided = Some((Some(us), spanned)),
+                            None => return,
+                        },
+                        None => return,
+                    }
+                }
                 if let (Some(gpu), Some(sess), Some(surface), Some(cfg), Some(depth_view)) = (
                     &self.gpu,
                     &mut self.session,
@@ -3100,20 +3386,23 @@ impl ApplicationHandler<AppEvent> for App {
                             let tick_now = Instant::now();
                             let elapsed_us = (tick_now - self.last_tick).as_micros().min(100_000) as u64;
                             self.last_tick = tick_now;
-                            let paced_us = if use_display_clock {
-                                #[cfg(target_os = "macos")]
-                                let ts_ms = if let Some(ref dl) = self.display_link {
-                                    self.pending_vsync_ms.take().unwrap_or_else(|| dl.now_ms())
-                                } else {
-                                    (tick_now - self.clock_epoch).as_secs_f64() * 1000.0
-                                };
-                                #[cfg(not(target_os = "macos"))]
+                            let mut frame_refreshes = 1u32;
+                            let paced_us = if let Some((us, refreshes)) = predecided {
+                                frame_refreshes = refreshes;
+                                us
+                            } else if use_display_clock {
                                 let ts_ms = (tick_now - self.clock_epoch).as_secs_f64() * 1000.0;
                                 let tick = self.display_clock.tick(ts_ms);
+                                frame_refreshes = tick.refreshes;
                                 (tick.refreshes > 0).then_some(tick.elapsed_us)
                             } else {
                                 Some(elapsed_us.clamp(500, 50_000))
                             };
+                            // Input latency: key events that arrived before this frame sampled input.
+                            let key_to_sample_us = self
+                                .key_pending_since
+                                .take()
+                                .map(|t| tick_now.saturating_duration_since(t).as_micros() as u64);
 
                             let ws_reload = self
                                 .ws_client
@@ -3304,11 +3593,101 @@ impl ApplicationHandler<AppEvent> for App {
                             let _ = gpu.device.poll(wgpu::PollType::Poll);
                             let poll_dt_us = t_poll0.elapsed().as_micros() as u64;
 
+                            // Player yaw rate for the sharp-turn pacing statistics.
+                            let fwd = sess.world.player.forward;
+                            let yaw_dps = match self.prev_player_fwd {
+                                Some(prev) if elapsed_us > 0 => {
+                                    // KartRider world is Z-up: heading lives in the XY plane.
+                                    let a0 = prev.y.atan2(prev.x);
+                                    let a1 = fwd.y.atan2(fwd.x);
+                                    let mut d = a1 - a0;
+                                    if d > std::f32::consts::PI {
+                                        d -= std::f32::consts::TAU;
+                                    } else if d < -std::f32::consts::PI {
+                                        d += std::f32::consts::TAU;
+                                    }
+                                    d.abs().to_degrees() / (elapsed_us as f32 * 1e-6)
+                                }
+                                _ => 0.0,
+                            };
+                            self.prev_player_fwd = Some(fwd);
+                            let present_done = Instant::now();
+                            #[cfg(target_os = "macos")]
+                            if predecided.is_some() && self.trace_vsync_src == 1 {
+                                let period_us = self.display_clock.period_ms().unwrap_or(16.667) * 1000.0;
+                                let ev = self.dwait.observe(acq_dt_us, period_us);
+                                if ev != DrawableWaitEvent::None && self.dwait_log_lines < 8 {
+                                    self.dwait_log_lines += 1;
+                                    eprintln!(
+                                        "[pacing] drawable wait: {:?} (acquire {:.1} ms)",
+                                        ev,
+                                        acq_dt_us as f64 / 1000.0
+                                    );
+                                }
+                            }
+                            #[cfg(target_os = "macos")]
+                            if predecided.is_some() && self.gfx_fps_mode == "auto" {
+                                let hz = self.display_clock.period_ms().map(|p| 1000.0 / p).unwrap_or(60.0);
+                                let now_ms = present_done.saturating_duration_since(self.clock_epoch).as_secs_f64() * 1000.0;
+                                if let Some(div) =
+                                    self.pacing_gov.observe(frame_refreshes, expected_span, hz, now_ms)
+                                {
+                                    self.frame_divider.reset();
+                                    eprintln!(
+                                        "[pacing] auto: {} ({:.0} Hz display, {} missed vblanks/{} frames)",
+                                        if div > 1 {
+                                            "GPU over the per-refresh budget -> holding a steady half-rate"
+                                        } else {
+                                            "re-probing full display rate"
+                                        },
+                                        hz,
+                                        RefreshGovernor::LATE_LIMIT,
+                                        RefreshGovernor::WINDOW
+                                    );
+                                }
+                            }
+                            if let Some(ref mut tr) = self.pacing_trace {
+                                tr.push(
+                                    elapsed_us,
+                                    frame_refreshes,
+                                    expected_span,
+                                    stepped_sim_ms,
+                                    acq_dt_us,
+                                    step_dt_us,
+                                    ren_dt_us,
+                                    pres_dt_us,
+                                    sess.world.player.speed_kmh,
+                                    yaw_dps,
+                                    key_to_sample_us,
+                                    self.trace_vsync_src,
+                                    self.trace_cb_lag_us,
+                                    self.dwait.drains(),
+                                );
+                            }
                             if let Some(ref mut b) = self.bench {
                                 if !b.warmed_up {
                                     b.warmed_up = true;
                                     b.start = tick_now;
                                 } else {
+                                    b.expected_span = expected_span;
+                                    b.gov_switches = self.pacing_gov.switches();
+                                    b.queue_drains = self.dwait.drains();
+                                    b.period_ms = self.display_clock.period_ms().unwrap_or(0.0);
+                                    if use_display_clock {
+                                        b.refresh_spans.push(frame_refreshes);
+                                    }
+                                    if yaw_dps > TURN_YAW_DPS {
+                                        b.turn_deltas_us.push(elapsed_us);
+                                        if use_display_clock {
+                                            b.turn_spans.push(frame_refreshes);
+                                        }
+                                    }
+                                    if let Some(k) = key_to_sample_us {
+                                        b.key_to_sample_us.push(k);
+                                        b.key_to_present_us.push(
+                                            k + present_done.saturating_duration_since(tick_now).as_micros() as u64,
+                                        );
+                                    }
                                     if stepped_sim_ms == 0 {
                                         b.zero_dt_frames += 1;
                                     }
@@ -3320,6 +3699,14 @@ impl ApplicationHandler<AppEvent> for App {
                                     b.poll_us.push(poll_dt_us);
                                     if b.frame_deltas_us.len() >= b.target_frames as usize {
                                         b.report_and_print("window-metal");
+                                        #[cfg(target_os = "macos")]
+                                        if let (Some(dl), Some(win)) = (self.display_link.as_ref(), self.window.as_ref()) {
+                                            println!(
+                                                "  display : link_display={} window_display={:?}",
+                                                dl.display_id(),
+                                                macos_display_link::MacDisplayLink::window_display(win)
+                                            );
+                                        }
                                         #[cfg(target_os = "macos")]
                                         {
                                             self.display_link = None;
@@ -3819,6 +4206,16 @@ fn main() {
         display_link: None,
         #[cfg(target_os = "macos")]
         pending_vsync_ms: None,
+        frame_divider: FrameDivider::new(),
+        pacing_gov: RefreshGovernor::new(),
+        screen_check_frames: 0,
+        dwait_log_lines: 0,
+        dwait: DrawableWait::new(),
+        trace_vsync_src: 0,
+        trace_cb_lag_us: 0,
+        key_pending_since: None,
+        prev_player_fwd: None,
+        pacing_trace: PacingTrace::from_env(),
         fps_window_start: now,
         fps_window_frames: 0,
         ema_work_ms: 2.0,

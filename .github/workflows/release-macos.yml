@@ -73,6 +73,8 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
           cargo build --release --bin kartrider --target aarch64-apple-darwin
+          mkdir -p dist/bin
+          cp target/aarch64-apple-darwin/release/kartrider dist/bin/kartrider-arm64
           ./scripts/package_macos_dmg.sh \
             --binary target/aarch64-apple-darwin/release/kartrider \
             --arch arm64 \
@@ -87,6 +89,8 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
           cargo build --release --bin kartrider --target x86_64-apple-darwin
+          mkdir -p dist/bin
+          cp target/x86_64-apple-darwin/release/kartrider dist/bin/kartrider-x86_64
           ./scripts/package_macos_dmg.sh \
             --binary target/x86_64-apple-darwin/release/kartrider \
             --arch x86_64 \
@@ -96,9 +100,24 @@ jobs:
           rm -rf target/x86_64-apple-darwin
           df -h
 
+      - name: Build & package Universal (arm64 + x86_64) DMG
+        run: |
+          # One download that always runs natively: Apple Silicon gets the arm64 slice (no Rosetta,
+          # whose 60 Hz CVDisplayLink clamp would halve ProMotion refresh), Intel gets x86_64.
+          lipo -create dist/bin/kartrider-arm64 dist/bin/kartrider-x86_64 -output dist/bin/kartrider-universal
+          lipo -archs dist/bin/kartrider-universal
+          ./scripts/package_macos_dmg.sh \
+            --binary dist/bin/kartrider-universal \
+            --arch universal \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build "${{ steps.meta.outputs.short_sha }}" \
+            --output dist/KartRider-RS-macos-universal.dmg
+          rm -rf dist/bin
+          df -h
+
       - name: Generate SHA-256 checksums
         run: |
-          (cd dist && shasum -a 256 KartRider-RS-macos-arm64.dmg KartRider-RS-macos-x86_64.dmg > SHA256SUMS.txt)
+          (cd dist && shasum -a 256 KartRider-RS-macos-universal.dmg KartRider-RS-macos-arm64.dmg KartRider-RS-macos-x86_64.dmg > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
           ls -lh dist/
 
@@ -112,6 +131,7 @@ jobs:
           AUTHOR: ${{ steps.meta.outputs.author }}
           SUBJECT: ${{ steps.meta.outputs.subject }}
         run: |
+          export UNI_SIZE="$(ls -lh dist/KartRider-RS-macos-universal.dmg | awk '{print $5}')"
           export ARM_SIZE="$(ls -lh dist/KartRider-RS-macos-arm64.dmg | awk '{print $5}')"
           export X64_SIZE="$(ls -lh dist/KartRider-RS-macos-x86_64.dmg | awk '{print $5}')"
 
@@ -128,6 +148,7 @@ jobs:
               "### Downloads",
               "| Mac Architecture | File | Size |",
               "| --- | --- | --- |",
+              f"| **Any Mac (Universal, recommended)** | {bt}KartRider-RS-macos-universal.dmg{bt} | {os.environ['UNI_SIZE']} |",
               f"| **Apple Silicon (M1 / M2 / M3 / M4)** | {bt}KartRider-RS-macos-arm64.dmg{bt} | {os.environ['ARM_SIZE']} |",
               f"| **Intel (x86_64)** | {bt}KartRider-RS-macos-x86_64.dmg{bt} | {os.environ['X64_SIZE']} |",
               "",
@@ -150,6 +171,7 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
+              dist/KartRider-RS-macos-universal.dmg \
               dist/KartRider-RS-macos-arm64.dmg \
               dist/KartRider-RS-macos-x86_64.dmg \
               dist/SHA256SUMS.txt \
@@ -160,6 +182,7 @@ jobs:
               --latest
           else
             gh release create "$TAG" \
+              dist/KartRider-RS-macos-universal.dmg \
               dist/KartRider-RS-macos-arm64.dmg \
               dist/KartRider-RS-macos-x86_64.dmg \
               dist/SHA256SUMS.txt \

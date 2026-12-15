@@ -359,6 +359,12 @@ impl FrameDivider {
     /// Accumulates a [`ClockTick`] and returns `Some(elapsed_us)` when at least
     /// `refreshes_per_frame` refreshes have elapsed since the last rendered frame.
     pub fn frame_due(&mut self, tick: ClockTick, refreshes_per_frame: u32) -> Option<u64> {
+        self.frame_due_span(tick, refreshes_per_frame).map(|(us, _)| us)
+    }
+
+    /// Like [`Self::frame_due`], but also returns how many refreshes the frame spans
+    /// (accumulated since the previous rendered frame).
+    pub fn frame_due_span(&mut self, tick: ClockTick, refreshes_per_frame: u32) -> Option<(u64, u32)> {
         let target = refreshes_per_frame.max(1);
         if tick.refreshes == 0 {
             return None;
@@ -368,10 +374,145 @@ impl FrameDivider {
         if self.pending_refreshes < target {
             return None;
         }
+        let span = self.pending_refreshes;
         self.pending_refreshes = 0;
         let out = self.pending_us;
         self.pending_us = 0;
-        Some(out)
+        Some((out, span))
+    }
+}
+
+/// Outcome of [`DrawableWait::observe`] worth logging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawableWaitEvent {
+    None,
+    /// A stale queued frame was detected; the next due vblank is skipped to drain it.
+    DrainScheduled,
+    /// The queue refilled right after a drain, so the wait is not a stale frame (WindowServer or
+    /// the GPU is holding the drawable). No more vblanks are skipped until the wait goes away.
+    DrainIneffective,
+    /// The wait went away; stale-queue draining is armed again.
+    Rearmed,
+}
+
+/// Latency-trap recovery for display-link pacing (macOS).
+///
+/// After a hitch the swapchain can stay one frame too full for the rest of the session: every
+/// drawable acquire then waits ~10-15 ms after the vblank for the next flip, the picture lags
+/// input by an extra refresh, and key events that arrive during that wait queue behind the frame.
+/// Rendering one frame per vblank never shrinks the queue again, so this detects the state
+/// (`STREAK` consecutive frames whose drawable acquire waited longer than `BLOCKED_FRACTION` of
+/// a refresh) and skips exactly one vblank to drain it. That vblank's game time is carried into the
+/// next frame, so motion stays continuous. If the queue refills straight away the wait has
+/// another cause, and draining stops until the wait has been gone for `REARM_FRAMES` frames, so
+/// it can never turn into periodic stutter.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawableWait {
+    block_streak: u32,
+    drain_pending: bool,
+    carry_us: u64,
+    carry_span: u32,
+    drains: u32,
+    frames_since_drain: u32,
+    drain_blocked: bool,
+    clear_frames: u32,
+}
+
+impl Default for DrawableWait {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DrawableWait {
+    /// Fraction of a refresh beyond which a drawable acquire counts as held back.
+    pub const BLOCKED_FRACTION: f64 = 0.35;
+    /// Consecutive held-back frames before acting.
+    pub const STREAK: u32 = 6;
+    /// A wait that returns within this many frames of a drain was not a stale frame.
+    pub const REFILL_FRAMES: u32 = 240;
+    /// Frames without any hold-back before draining is armed again.
+    pub const REARM_FRAMES: u32 = 600;
+
+    pub fn new() -> Self {
+        Self {
+            block_streak: 0,
+            drain_pending: false,
+            carry_us: 0,
+            carry_span: 0,
+            drains: 0,
+            frames_since_drain: u32::MAX / 2,
+            drain_blocked: false,
+            clear_frames: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub fn drains(&self) -> u32 {
+        self.drains
+    }
+
+    /// Call for every vblank on which a frame is due with its `(elapsed_us, refreshes)`.
+    /// Returns `None` when this vblank is skipped to drain the queue, otherwise the frame's
+    /// step including any carried time.
+    pub fn frame_due(&mut self, elapsed_us: u64, refreshes: u32) -> Option<(u64, u32)> {
+        self.frames_since_drain = self.frames_since_drain.saturating_add(1);
+        if self.drain_pending {
+            self.drain_pending = false;
+            self.drains = self.drains.saturating_add(1);
+            self.frames_since_drain = 0;
+            self.carry_us = self.carry_us.saturating_add(elapsed_us);
+            self.carry_span = self.carry_span.saturating_add(refreshes);
+            return None;
+        }
+        Some((
+            elapsed_us.saturating_add(std::mem::take(&mut self.carry_us)),
+            refreshes.saturating_add(std::mem::take(&mut self.carry_span)),
+        ))
+    }
+
+    /// Feeds how long the drawable acquire of a rendered vblank-driven frame waited.
+    pub fn observe(&mut self, acquire_wait_us: u64, period_us: f64) -> DrawableWaitEvent {
+        if !(period_us > 1_000.0) {
+            return DrawableWaitEvent::None;
+        }
+        let wait = acquire_wait_us as f64;
+        // A single acquire longer than a refresh is a stall (GPU hitch, window drag), not the
+        // steady state this recovers from.
+        let stall = wait > 1.05 * period_us;
+        let held = wait > Self::BLOCKED_FRACTION * period_us;
+        if held && !stall {
+            self.block_streak += 1;
+        } else if !stall {
+            self.block_streak = 0;
+        }
+        if self.drain_blocked {
+            if held {
+                self.clear_frames = 0;
+            } else {
+                self.clear_frames += 1;
+                if self.clear_frames >= Self::REARM_FRAMES {
+                    self.drain_blocked = false;
+                    self.block_streak = 0;
+                    return DrawableWaitEvent::Rearmed;
+                }
+            }
+            return DrawableWaitEvent::None;
+        }
+        if self.block_streak >= Self::STREAK && !self.drain_pending {
+            self.block_streak = 0;
+            if self.drains > 0 && self.frames_since_drain < Self::REFILL_FRAMES {
+                self.drain_blocked = true;
+                self.clear_frames = 0;
+                return DrawableWaitEvent::DrainIneffective;
+            }
+            self.drain_pending = true;
+            return DrawableWaitEvent::DrainScheduled;
+        }
+        DrawableWaitEvent::None
     }
 }
 
@@ -415,6 +556,120 @@ impl SubstepAccumulator {
             render_dt_s,
             interp_alpha,
         }
+    }
+}
+
+/// `auto` FPS mode on high-refresh panels (ProMotion 120 Hz, 144 Hz, ...): when the GPU cannot
+/// finish every frame inside one refresh, rendering alternates between 1- and 2-refresh frames,
+/// which reads as judder. This governor watches missed vblanks and locks rendering to every 2nd
+/// refresh (a steady 60 on 120 Hz) instead, then periodically re-probes the full rate with an
+/// exponential back-off (10 s .. 80 s).
+#[derive(Clone, Debug)]
+pub struct RefreshGovernor {
+    divisor: u32,
+    window: [bool; Self::WINDOW],
+    pos: usize,
+    filled: usize,
+    late: usize,
+    next_probe_ms: Option<f64>,
+    backoff_ms: f64,
+    switches: u32,
+}
+
+impl Default for RefreshGovernor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RefreshGovernor {
+    /// Rendered frames per observation window.
+    pub const WINDOW: usize = 120;
+    /// Missed vblanks per window that trigger the half-rate lock (~6.7 %).
+    pub const LATE_LIMIT: usize = 8;
+    /// Panels below this rate are never divided (60 Hz stays 60).
+    pub const MIN_HZ: f64 = 90.0;
+    const BACKOFF_MIN_MS: f64 = 10_000.0;
+    const BACKOFF_MAX_MS: f64 = 80_000.0;
+
+    pub fn new() -> Self {
+        Self {
+            divisor: 1,
+            window: [false; Self::WINDOW],
+            pos: 0,
+            filled: 0,
+            late: 0,
+            next_probe_ms: None,
+            backoff_ms: Self::BACKOFF_MIN_MS,
+            switches: 0,
+        }
+    }
+
+    /// Current whole-refresh divisor (`1` = every vblank, `2` = every other vblank).
+    pub fn divisor(&self) -> u32 {
+        self.divisor.max(1)
+    }
+
+    /// Number of times the governor changed the divisor.
+    pub fn switches(&self) -> u32 {
+        self.switches
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn clear_window(&mut self) {
+        self.window = [false; Self::WINDOW];
+        self.pos = 0;
+        self.filled = 0;
+        self.late = 0;
+    }
+
+    /// Feeds one rendered frame: `refreshes` spanned vs the `expected` divisor, the measured
+    /// display rate and a monotonic timestamp. Returns `Some(new_divisor)` when it switches.
+    pub fn observe(&mut self, refreshes: u32, expected: u32, display_hz: f64, now_ms: f64) -> Option<u32> {
+        if display_hz < Self::MIN_HZ {
+            if self.divisor != 1 {
+                self.reset();
+                return Some(1);
+            }
+            return None;
+        }
+        // Loading hitches and window drags are not GPU-budget misses.
+        if refreshes == 0 || refreshes > expected + 4 {
+            return None;
+        }
+        let late = refreshes > expected;
+        if self.window[self.pos] {
+            self.late -= 1;
+        }
+        self.window[self.pos] = late;
+        if late {
+            self.late += 1;
+        }
+        self.pos = (self.pos + 1) % Self::WINDOW;
+        self.filled = (self.filled + 1).min(Self::WINDOW);
+        if self.divisor == 1 {
+            if self.late >= Self::LATE_LIMIT {
+                self.divisor = 2;
+                self.switches += 1;
+                self.next_probe_ms = Some(now_ms + self.backoff_ms);
+                self.backoff_ms = (self.backoff_ms * 2.0).min(Self::BACKOFF_MAX_MS);
+                self.clear_window();
+                return Some(2);
+            }
+            if self.filled == Self::WINDOW && self.late <= 2 {
+                self.backoff_ms = Self::BACKOFF_MIN_MS;
+            }
+        } else if self.next_probe_ms.is_some_and(|t| now_ms >= t) {
+            self.divisor = 1;
+            self.switches += 1;
+            self.next_probe_ms = None;
+            self.clear_window();
+            return Some(1);
+        }
+        None
     }
 }
 
@@ -549,7 +804,9 @@ fn contradicts_period(intervals: &[f64], locked_period_ms: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClockTick, DisplayClock, FrameDivider, SubstepAccumulator};
+    use super::{
+        ClockTick, DisplayClock, DrawableWait, DrawableWaitEvent, FrameDivider, SubstepAccumulator,
+    };
 
     /// Simple deterministic PRNG (xorshift64*) for reproducible noise simulations.
     struct Rng(u64);
@@ -1223,5 +1480,185 @@ mod tests {
             }
             prev_t = Some(t);
         }
+    }
+
+    #[test]
+    fn governor_keeps_full_rate_when_frames_fit_and_on_60hz() {
+        use super::RefreshGovernor;
+        let mut g = RefreshGovernor::new();
+        let mut t = 0.0;
+        for i in 0..5_000u32 {
+            t += 8.333;
+            // a stray miss every 200 frames is tolerated
+            let r = if i % 200 == 7 { 2 } else { 1 };
+            assert_eq!(g.observe(r, 1, 120.0, t), None);
+        }
+        assert_eq!(g.divisor(), 1);
+        // 60 Hz panels are never divided, even when every frame misses.
+        let mut g60 = RefreshGovernor::new();
+        for _ in 0..1_000 {
+            t += 16.7;
+            assert_eq!(g60.observe(2, 1, 60.0, t), None);
+        }
+        assert_eq!(g60.divisor(), 1);
+    }
+
+    #[test]
+    fn governor_locks_half_rate_on_judder_then_reprobes_with_backoff() {
+        use super::RefreshGovernor;
+        let mut g = RefreshGovernor::new();
+        let mut t = 0.0;
+        // GPU slightly over an 8.33 ms budget: every 5th frame spans 2 refreshes (judder).
+        let mut switched_at = None;
+        for i in 0..400u32 {
+            t += 8.333;
+            let r = if i % 5 == 0 { 2 } else { 1 };
+            if let Some(d) = g.observe(r, 1, 120.0, t) {
+                assert_eq!(d, 2);
+                switched_at = Some(t);
+                break;
+            }
+        }
+        let t_sw = switched_at.expect("governor should lock to half rate");
+        assert_eq!(g.divisor(), 2);
+        // Steady at 60: frames span exactly 2 refreshes; no change until the 10 s probe.
+        while t < t_sw + 9_900.0 {
+            t += 16.667;
+            assert_eq!(g.observe(2, 2, 120.0, t), None);
+        }
+        let mut probed = false;
+        while t < t_sw + 10_200.0 {
+            t += 16.667;
+            if g.observe(2, 2, 120.0, t) == Some(1) {
+                probed = true;
+                break;
+            }
+        }
+        assert!(probed, "governor must re-probe full rate after the back-off");
+        // Probe fails again -> back to half rate with a doubled (20 s) back-off.
+        let t_probe = t;
+        let mut relocked = None;
+        for i in 0..400u32 {
+            t += 8.333;
+            let r = if i % 4 == 0 { 2 } else { 1 };
+            if g.observe(r, 1, 120.0, t) == Some(2) {
+                relocked = Some(t);
+                break;
+            }
+        }
+        let t_re = relocked.expect("re-lock after failed probe");
+        assert!(t_re - t_probe < 3_000.0);
+        while t < t_re + 19_000.0 {
+            t += 16.667;
+            assert_eq!(g.observe(2, 2, 120.0, t), None, "second back-off should be ~20 s");
+        }
+        assert_eq!(g.switches(), 3);
+    }
+
+    #[test]
+    fn divider_renders_60_on_120hz_promotion_without_judder() {
+        // cap60 on a 120 Hz panel with +-1.5 ms callback jitter: every rendered frame must span
+        // exactly 2 refreshes and advance game time by ~16.67 ms.
+        let mut clock = DisplayClock::with_hint_period_ms(1000.0 / 120.0);
+        let mut div = FrameDivider::new();
+        let mut rng = Rng::new(42);
+        let period = 1000.0 / 120.0;
+        let mut rendered = 0;
+        let mut max_err: f64 = 0.0;
+        for i in 0..2_400u32 {
+            let ts = 1000.0 + i as f64 * period + rng.uniform(-1.5, 1.5);
+            let tick = clock.tick(ts);
+            let rpf = clock.refreshes_per_frame(1000.0 / 60.0);
+            assert_eq!(rpf, 2);
+            if let Some(us) = div.frame_due(tick, rpf) {
+                if i > 64 {
+                    max_err = max_err.max((us as f64 / 1000.0 - 2.0 * period).abs());
+                    rendered += 1;
+                }
+            }
+        }
+        assert!(rendered > 1_150 && rendered < 1_170, "rendered {rendered}");
+        assert!(max_err < 0.6, "game-time step error {max_err:.3} ms");
+    }
+
+    #[test]
+    fn divider_reports_accumulated_span() {
+        let mut d = FrameDivider::new();
+        let t = |r: u32| ClockTick { refreshes: r, elapsed_us: 16_667 * r as u64 };
+        assert_eq!(d.frame_due_span(t(1), 2), None);
+        assert_eq!(d.frame_due_span(t(1), 2), Some((33_334, 2)));
+        assert_eq!(d.frame_due_span(t(3), 2), Some((50_001, 3)));
+        assert_eq!(d.frame_due_span(t(0), 1), None);
+        assert_eq!(d.frame_due_span(t(1), 1), Some((16_667, 1)));
+    }
+
+    /// Drives `DrawableWait` against a model where the drawable comes back `release(frame, drains)`
+    /// µs after the vblank. Returns (acquire waits of rendered frames, events, skipped vblanks).
+    fn run_wait(
+        w: &mut DrawableWait,
+        frames: usize,
+        period_us: f64,
+        mut release: impl FnMut(usize, u32) -> f64,
+    ) -> (Vec<u64>, Vec<DrawableWaitEvent>, usize) {
+        let (mut waits, mut events, mut skipped) = (Vec::new(), Vec::new(), 0);
+        for i in 0..frames {
+            if w.frame_due(period_us as u64, 1).is_none() {
+                skipped += 1;
+                continue;
+            }
+            let wait = release(i, w.drains()).max(60.0) as u64;
+            let ev = w.observe(wait, period_us);
+            if ev != DrawableWaitEvent::None {
+                events.push(ev);
+            }
+            waits.push(wait);
+        }
+        (waits, events, skipped)
+    }
+
+    #[test]
+    fn drawable_wait_drains_a_stale_queue_once() {
+        let p = 16_667.0;
+        let mut w = DrawableWait::new();
+        // Stale extra frame from frame 100 until a drain removes it.
+        let (waits, events, skipped) =
+            run_wait(&mut w, 1_000, p, |i, drains| if i >= 100 && drains == 0 { 9_000.0 } else { 100.0 });
+        assert_eq!(events, vec![DrawableWaitEvent::DrainScheduled]);
+        assert_eq!(skipped, 1);
+        assert_eq!(w.drains(), 1);
+        assert!(waits[110..].iter().all(|&x| x < 500));
+        // A later, separate trap is drained again.
+        let (_, events, skipped) =
+            run_wait(&mut w, 600, p, |i, drains| if i >= 300 && drains == 1 { 15_000.0 } else { 100.0 });
+        assert_eq!((events, skipped), (vec![DrawableWaitEvent::DrainScheduled], 1));
+        // The skipped vblank's time is carried into the next frame.
+        let mut w = DrawableWait::new();
+        for _ in 0..6 {
+            w.frame_due(16_667, 1);
+            w.observe(9_000, p);
+        }
+        assert_eq!(w.frame_due(16_667, 1), None);
+        assert_eq!(w.frame_due(16_667, 1), Some((33_334, 2)));
+        assert_eq!(w.frame_due(16_667, 1), Some((16_667, 1)));
+    }
+
+    #[test]
+    fn drawable_wait_never_skips_more_than_once_when_draining_does_not_help() {
+        let p = 16_667.0;
+        let mut w = DrawableWait::new();
+        let (_, events, skipped) = run_wait(&mut w, 5_000, p, |i, _| if i >= 50 { 10_500.0 } else { 100.0 });
+        assert_eq!(events, vec![DrawableWaitEvent::DrainScheduled, DrawableWaitEvent::DrainIneffective]);
+        assert_eq!(skipped, 1, "only one vblank is ever skipped");
+        // The wait goes away: draining re-arms after REARM_FRAMES clean frames.
+        let (_, events, skipped) = run_wait(&mut w, 700, p, |_, _| 100.0);
+        assert_eq!((events, skipped), (vec![DrawableWaitEvent::Rearmed], 0));
+        // Single stalls (> 1 refresh) never trigger a drain.
+        let mut w = DrawableWait::new();
+        let (_, events, skipped) = run_wait(&mut w, 600, p, |i, _| if i % 50 == 0 { 40_000.0 } else { 100.0 });
+        assert_eq!((events.len(), skipped), (0, 0));
+        // ProMotion 120 Hz: a 4 ms hand-back (48 % of 8.33 ms) counts as held back.
+        let mut w = DrawableWait::new();
+        let (_, events, _) = run_wait(&mut w, 100, 8_333.0, |i, d| if i >= 10 && d == 0 { 4_000.0 } else { 100.0 });
+        assert_eq!(events, vec![DrawableWaitEvent::DrainScheduled]);
     }
 }

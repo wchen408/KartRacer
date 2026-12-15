@@ -16,7 +16,9 @@ Usage: scripts/package_macos_dmg.sh --binary <path> --arch <arm64|x86_64> [optio
 
 Options:
   --binary <path>         Path to compiled macOS kartrider binary (required)
-  --arch <arm64|x86_64>   Target macOS architecture label (required)
+  --arch <arm64|x86_64|universal>
+                          Target macOS architecture label (required). 'universal' expects a
+                          lipo'd binary containing both arm64 and x86_64 slices.
   --version <ver>         CFBundleShortVersionString (default: 0.1.0)
   --build <id>            CFBundleVersion / short SHA (default: git short HEAD)
   --output <path>         Output .dmg path (default: dist/KartRider-macos-<arch>.dmg)
@@ -43,8 +45,8 @@ if [[ -z "$BINARY" || -z "$ARCH" ]]; then
   exit 2
 fi
 
-if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" ]]; then
-  echo "Error: --arch must be 'arm64' or 'x86_64' (got '$ARCH')." >&2
+if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" && "$ARCH" != "universal" ]]; then
+  echo "Error: --arch must be 'arm64', 'x86_64' or 'universal' (got '$ARCH')." >&2
   exit 2
 fi
 
@@ -63,7 +65,14 @@ fi
 
 # Verify binary architecture matches requested --arch
 ACTUAL_ARCHS="$(lipo -archs "$BINARY")"
-if ! grep -qw "$ARCH" <<<"$ACTUAL_ARCHS"; then
+if [[ "$ARCH" == "universal" ]]; then
+  # Apple Silicon must get the native arm64 slice: under Rosetta 2 macOS clamps CVDisplayLink
+  # to 60 Hz, which would cap ProMotion displays at half their refresh rate.
+  if ! grep -qw arm64 <<<"$ACTUAL_ARCHS" || ! grep -qw x86_64 <<<"$ACTUAL_ARCHS"; then
+    echo "Error: universal binary '$BINARY' has arch(s) '$ACTUAL_ARCHS', expected arm64 + x86_64." >&2
+    exit 1
+  fi
+elif ! grep -qw "$ARCH" <<<"$ACTUAL_ARCHS"; then
   echo "Error: binary '$BINARY' has arch(s) '$ACTUAL_ARCHS', expected '$ARCH'." >&2
   exit 1
 fi
@@ -171,6 +180,8 @@ cat > "$CONTENTS/Info.plist" <<EOF
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <false/>
+  <key>GCSupportsGameMode</key>
+  <true/>
 </dict>
 </plist>
 EOF
