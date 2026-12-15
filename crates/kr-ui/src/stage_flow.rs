@@ -834,8 +834,15 @@ const REAR_MIRROR_KART_LEN_M: f32 = 4.5;
 const REAR_MIRROR_KART_WIDTH_M: f32 = 1.9;
 const REAR_MIRROR_BEHIND_M: f32 = 3.0 * REAR_MIRROR_KART_LEN_M;
 const REAR_MIRROR_HALF_WIDTH_M: f32 = 0.75 * REAR_MIRROR_KART_WIDTH_M;
-const REAR_MIRROR_TEX_W: u32 = 320;
-const REAR_MIRROR_TEX_H: u32 = 120;
+/// Mirror panel geometry measured from the original (1280x720 frame): 169x204 px box at
+/// x=169, y=484 (ratio 0.828), i.e. `REAR_MIRROR_*_FRAC` of the screen height.
+const REAR_MIRROR_X_FRAC: f32 = 169.0 / 720.0;
+const REAR_MIRROR_Y_FRAC: f32 = 484.0 / 720.0;
+const REAR_MIRROR_W_FRAC: f32 = 169.0 / 720.0;
+const REAR_MIRROR_H_FRAC: f32 = 204.0 / 720.0;
+const REAR_MIRROR_BORDER_FRAC: f32 = 2.5 / 720.0;
+const REAR_MIRROR_TEX_W: u32 = 254;
+const REAR_MIRROR_TEX_H: u32 = 307;
 
 struct OpponentAnimState {
     wheel_spin: f32,
@@ -7267,24 +7274,21 @@ impl KartRiderSession {
         self.rear_mirror_visible
     }
 
-    /// Camera that looks straight back from the player kart (the mirror view).
+    /// Camera that looks straight back from the player kart (the mirror view). The original's
+    /// mirror is a wide-angle "look back" view (same lens as the chase camera), not a telephoto.
     fn rear_mirror_camera(&self) -> Camera {
         let w = &self.world;
         let p = w.player.pos;
         let fwd = Vec3::new(w.player.forward.x, w.player.forward.y, 0.0).normalize_or(Vec3::Y);
-        // Above the player's head (a camera at seat height would sit inside the character model
-        // and show a giant blue shape), looking back at the road ~8 m behind.
-        let eye = p + Vec3::Z * 3.2;
-        let target = p - fwd * 8.0;
+        let eye = p + Vec3::Z * 2.2;
+        // Slight downward pitch like the chase camera.
+        let target = eye - fwd * 20.0 - Vec3::Z * 2.0;
         let aspect = REAR_MIRROR_TEX_W as f32 / REAR_MIRROR_TEX_H as f32;
-        // Sees 1.5 kart widths across at 3 kart lengths behind (Q&A measurement).
-        let half_h = ((0.5 * 1.5 * REAR_MIRROR_KART_WIDTH_M) / (3.0 * REAR_MIRROR_KART_LEN_M)).atan();
-        let fovy = 2.0 * (half_h.tan() / aspect).atan();
         Camera {
             eye,
             target,
             up: Vec3::Z,
-            fovy_rad: fovy,
+            fovy_rad: self.camera.fovy_rad,
             aspect,
             near: 0.5,
             far: 6500.0,
@@ -7310,17 +7314,13 @@ impl KartRiderSession {
             &t.depth_view,
             None,
         );
-        let w = vw * 0.20;
-        let h = w * (REAR_MIRROR_TEX_H as f32 / REAR_MIRROR_TEX_W as f32);
-        let x = vw * 0.018;
-        let y = vh - h - vh * 0.030;
-        quads.push(UiQuad::rect(
-            x - 3.0,
-            y - 3.0,
-            w + 6.0,
-            h + 6.0,
-            [0.0, 0.0, 0.0, 0.72],
-        ));
+        let x = vh * REAR_MIRROR_X_FRAC;
+        let y = vh * REAR_MIRROR_Y_FRAC;
+        let w = vh * REAR_MIRROR_W_FRAC;
+        let h = vh * REAR_MIRROR_H_FRAC;
+        let b = (vh * REAR_MIRROR_BORDER_FRAC).max(1.0);
+        // White frame measured from the original (2.5 px at 720p).
+        quads.push(UiQuad::rect(x - b, y - b, w + 2.0 * b, h + 2.0 * b, [1.0, 1.0, 1.0, 1.0]));
         quads.push(UiQuad::sprite(
             t.tex_id,
             x,
