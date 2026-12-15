@@ -19,7 +19,7 @@ use kr_physics::{BoostKind, KartConfigTable, KartInput, KartKey, KartKeyEvent};
 use kr_render::camera::{CLASSIC_ASPECT, Camera, fit_classic_4_3_viewport};
 #[cfg(not(target_arch = "wasm32"))]
 use kr_render::camera::{RENDER_HEIGHT, RENDER_WIDTH};
-use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
+use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexId, UiTexMeta};
 use kr_render::renderer::{Frustum, GpuScene, KrGpu, RenderOptions};
 use kr_render::scene::{
     AnimatedKartModule, CharEvalScratch, CharacterClip, CompiledKartParts, CompiledScene,
@@ -816,7 +816,26 @@ pub struct KartRiderSession {
     confetti_star_verts_scratch: Vec<MeshVertex>,
     confetti_tri_verts_scratch: Vec<MeshVertex>,
     saved_race_sun_dir: Option<[f32; 3]>,
+    /// Original KartRider rear-view mirror (`백미러`): small offscreen camera looking back from the
+    /// player kart, shown bottom-left while another racer is close behind.
+    rear_mirror: Option<RearMirrorTarget>,
+    rear_mirror_visible: bool,
 }
+
+/// Offscreen colour/depth target for the rear-view mirror HUD.
+struct RearMirrorTarget {
+    tex_id: UiTexId,
+    view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+}
+
+/// Original rear-view mirror geometry (KartRider Q&A: sees 3 kart lengths behind, 1.5 kart widths wide).
+const REAR_MIRROR_KART_LEN_M: f32 = 4.5;
+const REAR_MIRROR_KART_WIDTH_M: f32 = 1.9;
+const REAR_MIRROR_BEHIND_M: f32 = 3.0 * REAR_MIRROR_KART_LEN_M;
+const REAR_MIRROR_HALF_WIDTH_M: f32 = 0.75 * REAR_MIRROR_KART_WIDTH_M;
+const REAR_MIRROR_TEX_W: u32 = 320;
+const REAR_MIRROR_TEX_H: u32 = 120;
 
 struct OpponentAnimState {
     wheel_spin: f32,
@@ -1133,6 +1152,8 @@ impl KartRiderSession {
             confetti_star_verts_scratch: Vec::with_capacity(MAX_CONFETTI_STARS * 4),
             confetti_tri_verts_scratch: Vec::with_capacity(MAX_CONFETTI_TRIS * 4),
             saved_race_sun_dir: None,
+            rear_mirror: None,
+            rear_mirror_visible: false,
         };
         if load_initial_race {
             this.reload_race(gpu, initial_cfg, aspect)?;
@@ -3244,6 +3265,7 @@ impl KartRiderSession {
         }
         self.render_interp_alpha = interp_alpha.clamp(0.0, 1.0);
         self.sync_transforms_and_camera(&gpu.queue, render_dt_s.clamp(0.0002, 0.1));
+        self.update_rear_mirror(gpu);
     }
 
     fn spawn_visual_fx_from_events(&mut self) {
@@ -7167,6 +7189,149 @@ impl KartRiderSession {
         mission_hud_hit_test(&self.world, &self.ui_tex, vw, vh, mx, my)
     }
 
+    // ── Rear-view mirror (original KartRider `백미러`) ────────────────────────────────────────
+
+    /// True while another racer is close behind the player: within 3 kart lengths behind and
+    /// inside 1.5 kart widths laterally. `margin` widens the window (hysteresis).
+    fn rear_mirror_should_show(&self, margin: f32) -> bool {
+        let w = &self.world;
+        if self.menu.open || self.menu.race_pause_open || self.award_podium.is_some() {
+            return false;
+        }
+        if !matches!(w.phase, RacePhase::Racing) {
+            return false;
+        }
+        let p = w.player.pos;
+        let fwd = Vec3::new(w.player.forward.x, w.player.forward.y, 0.0).normalize_or(Vec3::Y);
+        let right = fwd.cross(Vec3::Z).normalize_or(Vec3::X);
+        let behind_max = REAR_MIRROR_BEHIND_M * margin;
+        let half_w = REAR_MIRROR_HALF_WIDTH_M * margin;
+        let is_behind = |pos: Vec3| -> bool {
+            let d = Vec3::new(pos.x - p.x, pos.y - p.y, 0.0);
+            let behind = -d.dot(fwd);
+            behind > 0.0 && behind <= behind_max && d.dot(right).abs() <= half_w
+        };
+        w.ai_karts
+            .iter()
+            .any(|a| !a.is_stationary_target && !a.finished && is_behind(a.pos))
+            || w.remote_karts
+                .iter()
+                .any(|r| !r.finished && is_behind(r.net.pos))
+    }
+
+    /// Updates mirror state once per frame (called at the end of `step_frame_paced`).
+    fn update_rear_mirror(&mut self, gpu: &KrGpu) {
+        let margin = if self.rear_mirror_visible { 1.15 } else { 1.0 };
+        self.rear_mirror_visible = self.rear_mirror_should_show(margin);
+        if self.rear_mirror_visible && self.rear_mirror.is_none() {
+            // Lazily create the offscreen target once (small: 320x120, no MSAA).
+            let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("kr-rear-mirror"),
+                size: wgpu::Extent3d {
+                    width: REAR_MIRROR_TEX_W,
+                    height: REAR_MIRROR_TEX_H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: gpu.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let depth = gpu.create_depth_texture(REAR_MIRROR_TEX_W, REAR_MIRROR_TEX_H);
+            let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+            let meta = self.overlay.register_gpu_texture(
+                &gpu.device,
+                "kr:rear_mirror",
+                REAR_MIRROR_TEX_W,
+                REAR_MIRROR_TEX_H,
+                tex,
+            );
+            self.rear_mirror = Some(RearMirrorTarget {
+                tex_id: meta.id,
+                view,
+                depth_view,
+            });
+        }
+    }
+
+    /// The rear-view camera (for tests/screenshots).
+    pub fn rear_mirror_camera_public(&self) -> Camera {
+        self.rear_mirror_camera()
+    }
+
+    /// Whether the rear-view mirror is currently shown (for tests/screenshots).
+    pub fn rear_mirror_showing(&self) -> bool {
+        self.rear_mirror_visible
+    }
+
+    /// Camera that looks straight back from the player kart (the mirror view).
+    fn rear_mirror_camera(&self) -> Camera {
+        let w = &self.world;
+        let p = w.player.pos;
+        let fwd = Vec3::new(w.player.forward.x, w.player.forward.y, 0.0).normalize_or(Vec3::Y);
+        // Above the player's head (a camera at seat height would sit inside the character model
+        // and show a giant blue shape), looking back at the road ~8 m behind.
+        let eye = p + Vec3::Z * 3.2;
+        let target = p - fwd * 8.0;
+        let aspect = REAR_MIRROR_TEX_W as f32 / REAR_MIRROR_TEX_H as f32;
+        // Sees 1.5 kart widths across at 3 kart lengths behind (Q&A measurement).
+        let half_h = ((0.5 * 1.5 * REAR_MIRROR_KART_WIDTH_M) / (3.0 * REAR_MIRROR_KART_LEN_M)).atan();
+        let fovy = 2.0 * (half_h.tan() / aspect).atan();
+        Camera {
+            eye,
+            target,
+            up: Vec3::Z,
+            fovy_rad: fovy,
+            aspect,
+            near: 0.5,
+            far: 6500.0,
+        }
+    }
+
+    /// Renders the rear view into its target and appends the bottom-left HUD quad.
+    fn append_rear_mirror_quads(&self, gpu: &KrGpu, quads: &mut Vec<UiQuad>, vw: f32, vh: f32) {
+        if !self.rear_mirror_visible {
+            return;
+        }
+        let Some(t) = self.rear_mirror.as_ref() else {
+            return;
+        };
+        let cam = self.rear_mirror_camera();
+        let mut opts = self.render_opts.clone();
+        opts.boost_blur_strength = 0.0;
+        gpu.render_to_view_with_overlay(
+            &self.gpu_scene,
+            &cam,
+            &opts,
+            &t.view,
+            &t.depth_view,
+            None,
+        );
+        let w = vw * 0.20;
+        let h = w * (REAR_MIRROR_TEX_H as f32 / REAR_MIRROR_TEX_W as f32);
+        let x = vw * 0.018;
+        let y = vh - h - vh * 0.030;
+        quads.push(UiQuad::rect(
+            x - 3.0,
+            y - 3.0,
+            w + 6.0,
+            h + 6.0,
+            [0.0, 0.0, 0.0, 0.72],
+        ));
+        quads.push(UiQuad::sprite(
+            t.tex_id,
+            x,
+            y,
+            w,
+            h,
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ));
+    }
+
     pub fn render_to_view(
         &self,
         gpu: &KrGpu,
@@ -7182,6 +7347,7 @@ impl KartRiderSession {
             gpu.render_overlay_only_to_view(color_view, &self.overlay, &quads, vw, vh);
             return;
         }
+        self.append_rear_mirror_quads(gpu, &mut quads, vp_w as f32, vp_h as f32);
         gpu.render_to_view_with_overlay(
             &self.gpu_scene,
             &self.camera,
@@ -7197,6 +7363,7 @@ impl KartRiderSession {
         let (_, _, vp_w, vp_h) = fit_classic_4_3_viewport(width, height);
         let mut quads = self.overlay_quads_scratch.borrow_mut();
         self.build_overlay_quads_into(vp_w as f32, vp_h as f32, &mut quads);
+        self.append_rear_mirror_quads(gpu, &mut quads, vp_w as f32, vp_h as f32);
         gpu.capture_png_with_overlay(
             &self.gpu_scene,
             &self.camera,

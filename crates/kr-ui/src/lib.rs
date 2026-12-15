@@ -2862,4 +2862,53 @@ mod tests {
         session.capture_png(&gpu, 1440, 1080, &p_ice);
         assert!(p_ice.exists());
     }
+
+    /// Original KartRider rear-view mirror: opens only while another racer is close behind the
+    /// player (3 kart lengths behind, 1.5 kart widths wide) and closes again once they are not.
+    #[cfg(feature = "dev_debug_hooks")]
+    #[test]
+    fn rear_view_mirror_opens_with_a_kart_close_behind_and_closes_again() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let cfg = RaceConfig {
+            track_id: "village_C110".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 3,
+            kart_id: 114,
+            ai_count: 1,
+            skip_countdown: true,
+            ..Default::default()
+        };
+        let mut session =
+            KartRiderSession::boot(&gpu, Arc::clone(&vfs), None, cfg, CLASSIC_ASPECT, false)
+                .expect("boot village_C110");
+        session.menu.open = false;
+        for _ in 0..40 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        assert!(!session.rear_mirror_showing(), "mirror must be hidden with nobody behind");
+
+        // Put the player 8 m ahead of the AI kart, same heading & speed: the AI is now "behind".
+        let ai = session.world.ai_karts[0].clone();
+        let f = glam::Vec3::new(ai.forward.x, ai.forward.y, 0.0).normalize_or(glam::Vec3::Y);
+        session
+            .world
+            .debug_teleport_player(ai.pos + f * 8.0, f, ai.speed * 3.6, 0);
+        for _ in 0..3 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        assert!(session.rear_mirror_showing(), "mirror must open with a kart 8 m behind");
+
+        // Move the player far ahead (next sections): the AI is no longer close behind.
+        let sec = session.world.ai_karts[0].progress.section_id;
+        assert!(session.world.debug_teleport_to_section(sec + 3, 0.0, 180.0, 0));
+        for _ in 0..3 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        assert!(!session.rear_mirror_showing(), "mirror must close once the kart is far behind");
+    }
 }
