@@ -820,6 +820,11 @@ pub struct KartRiderSession {
     /// player kart, shown bottom-left while another racer is close behind.
     rear_mirror: Option<RearMirrorTarget>,
     rear_mirror_visible: bool,
+    /// 0..=1 panel alpha: the original fades the mirror in over ~0.35 s and holds it briefly
+    /// after the rider leaves the trigger window (so it doesn't blink).
+    rear_mirror_alpha: f32,
+    rear_mirror_hold_until_ms: u32,
+    rear_mirror_last_ms: u32,
 }
 
 /// Offscreen colour/depth target for the rear-view mirror HUD.
@@ -831,9 +836,15 @@ struct RearMirrorTarget {
 
 /// Original rear-view mirror geometry (KartRider Q&A: sees 3 kart lengths behind, 1.5 kart widths wide).
 const REAR_MIRROR_KART_LEN_M: f32 = 4.5;
-const REAR_MIRROR_KART_WIDTH_M: f32 = 1.9;
 const REAR_MIRROR_BEHIND_M: f32 = 3.0 * REAR_MIRROR_KART_LEN_M;
-const REAR_MIRROR_HALF_WIDTH_M: f32 = 0.75 * REAR_MIRROR_KART_WIDTH_M;
+// The Q&A's "1.5 车位距" is in the same unit as the 3 车位距 distance: car lengths
+// (not car widths — that made the window 2.4x too narrow and caused flicker).
+const REAR_MIRROR_HALF_WIDTH_M: f32 = 0.75 * REAR_MIRROR_KART_LEN_M;
+/// Timing measured from 30 fps original footage: ~0.35 s alpha fade-in, quick fade-out.
+const REAR_MIRROR_FADE_IN_MS: f32 = 350.0;
+const REAR_MIRROR_FADE_OUT_MS: f32 = 120.0;
+/// Short grace period after leaving the window (prevents the mirror blinking).
+const REAR_MIRROR_HOLD_MS: u32 = 500;
 /// Mirror panel geometry measured from the original (4:3 game content, 960x720 inside a
 /// 1280x720 recording with blurred side bars): 169x204 px box at x=9 (9 px from the left edge),
 /// y=484 (ratio 0.828) — it hugs the lower-left corner.
@@ -1162,6 +1173,9 @@ impl KartRiderSession {
             saved_race_sun_dir: None,
             rear_mirror: None,
             rear_mirror_visible: false,
+            rear_mirror_alpha: 0.0,
+            rear_mirror_hold_until_ms: 0,
+            rear_mirror_last_ms: 0,
         };
         if load_initial_race {
             this.reload_race(gpu, initial_cfg, aspect)?;
@@ -7229,8 +7243,23 @@ impl KartRiderSession {
 
     /// Updates mirror state once per frame (called at the end of `step_frame_paced`).
     fn update_rear_mirror(&mut self, gpu: &KrGpu) {
+        let now = self.world.now_ms;
+        let dt = now.saturating_sub(self.rear_mirror_last_ms).min(200) as f32;
+        self.rear_mirror_last_ms = now;
         let margin = if self.rear_mirror_visible { 1.15 } else { 1.0 };
-        self.rear_mirror_visible = self.rear_mirror_should_show(margin);
+        let in_range = self.rear_mirror_should_show(margin);
+        if in_range {
+            self.rear_mirror_hold_until_ms = now.saturating_add(REAR_MIRROR_HOLD_MS);
+        }
+        let want = in_range || now < self.rear_mirror_hold_until_ms;
+        if want {
+            self.rear_mirror_alpha =
+                (self.rear_mirror_alpha + dt / REAR_MIRROR_FADE_IN_MS).min(1.0);
+        } else {
+            self.rear_mirror_alpha =
+                (self.rear_mirror_alpha - dt / REAR_MIRROR_FADE_OUT_MS).max(0.0);
+        }
+        self.rear_mirror_visible = self.rear_mirror_alpha > 0.0;
         if self.rear_mirror_visible && self.rear_mirror.is_none() {
             // Lazily create the offscreen target once (small: 320x120, no MSAA).
             let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -7320,8 +7349,9 @@ impl KartRiderSession {
         let w = vh * REAR_MIRROR_W_FRAC;
         let h = vh * REAR_MIRROR_H_FRAC;
         let b = (vh * REAR_MIRROR_BORDER_FRAC).max(1.0);
+        let a = self.rear_mirror_alpha.clamp(0.0, 1.0);
         // White frame measured from the original (2.5 px at 720p).
-        quads.push(UiQuad::rect(x - b, y - b, w + 2.0 * b, h + 2.0 * b, [1.0, 1.0, 1.0, 1.0]));
+        quads.push(UiQuad::rect(x - b, y - b, w + 2.0 * b, h + 2.0 * b, [1.0, 1.0, 1.0, a]));
         quads.push(UiQuad::sprite(
             t.tex_id,
             x,
@@ -7329,15 +7359,22 @@ impl KartRiderSession {
             w,
             h,
             [0.0, 0.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, a],
         ));
-        Self::append_rear_mirror_speed_lines(quads, x, y, w, h);
+        Self::append_rear_mirror_speed_lines(quads, x, y, w, h, a);
     }
 
     /// The original `BackMirrorCut` effect: black radial "concentration lines" converging on the
     /// mirror centre whenever another rider is close behind (about 30 wedges, tips starting
     /// 35-65 % out, bases at the mirror border).
-    fn append_rear_mirror_speed_lines(quads: &mut Vec<UiQuad>, x: f32, y: f32, w: f32, h: f32) {
+    fn append_rear_mirror_speed_lines(
+        quads: &mut Vec<UiQuad>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        alpha: f32,
+    ) {
         use std::f32::consts::TAU;
         let cx = x + w * 0.5;
         let cy = y + h * 0.5;
@@ -7374,7 +7411,7 @@ impl KartRiderSession {
                 UiTexId(0),
                 corners,
                 [[0.0, 0.0]; 4],
-                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, alpha],
             ));
         }
     }

@@ -2909,6 +2909,11 @@ mod tests {
         for _ in 0..3 {
             session.step_frame(20, InputState::default(), &gpu);
         }
+        // Short hold after leaving the window so the mirror doesn't blink.
+        assert!(session.rear_mirror_showing(), "mirror holds briefly after the rider leaves");
+        for _ in 0..60 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
         assert!(!session.rear_mirror_showing(), "mirror must close once the kart is far behind");
     }
 }
