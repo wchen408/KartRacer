@@ -834,9 +834,10 @@ const REAR_MIRROR_KART_LEN_M: f32 = 4.5;
 const REAR_MIRROR_KART_WIDTH_M: f32 = 1.9;
 const REAR_MIRROR_BEHIND_M: f32 = 3.0 * REAR_MIRROR_KART_LEN_M;
 const REAR_MIRROR_HALF_WIDTH_M: f32 = 0.75 * REAR_MIRROR_KART_WIDTH_M;
-/// Mirror panel geometry measured from the original (1280x720 frame): 169x204 px box at
-/// x=169, y=484 (ratio 0.828), i.e. `REAR_MIRROR_*_FRAC` of the screen height.
-const REAR_MIRROR_X_FRAC: f32 = 169.0 / 720.0;
+/// Mirror panel geometry measured from the original (4:3 game content, 960x720 inside a
+/// 1280x720 recording with blurred side bars): 169x204 px box at x=9 (9 px from the left edge),
+/// y=484 (ratio 0.828) — it hugs the lower-left corner.
+const REAR_MIRROR_X_FRAC: f32 = 9.0 / 720.0;
 const REAR_MIRROR_Y_FRAC: f32 = 484.0 / 720.0;
 const REAR_MIRROR_W_FRAC: f32 = 169.0 / 720.0;
 const REAR_MIRROR_H_FRAC: f32 = 204.0 / 720.0;
@@ -7330,6 +7331,52 @@ impl KartRiderSession {
             [0.0, 0.0, 1.0, 1.0],
             [1.0, 1.0, 1.0, 1.0],
         ));
+        Self::append_rear_mirror_speed_lines(quads, x, y, w, h);
+    }
+
+    /// The original `BackMirrorCut` effect: black radial "concentration lines" converging on the
+    /// mirror centre whenever another rider is close behind (about 30 wedges, tips starting
+    /// 35-65 % out, bases at the mirror border).
+    fn append_rear_mirror_speed_lines(quads: &mut Vec<UiQuad>, x: f32, y: f32, w: f32, h: f32) {
+        use std::f32::consts::TAU;
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = move || -> f32 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 40) as f32) / 16_777_216.0
+        };
+        const N: usize = 30;
+        for i in 0..N {
+            let a = i as f32 / N as f32 * TAU + (rnd() - 0.5) * 0.18;
+            let (s, c) = a.sin_cos();
+            let tx = if c.abs() > 0.001 { hw / c.abs() } else { f32::MAX };
+            let ty = if s.abs() > 0.001 { hh / s.abs() } else { f32::MAX };
+            let t_out = tx.min(ty);
+            let inner = 0.38 + rnd() * 0.30;
+            let half = 0.0035 + rnd() * 0.006;
+            let flare = 1.2 + rnd() * 0.5;
+            let r_in = t_out * inner;
+            let pt = |ang: f32, r: f32| -> [f32; 2] {
+                [cx + ang.cos() * r, cy + ang.sin() * r]
+            };
+            let corners = [
+                pt(a - half, r_in),
+                pt(a - half * flare, t_out),
+                pt(a + half * flare, t_out),
+                pt(a + half, r_in),
+            ];
+            quads.push(UiQuad::quad_4(
+                UiTexId(0),
+                corners,
+                [[0.0, 0.0]; 4],
+                [0.0, 0.0, 0.0, 1.0],
+            ));
+        }
     }
 
     pub fn render_to_view(
