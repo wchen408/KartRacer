@@ -2916,4 +2916,38 @@ mod tests {
         }
         assert!(!session.rear_mirror_showing(), "mirror must close once the kart is far behind");
     }
+
+    /// The mirror must not pop at the starting grid (all karts squeezed together, has_left_start
+    /// still false) — the original only opens it once racing has actually begun.
+    #[cfg(feature = "dev_debug_hooks")]
+    #[test]
+    fn rear_view_mirror_stays_off_on_the_starting_grid() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Arc::new(Vfs::open_data_dir(&data_dir).expect("vfs"));
+        let gpu = KrGpu::new_headless();
+        let cfg = RaceConfig {
+            track_id: "village_C110".into(),
+            mode: GameMode::SpeedIndi,
+            speed_type: 3,
+            kart_id: 114,
+            ai_count: 5,
+            skip_countdown: true,
+            ..Default::default()
+        };
+        let mut session =
+            KartRiderSession::boot(&gpu, Arc::clone(&vfs), None, cfg, CLASSIC_ASPECT, false)
+                .expect("boot village_C110");
+        session.menu.open = false;
+        for _ in 0..30 {
+            session.step_frame(20, InputState::default(), &gpu);
+        }
+        assert!(!session.world.player_progress.has_left_start);
+        assert!(
+            !session.rear_mirror_showing(),
+            "mirror must stay off on the starting grid"
+        );
+    }
 }

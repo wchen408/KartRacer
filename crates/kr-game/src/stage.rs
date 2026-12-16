@@ -3290,23 +3290,15 @@ impl RaceWorld {
         self.elapsed_race_ms()
     }
 
-    /// Best record time for the top-right `BEST` HUD: prefers the player's persistent DB record
-    /// (`db_best_time_ms`), beaten live if the player finishes faster in this attempt, or falls
-    /// back to the fastest completed lap split.
+    /// Best **track record** for the top-right `BEST` HUD: the player's persistent record for this
+    /// track + speed class (`db_best_time_ms`), beaten live once this run finishes faster.
+    /// No lap-split fallback: a single lap time is not a track record (the original `BEST` is the
+    /// track record; it shows 0 until a record exists).
     pub fn best_display_ms(&self) -> u32 {
-        let live_finish = self.player_finish_ms;
-        let db_best = self.config.db_best_time_ms;
-        match (db_best, live_finish) {
-            (Some(db), Some(fin)) => db.min(fin),
-            (Some(db), None) => db,
-            (None, Some(fin)) => fin,
-            (None, None) => self
-                .lap_splits_ms
-                .windows(2)
-                .map(|w| w[1].saturating_sub(w[0]))
-                .chain(self.lap_splits_ms.first().copied())
-                .min()
-                .unwrap_or(0),
+        let db_best = self.config.db_best_time_ms.unwrap_or(0);
+        match self.player_finish_ms {
+            Some(fin) if db_best == 0 || fin < db_best => fin,
+            _ => db_best,
         }
     }
 

@@ -5199,4 +5199,40 @@ mod tests {
             assert_eq!(p.lap_sector_mask, 0b111, "{tid}: respawn behind the rider must credit sectors");
         }
     }
+
+    #[test]
+    fn best_display_is_track_record_not_best_lap() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_C110".into(),
+                mode: GameMode::TimeAttack,
+                speed_type: 3,
+                ai_count: 0,
+                skip_countdown: true,
+                ..Default::default()
+            },
+        )
+        .expect("load village_C110");
+
+        // A completed lap split must never become the track record.
+        world.lap_splits_ms = vec![30_000, 61_000];
+        world.player_finish_ms = None;
+        world.config.db_best_time_ms = None;
+        assert_eq!(world.best_display_ms(), 0, "no record -> 0, not the best lap");
+
+        // The stored track record is shown.
+        world.config.db_best_time_ms = Some(55_000);
+        assert_eq!(world.best_display_ms(), 55_000);
+
+        // A faster completed run beats the record live.
+        world.player_finish_ms = Some(54_000);
+        assert_eq!(world.best_display_ms(), 54_000);
+        world.player_finish_ms = Some(56_000);
+        assert_eq!(world.best_display_ms(), 55_000);
+    }
 }

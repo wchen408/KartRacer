@@ -7223,6 +7223,11 @@ impl KartRiderSession {
         if !matches!(w.phase, RacePhase::Racing) {
             return false;
         }
+        // The original doesn't pop the mirror on the starting grid (all karts are lined up side
+        // by side / jostling at zero progress there): only once the player has left the start.
+        if !w.player_progress.has_left_start {
+            return false;
+        }
         let p = w.player.pos;
         let fwd = Vec3::new(w.player.forward.x, w.player.forward.y, 0.0).normalize_or(Vec3::Y);
         let right = fwd.cross(Vec3::Z).normalize_or(Vec3::X);
