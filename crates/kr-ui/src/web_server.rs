@@ -1022,7 +1022,7 @@ fn write_png<W: Write>(
          Cross-Origin-Opener-Policy: same-origin\r\n\
          Cross-Origin-Embedder-Policy: credentialless\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\n\
-         Cache-Control: public, max-age=86400\r\n\
+         Cache-Control: public, max-age=31536000, immutable\r\n\
          Connection: {conn_val}\r\n\r\n",
         bytes.len()
     );
@@ -1451,7 +1451,7 @@ async fn dispatch_api(
                          Cross-Origin-Opener-Policy: same-origin\r\n\
                          Cross-Origin-Embedder-Policy: credentialless\r\n\
                          Cross-Origin-Resource-Policy: same-origin\r\n\
-                         Cache-Control: public, max-age=86400\r\n\
+                         Cache-Control: public, max-age=31536000, immutable\r\n\
                          Connection: {conn_val}\r\n\r\n",
                         bytes.len()
                     );

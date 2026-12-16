@@ -804,7 +804,7 @@ fn write_cached_bytes<W: Write>(
         "HTTP/1.1 200 OK\r\n\
          Content-Type: {mime}\r\n\
          Content-Length: {}\r\n\
-         Cache-Control: public, max-age=86400\r\n\
+         Cache-Control: public, max-age=31536000, immutable\r\n\
          Cross-Origin-Opener-Policy: same-origin\r\n\
          Cross-Origin-Embedder-Policy: credentialless\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\n\
