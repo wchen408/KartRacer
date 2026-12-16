@@ -23,8 +23,9 @@ fn main() {
         .expect("boot");
     s.menu.open = true;
     s.menu.screen = MenuScreen::Lobby;
-    s.menu.rider_name = "한글小明テスト".into();
-    s.menu.login_username = "한글小明テスト".into();
+    let nm = std::env::args().nth(1).unwrap_or_else(|| "한글小明テスト".to_string());
+    s.menu.rider_name = nm.clone();
+    s.menu.login_username = nm;
     s.capture_png(&gpu, 1280, 720, std::path::Path::new("/tmp/nickname_lobby.png"));
     println!("wrote /tmp/nickname_lobby.png");
 }
