@@ -40,3 +40,15 @@ raw-window-handle = "0.6"
 objc2 = "0.5"
 objc2-foundation = { version = "0.2", features = ["NSGeometry"] }
 objc2-app-kit = { version = "0.2", features = ["NSView", "NSWindow"] }
+
+[[example]]
+name = "pad_shot"
+required-features = ["dev_debug_hooks"]
+
+[[example]]
+name = "pad_shot_xy"
+required-features = ["dev_debug_hooks"]
+
+[[example]]
+name = "rear_mirror_shot"
+required-features = ["dev_debug_hooks"]
