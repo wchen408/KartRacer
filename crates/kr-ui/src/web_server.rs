@@ -147,7 +147,6 @@ struct ParsedRequest {
     range: Option<String>,
     authorization: Option<String>,
     sec_fetch_site: Option<String>,
-    kr_mask: Option<String>,
     keep_alive: bool,
     upgrade: Option<String>,
     ws_key: Option<String>,
@@ -650,7 +649,6 @@ async fn read_request_async(
     let mut range = None;
     let mut authorization = None;
     let mut sec_fetch_site = None;
-    let mut kr_mask = None;
     let mut conn_hdr: Option<String> = None;
     let mut upgrade: Option<String> = None;
     let mut ws_key: Option<String> = None;
@@ -698,7 +696,6 @@ async fn read_request_async(
                 range,
                 authorization,
                 sec_fetch_site,
-                kr_mask,
                 keep_alive,
                 upgrade,
                 ws_key,
@@ -713,7 +710,6 @@ async fn read_request_async(
                 "range" => range = Some(val.to_string()),
                 "authorization" => authorization = Some(val.to_string()),
                 "sec-fetch-site" => sec_fetch_site = Some(val.to_string()),
-                "x-kr-mask" => kr_mask = Some(val.to_string()),
                 "connection" => conn_hdr = Some(val.to_string()),
                 "upgrade" => upgrade = Some(val.to_string()),
                 "sec-websocket-key" => ws_key = Some(val.to_string()),
