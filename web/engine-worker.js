@@ -239,16 +239,10 @@ async function fetchDataBytes(fileName) {
       }
     } catch (_) {}
   }
-  const nonce = randomBytes(12);
-  const nonceHex = bytesToHex(nonce);
-  const resp = await fetch(url, { headers: authHeaders({ "X-KR-Mask": nonceHex }) });
+  // Public, CDN-cacheable data packs: no per-request mask / auth header (same URL for all).
+  const resp = await fetch(url);
   if (!resp.ok) throw new Error(`Connection error (${resp.status})`);
   const bytes = new Uint8Array(await resp.arrayBuffer());
-  if (resp.headers.get("X-KR-Masked") === "1") {
-    const key = sha256Sync(textEnc.encode(`kr-pack-v1|${sessionToken}|/data/${fileName}|${nonceHex}`));
-    chacha20Xor(key, nonce, 1, bytes);
-    key.fill(0);
-  }
   if (typeof caches !== "undefined") {
     try {
       const cache = await caches.open(CACHE_NAME);

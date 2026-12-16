@@ -807,36 +807,6 @@ async fn dispatch_request(
         return flush_buf_async(writer, &buf).await;
     }
 
-    let is_data_req = clean_target.starts_with("/data/");
-    let mut data_mask_key_nonce: Option<([u8; 32], [u8; 12])> = None;
-    if is_data_req && roots.vault.is_some() {
-        let Some(tok) = bearer_token(req) else {
-            let mut buf = Vec::with_capacity(256);
-            write_text_error(&mut buf, 401, "Unauthorized", req.keep_alive)?;
-            return flush_buf_async(writer, &buf).await;
-        };
-        let tok_owned = tok.to_string();
-        let st = Arc::clone(store);
-        let authed = tokio::task::spawn_blocking(move || matches!(st.resolve_session(&tok_owned), Ok(Some(_))))
-            .await
-            .unwrap_or(false);
-        if !authed {
-            let mut buf = Vec::with_capacity(256);
-            write_text_error(&mut buf, 401, "Unauthorized", req.keep_alive)?;
-            return flush_buf_async(writer, &buf).await;
-        }
-        if req.range.is_none() {
-            if let Some(mask_hex) = req.kr_mask.as_deref() {
-                if let Some(nonce) = hex_decode_12(mask_hex) {
-                    let decoded_path = percent_decode(clean_target)
-                        .unwrap_or_else(|| clean_target.to_string());
-                    let key = derive_pack_mask_key(tok, &decoded_path, mask_hex);
-                    data_mask_key_nonce = Some((key, nonce));
-                }
-            }
-        }
-    }
-
     let target_owned = req.target.clone();
     let roots_clone = Arc::clone(roots);
     let path_opt = tokio::task::spawn_blocking(move || resolve_request_path(&target_owned, &roots_clone))
@@ -865,40 +835,21 @@ async fn dispatch_request(
     }
 
     let total_len = meta.len();
-    let mime = if data_mask_key_nonce.is_some() {
-        "application/octet-stream"
-    } else {
-        content_type_for(&path)
-    };
+    let mime = content_type_for(&path);
     let conn_val = if req.keep_alive { "keep-alive" } else { "close" };
-    let cache_hdr = if data_mask_key_nonce.is_some() {
-        "no-store"
-    } else if is_data_req && roots.vault.is_some() {
-        "private, max-age=86400"
-    } else if is_data_req {
-        "public, max-age=31536000, immutable"
+    // CDN-friendly immutable caching for all static assets (JS/CSS/images, .rho/.krp packs,
+    // .ogg sound data, downloads). Asset URLs carry a `?v=<build>` query or are immutable per
+    // path; HTML stays uncached (`no-cache`) because it is what points at the versioned URLs.
+    // The data packs are public now that the repository is public (no vault auth/masking).
+    let is_html = path
+        .extension()
+        .map(|e| e.eq_ignore_ascii_case("html"))
+        .unwrap_or(false);
+    let cache_hdr = if is_html {
+        "no-cache"
     } else {
-        "no-store"
+        "public, max-age=31536000, immutable"
     };
-
-    if let Some((key, nonce)) = data_mask_key_nonce {
-        let head = format!(
-            "HTTP/1.1 200 OK\r\n\
-             Content-Type: {mime}\r\n\
-             Content-Length: {total_len}\r\n\
-             X-KR-Masked: 1\r\n\
-             Cross-Origin-Opener-Policy: same-origin\r\n\
-             Cross-Origin-Embedder-Policy: credentialless\r\n\
-             Cross-Origin-Resource-Policy: same-origin\r\n\
-             Cache-Control: no-store\r\n\
-             Connection: {conn_val}\r\n\r\n"
-        );
-        flush_buf_async(writer, head.as_bytes()).await?;
-        if req.method == Method::Get {
-            stream_exact_bytes_chacha20_async(&mut file, writer, total_len, &key, &nonce).await?;
-        }
-        return writer.flush().await;
-    }
 
     if let Some(range_hdr) = req.range.as_deref() {
         match parse_byte_range(range_hdr, total_len) {
@@ -1812,31 +1763,6 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn hex_decode_12(hex: &str) -> Option<[u8; 12]> {
-    let b = hex.as_bytes();
-    if b.len() != 24 {
-        return None;
-    }
-    let mut out = [0u8; 12];
-    for i in 0..12 {
-        let hi = hex_val(b[i * 2])?;
-        let lo = hex_val(b[i * 2 + 1])?;
-        out[i] = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
-fn derive_pack_mask_key(tok: &str, decoded_path: &str, nonce_hex: &str) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b"kr-pack-v1|");
-    h.update(tok.as_bytes());
-    h.update(b"|");
-    h.update(decoded_path.as_bytes());
-    h.update(b"|");
-    h.update(nonce_hex.as_bytes());
-    h.finalize().into()
-}
-
 #[inline]
 fn chacha_qr(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
     s[a] = s[a].wrapping_add(s[b]);
@@ -1889,40 +1815,6 @@ fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, data: &mut [
             *b ^= *k;
         }
     }
-}
-
-async fn stream_exact_bytes_chacha20_async(
-    file: &mut tokio::fs::File,
-    writer: &mut OwnedWriteHalf,
-    mut remaining: u64,
-    key: &[u8; 32],
-    nonce: &[u8; 12],
-) -> io::Result<()> {
-    let mut buf = vec![0u8; IO_CHUNK_BYTES];
-    let mut block_counter: u32 = 1;
-    let mut ks = [0u8; 64];
-    let mut ks_pos: usize = 64;
-    while remaining > 0 {
-        let to_read = (remaining as usize).min(buf.len());
-        let n = file.read(&mut buf[..to_read]).await?;
-        if n == 0 {
-            break;
-        }
-        for b in &mut buf[..n] {
-            if ks_pos >= 64 {
-                ks = chacha20_block(key, block_counter, nonce);
-                block_counter = block_counter.wrapping_add(1);
-                ks_pos = 0;
-            }
-            *b ^= ks[ks_pos];
-            ks_pos += 1;
-        }
-        tokio::time::timeout(SOCKET_TIMEOUT, writer.write_all(&buf[..n]))
-            .await
-            .map_err(|_| io::Error::new(ErrorKind::TimedOut, "masked stream write timeout"))??;
-        remaining -= n as u64;
-    }
-    Ok(())
 }
 
 async fn stream_exact_bytes_async(
@@ -3556,7 +3448,7 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_ecdh_engine_vault_and_masked_data_packs_work_and_block_scraping() {
+    fn encrypted_ecdh_engine_vault_works_and_data_packs_are_public_cacheable() {
         let (base, web, data) = make_temp_roots();
         let vault_dir = web.join(".vault");
         fs::create_dir_all(&vault_dir).unwrap();
@@ -3599,7 +3491,12 @@ mod tests {
             "GET /data/aaa.pk HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         ))
         .unwrap();
-        assert!(unauth_data.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{unauth_data}");
+        assert!(unauth_data.starts_with("HTTP/1.1 200 OK\r\n"), "{unauth_data}");
+        assert!(
+            unauth_data.contains("Cache-Control: public, max-age=31536000, immutable\r\n"),
+            "data packs must be publicly CDN-cacheable: {unauth_data}"
+        );
+        assert!(unauth_data.ends_with("0123456789ABCDEF"));
 
         // 2) Full ECDH P-256 + AES-256-GCM boot ticket & engine delivery roundtrip!
         let fetch_engine = |cn: &str| -> (String, Vec<u8>, Vec<u8>) {
@@ -3674,7 +3571,8 @@ mod tests {
         .unwrap();
         assert!(replay_resp.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{replay_resp}");
 
-        // 4) Authenticated masked `/data/aaa.pk` streams ChaCha20 ciphertext and unmasks cleanly!
+        // 4) Data packs are public & CDN-cacheable: even a request with X-KR-Mask is served
+        //    plaintext (no per-request masking / no-store any more).
         let nonce_hex = "0102030405060708090a0b0c";
         let masked_raw = raw_http_request(
             addr,
@@ -3685,13 +3583,12 @@ mod tests {
         let hend = masked_raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let hdr = String::from_utf8_lossy(&masked_raw[..hend]);
         assert!(hdr.starts_with("HTTP/1.1 200 OK\r\n"), "{hdr}");
-        assert!(hdr.contains("X-KR-Masked: 1\r\n"), "{hdr}");
-        let mut body = masked_raw[hend + 4..].to_vec();
-        assert_ne!(body.as_slice(), b"0123456789ABCDEF");
-        let key = derive_pack_mask_key(&tok, "/data/aaa.pk", nonce_hex);
-        let nonce = hex_decode_12(nonce_hex).unwrap();
-        chacha20_xor(&key, &nonce, 1, &mut body);
-        assert_eq!(body.as_slice(), b"0123456789ABCDEF");
+        assert!(!hdr.contains("X-KR-Masked"), "{hdr}");
+        assert!(
+            hdr.contains("Cache-Control: public, max-age=31536000, immutable\r\n"),
+            "{hdr}"
+        );
+        assert_eq!(&masked_raw[hend + 4..], b"0123456789ABCDEF");
 
         let _ = fs::remove_dir_all(base);
     }
