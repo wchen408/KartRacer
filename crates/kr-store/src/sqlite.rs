@@ -1783,12 +1783,14 @@ fn normalize_username(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Username cannot be empty".into());
     }
+    // Unicode-aware: accepts letters/digits in any script (中文, 한글, かな, カナ, Cyrillic, …)
+    // plus the classic `_ - .` separators. `is_alphanumeric()` is Unicode Alphabetic + Numeric.
     let clean: String = trimmed
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
         .take(16)
         .collect();
-    if clean.len() < 2 {
+    if clean.chars().count() < 2 {
         return Err("Username must be 2-16 letters/digits (_ - . allowed)".into());
     }
     Ok(clean)
@@ -2561,5 +2563,31 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn unicode_nicknames_are_accepted_and_counted_by_characters() {
+        let store = SqliteStore::open_in_memory(false).expect("open sqlite");
+        for name in ["小明", "홍길동", "さくら", "カタカナ", "Ünïcode", "佐藤太郎"] {
+            let out = store
+                .login_or_register(name, None)
+                .unwrap_or_else(|e| panic!("register {name}: {e}"));
+            assert_eq!(out.profile.username, name, "nickname roundtrip");
+            assert!(out.is_new_account);
+            let again = store.login_or_register(name, None).expect("re-login unicode name");
+            assert!(!again.is_new_account);
+        }
+        // 16 CJK characters fit (counted in chars, not UTF-8 bytes); 17 are truncated.
+        let sixteen = "一二三四五六七八九十一二三四五六";
+        assert_eq!(sixteen.chars().count(), 16);
+        let out = store.login_or_register(sixteen, None).expect("16 cjk");
+        assert_eq!(out.profile.username, sixteen);
+        let seventeen = "一二三四五六七八九十一二三四五六七";
+        let out = store.login_or_register(seventeen, None).expect("17 cjk truncated");
+        assert_eq!(out.profile.username, sixteen);
+
+        // single char rejected; emoji are not letters/digits -> rejected.
+        assert!(store.login_or_register("明", None).is_err());
+        assert!(store.login_or_register("😀😀", None).is_err());
     }
 }

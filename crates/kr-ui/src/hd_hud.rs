@@ -12,22 +12,43 @@ use wgpu::{Device, Queue};
 use crate::cjk_font::{
     cjk_slot, CJK_ATLAS_H, CJK_ATLAS_W, CJK_CELL_SZ, CJK_COLS, CJK_ROWS, KART_UI_CJK_CLEAN_PNG,
 };
+use crate::name_font::{
+    namefont_slot, KART_UI_NAMEFONT_PNG, NAMEFONT_ATLAS_H, NAMEFONT_ATLAS_W, NAMEFONT_CELL_SZ,
+    NAMEFONT_COLS, NAMEFONT_ROWS,
+};
 
-/// Maps `(ui_font_id, ui_font_clean_id)` -> `(cjk_outline_id, cjk_clean_id)` so every existing
-/// `draw_hd_text` / `draw_hd_text_center` / `draw_hd_text_right` call automatically renders
-/// Retina Simplified Chinese glyphs without changing a single call signature.
-static CJK_FONT_PAIRS: OnceLock<Mutex<Vec<(UiTexId, UiTexId, UiTexId, UiTexId)>>> = OnceLock::new();
+/// Maps the ASCII UI font ids to their CJK glyph atlas and the arbitrary-Unicode nickname
+/// fallback atlas (full CJK + Hangul + kana), so `draw_hd_text` renders nicknames with any
+/// Chinese / Korean / Japanese characters without changing any call signature.
+struct HdFontPair {
+    ui_out: UiTexId,
+    ui_clean: UiTexId,
+    cjk_out: UiTexId,
+    cjk_clean: UiTexId,
+    name_out: UiTexId,
+    name_clean: UiTexId,
+}
+static CJK_FONT_PAIRS: OnceLock<Mutex<Vec<HdFontPair>>> = OnceLock::new();
 
 fn register_cjk_font_pair(
     ui_font: UiTexId,
     ui_clean: UiTexId,
     cjk_outline: UiTexId,
     cjk_clean: UiTexId,
+    name_outline: UiTexId,
+    name_clean: UiTexId,
 ) {
     let lock = CJK_FONT_PAIRS.get_or_init(|| Mutex::new(Vec::new()));
     if let Ok(mut list) = lock.lock() {
-        list.retain(|e| e.0 != ui_font && e.1 != ui_clean);
-        list.push((ui_font, ui_clean, cjk_outline, cjk_clean));
+        list.retain(|e| e.ui_out != ui_font && e.ui_clean != ui_clean);
+        list.push(HdFontPair {
+            ui_out: ui_font,
+            ui_clean,
+            cjk_out: cjk_outline,
+            cjk_clean,
+            name_out: name_outline,
+            name_clean,
+        });
         if list.len() > 32 {
             let excess = list.len() - 32;
             list.drain(0..excess);
@@ -39,12 +60,28 @@ fn register_cjk_font_pair(
 fn resolve_cjk_font_id(font_id: UiTexId) -> Option<UiTexId> {
     let lock = CJK_FONT_PAIRS.get()?;
     let list = lock.lock().ok()?;
-    for &(u_out, u_cln, c_out, c_cln) in list.iter().rev() {
-        if font_id == u_out {
-            return Some(c_out);
+    for e in list.iter().rev() {
+        if font_id == e.ui_out {
+            return Some(e.cjk_out);
         }
-        if font_id == u_cln {
-            return Some(c_cln);
+        if font_id == e.ui_clean {
+            return Some(e.cjk_clean);
+        }
+    }
+    None
+}
+
+/// Fallback nickname glyph atlas id for the given ASCII UI font id.
+#[inline]
+fn resolve_namefont_id(font_id: UiTexId) -> Option<UiTexId> {
+    let lock = CJK_FONT_PAIRS.get()?;
+    let list = lock.lock().ok()?;
+    for e in list.iter().rev() {
+        if font_id == e.ui_out {
+            return Some(e.name_out);
+        }
+        if font_id == e.ui_clean {
+            return Some(e.name_clean);
         }
     }
     None
@@ -327,11 +364,41 @@ impl HdHudAssets {
             cjk_dec.height,
             &cjk_clean_rgba,
         );
+        // Arbitrary-Unicode nickname fallback atlas (full CJK + Hangul + kana).
+        let nf_dec = decode_image_bytes(KART_UI_NAMEFONT_PNG, "__hd_ui_namefont_clean__.png")
+            .expect("embedded kart_ui_namefont_clean.png valid");
+        let nf_outlined_rgba = synthesize_outlined_cjk_font(
+            &nf_dec.rgba8,
+            nf_dec.width,
+            nf_dec.height,
+            NAMEFONT_CELL_SZ,
+        );
+        let ui_font_name = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_ui_namefont__",
+            nf_dec.width,
+            nf_dec.height,
+            &nf_outlined_rgba,
+        );
+        let mut nf_clean_rgba = nf_dec.rgba8;
+        prepare_clean_ui_font(&mut nf_clean_rgba);
+        let ui_font_name_clean = ov.register_rgba_texture(
+            dev,
+            q,
+            "__hd_ui_namefont_clean__",
+            nf_dec.width,
+            nf_dec.height,
+            &nf_clean_rgba,
+        );
+
         register_cjk_font_pair(
             ui_font.id,
             ui_font_clean.id,
             ui_font_cjk.id,
             ui_font_cjk_clean.id,
+            ui_font_name.id,
+            ui_font_name_clean.id,
         );
 
         // Unified Login-Style Modern Architectural Button Palette:
@@ -3693,7 +3760,13 @@ pub fn measure_ui_font_text(height_px: f32, text: &str) -> f32 {
     text.chars()
         .map(|ch| {
             if ch as u32 > 0x7E {
-                cjk_slot(ch).map(|(_, adv)| adv).unwrap_or(0.96) * height_px
+                if let Some((_, adv)) = cjk_slot(ch) {
+                    adv * height_px
+                } else if let Some((_, adv)) = namefont_slot(ch) {
+                    adv * height_px
+                } else {
+                    0.96 * height_px
+                }
             } else {
                 kart_ui_advance_ratio(ch) * height_px
             }
@@ -3779,16 +3852,23 @@ pub fn draw_hd_text(
         return;
     }
 
-    // Two-pass emit for mixed CJK + ASCII strings (non-overlapping horizontal columns):
-    // emits all ASCII glyphs (font.id) first, then all CJK glyphs (cjk_id), collapsing alternating
-    // bind-group switches from up to 2N draw calls down to <= 2 per string!
+    // Multi-pass emit for mixed CJK + ASCII strings (non-overlapping horizontal columns):
+    // emits all ASCII glyphs (font.id) first, then all CJK glyphs (cjk_id), then any
+    // remaining Unicode nickname characters (Hangul/kana/full CJK) via the fallback atlas.
     let cjk_id = cjk_tex_id.expect("checked above");
+    let name_id = resolve_namefont_id(font.id);
     let mut has_cjk = false;
+    let mut has_name = false;
     let start_x = cx;
     for ch in text.chars() {
         if ch as u32 > 0x7E {
             if let Some((_, adv_ratio)) = cjk_slot(ch) {
                 has_cjk = true;
+                cx += adv_ratio * height_px;
+                continue;
+            }
+            if let Some((_, adv_ratio)) = namefont_slot(ch) {
+                has_name = true;
                 cx += adv_ratio * height_px;
                 continue;
             }
@@ -3844,8 +3924,53 @@ pub fn draw_hd_text(
                     cx2 += adv;
                     continue;
                 }
+                if let Some((_, adv_ratio)) = namefont_slot(ch) {
+                    cx2 += adv_ratio * height_px;
+                    continue;
+                }
             }
             cx2 += kart_ui_advance_ratio(ch) * height_px;
+        }
+    }
+    if has_name {
+        if let Some(name_id) = name_id {
+            let mut cx3 = start_x;
+            let gsz = height_px * 1.06;
+            let gy = sy - height_px * 0.04;
+            let nf_cell_u = 1.0 / NAMEFONT_COLS as f32;
+            let nf_cell_v = 1.0 / NAMEFONT_ROWS as f32;
+            let nf_pad_u = 1.0 / NAMEFONT_ATLAS_W as f32;
+            let nf_pad_v = 1.0 / NAMEFONT_ATLAS_H as f32;
+            for ch in text.chars() {
+                if ch as u32 > 0x7E {
+                    if let Some((slot, adv_ratio)) = namefont_slot(ch) {
+                        let adv = adv_ratio * height_px;
+                        let col = slot % NAMEFONT_COLS;
+                        let row = slot / NAMEFONT_COLS;
+                        let u0 = col as f32 * nf_cell_u + nf_pad_u;
+                        let v0 = row as f32 * nf_cell_v + nf_pad_v;
+                        let u1 = (col + 1) as f32 * nf_cell_u - nf_pad_u;
+                        let v1 = (row + 1) as f32 * nf_cell_v - nf_pad_v;
+                        let gx = cx3 + (adv - gsz) * 0.5;
+                        quads.push(UiQuad::sprite(
+                            name_id,
+                            gx,
+                            gy,
+                            gsz,
+                            gsz,
+                            [u0, v0, u1, v1],
+                            color,
+                        ));
+                        cx3 += adv;
+                        continue;
+                    }
+                    if let Some((_, adv_ratio)) = cjk_slot(ch) {
+                        cx3 += adv_ratio * height_px;
+                        continue;
+                    }
+                }
+                cx3 += kart_ui_advance_ratio(ch) * height_px;
+            }
         }
     }
 }
@@ -4332,4 +4457,21 @@ fn rasterize_tacho_fx_atlas() -> Vec<u8> {
     }
 
     buf
+}
+
+#[cfg(test)]
+mod namefont_measure_tests {
+    use super::*;
+
+    #[test]
+    fn ui_text_measure_uses_fallback_glyph_advances() {
+        let h = 20.0f32;
+        for ch in ['한', 'さ', '张'] {
+            let adv = crate::name_font::namefont_slot(ch)
+                .map(|(_, a)| a)
+                .unwrap_or_else(|| crate::cjk_font::cjk_slot(ch).unwrap().1);
+            let w = measure_ui_font_text(h, &ch.to_string());
+            assert!((w - adv * h).abs() < 1e-3, "{ch}: {w} vs {}", adv * h);
+        }
+    }
 }

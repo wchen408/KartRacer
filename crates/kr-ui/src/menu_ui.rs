@@ -2345,22 +2345,17 @@ impl MenuState {
             return false;
         }
         if matches!(self.modal, RoomModal::JoinCode | RoomModal::EditName) {
-            let max_len = if self.modal == RoomModal::JoinCode {
-                10
+            let is_join_code = self.modal == RoomModal::JoinCode;
+            let max_len = if is_join_code { 10 } else { 14 };
+            // Rider nicknames accept any Unicode letter/digit (中文/한글/かな/…); room codes
+            // stay ASCII-uppercase.
+            let ch_ok = if is_join_code {
+                ch.is_ascii_alphanumeric()
             } else {
-                14
+                ch.is_alphanumeric() || ch == '-' || ch == '_' || ch == ' '
             };
-            if self.text_buf.len() < max_len
-                && (ch.is_ascii_alphanumeric()
-                    || ch == '-'
-                    || ch == '_'
-                    || (self.modal == RoomModal::EditName && ch == ' '))
-            {
-                let c = if self.modal == RoomModal::JoinCode {
-                    ch.to_ascii_uppercase()
-                } else {
-                    ch
-                };
+            if self.text_buf.chars().count() < max_len && ch_ok {
+                let c = if is_join_code { ch.to_ascii_uppercase() } else { ch };
                 self.text_buf.push(c);
                 return true;
             }
