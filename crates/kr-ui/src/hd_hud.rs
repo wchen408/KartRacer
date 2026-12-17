@@ -147,9 +147,9 @@ pub struct HdHudAssets {
     pub ui_font: UiTexMeta,
     /// Upright crisp clean KartRider UI bold font without outline (dark text on silver/white cards).
     pub ui_font_clean: UiTexMeta,
-    /// Retina PingFang SC outlined CJK UI font atlas (paired automatically with `ui_font`).
+    /// Retina Noto Sans CJK SC Bold outlined CJK UI font atlas (paired automatically with `ui_font`).
     pub ui_font_cjk: UiTexMeta,
-    /// Retina PingFang SC clean CJK UI font atlas (paired automatically with `ui_font_clean`).
+    /// Retina Noto Sans CJK SC Bold clean CJK UI font atlas (paired automatically with `ui_font_clean`).
     pub ui_font_cjk_clean: UiTexMeta,
     /// Glossy luminous sapphire-azure KartRider pill button.
     pub pill_blue: UiTexMeta,
@@ -3784,7 +3784,7 @@ pub fn measure_hd_text_for(font: UiTexMeta, height_px: f32, text: &str) -> f32 {
 }
 
 /// Emits Retina-crisp text quads using Nexon's official KartRider UI atlas (ASCII) seamlessly
-/// paired with the Retina PingFang SC CJK atlas (Simplified Chinese), or the italic racing banner font.
+/// paired with the Retina Noto Sans CJK SC Bold CJK atlas (full CJK/Hangul/kana coverage), or the italic racing banner font.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_hd_text(
     quads: &mut Vec<UiQuad>,

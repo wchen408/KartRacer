@@ -2106,7 +2106,7 @@ mod tests {
             for ch in s.chars() {
                 if ch as u32 > 127 {
                     assert!(
-                        crate::cjk_font::cjk_slot(ch).is_some(),
+                        crate::cjk_font::glyph_covered(ch),
                         "Missing CJK glyph '{ch}' (U+{:04X}) in Item Mode HUD string {s:?}",
                         ch as u32
                     );

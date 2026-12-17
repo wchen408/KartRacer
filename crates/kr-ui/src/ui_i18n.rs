@@ -229,7 +229,7 @@ pub fn shadow_mode_label(mode_idx: u8, lang: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cjk_font::cjk_slot;
+    use crate::cjk_font::glyph_covered;
 
     #[test]
     fn iconic_chinese_kart_names_match_popkart_cn() {
@@ -263,7 +263,7 @@ mod tests {
         for entry in &kr_store::kart_catalog_cfg().by_id_list {
             if let Some(cn) = entry.names.get("zh-CN") {
                 for ch in cn.chars() {
-                    if !ch.is_ascii() && cjk_slot(ch).is_none() {
+                    if !ch.is_ascii() && !glyph_covered(ch) {
                         missing.push((entry.id, cn.clone(), ch));
                     }
                 }
@@ -286,7 +286,7 @@ mod tests {
                 for ch in v.chars() {
                     if !ch.is_ascii()
                         && !matches!(ch, '←' | '→' | '↑' | '↓' | '✓' | '·' | '—')
-                        && cjk_slot(ch).is_none()
+                        && !glyph_covered(ch)
                     {
                         missing.push((k.clone(), v.clone(), ch));
                     }
@@ -305,7 +305,7 @@ mod tests {
             let lbl = theme_tab_label(theme, "zh-CN");
             for ch in lbl.chars() {
                 assert!(
-                    ch.is_ascii() || cjk_slot(ch).is_some(),
+                    ch.is_ascii() || glyph_covered(ch),
                     "Missing CJK glyph '{ch}' in theme tab {theme} ({lbl})"
                 );
             }
@@ -320,7 +320,7 @@ mod tests {
         for id in cat.all_ids() {
             if let Some(meta) = cat.get(id) {
                 for ch in meta.display_name.chars() {
-                    if !ch.is_ascii() && cjk_slot(ch).is_none() {
+                    if !ch.is_ascii() && !glyph_covered(ch) {
                         missing.push((id.to_string(), meta.display_name.clone(), ch));
                     }
                 }

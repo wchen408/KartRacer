@@ -11821,7 +11821,7 @@ mod tests {
         assert_eq!(track_display_label(RANDOM_TRACK_ID, "", "en"), "ALL RANDOM");
         for ch in "随机赛道全部竞速道具随机".chars() {
             assert!(
-                crate::cjk_font::cjk_slot(ch).is_some(),
+                crate::cjk_font::glyph_covered(ch),
                 "Missing CJK glyph '{ch}' in kart_ui_cjk_clean.png"
             );
         }
@@ -11956,7 +11956,7 @@ mod tests {
         // Verify every Chinese character used in late-joiner banners/badges exists in the CJK atlas!
         for ch in "比赛中已满比赛进行中完赛后加入下一轮当前".chars() {
             assert!(
-                crate::cjk_font::cjk_slot(ch).is_some(),
+                crate::cjk_font::glyph_covered(ch),
                 "Missing CJK glyph '{ch}' in kart_ui_cjk_clean.png"
             );
         }

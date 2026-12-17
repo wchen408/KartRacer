@@ -1,4 +1,5 @@
 //! Auto-generated Retina CJK glyph lookup table for `crates/kr-ui/assets/kart_ui_cjk_clean.png`.
+//! Glyphs rendered from Noto Sans CJK SC Bold (pan-CJK coverage, 48 px cells).
 //! Covers 100% of Simplified Chinese labels, buttons, store descriptions, all 414 official CN kart names, track names, and Story/License Mission HUD text & hints.
 
 pub const CJK_COLS: u32 = 36;
@@ -1206,4 +1207,9 @@ pub fn cjk_slot(ch: char) -> Option<(u32, f32)> {
         .binary_search_by_key(&ch, |&(c, _)| c)
         .ok()
         .map(|idx| (idx as u32, CJK_GLYPHS[idx].1))
+}
+/// True when a glyph can be rendered: either from the 48px CJK atlas or from the full-coverage
+/// fallback (name/nickname) atlas (CJK + Hangul + kana, Noto Sans CJK SC Bold).
+pub fn glyph_covered(ch: char) -> bool {
+    cjk_slot(ch).is_some() || crate::name_font::namefont_slot(ch).is_some()
 }
