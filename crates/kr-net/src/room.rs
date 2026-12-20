@@ -498,7 +498,7 @@ impl RoomServerMsg {
                         slot,
                         name: mv.get_str("name")?.to_string(),
                         rp: mv.get_i64("rp").unwrap_or(0).max(0) as u32,
-                        license_level: mv.get_i64("licenseLevel").unwrap_or(0).clamp(0, 6) as u8,
+                        license_level: mv.get_i64("licenseLevel").unwrap_or(0).clamp(0, 7) as u8,
                         kart_id: mv.get_i64("kartId")?.clamp(-1, 2000) as i16,
                         kart_folder: mv.get_str("kartFolder")?.to_string(),
                         char_name: mv.get_str("charName").unwrap_or("dao").to_string(),

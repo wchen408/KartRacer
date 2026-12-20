@@ -481,7 +481,8 @@ export function initCampaignUi(bridge) {
       if (preferredTier) {
         state.selectedTier = preferredTier;
       } else {
-        state.selectedTier = Math.min(5, Math.max(1, (cat.licenseLevel || 0) + 1));
+        const maxTier = (cat.tiers || []).reduce((m, t) => Math.max(m, t.tier || 0), 5);
+        state.selectedTier = Math.min(maxTier, Math.max(1, (cat.licenseLevel || 0) + 1));
       }
       const tierExams = cat.exams.filter((e) => e.tier === state.selectedTier);
       const nextExam = tierExams.find((e) => e.unlocked && !e.passed) || tierExams[0];
@@ -503,7 +504,7 @@ export function initCampaignUi(bridge) {
       tierExams.find((e) => e.id === state.selectedExamId) || tierExams[0] || cat.exams[0];
     if (selected) state.selectedExamId = selected.id;
     const curTierMeta = cat.tiers.find((t) => t.tier === state.selectedTier) || cat.tiers[0];
-    const licLevel = Math.min(6, Math.max(0, cat.licenseLevel || 0));
+    const licLevel = Math.min(7, Math.max(0, cat.licenseLevel || 0));
     const prof = bridge.getProfile?.();
 
     const tabsHtml = cat.tiers
@@ -571,7 +572,9 @@ export function initCampaignUi(bridge) {
       const trackNice = formatTrackName(selected.trackId);
       const minimapUrl = selected.minimapFile
         ? `/api/campaign_asset/challenge_img/${encodeURIComponent(selected.code)}/${encodeURIComponent(selected.minimapFile)}?v=${buildVer}`
-        : null;
+        : selected.trackId
+          ? `/api/tracks/${encodeURIComponent(selected.trackId)}/preview.png?v=${buildVer}`
+          : null;
       const slideUrls = (selected.slideFiles || []).slice(0, 2).map(
         (f) => `/api/campaign_asset/challenge_img/${encodeURIComponent(selected.code)}/${encodeURIComponent(f)}?v=${buildVer}`,
       );
@@ -644,7 +647,7 @@ export function initCampaignUi(bridge) {
           : `<div class="lic-showcase lic-showcase-noslides">
               ${
                 minimapUrl
-                  ? `<div class="lic-img-box lic-minimap-hero"><img src="${minimapUrl}" alt="${i18n.t("campaign.minimap")}" loading="lazy" /></div>`
+                  ? `<div class="lic-img-box lic-minimap-hero"><img src="${minimapUrl}" alt="${esc(selected.minimapFile ? i18n.t("campaign.minimap") : trackNice)}" loading="lazy" onerror="this.parentElement.style.display='none'" /></div>`
                   : ""
               }
               ${specCardHtml}
@@ -1615,7 +1618,7 @@ export function initCampaignUi(bridge) {
     const ceremonyHtml =
       passed && serverResp?.licensePromoted
         ? `<div class="mres-license-ceremony">
-            <img src="/api/campaign_asset/license_badge/${Math.min(6, serverResp.newLicenseLevel)}?v=${buildVer}" alt="" />
+            <img src="/api/campaign_asset/license_badge/${Math.min(7, serverResp.newLicenseLevel)}?v=${buildVer}" alt="" />
             <div>
               <div class="mres-ceremony-title">${i18n.t("campaign.ceremony.promoted", { label: licenseLabel(serverResp.newLicenseLevel), labelUpper: licenseLabel(serverResp.newLicenseLevel).toUpperCase() })}</div>
               <div class="mres-ceremony-sub">${i18n.t("campaign.license_badge_synced_to_your_rider_profile")}</div>

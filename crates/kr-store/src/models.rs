@@ -358,7 +358,7 @@ impl PlayerProfile {
         let has_password = json_bool(json, "hasPassword").unwrap_or(false);
         let lucci = json_i64(json, "lucci").unwrap_or(STARTER_LUCCI as i64).max(0) as u32;
         let rp = json_i64(json, "rp").unwrap_or(0).max(0) as u32;
-        let license_level = json_i64(json, "licenseLevel").unwrap_or(0).clamp(0, 6) as u8;
+        let license_level = json_i64(json, "licenseLevel").unwrap_or(0).clamp(0, 7) as u8;
         let license_exams_cleared = json_i64(json, "licenseExamsCleared").unwrap_or(0).max(0) as u32;
         let story_steps_cleared = json_i64(json, "storyStepsCleared").unwrap_or(0).max(0) as u32;
         let equipped_kart_id =

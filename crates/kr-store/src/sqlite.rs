@@ -690,7 +690,7 @@ impl SqliteStore {
         let equipped_kart_id = st.col_i64(5) as i16;
         let equipped_kart_folder = st.col_str(6);
         let equipped_char = st.col_str(7);
-        let license_level = st.col_i64(8).clamp(0, 6) as u8;
+        let license_level = st.col_i64(8).clamp(0, 7) as u8;
         drop(st);
 
         let license_exams_cleared = {
@@ -1552,13 +1552,13 @@ impl PlayerStore for SqliteStore {
             let mut st = db.prepare("SELECT license_level FROM players WHERE id = ?1")?;
             st.bind_i64(1, pid)?;
             if st.step_row()? {
-                st.col_i64(0).clamp(0, 6) as u8
+                st.col_i64(0).clamp(0, 7) as u8
             } else {
                 0
             }
         };
         let new_license_level = if passed && grant_license_level > old_license {
-            grant_license_level.min(6)
+            grant_license_level.min(7)
         } else {
             old_license
         };
@@ -2042,6 +2042,16 @@ mod tests {
         assert_eq!(s2.lucci_delta, 2_400, "chapter clear awards +2000 bonus Lucci");
         assert_eq!(s2.rp_delta, 380, "chapter clear awards +300 bonus RP");
         assert_eq!(s2.profile.story_steps_cleared, 2);
+
+        // Passing PRO final exam 0x55 promotes license -> 7 (PRO) without clamping down to 6.
+        let pro = store
+            .record_license_result(&dao.token, "0x55", true, 148_500, 7, 4500, 800, None)
+            .expect("record pro pass");
+        assert!(pro.license_promoted);
+        assert_eq!(pro.new_license_level, 7);
+        assert_eq!(pro.profile.license_level, 7);
+        let rt_pro = PlayerProfile::from_json(&pro.profile.to_json()).expect("pro roundtrip");
+        assert_eq!(rt_pro.license_level, 7);
 
         // Profile JSON roundtrip preserves licenseLevel & campaign clear counts.
         let rt = PlayerProfile::from_json(&s2.profile.to_json()).expect("roundtrip");

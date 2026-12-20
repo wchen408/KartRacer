@@ -2332,10 +2332,10 @@ mod tests {
         let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
         let track_cat = TrackCatalog::load(&vfs);
 
-        // 1. Driver License catalog: all 5 tiers, 34 playable exams, additive CN locale times, tips!
+        // 1. Driver License catalog: all 6 tiers (incl. classic KR PRO), 40 playable exams, additive CN locale times, tips!
         let license_cat = LicenseCatalog::load(&vfs);
-        assert_eq!(license_cat.exams.len(), 34, "expected 34 playable Driver License exams (6+9+7+6+6)");
-        for tier in 1..=5u8 {
+        assert_eq!(license_cat.exams.len(), 40, "expected 40 playable Driver License exams (6+9+7+6+6+6)");
+        for tier in 1..=6u8 {
             assert!(
                 license_cat.exams_for_tier(tier).len() >= 5,
                 "tier {tier} must have core exams"
@@ -3016,7 +3016,7 @@ mod tests {
         }
         let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
         let license_cat = LicenseCatalog::load(&vfs);
-        assert_eq!(license_cat.exams.len(), 34);
+        assert_eq!(license_cat.exams.len(), 40);
 
         // Native `ChallengeReadyStage::onEnter` (0x4d9404 & 0x4d9c0f..0x4d9c29) forces `kartId = 0`
         // and `practiceLevel = challengeId >> 4` across EVERY Driver License exam (0x00..0x46),
@@ -3058,6 +3058,25 @@ mod tests {
         let json_before = license_cat.to_catalog_json(2, &progress, false);
         assert!(json_before.contains("\"fixedKartFolder\":\"practice2\""));
         assert!(json_before.contains("\"isPracticeBlack\":false"));
+        let json_l1m = license_cat.to_catalog_json(6, &{
+            let mut m = std::collections::HashMap::new();
+            m.insert("0x17".to_string(), (true, Some(30_000), 1));
+            m
+        }, false);
+        assert!(json_l1m.contains("\"fixedKartFolder\":\"practiceblack4\""));
+        assert!(json_l1m.contains("\"isPracticeBlack\":true"));
+        // L1 Master (level 6) must NOT mark PRO tier (requires level 7) as earned!
+        let pro_seg = json_l1m
+            .split("\"key\":\"pro\"")
+            .nth(1)
+            .expect("pro tier in catalog json");
+        assert!(pro_seg.contains("\"earned\":false"), "L1 Master (6) must not mark PRO tier earned");
+        let json_pro = license_cat.to_catalog_json(7, &progress, false);
+        let pro_seg7 = json_pro
+            .split("\"key\":\"pro\"")
+            .nth(1)
+            .expect("pro tier in catalog json");
+        assert!(pro_seg7.contains("\"earned\":true"), "PRO (7) must mark PRO tier earned");
         assert!(!json_before.contains("\"fixedKartFolder\":\"practiceblack2\""));
 
         progress.insert("0x17".to_string(), (true, Some(38_500), 1));

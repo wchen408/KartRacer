@@ -959,8 +959,34 @@ mod tests {
         assert!(!en_ep.contains("初来乍到"));
 
         let lic = LicenseCatalog::load_content();
-        assert_eq!(lic.tiers().len(), 5);
-        assert_eq!(lic.exams.len(), 34);
+        assert_eq!(lic.tiers().len(), 6);
+        assert_eq!(lic.exams.len(), 40);
+        let pro_exams = lic.exams_for_tier(6);
+        assert_eq!(pro_exams.len(), 6);
+        let expected_tracks = [
+            "tomb_R02",
+            "ice_R01",
+            "pirate_R02",
+            "moonhill_R02",
+            "sword_R01",
+            "nemo_R01",
+        ];
+        let actual_tracks: Vec<&str> = pro_exams.iter().map(|e| e.track_id.as_str()).collect();
+        assert_eq!(actual_tracks, expected_tracks);
+        assert_eq!(lic.tiers()[5].badge_index, 6);
+        let pro_final = lic.get("0x55").expect("PRO final exam 0x55");
+        assert!(pro_final.is_license_grant);
+        assert_eq!(pro_final.grant_license_level, 7);
+        assert_eq!(pro_final.speed_type, 5);
+        assert_eq!(pro_final.mission_kind, MissionKind::RivalDuel);
+        for ex in lic.exams_for_tier(6) {
+            assert!(
+                matches!(ex.mission_kind, MissionKind::TimeAttack | MissionKind::RivalDuel),
+                "PRO exam {} must be TA or 1v1 Duel (no basic drills)",
+                ex.id
+            );
+            assert_eq!(ex.require_exam_id.is_some(), true);
+        }
         let empty_lic = HashMap::new();
         let zh_lic = lic.to_catalog_json_for_lang("zh-CN", 2, &empty_lic, false);
         let en_lic = lic.to_catalog_json_for_lang("en", 2, &empty_lic, false);

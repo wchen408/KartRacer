@@ -118,7 +118,8 @@ pub fn license_short_label(level: u8, lang: &str) -> &'static str {
         3 => "ui.license.3",
         4 => "ui.license.4",
         5 => "ui.license.5",
-        _ => "ui.license.6",
+        6 => "ui.license.6",
+        _ => "ui.license.7",
     };
     t(lang, key)
 }

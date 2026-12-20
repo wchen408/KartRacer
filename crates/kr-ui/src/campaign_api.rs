@@ -421,9 +421,10 @@ fn resolve_campaign_asset(
         "license_badge" => {
             let level = sub.trim().parse::<u8>().ok()?;
             // Align `license_level` (`0|1` -> `license0@cn` Silver Novice, `2` -> `license1@cn` Rookie,
-            // `3` -> `license2@cn` L3, `4` -> `license3@cn` L2, `5` -> `license4@cn` L1, `6` -> `license5@cn` L1 Master)
+            // `3` -> `license2@cn` L3, `4` -> `license3@cn` L2, `5` -> `license4@cn` L1,
+            // `6` -> `license5@cn` L1 Master, `7` -> `6.png` PRO License)
             // and auto-trim KartRider's 512x256 power-of-two transparent padding!
-            let idx = level.saturating_sub(1).min(5);
+            let idx = level.saturating_sub(1).min(6);
             if let Some(hd) = read_campaign_hd(&["license_badge", &format!("{idx}.png")]) {
                 return Some(hd);
             }
@@ -642,7 +643,19 @@ fn trim_license_badge(vfs: &Vfs, idx: u8) -> Option<Vec<u8>> {
     let raw = vfs
         .read(&format!("etc/level/license{idx}@cn.png"))
         .or_else(|_| vfs.read(&format!("etc/level/license{idx}@zz.png")))
-        .ok()?;
+        .ok()
+        .or_else(|| {
+            if idx == 6 {
+                vfs.pack_by_filename("stage_common.rho").and_then(|pack| {
+                    pack.archive
+                        .files()
+                        .find(|f| f.rel_path.to_ascii_lowercase().ends_with("icon/pro_1.png"))
+                        .and_then(|f| pack.archive.read_file_bytes(&f.rel_path).ok())
+                })
+            } else {
+                None
+            }
+        })?;
     let rgba = image::load_from_memory(&raw).ok()?.to_rgba8();
     let trimmed = trim_alpha_bounds(&rgba);
     encode_rgba_png(&trimmed)

@@ -19,7 +19,7 @@ use crate::stage::TeamId;
 const EMBED_LICENSES_JSON: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../content/licenses.json"));
 
-/// One Driver License level descriptor (`0..=6`) loaded from `content/licenses.json`.
+/// One Driver License level descriptor (`0..=7`) loaded from `content/licenses.json`.
 #[derive(Debug, Clone)]
 pub struct LicenseLevelMeta {
     pub level: u8,
@@ -324,7 +324,7 @@ impl LicenseCatalog {
         &self.tiers
     }
 
-    /// Resolves localized label for a player's license level (`0..=6`) in `lang`.
+    /// Resolves localized label for a player's license level (`0..=7`) in `lang`.
     pub fn level_label<'a>(&self, level: u8, lang: &'a str) -> String {
         let loc = campaign_locales();
         if let Some(meta) = self.levels.iter().find(|l| l.level == level) {
@@ -422,6 +422,13 @@ impl LicenseCatalog {
             let name_en = loc.get("en", &tm.short_name_key);
             let sub_cn = loc.get("zh-CN", &tm.subtitle_key);
 
+            let earned_level = tier_exams
+                .iter()
+                .filter(|e| e.is_license_grant && !e.is_bonus)
+                .map(|e| e.grant_license_level)
+                .max()
+                .unwrap_or(tm.tier);
+
             let _ = write!(
                 s,
                 "{{\"tier\":{},\"key\":\"{}\",\"name\":\"{}\",\"subtitle\":\"{}\",\"nameCn\":\"{}\",\"nameEn\":\"{}\",\"subtitleCn\":\"{}\",\"badgeIndex\":{},\"accent\":\"{}\",\"earned\":{},\"tierTotal\":{},\"tierCleared\":{},\"coreTotal\":{},\"coreCleared\":{},\"tips\":[",
@@ -434,7 +441,7 @@ impl LicenseCatalog {
                 escape_json(sub_cn),
                 tm.badge_index,
                 escape_json(&tm.accent_hex),
-                player_license_level >= tm.tier,
+                player_license_level >= earned_level,
                 tier_total,
                 tier_cleared,
                 core_total,
