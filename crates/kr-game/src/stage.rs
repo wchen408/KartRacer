@@ -3290,16 +3290,25 @@ impl RaceWorld {
         self.elapsed_race_ms()
     }
 
-    /// Best **track record** for the top-right `BEST` HUD: the player's persistent record for this
-    /// track + speed class (`db_best_time_ms`), beaten live once this run finishes faster.
-    /// No lap-split fallback: a single lap time is not a track record (the original `BEST` is the
-    /// track record; it shows 0 until a record exists).
+    /// Best single **lap time** for the top-right `BEST` / `最佳` HUD, derived from the completed
+    /// cumulative `lap_splits_ms` (Lap 1 = `splits[0]`, Lap k = `splits[k-1] - splits[k-2]`).
+    /// Never substitutes the multi-lap total track record (`db_best_time_ms`); shows `0` until a
+    /// lap is completed.
     pub fn best_display_ms(&self) -> u32 {
-        let db_best = self.config.db_best_time_ms.unwrap_or(0);
-        match self.player_finish_ms {
-            Some(fin) if db_best == 0 || fin < db_best => fin,
-            _ => db_best,
-        }
+        self.lap_splits_ms
+            .windows(2)
+            .map(|w| w[1].saturating_sub(w[0]))
+            .chain(self.lap_splits_ms.first().copied())
+            .filter(|&ms| ms > 0)
+            .min()
+            .or_else(|| {
+                if self.course.total_laps == 1 {
+                    self.player_finish_ms
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0)
     }
 
     /// Drives `self.player` directly from the loaded `GhostTrack` at sub-millisecond precision

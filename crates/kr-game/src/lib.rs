@@ -5220,7 +5220,7 @@ mod tests {
     }
 
     #[test]
-    fn best_display_is_track_record_not_best_lap() {
+    fn best_display_is_best_lap_time() {
         if !data_dir().join("aaa.pk").exists() {
             return;
         }
@@ -5238,20 +5238,25 @@ mod tests {
         )
         .expect("load village_C110");
 
-        // A completed lap split must never become the track record.
-        world.lap_splits_ms = vec![30_000, 61_000];
+        // Before any lap is completed, `最佳` / `BEST` shows 0 even if a DB total track record exists.
+        world.lap_splits_ms.clear();
         world.player_finish_ms = None;
-        world.config.db_best_time_ms = None;
-        assert_eq!(world.best_display_ms(), 0, "no record -> 0, not the best lap");
-
-        // The stored track record is shown.
         world.config.db_best_time_ms = Some(55_000);
-        assert_eq!(world.best_display_ms(), 55_000);
+        assert_eq!(world.best_display_ms(), 0, "no completed lap -> 0, not total track record");
 
-        // A faster completed run beats the record live.
-        world.player_finish_ms = Some(54_000);
-        assert_eq!(world.best_display_ms(), 54_000);
-        world.player_finish_ms = Some(56_000);
-        assert_eq!(world.best_display_ms(), 55_000);
+        // Lap 1 = 30s, Lap 2 = 31s -> best lap is 30s (ignores DB total time & finish time).
+        world.lap_splits_ms = vec![30_000, 61_000];
+        assert_eq!(world.best_display_ms(), 30_000);
+
+        // Faster Lap 3 = 28s updates best lap live.
+        world.lap_splits_ms = vec![30_000, 61_000, 89_000];
+        world.player_finish_ms = Some(89_000);
+        assert_eq!(world.best_display_ms(), 28_000);
+
+        // On a 1-lap track with no split recorded yet, finish time equals Lap 1 time.
+        world.course.total_laps = 1;
+        world.lap_splits_ms.clear();
+        world.player_finish_ms = Some(52_000);
+        assert_eq!(world.best_display_ms(), 52_000);
     }
 }
