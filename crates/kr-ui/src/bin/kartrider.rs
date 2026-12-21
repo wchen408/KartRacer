@@ -3014,6 +3014,14 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = (position.x, position.y);
                 let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
+                let (vp_w, vp_h) = self
+                    .surface_cfg
+                    .as_ref()
+                    .map(|c| {
+                        let (_, _, w, h) = fit_classic_4_3_viewport(c.width, c.height);
+                        (w as f32, h as f32)
+                    })
+                    .unwrap_or((1280.0, 960.0));
                 let drag_act = if let Some(sess) = &mut self.session {
                     if sess.is_award_podium_open() {
                         sess.podium_pointer_move(mx, my);
@@ -3025,6 +3033,9 @@ impl ApplicationHandler<AppEvent> for App {
                         } else {
                             None
                         }
+                    } else if self.left_mouse_down && sess.replay_scrubbing {
+                        sess.replay_bar_pointer_drag(mx, vp_w, vp_h);
+                        None
                     } else {
                         None
                     }
@@ -3043,6 +3054,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.left_mouse_down = false;
                 if let Some(sess) = &mut self.session {
                     sess.menu.handle_mouse_release();
+                    sess.replay_bar_pointer_up();
                 }
             }
             WindowEvent::MouseInput {
@@ -3052,7 +3064,16 @@ impl ApplicationHandler<AppEvent> for App {
             } => {
                 self.left_mouse_down = true;
                 let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
+                let (vp_w, vp_h) = self
+                    .surface_cfg
+                    .as_ref()
+                    .map(|c| {
+                        let (_, _, w, h) = fit_classic_4_3_viewport(c.width, c.height);
+                        (w as f32, h as f32)
+                    })
+                    .unwrap_or((1280.0, 960.0));
                 let mut podium_act = None;
+                let mut replay_bar_consumed = false;
                 let act = if let (Some(gpu), Some(sess)) = (&self.gpu, &mut self.session) {
                     if sess.is_award_podium_open() {
                         podium_act = sess.podium_pointer_click(mx, my);
@@ -3063,12 +3084,18 @@ impl ApplicationHandler<AppEvent> for App {
                             sess.ensure_menu_preview(gpu);
                         }
                         a
+                    } else if sess.replay_bar_pointer_down(mx, my, vp_w, vp_h) {
+                        replay_bar_consumed = true;
+                        None
                     } else {
                         None
                     }
                 } else {
                     None
                 };
+                if replay_bar_consumed {
+                    return;
+                }
                 if let Some(pa) = podium_act {
                     match pa {
                         PodiumAction::BackToRoom => {
@@ -3192,6 +3219,13 @@ impl ApplicationHandler<AppEvent> for App {
                         }
                     }
                     return;
+                }
+                if down && !menu_open && code == KeyCode::Space {
+                    if let Some(sess) = &mut self.session {
+                        if sess.toggle_replay_pause() {
+                            return;
+                        }
+                    }
                 }
 
                 if menu_open && down {

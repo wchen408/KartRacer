@@ -36,8 +36,9 @@ pub use crate::overlay_builder::{
     AwardPodiumState, MissionHudAction, PodiumAction, PodiumEntry, TachometerKind,
 };
 use crate::overlay_builder::{
-    HudCameraContext, StackStr, UiTextures, append_award_podium_overlay_quads,
-    build_race_hud_quads_with_summaries, mission_hud_hit_test,
+    HudCameraContext, ReplayBarHit, StackStr, UiTextures, append_award_podium_overlay_quads,
+    build_race_hud_quads_with_summaries, mission_hud_hit_test, replay_bar_drag_fraction,
+    replay_bar_hit_test,
 };
 
 /// Instanced animated `.1s` prop slot (e.g. corkscrew `item/rocket/item01.1s` or `item02.1s` explosion).
@@ -825,6 +826,8 @@ pub struct KartRiderSession {
     rear_mirror_alpha: f32,
     rear_mirror_hold_until_ms: u32,
     rear_mirror_last_ms: u32,
+    /// True while dragging the Time Attack watch-mode playback scrubber bar.
+    pub replay_scrubbing: bool,
 }
 
 /// Offscreen colour/depth target for the rear-view mirror HUD.
@@ -1176,6 +1179,7 @@ impl KartRiderSession {
             rear_mirror_alpha: 0.0,
             rear_mirror_hold_until_ms: 0,
             rear_mirror_last_ms: 0,
+            replay_scrubbing: false,
         };
         if load_initial_race {
             this.reload_race(gpu, initial_cfg, aspect)?;
@@ -1229,6 +1233,7 @@ impl KartRiderSession {
         self.award_confetti_tri_group = None;
         self.award_slot_positions.clear();
         self.last_hud_cam_ctx = None;
+        self.replay_scrubbing = false;
     }
 
     /// Unlocks/starts audio output safely (used on browsers after the first user interaction).
@@ -3080,6 +3085,7 @@ impl KartRiderSession {
         self.skid_dirty = false;
         self.last_skid_upload_s = -1.0;
         self.prev_skid_pair = None;
+        self.replay_scrubbing = false;
         self.drift_smoke_group = Some(drift_smoke_group);
         self.smoke_puffs.clear();
         self.smoke_uploaded_nonempty = false;
@@ -3229,6 +3235,17 @@ impl KartRiderSession {
         }
         if self.menu.race_pause_open && self.is_single_player_race() {
             self.mixer.stop_aim_loop();
+            return;
+        }
+        if self.world.config.replay_watch_mode && (self.world.replay_paused || self.replay_scrubbing)
+        {
+            self.mixer.stop_engine();
+            self.mixer.stop_drift();
+            self.mixer.stop_booster();
+            self.mixer.stop_aim_loop();
+            self.render_interp_alpha = 1.0;
+            self.sync_transforms_and_camera(&gpu.queue, render_dt_s.clamp(0.0002, 0.1));
+            self.update_rear_mirror(gpu);
             return;
         }
         let clamped_ms = sim_dt_ms.min(100);
@@ -3463,6 +3480,14 @@ impl KartRiderSession {
             || self.award_podium.is_some()
             || (self.menu.race_pause_open && self.is_single_player_race())
         {
+            self.mixer.stop_aim_loop();
+            return;
+        }
+        if self.world.config.replay_watch_mode && (self.world.replay_paused || self.replay_scrubbing)
+        {
+            self.mixer.stop_engine();
+            self.mixer.stop_drift();
+            self.mixer.stop_booster();
             self.mixer.stop_aim_loop();
             return;
         }
@@ -3998,7 +4023,12 @@ impl KartRiderSession {
             }
 
             // Subtle twin white exhaust puffs under rear bumper while driving (matching `verify_town_drive.png` & `kr_race_2.png`)!
-            if p.on_ground && p.speed_kmh > 28.0 && !p.is_boosting() && (t_sec - *last_exhaust_puff_s) >= 0.135 {
+            if !world.replay_paused
+                && p.on_ground
+                && p.speed_kmh > 28.0
+                && !p.is_boosting()
+                && (t_sec - *last_exhaust_puff_s) >= 0.135
+            {
                 *last_exhaust_puff_s = t_sec;
                 for sx in [-0.26f32, 0.26f32] {
                     if smoke_puffs.len() >= MAX_SMOKE_PUFFS {
@@ -4017,8 +4047,10 @@ impl KartRiderSession {
 
             // Persistent Tire Skid Marks (`effect/skidMark/skidMark.png`) gated by `tire_marks_active`
             // (so `断胎` / jumps leave authentic breaks on the asphalt!) + Drift Smoke Puffs!
-            let leaving_marks = p.tire_marks_active && p.on_ground && p.speed_kmh > 24.0;
-            let spawn_smoke = show_sparks && (t_sec - *last_smoke_spawn_s) >= 0.055;
+            let leaving_marks =
+                !world.replay_paused && p.tire_marks_active && p.on_ground && p.speed_kmh > 24.0;
+            let spawn_smoke =
+                !world.replay_paused && show_sparks && (t_sec - *last_smoke_spawn_s) >= 0.055;
             if leaving_marks || spawn_smoke {
                 let rear_l_world = base_mat.transform_point3(rig.rear_wheel_ground[0]);
                 let rear_r_world = base_mat.transform_point3(rig.rear_wheel_ground[1]);
@@ -7209,6 +7241,100 @@ impl KartRiderSession {
             return None;
         }
         mission_hud_hit_test(&self.world, &self.ui_tex, vw, vh, mx, my)
+    }
+
+    /// Seeks watch-mode playback to `target_ms` and clears transient FX/camera smoothing/audio so
+    /// scrubbing produces zero stretched tire marks, stale smoke, camera lag, or stuck sounds.
+    pub fn seek_replay_and_reset_fx(&mut self, target_ms: u32) -> bool {
+        if !self.world.seek_replay_ms(target_ms) {
+            return false;
+        }
+        self.skid_quads.clear();
+        self.skid_dirty = true;
+        self.last_skid_upload_s = -1.0;
+        self.prev_skid_pair = None;
+        self.smoke_puffs.clear();
+        self.last_smoke_spawn_s = -1.0;
+        self.last_exhaust_puff_s = -1.0;
+        self.heart_particles.clear();
+        self.player_last_heart_spawn_s = -1.0;
+        self.prev_n2o_active = false;
+        self.n2o_ignite_s = -10.0;
+        self.prev_player_pose = None;
+        self.prev_ghost_pose = None;
+        self.render_interp_alpha = 1.0;
+        self.char_pose_initialized = false;
+        self.last_char_skin_s = -1.0;
+        self.cam_initialized = false;
+        self.cam_ever_airborne = false;
+        self.render_opts.boost_blur_strength = 0.0;
+        self.finish_cam_elapsed_ms = 0.0;
+        self.mixer.stop_drift();
+        self.mixer.stop_booster();
+        true
+    }
+
+    /// Toggles pause/resume during Time Attack watch mode. Pressing Play at the end rewinds to 0.
+    pub fn toggle_replay_pause(&mut self) -> bool {
+        if !self.world.config.replay_watch_mode || self.world.active_ghost.is_none() {
+            return false;
+        }
+        let next_paused = !self.world.replay_paused;
+        self.world.replay_paused = next_paused;
+        if next_paused {
+            self.mixer.stop_engine();
+            self.mixer.stop_drift();
+            self.mixer.stop_booster();
+        } else {
+            let dur = self.world.replay_duration_ms();
+            if dur > 0 && self.world.replay_progress_ms() >= dur {
+                self.seek_replay_and_reset_fx(0);
+            }
+        }
+        true
+    }
+
+    pub fn replay_bar_pointer_down(&mut self, mx: f32, my: f32, vw: f32, vh: f32) -> bool {
+        if self.menu.open
+            || self.menu.race_pause_open
+            || self.award_podium.is_some()
+            || !self.world.config.replay_watch_mode
+            || self.world.active_ghost.is_none()
+        {
+            return false;
+        }
+        match replay_bar_hit_test(vw, vh, mx, my) {
+            Some(ReplayBarHit::PlayPause) => {
+                self.toggle_replay_pause();
+                true
+            }
+            Some(ReplayBarHit::Seek(frac)) => {
+                let dur = self.world.replay_duration_ms();
+                let target_ms = (frac.clamp(0.0, 1.0) * dur as f32).round() as u32;
+                self.replay_scrubbing = true;
+                self.seek_replay_and_reset_fx(target_ms);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn replay_bar_pointer_drag(&mut self, mx: f32, vw: f32, vh: f32) -> bool {
+        if !self.replay_scrubbing
+            || !self.world.config.replay_watch_mode
+            || self.world.active_ghost.is_none()
+        {
+            return false;
+        }
+        let frac = replay_bar_drag_fraction(vw, vh, mx);
+        let dur = self.world.replay_duration_ms();
+        let target_ms = (frac * dur as f32).round() as u32;
+        self.seek_replay_and_reset_fx(target_ms);
+        true
+    }
+
+    pub fn replay_bar_pointer_up(&mut self) {
+        self.replay_scrubbing = false;
     }
 
     // ── Rear-view mirror (original KartRider `백미러`) ────────────────────────────────────────

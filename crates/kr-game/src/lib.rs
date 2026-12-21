@@ -4930,6 +4930,113 @@ mod tests {
         assert!(!world.player.tire_marks_active, "airborne jump must break tire marks (断胎)");
     }
 
+    #[test]
+    fn replay_watch_mode_seek_forward_backward_and_pause() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).expect("open data dir");
+
+        let mut samples = Vec::new();
+        let straight_q = glam::Quat::IDENTITY;
+        let drift_q = glam::Quat::from_rotation_z(25.0_f32.to_radians());
+        let speed_ms = 40.0_f32;
+        for step in 0..=80u32 {
+            let t_ms = step * 50; // 0..=4000 ms
+            let pos = [0.0, -(t_ms as f32 * 0.001) * speed_ms, 0.0];
+            let (q, lap, n2o_gauge, n2o_stock) = if t_ms >= 2000 {
+                (drift_q, 2, 180, 2)
+            } else {
+                (straight_q, 1, 20, 0)
+            };
+            samples.push(kr_store::GhostSample {
+                t_ms,
+                pos,
+                quat: [q.x, q.y, q.z, q.w],
+                speed_kmh: speed_ms * 3.6,
+                steer: 0.0,
+                flags: kr_store::GHOST_FLAG_GROUNDED,
+                lap,
+                n2o_gauge,
+                n2o_pending: 0,
+                n2o_stock,
+            });
+        }
+        let ghost = kr_store::GhostTrack {
+            track_id: "village_R01".into(),
+            speed_type: 3,
+            kart_id: 23,
+            kart_folder: "cottonE2".into(),
+            char_name: "dao".into(),
+            rider_name: "Scrubber".into(),
+            finish_time_ms: 4000,
+            samples,
+        };
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::TimeAttack,
+                speed_type: 3,
+                kart_id: 23,
+                kart_folder: Some("cottonE2".into()),
+                char_name: "dao".into(),
+                player_name: "Scrubber".into(),
+                skip_countdown: false,
+                replay_watch_mode: true,
+                replay_watch_rank: 1,
+                ghost_track: Some(ghost),
+                ..Default::default()
+            },
+        )
+        .expect("spawn watch world");
+
+        let mut bank = kr_audio::AudioBank::from_vfs(&vfs);
+        let mixer = kr_audio::AudioMixer::new();
+        assert_eq!(world.phase, RacePhase::Init);
+        assert_eq!(world.replay_duration_ms(), 4000);
+        assert_eq!(world.replay_progress_ms(), 0);
+
+        // Seek straight out of countdown into lap 2 drift segment without phantom events.
+        assert!(world.seek_replay_ms(2500));
+        assert_eq!(world.phase, RacePhase::Racing);
+        assert_eq!(world.replay_progress_ms(), 2500);
+        assert_eq!(world.player_progress.lap, 2);
+        assert_eq!(world.player.n2o_stock, 2);
+        assert!(world.player.tire_marks_active);
+        assert!(world.camera_snap_requested);
+        assert!(world.events.is_empty(), "seeking must not emit phantom boost/lap events");
+
+        // Pause freezes clock and silences drift screech.
+        world.replay_paused = true;
+        let frozen_y = world.player.pos.y;
+        for _ in 0..10 {
+            world.step(20, KartInput::default(), false, false);
+            let evs: Vec<_> = world.events.drain(..).collect();
+            world.dispatch_audio(&evs, &vfs, &mut bank, &mixer);
+        }
+        assert_eq!(world.replay_progress_ms(), 2500);
+        assert_eq!(world.player.pos.y, frozen_y);
+        assert!(!mixer.is_drift_playing());
+
+        // Seek to end enters FinishHold; seeking backward restores Racing and lap 1 cleanly.
+        assert!(world.seek_replay_ms(4000));
+        assert_eq!(world.phase, RacePhase::FinishHold);
+        assert!(world.player_finished);
+        assert_eq!(world.replay_progress_ms(), 4000);
+
+        assert!(world.seek_replay_ms(500));
+        assert_eq!(world.phase, RacePhase::Racing);
+        assert!(!world.player_finished);
+        assert_eq!(world.player_finish_ms, None);
+        assert_eq!(world.replay_progress_ms(), 500);
+        assert_eq!(world.player_progress.lap, 1);
+        assert_eq!(world.player.n2o_stock, 0);
+        assert!(!world.player.tire_marks_active);
+        assert!(world.events.is_empty());
+    }
+
     /// `0x45` 太空蜿蜒跑道 (`northeu_R01`): the track is a single lap ending at its `final="end"` portal
     /// (both recorded ghosts finish there in one lap, ~143 s best). The exam used to ask for 2 laps, so
     /// crossing the finish line did nothing and the 156 s timer ran out. Driving the course once from

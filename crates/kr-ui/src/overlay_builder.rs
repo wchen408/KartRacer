@@ -10,7 +10,7 @@ use kr_game::{
     RacerSummary, TeamId,
 };
 use kr_physics::{BoostKind, N2oSlotKind};
-use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexMeta};
+use kr_render::overlay::{OverlayRenderer, UiQuad, UiTexId, UiTexMeta};
 use kr_rho::Vfs;
 use wgpu::{Device, Queue};
 
@@ -1605,6 +1605,7 @@ pub fn build_race_hud_quads_with_summaries(
                     label.as_str(),
                     [1.0, 0.94, 0.62, 1.0],
                 );
+                append_replay_scrubber_bar(q, tex, world, gt.finish_time_ms, vw, vh, scale);
             } else {
                 let prefix = if world.ghost_is_server_record {
                     crate::ui_i18n::t(lang, "hud.wr_shadow")
@@ -3631,6 +3632,184 @@ fn compute_mission_hud_geometry(
     }
 }
 
+/// Virtual `800×600` rectangle for the Time Attack watch-mode playback scrubber bar.
+/// Centered cleanly below the top watch banner (`y0: 14..38`) and sized to clear the top-right
+/// `LAPS`/`TIME`/`BEST` readout (`x0 >= 565`).
+pub const REPLAY_BAR_RECT: VirtualRect = VirtualRect {
+    x0: 244.0,
+    y0: 42.0,
+    x1: 556.0,
+    y1: 66.0,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReplayBarHit {
+    PlayPause,
+    Seek(f32),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReplayBarLayout {
+    pub bar: [f32; 4],
+    pub play_btn: [f32; 4],
+    pub play_hit: [f32; 4],
+    pub track_rail: [f32; 4],
+    pub track_hit: [f32; 4],
+    pub cur_time_x: f32,
+    pub tot_time_x: f32,
+    pub font_h: f32,
+}
+
+pub fn replay_bar_layout(vw: f32, vh: f32) -> ReplayBarLayout {
+    let scale = (vh / 600.0).max(0.1);
+    let bar = project_rect(REPLAY_BAR_RECT, AnchorEdge::Center, vw, vh);
+    let [bx, by, bw, bh] = bar;
+    let play_btn = [bx + 6.0 * scale, by + 3.0 * scale, 20.0 * scale, 18.0 * scale];
+    let play_hit = [bx, by, 30.0 * scale, bh];
+    let cur_time_x = bx + 32.0 * scale;
+    let tot_time_x = bx + bw - 6.0 * scale;
+    let rail_x = bx + 84.0 * scale;
+    let rail_x1 = bx + bw - 58.0 * scale;
+    let rail_w = (rail_x1 - rail_x).max(20.0 * scale);
+    let rail_h = (5.0 * scale).max(4.0);
+    let rail_y = by + (bh - rail_h) * 0.5;
+    let track_rail = [rail_x, rail_y, rail_w, rail_h];
+    let track_hit = [rail_x - 4.0 * scale, by, rail_w + 8.0 * scale, bh];
+    let font_h = (9.6 * scale).max(9.0);
+    ReplayBarLayout {
+        bar,
+        play_btn,
+        play_hit,
+        track_rail,
+        track_hit,
+        cur_time_x,
+        tot_time_x,
+        font_h,
+    }
+}
+
+#[inline]
+pub fn replay_bar_drag_fraction(vw: f32, vh: f32, px: f32) -> f32 {
+    let g = replay_bar_layout(vw, vh);
+    let [rx, _, rw, _] = g.track_rail;
+    if rw <= 1e-4 {
+        return 0.0;
+    }
+    ((px - rx) / rw).clamp(0.0, 1.0)
+}
+
+pub fn replay_bar_hit_test(vw: f32, vh: f32, px: f32, py: f32) -> Option<ReplayBarHit> {
+    let g = replay_bar_layout(vw, vh);
+    let [phx, phy, phw, phh] = g.play_hit;
+    if px >= phx && px <= phx + phw && py >= phy && py <= phy + phh {
+        return Some(ReplayBarHit::PlayPause);
+    }
+    let [thx, thy, thw, thh] = g.track_hit;
+    if px >= thx && px <= thx + thw && py >= thy && py <= thy + thh {
+        return Some(ReplayBarHit::Seek(replay_bar_drag_fraction(vw, vh, px)));
+    }
+    None
+}
+
+fn append_replay_scrubber_bar(
+    q: &mut Vec<UiQuad>,
+    tex: &UiTextures,
+    world: &RaceWorld,
+    duration_ms: u32,
+    vw: f32,
+    vh: f32,
+    scale: f32,
+) {
+    let g = replay_bar_layout(vw, vh);
+    let [bx, by, bw, bh] = g.bar;
+    let [px, py, pw, ph] = g.play_btn;
+    let [rx, ry, rw, rh] = g.track_rail;
+    let cur_ms = world.replay_progress_ms().min(duration_ms);
+    let frac = if duration_ms > 0 {
+        (cur_ms as f32 / duration_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let border = (1.5 * scale).max(1.0);
+    let thin = (1.0 * scale).max(1.0);
+
+    // Dark navy container with gold rim matching the top watch banner.
+    q.push(UiQuad::rect(bx, by, bw, bh, [0.04, 0.10, 0.24, 0.86]));
+    q.push(UiQuad::rect(bx, by, bw, thin, [1.0, 0.82, 0.24, 0.42]));
+    q.push(UiQuad::rect(bx, by + bh - border, bw, border, [1.0, 0.82, 0.24, 0.94]));
+    q.push(UiQuad::rect(bx, by, thin, bh, [1.0, 0.82, 0.24, 0.42]));
+    q.push(UiQuad::rect(bx + bw - thin, by, thin, bh, [1.0, 0.82, 0.24, 0.42]));
+
+    // Play / Pause pill button (pure quads so no font glyph is required).
+    q.push(UiQuad::rect(px, py, pw, ph, [0.12, 0.24, 0.48, 0.92]));
+    q.push(UiQuad::rect(px, py, pw, thin, [1.0, 0.84, 0.30, 0.65]));
+    q.push(UiQuad::rect(px, py + ph - thin, pw, thin, [1.0, 0.84, 0.30, 0.65]));
+    let icon_col = [1.0, 0.94, 0.62, 1.0];
+    if world.replay_paused {
+        // Right-pointing triangle (`▶`).
+        let x0 = px + pw * 0.34;
+        let x1 = px + pw * 0.74;
+        let y0 = py + ph * 0.22;
+        let y1 = py + ph * 0.78;
+        let ym = (y0 + y1) * 0.5;
+        q.push(UiQuad {
+            tex: UiTexId(0),
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: icon_col,
+            pivot: [0.0, 0.0],
+            angle_rad: 0.0,
+            custom_quad: Some(([[x0, y0], [x1, ym], [x1, ym], [x0, y1]], [[0.0, 0.0], [1.0, 0.5], [1.0, 0.5], [0.0, 1.0]])),
+            custom_w: None,
+        });
+    } else {
+        // Dual vertical bars (`||`).
+        let bar_w = (pw * 0.16).max(2.0);
+        let bar_h = ph * 0.52;
+        let bar_y = py + (ph - bar_h) * 0.5;
+        let gap = (pw * 0.16).max(2.0);
+        let left_x = px + (pw - bar_w * 2.0 - gap) * 0.5;
+        q.push(UiQuad::rect(left_x, bar_y, bar_w, bar_h, icon_col));
+        q.push(UiQuad::rect(left_x + bar_w + gap, bar_y, bar_w, bar_h, icon_col));
+    }
+
+    // Current and total timestamps (`MM:SS.CC`).
+    let text_y = by + (bh - g.font_h) * 0.5;
+    let (cm, cs, cc) = format_mm_ss_cc_stack(cur_ms);
+    let mut cur_txt = StackStr::<16>::new();
+    let _ = write!(cur_txt, "{}:{}.{}", cm.as_str(), cs.as_str(), cc.as_str());
+    draw_hd_text(q, tex.hd.ui_font, g.cur_time_x, text_y, g.font_h, cur_txt.as_str(), [1.0, 0.96, 0.78, 1.0]);
+
+    let (tm, ts, tc) = format_mm_ss_cc_stack(duration_ms);
+    let mut tot_txt = StackStr::<16>::new();
+    let _ = write!(tot_txt, "{}:{}.{}", tm.as_str(), ts.as_str(), tc.as_str());
+    draw_hd_text_right(q, tex.hd.ui_font, g.tot_time_x, text_y, g.font_h, tot_txt.as_str(), [0.76, 0.86, 1.0, 0.94]);
+
+    // Progress rail + gold fill + crisp scrubber knob.
+    q.push(UiQuad::rect(rx, ry, rw, rh, [0.22, 0.32, 0.50, 0.92]));
+    let fill_w = rw * frac;
+    if fill_w > 0.5 {
+        q.push(UiQuad::rect(rx, ry, fill_w, rh, [1.0, 0.82, 0.24, 0.98]));
+    }
+    let knob_w = (7.0 * scale).max(6.0);
+    let knob_h = (13.0 * scale).max(11.0);
+    let knob_cx = rx + fill_w;
+    let knob_x = knob_cx - knob_w * 0.5;
+    let knob_y = by + (bh - knob_h) * 0.5;
+    let outline = (1.5 * scale).max(1.0);
+    q.push(UiQuad::rect(
+        knob_x - outline,
+        knob_y - outline,
+        knob_w + outline * 2.0,
+        knob_h + outline * 2.0,
+        [0.03, 0.08, 0.18, 0.96],
+    ));
+    q.push(UiQuad::rect(knob_x, knob_y, knob_w, knob_h, [1.0, 0.96, 0.70, 1.0]));
+}
+
 /// Hit-tests pointer clicks against the native WebGPU in-race Mission HUD (`RETRY` / `EXIT`).
 pub fn mission_hud_hit_test(
     world: &RaceWorld,
@@ -4913,5 +5092,34 @@ mod latency_badge_tests {
         assert_eq!(truncate_utf8_chars("DaoPro", 10), "DaoPro");
         assert_eq!(truncate_utf8_chars("SuperLongRiderName", 10), "SuperLongR");
         assert_eq!(truncate_utf8_chars("跑跑卡丁车第一名", 5), "跑跑卡丁车");
+    }
+
+    #[test]
+    fn replay_bar_hit_test_maps_endpoints_and_play_pause() {
+        let vw = 1280.0;
+        let vh = 960.0;
+        let g = replay_bar_layout(vw, vh);
+        let play_cx = g.play_btn[0] + g.play_btn[2] * 0.5;
+        let play_cy = g.play_btn[1] + g.play_btn[3] * 0.5;
+        assert_eq!(replay_bar_hit_test(vw, vh, play_cx, play_cy), Some(ReplayBarHit::PlayPause));
+
+        let rail_y = g.track_rail[1] + g.track_rail[3] * 0.5;
+        assert_eq!(
+            replay_bar_hit_test(vw, vh, g.track_rail[0], rail_y),
+            Some(ReplayBarHit::Seek(0.0))
+        );
+        match replay_bar_hit_test(vw, vh, g.track_rail[0] + g.track_rail[2] * 0.5, rail_y) {
+            Some(ReplayBarHit::Seek(f)) => assert!((f - 0.5).abs() < 1e-4, "expected 0.5, got {f}"),
+            other => panic!("expected mid seek, got {other:?}"),
+        }
+        assert_eq!(
+            replay_bar_hit_test(vw, vh, g.track_rail[0] + g.track_rail[2], rail_y),
+            Some(ReplayBarHit::Seek(1.0))
+        );
+        assert_eq!(replay_bar_drag_fraction(vw, vh, -50.0), 0.0);
+        assert_eq!(replay_bar_drag_fraction(vw, vh, vw + 50.0), 1.0);
+        assert_eq!(replay_bar_hit_test(vw, vh, play_cx, g.bar[1] + g.bar[3] + 20.0), None);
+        // Verify top-right EN HUD clearance at classic 4:3 (label starts at virtual x0 = 565).
+        assert!(REPLAY_BAR_RECT.x1 < 565.0);
     }
 }
