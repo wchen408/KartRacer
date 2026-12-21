@@ -392,8 +392,6 @@ enum MenuHitAction {
     SetGraphicsWorker(&'static str),
     SetGraphicsDiag(bool),
     StartRebind(RebindTarget),
-    SetDriftKeyPreset(&'static str),
-    SetItemKeyPreset(&'static str),
     ResetGraphicsDefaults,
     ApplyGraphicsReload,
     ToggleMasterMute,
@@ -2764,8 +2762,6 @@ impl MenuState {
                 | MenuHitAction::SetGraphicsWorker(_)
                 | MenuHitAction::SetGraphicsDiag(_)
                 | MenuHitAction::StartRebind(_)
-                | MenuHitAction::SetDriftKeyPreset(_)
-                | MenuHitAction::SetItemKeyPreset(_)
                 | MenuHitAction::ResetGraphicsDefaults
                 | MenuHitAction::ApplyGraphicsReload
         );
@@ -3224,12 +3220,6 @@ impl MenuState {
                     Some(target)
                 };
                 None
-            }
-            MenuHitAction::SetDriftKeyPreset(code) => {
-                self.apply_key_binding(RebindTarget::Drift, code)
-            }
-            MenuHitAction::SetItemKeyPreset(code) => {
-                self.apply_key_binding(RebindTarget::Item, code)
             }
             MenuHitAction::ResetGraphicsDefaults => {
                 self.graphics.scale = "balanced".to_string();
@@ -8787,114 +8777,80 @@ fn build_graphics_popup(
         cur_y += row_step;
     }
 
-    // Controls rows: customizable Drift & N2O/Item keys (live, works immediately, Mac-friendly presets).
-    let mut draw_bind_row =
-        |label: &str,
-         target: RebindTarget,
-         current_code: &str,
-         p1_label: &str,
-         p1_code: &'static str,
-         p1_action: MenuHitAction,
-         p2_label: &str,
-         p2_code: &'static str,
-         p2_action: MenuHitAction,
-         row_y: f32| {
-            let lbl_sz = 9.8f32;
-            let lbl_est = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(lbl_sz), label);
-            let lbl_max = vp.l(84.0);
-            let lsz = if lbl_est > lbl_max && lbl_est > 1.0 {
-                (lbl_sz * (lbl_max / lbl_est)).max(8.0)
-            } else {
-                lbl_sz
-            };
-            draw_hd_text(
-                q,
-                tex.hd.ui_font_clean,
-                vp.x(px + 13.0),
-                vp.y(row_y + (opt_h - lsz) * 0.5),
-                vp.l(lsz),
-                label,
-                [0.06, 0.13, 0.28, 1.0],
-            );
-
-            let waiting = menu.rebinding == Some(target);
-            let main_txt = if waiting {
-                t(lang, "menu.gfx.press_key").to_string()
-            } else {
-                key_display_label(current_code)
-            };
-            let widths = [112.0f32, 54.0, 54.0];
-            let entries = [
-                (main_txt, waiting, true, MenuHitAction::StartRebind(target)),
-                (p1_label.to_string(), !waiting && current_code == p1_code, false, p1_action),
-                (p2_label.to_string(), !waiting && current_code == p2_code, false, p2_action),
-            ];
-            let mut bx = opt_x0;
-            for (idx, (olbl, active, is_gold, action)) in entries.into_iter().enumerate() {
-                let bw = widths[idx];
-                let pill = if active && is_gold {
-                    tex.hd.pill_gold
-                } else if active {
-                    tex.hd.pill_cyan
-                } else {
-                    tex.hd.pill_silver
-                };
-                let base_t = 9.0f32;
-                let tw_est = measure_hd_text_for(tex.hd.ui_font, vp.l(base_t), &olbl);
-                let tw_max = vp.l((bw - 6.0).max(12.0));
-                let tsz = if tw_est > tw_max && tw_est > 1.0 {
-                    (base_t * (tw_max / tw_est)).max(7.2)
-                } else {
-                    base_t
-                };
-                let hovered = menu.hover_action.as_ref() == Some(&action);
-                let rect = vp.rect(bx, row_y, bw, opt_h);
-                let tint = if hovered {
-                    [1.12, 1.12, 1.12, 1.0]
-                } else if active {
-                    [1.04, 1.04, 1.04, 1.0]
-                } else {
-                    [0.95, 0.97, 1.0, 0.96]
-                };
-                draw_nine_slice(
-                    q,
-                    pill,
-                    rect[0],
-                    rect[1],
-                    rect[2],
-                    rect[3],
-                    vp.l(7.0),
-                    vp.l(7.0),
-                    tint,
-                );
-                draw_hd_text_center(
-                    q,
-                    if active { tex.hd.ui_font } else { tex.hd.ui_font_clean },
-                    vp.x(bx + bw * 0.5),
-                    vp.y(row_y + (opt_h - tsz) * 0.5),
-                    vp.l(tsz),
-                    &olbl,
-                    if active {
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else {
-                        [0.14, 0.22, 0.36, 0.96]
-                    },
-                );
-                hits.push(UiHitBox { rect, action });
-                bx += bw + opt_gap;
-            }
+    // Controls rows: single clean click-to-rebind pill per row for Drift and N2O/Item.
+    let mut draw_bind_row = |label: &str, target: RebindTarget, current_code: &str, row_y: f32| {
+        let lbl_sz = 9.8f32;
+        let lbl_est = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(lbl_sz), label);
+        let lbl_max = vp.l(84.0);
+        let lsz = if lbl_est > lbl_max && lbl_est > 1.0 {
+            (lbl_sz * (lbl_max / lbl_est)).max(8.0)
+        } else {
+            lbl_sz
         };
+        draw_hd_text(
+            q,
+            tex.hd.ui_font_clean,
+            vp.x(px + 13.0),
+            vp.y(row_y + (opt_h - lsz) * 0.5),
+            vp.l(lsz),
+            label,
+            [0.06, 0.13, 0.28, 1.0],
+        );
+
+        let waiting = menu.rebinding == Some(target);
+        let pill_txt = if waiting {
+            t(lang, "menu.gfx.press_key").to_string()
+        } else {
+            key_display_label(current_code)
+        };
+        let action = MenuHitAction::StartRebind(target);
+        let pill = if waiting {
+            tex.hd.pill_gold
+        } else {
+            tex.hd.pill_cyan
+        };
+        let base_t = 9.4f32;
+        let tw_est = measure_hd_text_for(tex.hd.ui_font, vp.l(base_t), &pill_txt);
+        let tw_max = vp.l((opt_total_w - 12.0).max(20.0));
+        let tsz = if tw_est > tw_max && tw_est > 1.0 {
+            (base_t * (tw_max / tw_est)).max(7.6)
+        } else {
+            base_t
+        };
+        let hovered = menu.hover_action.as_ref() == Some(&action);
+        let rect = vp.rect(opt_x0, row_y, opt_total_w, opt_h);
+        let tint = if hovered {
+            [1.12, 1.12, 1.12, 1.0]
+        } else {
+            [1.04, 1.04, 1.04, 1.0]
+        };
+        draw_nine_slice(
+            q,
+            pill,
+            rect[0],
+            rect[1],
+            rect[2],
+            rect[3],
+            vp.l(7.0),
+            vp.l(7.0),
+            tint,
+        );
+        draw_hd_text_center(
+            q,
+            tex.hd.ui_font,
+            vp.x(opt_x0 + opt_total_w * 0.5),
+            vp.y(row_y + (opt_h - tsz) * 0.5),
+            vp.l(tsz),
+            &pill_txt,
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        hits.push(UiHitBox { rect, action });
+    };
 
     draw_bind_row(
         t(lang, "menu.gfx.drift_key"),
         RebindTarget::Drift,
         &gfx.drift_key,
-        "Z",
-        "KeyZ",
-        MenuHitAction::SetDriftKeyPreset("KeyZ"),
-        t(lang, "menu.gfx.preset_shift"),
-        DEFAULT_DRIFT_KEY,
-        MenuHitAction::SetDriftKeyPreset(DEFAULT_DRIFT_KEY),
         cur_y,
     );
     cur_y += row_step;
@@ -8903,12 +8859,6 @@ fn build_graphics_popup(
         t(lang, "menu.gfx.item_key"),
         RebindTarget::Item,
         &gfx.item_key,
-        t(lang, "menu.gfx.preset_cmd"),
-        "MetaLeft",
-        MenuHitAction::SetItemKeyPreset("MetaLeft"),
-        t(lang, "menu.gfx.preset_ctrl"),
-        DEFAULT_ITEM_KEY,
-        MenuHitAction::SetItemKeyPreset(DEFAULT_ITEM_KEY),
         cur_y,
     );
     cur_y += row_step;
@@ -11502,20 +11452,19 @@ mod tests {
         assert_eq!(match_racing_key("MetaLeft", "KeyZ", "MetaLeft"), Some(RacingKeyAction::Item(2)));
         assert_eq!(match_racing_key("ControlLeft", "KeyZ", "MetaLeft"), None);
 
-        // Binding Item to Drift's current key swaps cleanly (no collision or unbound action).
-        let swap = menu.dispatch_hit(MenuHitAction::SetItemKeyPreset("KeyZ"));
+        // Binding Item to Drift's current key via rebind capture swaps cleanly.
+        assert!(menu.dispatch_hit(MenuHitAction::StartRebind(RebindTarget::Item)).is_none());
+        let swap = menu.handle_key_rebind("KeyZ");
         assert!(matches!(swap, Some(MenuAction::SetGraphics(ref g)) if g.item_key == "KeyZ" && g.drift_key == "MetaLeft"));
 
         // Binding Space to Drift gives Drift priority over Space's secondary Item role.
         assert_eq!(match_racing_key("Space", "Space", "MetaLeft"), Some(RacingKeyAction::Drift(1)));
 
-        // Presets + labels.
+        // Labels.
         assert_eq!(key_display_label("MetaLeft"), "L-CMD");
         assert_eq!(key_display_label("KeyZ"), "Z");
-        assert!(menu.dispatch_hit(MenuHitAction::SetDriftKeyPreset("KeyZ")).is_some());
-        assert!(menu.dispatch_hit(MenuHitAction::SetItemKeyPreset("MetaLeft")).is_some());
-        assert_eq!(menu.graphics.drift_key, "KeyZ");
-        assert_eq!(menu.graphics.item_key, "MetaLeft");
+        assert_eq!(menu.graphics.drift_key, "MetaLeft");
+        assert_eq!(menu.graphics.item_key, "KeyZ");
 
         // Reset restores classic defaults.
         let rst = menu.dispatch_hit(MenuHitAction::ResetGraphicsDefaults);

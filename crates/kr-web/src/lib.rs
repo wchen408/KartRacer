@@ -3838,8 +3838,14 @@ mod wasm_app {
                             FpsMode::parse(&g.fps_mode)
                         };
                         let parsed_scale = RenderScale::parse(&g.scale);
+                        let keys_changed = REQUESTED_DRIFT_KEY.with(|c| *c.borrow() != g.drift_key)
+                            || REQUESTED_ITEM_KEY.with(|c| *c.borrow() != g.item_key);
                         REQUESTED_DRIFT_KEY.with(|c| *c.borrow_mut() = g.drift_key.clone());
                         REQUESTED_ITEM_KEY.with(|c| *c.borrow_mut() = g.item_key.clone());
+                        if keys_changed {
+                            self.input.set_drift_bit(0xff, false);
+                            self.input.set_item_bit(0xff, false);
+                        }
                         apply_graphics_live = Some((parsed_fps, parsed_scale));
                         emit_graphics_prefs = Some(format_graphics_prefs_json(&g));
                     }

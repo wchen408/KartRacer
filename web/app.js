@@ -37,13 +37,13 @@ import init, {
   kr_web_start_mission,
   kr_web_submit_room_modal,
   kr_web_cancel_room_modal,
-} from "./pkg/kr_web.js?v=20261216-obf89";
-import { initCampaignUi } from "./campaign.js?v=20261216-obf89";
-import { i18n } from "./i18n.js?v=20261216-obf89";
+} from "./pkg/kr_web.js?v=20261220-obf90";
+import { initCampaignUi } from "./campaign.js?v=20261220-obf90";
+import { i18n } from "./i18n.js?v=20261220-obf90";
 
 // Bump this (and the matching ?v= strings in index.html / campaign.js / engine-worker.js)
 // whenever client assets change: static assets are served Cache-Control: immutable.
-const BUILD_VERSION = "20261216-obf89";
+const BUILD_VERSION = "20261220-obf90";
 const GRAPHICS_STORAGE_KEY = "kr_graphics_prefs_v1";
 
 function loadGraphicsPrefs() {
@@ -919,24 +919,30 @@ function releaseStuckRacingBit(bit) {
 // macOS swallowed `keyup` events (e.g., keys released while `⌘` Meta is held, Chinese IME `Shift`
 // toggle, Mission Control `Ctrl+Arrow`, or focus transitions without `window.blur`).
 function reconcileRacingModifiers(e) {
-  if (!gameRunning || !e) return;
+  if (!gameRunning || !e || !isRacingInputActive()) return;
   const code = e.code || "";
+  const metaIsBound =
+    isMetaCode(controlBindings.driftKey) || isMetaCode(controlBindings.itemKey);
   if (e.metaKey) {
     inputSabMetaDown = true;
   } else if (inputSabMetaDown || (e.type === "keyup" && isMetaCode(code))) {
     inputSabMetaDown = false;
-    let releaseMask = SAB_NON_MODIFIER_MASK;
-    if (!isMetaCode(controlBindings.driftKey) && !isShiftCode(controlBindings.driftKey) && !isCtrlCode(controlBindings.driftKey)) {
-      releaseMask |= 1 << 8;
-    }
-    if (!isMetaCode(controlBindings.itemKey) && !isShiftCode(controlBindings.itemKey) && !isCtrlCode(controlBindings.itemKey)) {
-      releaseMask |= 1 << 11;
-    }
-    let stuck = inputSabMask & releaseMask;
-    while (stuck !== 0) {
-      const bit = 31 - Math.clz32(stuck & -stuck);
-      stuck &= stuck - 1;
-      releaseStuckRacingBit(bit);
+    // Only sweep non-modifier keys after an OS Meta shortcut chord — NEVER when Meta (Cmd)
+    // itself is bound to Drift/N2O, or releasing Cmd would cancel held Gas/Drift!
+    if (!metaIsBound) {
+      let releaseMask = SAB_NON_MODIFIER_MASK;
+      if (!isShiftCode(controlBindings.driftKey) && !isCtrlCode(controlBindings.driftKey)) {
+        releaseMask |= 1 << 8;
+      }
+      if (!isShiftCode(controlBindings.itemKey) && !isCtrlCode(controlBindings.itemKey)) {
+        releaseMask |= 1 << 11;
+      }
+      let stuck = inputSabMask & releaseMask;
+      while (stuck !== 0) {
+        const bit = 31 - Math.clz32(stuck & -stuck);
+        stuck &= stuck - 1;
+        releaseStuckRacingBit(bit);
+      }
     }
     if (isMetaCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0) {
       releaseStuckRacingBit(8);
@@ -973,16 +979,12 @@ function engOnKey(code, text, down, repeat) {
   const bit = resolveRacingSabBit(code);
   const isDown = Boolean(down);
   if (workerActive) {
-    if (bit !== undefined && inputSabI32) {
-      const uiActive = Atomics.load(inputSabI32, 3) !== 0;
+    const uiActive = inputSabI32 ? Atomics.load(inputSabI32, 3) !== 0 : false;
+    if (bit !== undefined && inputSabI32 && !uiActive) {
       // Authentic KartRider DirectInput (`0x5aa680`) has ZERO OS key-repeat!
       // Ignore `repeat` completely during active racing so OS key-repeat on a held
       // drift arrow can NEVER overwrite counter-steer direction or trigger false neutral!
       if (isDown && repeat) {
-        if (!uiActive) {
-          return;
-        }
-        postWorkerMsg({ type: "key", code, text, down: true, repeat: true });
         return;
       }
       const maskBit = 1 << bit;
@@ -996,9 +998,7 @@ function engOnKey(code, text, down, repeat) {
         pushSabKeyTransition(bit, true);
       }
       // Lock-free SAB fast path: ZERO postMessage IPC during active racing!
-      if (!uiActive) {
-        return;
-      }
+      return;
     }
     postWorkerMsg({ type: "key", code, text, down: isDown, repeat: Boolean(repeat) });
   } else if (wasmReady) {
@@ -3166,8 +3166,10 @@ function handleRustStatus(kind, payload) {
           driftKey: parsed.driftKey || DEFAULT_DRIFT_KEY,
           itemKey: parsed.itemKey || DEFAULT_ITEM_KEY,
         };
-        for (const bit of [8, 9, 11, 12]) {
-          if ((inputSabMask & (1 << bit)) !== 0) releaseStuckRacingBit(bit);
+        inputSabMask &= ~((1 << 8) | (1 << 9) | (1 << 11) | (1 << 12));
+        if (inputSabI32) {
+          Atomics.store(inputSabI32, 0, inputSabMask);
+          Atomics.add(inputSabI32, 5, 1);
         }
       }
     } catch (_) {}
@@ -4390,9 +4392,11 @@ window.addEventListener(
         const racingNow = isRacingInputActive();
         const isBoundRacingKey =
           code === controlBindings.driftKey || code === controlBindings.itemKey;
+        const metaIsBound =
+          isMetaCode(controlBindings.driftKey) || isMetaCode(controlBindings.itemKey);
         if (
           (racingNow && isBoundRacingKey) ||
-          (!e.metaKey &&
+          ((!e.metaKey || (racingNow && metaIsBound)) &&
             (code === "ArrowUp" ||
               code === "ArrowDown" ||
               code === "ArrowLeft" ||

@@ -2148,6 +2148,8 @@ impl App {
             MenuAction::SetGraphics(g) | MenuAction::ApplyGraphicsReload(g) => {
                 let scale_changed = self.gfx_scale != g.scale;
                 let fps_changed = self.gfx_fps_mode != g.fps_mode;
+                let keys_changed = self.saved_session.drift_key != g.drift_key
+                    || self.saved_session.item_key != g.item_key;
                 self.gfx_scale = g.scale.clone();
                 self.saved_session.gfx_scale = g.scale;
                 self.saved_session.gfx_fps = g.fps_mode.clone();
@@ -2155,6 +2157,10 @@ impl App {
                 self.saved_session.gfx_aniso = g.aniso;
                 self.saved_session.drift_key = g.drift_key;
                 self.saved_session.item_key = g.item_key;
+                if keys_changed {
+                    self.input.set_drift_bit(0xff, false);
+                    self.input.set_item_bit(0xff, false);
+                }
                 save_saved_session(&self.saved_session);
                 if fps_changed {
                     self.apply_native_fps_mode(&g.fps_mode);
