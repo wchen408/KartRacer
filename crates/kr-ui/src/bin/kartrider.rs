@@ -2153,6 +2153,8 @@ impl App {
                 self.saved_session.gfx_fps = g.fps_mode.clone();
                 self.saved_session.gfx_msaa = g.msaa;
                 self.saved_session.gfx_aniso = g.aniso;
+                self.saved_session.drift_key = g.drift_key;
+                self.saved_session.item_key = g.item_key;
                 save_saved_session(&self.saved_session);
                 if fps_changed {
                     self.apply_native_fps_mode(&g.fps_mode);
@@ -2871,6 +2873,9 @@ impl ApplicationHandler<AppEvent> for App {
             false,
             active_summary,
         );
+        session
+            .menu
+            .sync_controls_boot(&self.saved_session.drift_key, &self.saved_session.item_key);
         // Pre-allocate the offscreen Nitro radial-blur target for exact physical Retina/4K size!
         gpu.ensure_blur_target(w, h);
 
@@ -3184,6 +3189,20 @@ impl ApplicationHandler<AppEvent> for App {
                 }
 
                 if menu_open && down {
+                    if !repeat
+                        && self.session.as_ref().is_some_and(|s| s.menu.is_rebinding())
+                    {
+                        if let Some(dom_code) = winit_keycode_to_dom(code) {
+                            let act = self
+                                .session
+                                .as_mut()
+                                .and_then(|s| s.menu.handle_key_rebind(dom_code));
+                            if let Some(action) = act {
+                                self.execute_menu_action(action);
+                            }
+                        }
+                        return;
+                    }
                     if let Some(sess) = &mut self.session {
                         if code == KeyCode::Tab && sess.menu.handle_key_tab() {
                             return;
@@ -3239,24 +3258,40 @@ impl ApplicationHandler<AppEvent> for App {
                     return;
                 }
 
-                if matches!(
-                    code,
-                    KeyCode::ArrowUp
-                        | KeyCode::ArrowDown
-                        | KeyCode::ArrowLeft
-                        | KeyCode::ArrowRight
-                        | KeyCode::KeyW
-                        | KeyCode::KeyA
-                        | KeyCode::KeyS
-                        | KeyCode::KeyD
-                        | KeyCode::ShiftLeft
-                        | KeyCode::ShiftRight
-                        | KeyCode::Space
-                        | KeyCode::ControlLeft
-                        | KeyCode::ControlRight
-                ) && self.key_pending_since.is_none()
+                let dom_code = winit_keycode_to_dom(code);
+                let bound_action = dom_code.and_then(|dc| {
+                    kr_ui::menu_ui::match_racing_key(
+                        dc,
+                        &self.saved_session.drift_key,
+                        &self.saved_session.item_key,
+                    )
+                });
+                if (bound_action.is_some()
+                    || matches!(
+                        code,
+                        KeyCode::ArrowUp
+                            | KeyCode::ArrowDown
+                            | KeyCode::ArrowLeft
+                            | KeyCode::ArrowRight
+                            | KeyCode::KeyW
+                            | KeyCode::KeyA
+                            | KeyCode::KeyS
+                            | KeyCode::KeyD
+                    ))
+                    && self.key_pending_since.is_none()
                 {
                     self.key_pending_since = Some(Instant::now());
+                }
+                if let Some(action) = bound_action {
+                    match action {
+                        kr_ui::menu_ui::RacingKeyAction::Drift(bit) => {
+                            self.input.set_drift_bit(bit, down);
+                        }
+                        kr_ui::menu_ui::RacingKeyAction::Item(bit) => {
+                            self.input.set_item_bit(bit, down);
+                        }
+                    }
+                    return;
                 }
                 match code {
                     KeyCode::ArrowUp => self.input.set_throttle_bit(1, down),
@@ -3267,11 +3302,6 @@ impl ApplicationHandler<AppEvent> for App {
                     KeyCode::KeyA => self.input.set_left_bit(2, down),
                     KeyCode::ArrowRight => self.input.set_right_bit(1, down),
                     KeyCode::KeyD => self.input.set_right_bit(2, down),
-                    KeyCode::ShiftLeft => self.input.set_drift_bit(1, down),
-                    KeyCode::ShiftRight => self.input.set_drift_bit(2, down),
-                    KeyCode::Space => self.input.set_item_bit(1, down),
-                    KeyCode::ControlLeft => self.input.set_item_bit(2, down),
-                    KeyCode::ControlRight => self.input.set_item_bit(4, down),
                     KeyCode::Tab | KeyCode::AltLeft | KeyCode::AltRight if down => {
                         if let Some(sess) = &mut self.session {
                             if !sess.menu.open && sess.world.config.mode.is_item_mode() {
@@ -4256,5 +4286,71 @@ mod tests {
         }
         assert_eq!(cap_native_render_dimensions("crisp", 3840, 2880, true), (2880, 2160));
         assert_eq!(cap_native_render_dimensions("native", 3840, 2880, true), (3840, 2880));
+    }
+}
+
+fn winit_keycode_to_dom(code: KeyCode) -> Option<&'static str> {
+    match code {
+        KeyCode::ShiftLeft => Some("ShiftLeft"),
+        KeyCode::ShiftRight => Some("ShiftRight"),
+        KeyCode::ControlLeft => Some("ControlLeft"),
+        KeyCode::ControlRight => Some("ControlRight"),
+        KeyCode::SuperLeft => Some("MetaLeft"),
+        KeyCode::SuperRight => Some("MetaRight"),
+        KeyCode::AltLeft => Some("AltLeft"),
+        KeyCode::AltRight => Some("AltRight"),
+        KeyCode::Space => Some("Space"),
+        KeyCode::Tab => Some("Tab"),
+        KeyCode::CapsLock => Some("CapsLock"),
+        KeyCode::Backquote => Some("Backquote"),
+        KeyCode::Minus => Some("Minus"),
+        KeyCode::Equal => Some("Equal"),
+        KeyCode::BracketLeft => Some("BracketLeft"),
+        KeyCode::BracketRight => Some("BracketRight"),
+        KeyCode::Backslash => Some("Backslash"),
+        KeyCode::Semicolon => Some("Semicolon"),
+        KeyCode::Quote => Some("Quote"),
+        KeyCode::Comma => Some("Comma"),
+        KeyCode::Period => Some("Period"),
+        KeyCode::Slash => Some("Slash"),
+        KeyCode::Enter | KeyCode::NumpadEnter => Some("Enter"),
+        KeyCode::Escape => Some("Escape"),
+        KeyCode::KeyA => Some("KeyA"),
+        KeyCode::KeyB => Some("KeyB"),
+        KeyCode::KeyC => Some("KeyC"),
+        KeyCode::KeyD => Some("KeyD"),
+        KeyCode::KeyE => Some("KeyE"),
+        KeyCode::KeyF => Some("KeyF"),
+        KeyCode::KeyG => Some("KeyG"),
+        KeyCode::KeyH => Some("KeyH"),
+        KeyCode::KeyI => Some("KeyI"),
+        KeyCode::KeyJ => Some("KeyJ"),
+        KeyCode::KeyK => Some("KeyK"),
+        KeyCode::KeyL => Some("KeyL"),
+        KeyCode::KeyM => Some("KeyM"),
+        KeyCode::KeyN => Some("KeyN"),
+        KeyCode::KeyO => Some("KeyO"),
+        KeyCode::KeyP => Some("KeyP"),
+        KeyCode::KeyQ => Some("KeyQ"),
+        KeyCode::KeyR => Some("KeyR"),
+        KeyCode::KeyS => Some("KeyS"),
+        KeyCode::KeyT => Some("KeyT"),
+        KeyCode::KeyU => Some("KeyU"),
+        KeyCode::KeyV => Some("KeyV"),
+        KeyCode::KeyW => Some("KeyW"),
+        KeyCode::KeyX => Some("KeyX"),
+        KeyCode::KeyY => Some("KeyY"),
+        KeyCode::KeyZ => Some("KeyZ"),
+        KeyCode::Digit0 => Some("Digit0"),
+        KeyCode::Digit1 => Some("Digit1"),
+        KeyCode::Digit2 => Some("Digit2"),
+        KeyCode::Digit3 => Some("Digit3"),
+        KeyCode::Digit4 => Some("Digit4"),
+        KeyCode::Digit5 => Some("Digit5"),
+        KeyCode::Digit6 => Some("Digit6"),
+        KeyCode::Digit7 => Some("Digit7"),
+        KeyCode::Digit8 => Some("Digit8"),
+        KeyCode::Digit9 => Some("Digit9"),
+        _ => None,
     }
 }

@@ -99,6 +99,99 @@ impl ShadowMode {
     }
 }
 
+pub const DEFAULT_DRIFT_KEY: &str = "ShiftLeft";
+pub const DEFAULT_ITEM_KEY: &str = "ControlLeft";
+
+/// Which customizable racing action is currently waiting for a keypress in the Settings popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebindTarget {
+    Drift,
+    Item,
+}
+
+/// Resolved racing action for a DOM/winit physical key code under the player's active bindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RacingKeyAction {
+    Drift(u8),
+    Item(u8),
+}
+
+/// Accepts valid physical DOM/winit key codes for Drift / N2O bindings, falling back otherwise.
+pub fn normalize_bind_key(code: &str, fallback: &str) -> String {
+    let trimmed = code.trim();
+    let ok = match trimmed {
+        "ShiftLeft" | "ShiftRight" | "ControlLeft" | "ControlRight" | "MetaLeft" | "MetaRight"
+        | "AltLeft" | "AltRight" | "Space" | "Tab" | "CapsLock" | "Backquote" | "Minus"
+        | "Equal" | "BracketLeft" | "BracketRight" | "Backslash" | "Semicolon" | "Quote"
+        | "Comma" | "Period" | "Slash" | "Enter" => true,
+        s if s.len() == 4 && s.starts_with("Key") => {
+            s.as_bytes()[3].is_ascii_uppercase()
+        }
+        s if s.len() == 6 && s.starts_with("Digit") => {
+            s.as_bytes()[5].is_ascii_digit()
+        }
+        _ => false,
+    };
+    if ok {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// Pure-ASCII display label for a bound key code so every UI font atlas renders crisply.
+pub fn key_display_label(code: &str) -> String {
+    match code {
+        "ShiftLeft" => "L-SHIFT".to_string(),
+        "ShiftRight" => "R-SHIFT".to_string(),
+        "ControlLeft" => "L-CTRL".to_string(),
+        "ControlRight" => "R-CTRL".to_string(),
+        "MetaLeft" => "L-CMD".to_string(),
+        "MetaRight" => "R-CMD".to_string(),
+        "AltLeft" => "L-ALT".to_string(),
+        "AltRight" => "R-ALT".to_string(),
+        "Space" => "SPACE".to_string(),
+        "Tab" => "TAB".to_string(),
+        "CapsLock" => "CAPS".to_string(),
+        "Backquote" => "`".to_string(),
+        "Minus" => "-".to_string(),
+        "Equal" => "=".to_string(),
+        "BracketLeft" => "[".to_string(),
+        "BracketRight" => "]".to_string(),
+        "Backslash" => "\\".to_string(),
+        "Semicolon" => ";".to_string(),
+        "Quote" => "'".to_string(),
+        "Comma" => ",".to_string(),
+        "Period" => ".".to_string(),
+        "Slash" => "/".to_string(),
+        "Enter" => "ENTER".to_string(),
+        s if s.len() == 4 && s.starts_with("Key") => s[3..].to_string(),
+        s if s.len() == 6 && s.starts_with("Digit") => s[5..].to_string(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// Maps a physical DOM/winit key code to Drift or N2O/Item using the player's active bindings.
+/// Preserves dual-Shift / dual-Ctrl on defaults and `Space` as secondary N2O unless bound to Drift.
+pub fn match_racing_key(code: &str, drift_key: &str, item_key: &str) -> Option<RacingKeyAction> {
+    if code == drift_key {
+        return Some(RacingKeyAction::Drift(1));
+    }
+    if code == item_key {
+        return Some(RacingKeyAction::Item(2));
+    }
+    if drift_key == DEFAULT_DRIFT_KEY && code == "ShiftRight" {
+        return Some(RacingKeyAction::Drift(2));
+    }
+    if item_key == DEFAULT_ITEM_KEY && code == "ControlRight" {
+        return Some(RacingKeyAction::Item(4));
+    }
+    if code == "Space" {
+        return Some(RacingKeyAction::Item(1));
+    }
+    None
+}
+
 /// User-configurable graphics & performance settings shared between Web (`kr-web`) and Native Desktop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphicsSettings {
@@ -116,6 +209,10 @@ pub struct GraphicsSettings {
     pub worker_mode: String,
     /// Performance & GPU telemetry overlay (`?diag=1` on Web).
     pub diag_overlay: bool,
+    /// Primary Drift key code (DOM/winit physical code, default `"ShiftLeft"`).
+    pub drift_key: String,
+    /// Primary N2O / Item key code (DOM/winit physical code, default `"ControlLeft"`).
+    pub item_key: String,
     /// True in browser builds (shows WebGPU/WebGL2, Worker thread, Perf HUD, and Apply & Reload controls).
     pub is_web: bool,
     /// True when a reload/restart-required option (`msaa`, `aniso`, `gpu_backend`, `worker_mode`, `diag_overlay`)
@@ -135,6 +232,8 @@ impl Default for GraphicsSettings {
             gpu_backend: "auto".to_string(),
             worker_mode: "auto".to_string(),
             diag_overlay: false,
+            drift_key: DEFAULT_DRIFT_KEY.to_string(),
+            item_key: DEFAULT_ITEM_KEY.to_string(),
             is_web: false,
             needs_reload: false,
             active_summary: String::new(),
@@ -292,6 +391,9 @@ enum MenuHitAction {
     SetGraphicsBackend(&'static str),
     SetGraphicsWorker(&'static str),
     SetGraphicsDiag(bool),
+    StartRebind(RebindTarget),
+    SetDriftKeyPreset(&'static str),
+    SetItemKeyPreset(&'static str),
     ResetGraphicsDefaults,
     ApplyGraphicsReload,
     ToggleMasterMute,
@@ -612,6 +714,7 @@ pub struct MenuState {
     pub audio_popup_open: bool,
     pub graphics_popup_open: bool,
     pub graphics: GraphicsSettings,
+    pub rebinding: Option<RebindTarget>,
     boot_graphics: GraphicsBootSnapshot,
     pub master_volume: f32,
     pub bgm_volume: f32,
@@ -760,6 +863,7 @@ impl MenuState {
             audio_popup_open: false,
             graphics_popup_open: false,
             graphics: GraphicsSettings::default(),
+            rebinding: None,
             boot_graphics: GraphicsBootSnapshot::default(),
             master_volume: 1.0,
             bgm_volume: 0.65,
@@ -1004,6 +1108,8 @@ impl MenuState {
             gpu_backend: norm_gpu.to_string(),
             worker_mode: norm_worker.to_string(),
             diag_overlay,
+            drift_key: self.graphics.drift_key.clone(),
+            item_key: self.graphics.item_key.clone(),
             is_web,
             needs_reload: false,
             active_summary,
@@ -1019,6 +1125,56 @@ impl MenuState {
 
     pub fn update_graphics_active_summary(&mut self, summary: String) {
         self.graphics.active_summary = summary;
+    }
+
+    /// Initializes customizable racing key bindings from saved platform preferences.
+    pub fn sync_controls_boot(&mut self, drift_key: &str, item_key: &str) {
+        let mut d = normalize_bind_key(drift_key, DEFAULT_DRIFT_KEY);
+        let mut i = normalize_bind_key(item_key, DEFAULT_ITEM_KEY);
+        if d == i {
+            d = DEFAULT_DRIFT_KEY.to_string();
+            i = DEFAULT_ITEM_KEY.to_string();
+        }
+        self.graphics.drift_key = d;
+        self.graphics.item_key = i;
+        self.rebinding = None;
+    }
+
+    pub fn is_rebinding(&self) -> bool {
+        self.rebinding.is_some()
+    }
+
+    fn apply_key_binding(&mut self, target: RebindTarget, dom_code: &str) -> Option<MenuAction> {
+        let norm = normalize_bind_key(dom_code, "");
+        if norm.is_empty() {
+            return None;
+        }
+        match target {
+            RebindTarget::Drift => {
+                if self.graphics.item_key == norm {
+                    self.graphics.item_key = self.graphics.drift_key.clone();
+                }
+                self.graphics.drift_key = norm;
+            }
+            RebindTarget::Item => {
+                if self.graphics.drift_key == norm {
+                    self.graphics.drift_key = self.graphics.item_key.clone();
+                }
+                self.graphics.item_key = norm;
+            }
+        }
+        self.rebinding = None;
+        Some(MenuAction::SetGraphics(self.graphics.clone()))
+    }
+
+    /// Captures a keypress while the Settings popup is awaiting a new Drift / N2O binding.
+    pub fn handle_key_rebind(&mut self, dom_code: &str) -> Option<MenuAction> {
+        let target = self.rebinding?;
+        if dom_code == "Escape" {
+            self.rebinding = None;
+            return None;
+        }
+        self.apply_key_binding(target, dom_code)
     }
 
     fn refresh_graphics_needs_reload(&mut self) {
@@ -2444,6 +2600,10 @@ impl MenuState {
             self.dragging_audio_channel = None;
             return None;
         }
+        if self.rebinding.is_some() {
+            self.rebinding = None;
+            return None;
+        }
         if self.graphics_popup_open {
             self.graphics_popup_open = false;
             return None;
@@ -2588,6 +2748,7 @@ impl MenuState {
             if self.modal == RoomModal::None {
                 self.audio_popup_open = false;
                 self.graphics_popup_open = false;
+                self.rebinding = None;
             }
             return None;
         };
@@ -2602,11 +2763,15 @@ impl MenuState {
                 | MenuHitAction::SetGraphicsBackend(_)
                 | MenuHitAction::SetGraphicsWorker(_)
                 | MenuHitAction::SetGraphicsDiag(_)
+                | MenuHitAction::StartRebind(_)
+                | MenuHitAction::SetDriftKeyPreset(_)
+                | MenuHitAction::SetItemKeyPreset(_)
                 | MenuHitAction::ResetGraphicsDefaults
                 | MenuHitAction::ApplyGraphicsReload
         );
         if self.graphics_popup_open && !is_gfx_hit {
             self.graphics_popup_open = false;
+            self.rebinding = None;
         }
         let is_audio_hit = matches!(
             hit,
@@ -3011,6 +3176,8 @@ impl MenuState {
                 self.graphics_popup_open = !self.graphics_popup_open;
                 if self.graphics_popup_open {
                     self.audio_popup_open = false;
+                } else {
+                    self.rebinding = None;
                 }
                 None
             }
@@ -3050,6 +3217,20 @@ impl MenuState {
                 self.refresh_graphics_needs_reload();
                 Some(MenuAction::SetGraphics(self.graphics.clone()))
             }
+            MenuHitAction::StartRebind(target) => {
+                self.rebinding = if self.rebinding == Some(target) {
+                    None
+                } else {
+                    Some(target)
+                };
+                None
+            }
+            MenuHitAction::SetDriftKeyPreset(code) => {
+                self.apply_key_binding(RebindTarget::Drift, code)
+            }
+            MenuHitAction::SetItemKeyPreset(code) => {
+                self.apply_key_binding(RebindTarget::Item, code)
+            }
             MenuHitAction::ResetGraphicsDefaults => {
                 self.graphics.scale = "balanced".to_string();
                 self.graphics.fps_mode = "auto".to_string();
@@ -3058,6 +3239,9 @@ impl MenuState {
                 self.graphics.gpu_backend = "auto".to_string();
                 self.graphics.worker_mode = "auto".to_string();
                 self.graphics.diag_overlay = false;
+                self.graphics.drift_key = DEFAULT_DRIFT_KEY.to_string();
+                self.graphics.item_key = DEFAULT_ITEM_KEY.to_string();
+                self.rebinding = None;
                 self.refresh_graphics_needs_reload();
                 Some(MenuAction::SetGraphics(self.graphics.clone()))
             }
@@ -8255,7 +8439,7 @@ fn build_graphics_popup(
     let lang = menu.lang.as_str();
     let gfx = &menu.graphics;
     let is_web = gfx.is_web;
-    let row_count: usize = if is_web { 7 } else { 4 };
+    let row_count: usize = if is_web { 9 } else { 6 };
     let row_step = 28.0f32;
     let status_h = if gfx.active_summary.is_empty() { 0.0 } else { 22.0 };
     let pw = 342.0f32;
@@ -8602,6 +8786,132 @@ fn build_graphics_popup(
         );
         cur_y += row_step;
     }
+
+    // Controls rows: customizable Drift & N2O/Item keys (live, works immediately, Mac-friendly presets).
+    let mut draw_bind_row =
+        |label: &str,
+         target: RebindTarget,
+         current_code: &str,
+         p1_label: &str,
+         p1_code: &'static str,
+         p1_action: MenuHitAction,
+         p2_label: &str,
+         p2_code: &'static str,
+         p2_action: MenuHitAction,
+         row_y: f32| {
+            let lbl_sz = 9.8f32;
+            let lbl_est = measure_hd_text_for(tex.hd.ui_font_clean, vp.l(lbl_sz), label);
+            let lbl_max = vp.l(84.0);
+            let lsz = if lbl_est > lbl_max && lbl_est > 1.0 {
+                (lbl_sz * (lbl_max / lbl_est)).max(8.0)
+            } else {
+                lbl_sz
+            };
+            draw_hd_text(
+                q,
+                tex.hd.ui_font_clean,
+                vp.x(px + 13.0),
+                vp.y(row_y + (opt_h - lsz) * 0.5),
+                vp.l(lsz),
+                label,
+                [0.06, 0.13, 0.28, 1.0],
+            );
+
+            let waiting = menu.rebinding == Some(target);
+            let main_txt = if waiting {
+                t(lang, "menu.gfx.press_key").to_string()
+            } else {
+                key_display_label(current_code)
+            };
+            let widths = [112.0f32, 54.0, 54.0];
+            let entries = [
+                (main_txt, waiting, true, MenuHitAction::StartRebind(target)),
+                (p1_label.to_string(), !waiting && current_code == p1_code, false, p1_action),
+                (p2_label.to_string(), !waiting && current_code == p2_code, false, p2_action),
+            ];
+            let mut bx = opt_x0;
+            for (idx, (olbl, active, is_gold, action)) in entries.into_iter().enumerate() {
+                let bw = widths[idx];
+                let pill = if active && is_gold {
+                    tex.hd.pill_gold
+                } else if active {
+                    tex.hd.pill_cyan
+                } else {
+                    tex.hd.pill_silver
+                };
+                let base_t = 9.0f32;
+                let tw_est = measure_hd_text_for(tex.hd.ui_font, vp.l(base_t), &olbl);
+                let tw_max = vp.l((bw - 6.0).max(12.0));
+                let tsz = if tw_est > tw_max && tw_est > 1.0 {
+                    (base_t * (tw_max / tw_est)).max(7.2)
+                } else {
+                    base_t
+                };
+                let hovered = menu.hover_action.as_ref() == Some(&action);
+                let rect = vp.rect(bx, row_y, bw, opt_h);
+                let tint = if hovered {
+                    [1.12, 1.12, 1.12, 1.0]
+                } else if active {
+                    [1.04, 1.04, 1.04, 1.0]
+                } else {
+                    [0.95, 0.97, 1.0, 0.96]
+                };
+                draw_nine_slice(
+                    q,
+                    pill,
+                    rect[0],
+                    rect[1],
+                    rect[2],
+                    rect[3],
+                    vp.l(7.0),
+                    vp.l(7.0),
+                    tint,
+                );
+                draw_hd_text_center(
+                    q,
+                    if active { tex.hd.ui_font } else { tex.hd.ui_font_clean },
+                    vp.x(bx + bw * 0.5),
+                    vp.y(row_y + (opt_h - tsz) * 0.5),
+                    vp.l(tsz),
+                    &olbl,
+                    if active {
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        [0.14, 0.22, 0.36, 0.96]
+                    },
+                );
+                hits.push(UiHitBox { rect, action });
+                bx += bw + opt_gap;
+            }
+        };
+
+    draw_bind_row(
+        t(lang, "menu.gfx.drift_key"),
+        RebindTarget::Drift,
+        &gfx.drift_key,
+        "Z",
+        "KeyZ",
+        MenuHitAction::SetDriftKeyPreset("KeyZ"),
+        t(lang, "menu.gfx.preset_shift"),
+        DEFAULT_DRIFT_KEY,
+        MenuHitAction::SetDriftKeyPreset(DEFAULT_DRIFT_KEY),
+        cur_y,
+    );
+    cur_y += row_step;
+
+    draw_bind_row(
+        t(lang, "menu.gfx.item_key"),
+        RebindTarget::Item,
+        &gfx.item_key,
+        t(lang, "menu.gfx.preset_cmd"),
+        "MetaLeft",
+        MenuHitAction::SetItemKeyPreset("MetaLeft"),
+        t(lang, "menu.gfx.preset_ctrl"),
+        DEFAULT_ITEM_KEY,
+        MenuHitAction::SetItemKeyPreset(DEFAULT_ITEM_KEY),
+        cur_y,
+    );
+    cur_y += row_step;
 
     // Bottom footer: Reset Defaults on left + live status OR Apply & Reload button on right
     let foot_y = cur_y + 4.0;
@@ -11141,7 +11451,75 @@ mod tests {
                     && g.worker_mode == "auto"
                     && !g.diag_overlay
                     && !g.needs_reload
+                    && g.drift_key == DEFAULT_DRIFT_KEY
+                    && g.item_key == DEFAULT_ITEM_KEY
         ));
+    }
+
+    #[test]
+    fn custom_drift_and_item_keybindings_rebind_swap_and_reset() {
+        let mut menu = test_menu();
+        menu.graphics_popup_open = true;
+
+        // Default dual-Shift / dual-Ctrl / Space resolution.
+        assert_eq!(
+            match_racing_key("ShiftLeft", "ShiftLeft", "ControlLeft"),
+            Some(RacingKeyAction::Drift(1))
+        );
+        assert_eq!(
+            match_racing_key("ShiftRight", "ShiftLeft", "ControlLeft"),
+            Some(RacingKeyAction::Drift(2))
+        );
+        assert_eq!(
+            match_racing_key("ControlRight", "ShiftLeft", "ControlLeft"),
+            Some(RacingKeyAction::Item(4))
+        );
+        assert_eq!(
+            match_racing_key("Space", "ShiftLeft", "ControlLeft"),
+            Some(RacingKeyAction::Item(1))
+        );
+
+        // Rebind Drift -> KeyZ via capture mode, Item -> MetaLeft (macOS Command).
+        assert!(menu.dispatch_hit(MenuHitAction::StartRebind(RebindTarget::Drift)).is_none());
+        assert!(menu.is_rebinding());
+        // Escape cancels rebinding without closing the popup.
+        assert!(menu.handle_key_escape().is_none());
+        assert!(!menu.is_rebinding());
+        assert!(menu.graphics_popup_open);
+
+        assert!(menu.dispatch_hit(MenuHitAction::StartRebind(RebindTarget::Drift)).is_none());
+        let act_d = menu.handle_key_rebind("KeyZ");
+        assert!(matches!(act_d, Some(MenuAction::SetGraphics(ref g)) if g.drift_key == "KeyZ" && !g.needs_reload));
+
+        assert!(menu.dispatch_hit(MenuHitAction::StartRebind(RebindTarget::Item)).is_none());
+        let act_i = menu.handle_key_rebind("MetaLeft");
+        assert!(matches!(act_i, Some(MenuAction::SetGraphics(ref g)) if g.item_key == "MetaLeft" && !g.needs_reload));
+
+        // Customized Drift=KeyZ must NOT match ShiftLeft/ShiftRight, and Item=MetaLeft must NOT match ControlLeft/ControlRight.
+        assert_eq!(match_racing_key("KeyZ", "KeyZ", "MetaLeft"), Some(RacingKeyAction::Drift(1)));
+        assert_eq!(match_racing_key("ShiftLeft", "KeyZ", "MetaLeft"), None);
+        assert_eq!(match_racing_key("ShiftRight", "KeyZ", "MetaLeft"), None);
+        assert_eq!(match_racing_key("MetaLeft", "KeyZ", "MetaLeft"), Some(RacingKeyAction::Item(2)));
+        assert_eq!(match_racing_key("ControlLeft", "KeyZ", "MetaLeft"), None);
+
+        // Binding Item to Drift's current key swaps cleanly (no collision or unbound action).
+        let swap = menu.dispatch_hit(MenuHitAction::SetItemKeyPreset("KeyZ"));
+        assert!(matches!(swap, Some(MenuAction::SetGraphics(ref g)) if g.item_key == "KeyZ" && g.drift_key == "MetaLeft"));
+
+        // Binding Space to Drift gives Drift priority over Space's secondary Item role.
+        assert_eq!(match_racing_key("Space", "Space", "MetaLeft"), Some(RacingKeyAction::Drift(1)));
+
+        // Presets + labels.
+        assert_eq!(key_display_label("MetaLeft"), "L-CMD");
+        assert_eq!(key_display_label("KeyZ"), "Z");
+        assert!(menu.dispatch_hit(MenuHitAction::SetDriftKeyPreset("KeyZ")).is_some());
+        assert!(menu.dispatch_hit(MenuHitAction::SetItemKeyPreset("MetaLeft")).is_some());
+        assert_eq!(menu.graphics.drift_key, "KeyZ");
+        assert_eq!(menu.graphics.item_key, "MetaLeft");
+
+        // Reset restores classic defaults.
+        let rst = menu.dispatch_hit(MenuHitAction::ResetGraphicsDefaults);
+        assert!(matches!(rst, Some(MenuAction::SetGraphics(ref g)) if g.drift_key == "ShiftLeft" && g.item_key == "ControlLeft"));
     }
 
     #[test]

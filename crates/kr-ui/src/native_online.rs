@@ -27,6 +27,8 @@ pub struct SavedSession {
     pub gfx_fps: String,
     pub gfx_msaa: u8,
     pub gfx_aniso: u8,
+    pub drift_key: String,
+    pub item_key: String,
 }
 
 impl Default for SavedSession {
@@ -40,6 +42,8 @@ impl Default for SavedSession {
             gfx_fps: "auto".to_string(),
             gfx_msaa: 0,
             gfx_aniso: 0,
+            drift_key: crate::menu_ui::DEFAULT_DRIFT_KEY.to_string(),
+            item_key: crate::menu_ui::DEFAULT_ITEM_KEY.to_string(),
         }
     }
 }
@@ -90,6 +94,12 @@ pub fn load_saved_session() -> SavedSession {
         gfx_fps: json_str(&raw, "gfxFps").unwrap_or_else(|| "auto".to_string()),
         gfx_msaa: json_u8(&raw, "gfxMsaa").unwrap_or(0),
         gfx_aniso: json_u8(&raw, "gfxAniso").unwrap_or(0),
+        drift_key: json_str(&raw, "driftKey")
+            .map(|s| crate::menu_ui::normalize_bind_key(&s, crate::menu_ui::DEFAULT_DRIFT_KEY))
+            .unwrap_or_else(|| crate::menu_ui::DEFAULT_DRIFT_KEY.to_string()),
+        item_key: json_str(&raw, "itemKey")
+            .map(|s| crate::menu_ui::normalize_bind_key(&s, crate::menu_ui::DEFAULT_ITEM_KEY))
+            .unwrap_or_else(|| crate::menu_ui::DEFAULT_ITEM_KEY.to_string()),
     }
 }
 
@@ -97,7 +107,7 @@ pub fn save_saved_session(sess: &SavedSession) {
     let dir = app_support_dir();
     let _ = fs::create_dir_all(&dir);
     let json = format!(
-        "{{\"serverUrl\":\"{}\",\"token\":\"{}\",\"username\":\"{}\",\"lang\":\"{}\",\"gfxScale\":\"{}\",\"gfxFps\":\"{}\",\"gfxMsaa\":{},\"gfxAniso\":{}}}\n",
+        "{{\"serverUrl\":\"{}\",\"token\":\"{}\",\"username\":\"{}\",\"lang\":\"{}\",\"gfxScale\":\"{}\",\"gfxFps\":\"{}\",\"gfxMsaa\":{},\"gfxAniso\":{},\"driftKey\":\"{}\",\"itemKey\":\"{}\"}}\n",
         escape_json(&sess.server_url),
         escape_json(&sess.token),
         escape_json(&sess.username),
@@ -106,6 +116,8 @@ pub fn save_saved_session(sess: &SavedSession) {
         escape_json(&sess.gfx_fps),
         sess.gfx_msaa,
         sess.gfx_aniso,
+        escape_json(&sess.drift_key),
+        escape_json(&sess.item_key),
     );
     let _ = fs::write(session_file_path(), json);
 }

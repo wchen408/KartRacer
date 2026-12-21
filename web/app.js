@@ -66,6 +66,44 @@ function saveGraphicsPrefs(prefs) {
 
 const initParams = new URLSearchParams(window.location.search);
 const savedGraphicsPrefs = loadGraphicsPrefs();
+const DEFAULT_DRIFT_KEY = "ShiftLeft";
+const DEFAULT_ITEM_KEY = "ControlLeft";
+let controlBindings = {
+  driftKey:
+    typeof savedGraphicsPrefs?.driftKey === "string" && savedGraphicsPrefs.driftKey
+      ? savedGraphicsPrefs.driftKey
+      : DEFAULT_DRIFT_KEY,
+  itemKey:
+    typeof savedGraphicsPrefs?.itemKey === "string" && savedGraphicsPrefs.itemKey
+      ? savedGraphicsPrefs.itemKey
+      : DEFAULT_ITEM_KEY,
+};
+if (controlBindings.driftKey === controlBindings.itemKey) {
+  controlBindings = { driftKey: DEFAULT_DRIFT_KEY, itemKey: DEFAULT_ITEM_KEY };
+}
+function isShiftCode(c) {
+  return c === "ShiftLeft" || c === "ShiftRight";
+}
+function isCtrlCode(c) {
+  return c === "ControlLeft" || c === "ControlRight";
+}
+function isMetaCode(c) {
+  return c === "MetaLeft" || c === "MetaRight";
+}
+function resolveRacingSabBit(code) {
+  if (!code) return undefined;
+  if (code === controlBindings.driftKey) return 8;
+  if (code === controlBindings.itemKey) return 11;
+  if (controlBindings.driftKey === DEFAULT_DRIFT_KEY && code === "ShiftRight") return 9;
+  if (controlBindings.itemKey === DEFAULT_ITEM_KEY && code === "ControlRight") return 12;
+  if (isShiftCode(code) || isCtrlCode(code)) return undefined;
+  return SAB_KEY_BITS[code];
+}
+function codeForSabBit(bit) {
+  if (bit === 8) return controlBindings.driftKey;
+  if (bit === 11) return controlBindings.itemKey;
+  return SAB_BIT_TO_CODE[bit];
+}
 const diagEnabled = (() => {
   if (initParams.has("diag")) {
     const raw = (initParams.get("diag") || "").trim().toLowerCase();
@@ -867,11 +905,11 @@ function releaseStuckRacingBit(bit) {
     const uiActive = Atomics.load(inputSabI32, 3) !== 0;
     pushSabKeyTransition(bit, false);
     if (uiActive) {
-      postWorkerMsg({ type: "key", code: SAB_BIT_TO_CODE[bit], text: "", down: false, repeat: false });
+      postWorkerMsg({ type: "key", code: codeForSabBit(bit), text: "", down: false, repeat: false });
     }
   } else if (wasmReady) {
     inputSabMask &= ~maskBit;
-    kr_web_on_key(SAB_BIT_TO_CODE[bit], "", false, false);
+    kr_web_on_key(codeForSabBit(bit), "", false, false);
   } else {
     inputSabMask &= ~maskBit;
   }
@@ -885,27 +923,54 @@ function reconcileRacingModifiers(e) {
   const code = e.code || "";
   if (e.metaKey) {
     inputSabMetaDown = true;
-  } else if (inputSabMetaDown || (e.type === "keyup" && (code === "MetaLeft" || code === "MetaRight"))) {
+  } else if (inputSabMetaDown || (e.type === "keyup" && isMetaCode(code))) {
     inputSabMetaDown = false;
-    let stuck = inputSabMask & SAB_NON_MODIFIER_MASK;
+    let releaseMask = SAB_NON_MODIFIER_MASK;
+    if (!isMetaCode(controlBindings.driftKey) && !isShiftCode(controlBindings.driftKey) && !isCtrlCode(controlBindings.driftKey)) {
+      releaseMask |= 1 << 8;
+    }
+    if (!isMetaCode(controlBindings.itemKey) && !isShiftCode(controlBindings.itemKey) && !isCtrlCode(controlBindings.itemKey)) {
+      releaseMask |= 1 << 11;
+    }
+    let stuck = inputSabMask & releaseMask;
     while (stuck !== 0) {
       const bit = 31 - Math.clz32(stuck & -stuck);
       stuck &= stuck - 1;
       releaseStuckRacingBit(bit);
     }
+    if (isMetaCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0) {
+      releaseStuckRacingBit(8);
+    }
+    if (isMetaCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0) {
+      releaseStuckRacingBit(11);
+    }
   }
-  if (e.shiftKey === false && (inputSabMask & ((1 << 8) | (1 << 9))) !== 0) {
-    if (code !== "ShiftLeft") releaseStuckRacingBit(8);
-    if (code !== "ShiftRight") releaseStuckRacingBit(9);
+  if (e.shiftKey === false) {
+    if (isShiftCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0) {
+      releaseStuckRacingBit(8);
+    }
+    if (controlBindings.driftKey === DEFAULT_DRIFT_KEY && code !== "ShiftRight" && (inputSabMask & (1 << 9)) !== 0) {
+      releaseStuckRacingBit(9);
+    }
+    if (isShiftCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0) {
+      releaseStuckRacingBit(11);
+    }
   }
-  if (e.ctrlKey === false && (inputSabMask & ((1 << 11) | (1 << 12))) !== 0) {
-    if (code !== "ControlLeft") releaseStuckRacingBit(11);
-    if (code !== "ControlRight") releaseStuckRacingBit(12);
+  if (e.ctrlKey === false) {
+    if (isCtrlCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0) {
+      releaseStuckRacingBit(8);
+    }
+    if (isCtrlCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0) {
+      releaseStuckRacingBit(11);
+    }
+    if (controlBindings.itemKey === DEFAULT_ITEM_KEY && code !== "ControlRight" && (inputSabMask & (1 << 12)) !== 0) {
+      releaseStuckRacingBit(12);
+    }
   }
 }
 
 function engOnKey(code, text, down, repeat) {
-  const bit = SAB_KEY_BITS[code];
+  const bit = resolveRacingSabBit(code);
   const isDown = Boolean(down);
   if (workerActive) {
     if (bit !== undefined && inputSabI32) {
@@ -3094,7 +3159,17 @@ function handleRustStatus(kind, payload) {
     } catch (_) {}
   } else if (kind === "graphics_prefs") {
     try {
-      saveGraphicsPrefs(JSON.parse(payload));
+      const parsed = JSON.parse(payload);
+      saveGraphicsPrefs(parsed);
+      if (parsed && typeof parsed.driftKey === "string" && typeof parsed.itemKey === "string") {
+        controlBindings = {
+          driftKey: parsed.driftKey || DEFAULT_DRIFT_KEY,
+          itemKey: parsed.itemKey || DEFAULT_ITEM_KEY,
+        };
+        for (const bit of [8, 9, 11, 12]) {
+          if ((inputSabMask & (1 << bit)) !== 0) releaseStuckRacingBit(bit);
+        }
+      }
     } catch (_) {}
   } else if (kind === "graphics_reload") {
     try {
@@ -3627,6 +3702,8 @@ async function bootGameWithProfile(profile) {
           initialAa,
           initialAniso,
           initialCompose,
+          initialDriftKey: controlBindings.driftKey,
+          initialItemKey: controlBindings.itemKey,
           initialWorker: effectiveWorkerPref,
           isMacHost,
           corePacks: CORE_PACKS,
@@ -3688,7 +3765,13 @@ async function bootGameWithProfile(profile) {
     );
     kr_web_set_aniso(initialAniso);
     kr_web_set_offscreen_compose(initialCompose);
-    kr_web_set_graphics_prefs(initialGpu, effectiveWorkerPref, Boolean(diagEnabled));
+    kr_web_set_graphics_prefs(
+      initialGpu,
+      effectiveWorkerPref,
+      Boolean(diagEnabled),
+      controlBindings.driftKey,
+      controlBindings.itemKey,
+    );
     const equippedChar = (profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = profile.equippedKartFolder || "practice0";
 
@@ -4305,34 +4388,37 @@ window.addEventListener(
       if (!typingInDom) {
         const code = e.code || "";
         const racingNow = isRacingInputActive();
+        const isBoundRacingKey =
+          code === controlBindings.driftKey || code === controlBindings.itemKey;
         if (
-          !e.metaKey &&
-          (code === "ArrowUp" ||
-            code === "ArrowDown" ||
-            code === "ArrowLeft" ||
-            code === "ArrowRight" ||
-            code === "Space" ||
-            code === "Tab" ||
-            code === "AltLeft" ||
-            code === "AltRight" ||
-            (racingNow &&
-              (code === "ShiftLeft" ||
-                code === "ShiftRight" ||
-                code === "ControlLeft" ||
-                code === "ControlRight" ||
-                code === "KeyW" ||
-                code === "KeyA" ||
-                code === "KeyS" ||
-                code === "KeyD" ||
-                code === "KeyR")) ||
-            (e.ctrlKey &&
-              (code === "KeyW" ||
-                code === "KeyA" ||
-                code === "KeyS" ||
-                code === "KeyD" ||
-                code === "KeyR" ||
-                code === "KeyF" ||
-                code === "KeyZ")))
+          (racingNow && isBoundRacingKey) ||
+          (!e.metaKey &&
+            (code === "ArrowUp" ||
+              code === "ArrowDown" ||
+              code === "ArrowLeft" ||
+              code === "ArrowRight" ||
+              code === "Space" ||
+              code === "Tab" ||
+              code === "AltLeft" ||
+              code === "AltRight" ||
+              (racingNow &&
+                (code === "ShiftLeft" ||
+                  code === "ShiftRight" ||
+                  code === "ControlLeft" ||
+                  code === "ControlRight" ||
+                  code === "KeyW" ||
+                  code === "KeyA" ||
+                  code === "KeyS" ||
+                  code === "KeyD" ||
+                  code === "KeyR")) ||
+              (e.ctrlKey &&
+                (code === "KeyW" ||
+                  code === "KeyA" ||
+                  code === "KeyS" ||
+                  code === "KeyD" ||
+                  code === "KeyR" ||
+                  code === "KeyF" ||
+                  code === "KeyZ"))))
         ) {
           e.preventDefault();
         }
@@ -4371,7 +4457,7 @@ window.addEventListener(
       targetTag === "TEXTAREA";
     if (typingInDom) {
       // Never leave a previously held racing key stuck when focus moved into an <input>/<textarea>.
-      const bit = SAB_KEY_BITS[code];
+      const bit = resolveRacingSabBit(code);
       if (bit !== undefined && (inputSabMask & (1 << bit)) !== 0) {
         releaseStuckRacingBit(bit);
       }

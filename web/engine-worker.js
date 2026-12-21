@@ -672,6 +672,8 @@ async function bootWorker(msg) {
       msg.initialGpu || "auto",
       msg.initialWorker || "auto",
       Boolean(msg.diagEnabled),
+      msg.initialDriftKey || "ShiftLeft",
+      msg.initialItemKey || "ControlLeft",
     );
     const equippedChar = (msg.profile.equippedChar || "dao").toLowerCase();
     const equippedKartFolder = msg.profile.equippedKartFolder || "practice0";

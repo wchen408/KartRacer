@@ -683,6 +683,8 @@ mod wasm_app {
         static REQUESTED_GPU_PREF: RefCell<String> = const { RefCell::new(String::new()) };
         static REQUESTED_WORKER_PREF: RefCell<String> = const { RefCell::new(String::new()) };
         static REQUESTED_DIAG_PREF: Cell<bool> = const { Cell::new(false) };
+        static REQUESTED_DRIFT_KEY: RefCell<String> = const { RefCell::new(String::new()) };
+        static REQUESTED_ITEM_KEY: RefCell<String> = const { RefCell::new(String::new()) };
         static LAST_RAF_TS_MS: Cell<f64> = const { Cell::new(0.0) };
         static PERF_TELEMETRY: RefCell<PerfTelemetry> = RefCell::new(PerfTelemetry::default());
     }
@@ -975,7 +977,7 @@ mod wasm_app {
         ENGINE.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(eng) = guard.as_mut() {
-                    eng.handle_keyboard_input(kc, text, down, repeat);
+                    eng.handle_keyboard_input(code, kc, text, down, repeat);
                 }
             }
         });
@@ -1026,7 +1028,13 @@ mod wasm_app {
     }
 
     #[wasm_bindgen]
-    pub fn kr_web_set_graphics_prefs(gpu_pref: &str, worker_mode: &str, diag_overlay: bool) {
+    pub fn kr_web_set_graphics_prefs(
+        gpu_pref: &str,
+        worker_mode: &str,
+        diag_overlay: bool,
+        drift_key: &str,
+        item_key: &str,
+    ) {
         let norm_gpu = match gpu_pref.trim().to_ascii_lowercase().as_str() {
             "webgpu" => "webgpu",
             "webgl2" | "webgl" | "gl" => "webgl2",
@@ -1037,9 +1045,23 @@ mod wasm_app {
             "main" | "0" | "off" | "false" => "main",
             _ => "auto",
         };
+        let mut norm_drift = kr_ui::menu_ui::normalize_bind_key(
+            drift_key,
+            kr_ui::menu_ui::DEFAULT_DRIFT_KEY,
+        );
+        let mut norm_item = kr_ui::menu_ui::normalize_bind_key(
+            item_key,
+            kr_ui::menu_ui::DEFAULT_ITEM_KEY,
+        );
+        if norm_drift == norm_item {
+            norm_drift = kr_ui::menu_ui::DEFAULT_DRIFT_KEY.to_string();
+            norm_item = kr_ui::menu_ui::DEFAULT_ITEM_KEY.to_string();
+        }
         REQUESTED_GPU_PREF.with(|c| *c.borrow_mut() = norm_gpu.to_string());
         REQUESTED_WORKER_PREF.with(|c| *c.borrow_mut() = norm_worker.to_string());
         REQUESTED_DIAG_PREF.with(|c| c.set(diag_overlay));
+        REQUESTED_DRIFT_KEY.with(|c| *c.borrow_mut() = norm_drift);
+        REQUESTED_ITEM_KEY.with(|c| *c.borrow_mut() = norm_item);
     }
 
     #[wasm_bindgen]
@@ -1551,7 +1573,7 @@ mod wasm_app {
 
     fn format_graphics_prefs_json(g: &kr_ui::menu_ui::GraphicsSettings) -> String {
         format!(
-            "{{\"scale\":{},\"fpsMode\":{},\"msaa\":{},\"aniso\":{},\"gpuBackend\":{},\"workerMode\":{},\"diagOverlay\":{}}}",
+            "{{\"scale\":{},\"fpsMode\":{},\"msaa\":{},\"aniso\":{},\"gpuBackend\":{},\"workerMode\":{},\"diagOverlay\":{},\"driftKey\":{},\"itemKey\":{}}}",
             json_escape(&g.scale),
             json_escape(&g.fps_mode),
             g.msaa,
@@ -1559,6 +1581,8 @@ mod wasm_app {
             json_escape(&g.gpu_backend),
             json_escape(&g.worker_mode),
             if g.diag_overlay { "true" } else { "false" },
+            json_escape(&g.drift_key),
+            json_escape(&g.item_key),
         )
     }
 
@@ -3814,6 +3838,8 @@ mod wasm_app {
                             FpsMode::parse(&g.fps_mode)
                         };
                         let parsed_scale = RenderScale::parse(&g.scale);
+                        REQUESTED_DRIFT_KEY.with(|c| *c.borrow_mut() = g.drift_key.clone());
+                        REQUESTED_ITEM_KEY.with(|c| *c.borrow_mut() = g.item_key.clone());
                         apply_graphics_live = Some((parsed_fps, parsed_scale));
                         emit_graphics_prefs = Some(format_graphics_prefs_json(&g));
                     }
@@ -5289,6 +5315,8 @@ mod wasm_app {
                         let req_gpu = REQUESTED_GPU_PREF.with(|c| c.borrow().clone());
                         let req_worker = REQUESTED_WORKER_PREF.with(|c| c.borrow().clone());
                         let req_diag = REQUESTED_DIAG_PREF.with(|c| c.get());
+                        let req_drift = REQUESTED_DRIFT_KEY.with(|c| c.borrow().clone());
+                        let req_item = REQUESTED_ITEM_KEY.with(|c| c.borrow().clone());
                         let summary = format!(
                             "{} · {}x{} · {}xAA · {}xAF",
                             self.backend_name,
@@ -5308,6 +5336,7 @@ mod wasm_app {
                             req_diag,
                             summary,
                         );
+                        sess.menu.sync_controls_boot(&req_drift, &req_item);
                     }
                     self.last_tick = now;
                     self.fps_window_start = now;
@@ -5946,12 +5975,49 @@ mod wasm_app {
             }
         }
 
-        fn handle_keyboard_input(&mut self, code: KeyCode, text_str: &str, down: bool, repeat: bool) {
+        fn handle_keyboard_input(
+            &mut self,
+            code_str: &str,
+            code: KeyCode,
+            text_str: &str,
+            down: bool,
+            repeat: bool,
+        ) {
             if self.campaign_overlay_open || is_dom_text_input_focused() {
                 return;
             }
             let text = if text_str.is_empty() { None } else { Some(text_str) };
-                    if down
+            let menu_open = self.session.as_ref().is_some_and(|s| s.menu.open);
+            if menu_open && down && !repeat && self.session.as_ref().is_some_and(|s| s.menu.is_rebinding()) {
+                let act = self
+                    .session
+                    .as_mut()
+                    .and_then(|s| s.menu.handle_key_rebind(code_str));
+                if let Some(action) = act {
+                    self.execute_menu_action(action);
+                }
+                return;
+            }
+            let (drift_key, item_key) = self
+                .session
+                .as_ref()
+                .map(|s| (s.menu.graphics.drift_key.clone(), s.menu.graphics.item_key.clone()))
+                .unwrap_or_else(|| {
+                    (
+                        kr_ui::menu_ui::DEFAULT_DRIFT_KEY.to_string(),
+                        kr_ui::menu_ui::DEFAULT_ITEM_KEY.to_string(),
+                    )
+                });
+            let bound_action = if !menu_open
+                && !self.session.as_ref().is_some_and(|s| s.menu.race_pause_open || s.is_award_podium_open())
+                && code != KeyCode::Escape
+            {
+                kr_ui::menu_ui::match_racing_key(code_str, &drift_key, &item_key)
+            } else {
+                None
+            };
+                    if bound_action.is_none()
+                        && down
                         && !repeat
                         && matches!(code, KeyCode::Tab | KeyCode::AltLeft | KeyCode::AltRight)
                     {
@@ -5971,7 +6037,6 @@ mod wasm_app {
                             }
                         }
                     }
-                    let menu_open = self.session.as_ref().is_some_and(|s| s.menu.open);
                     if repeat {
                         let allow_menu_scroll = menu_open
                             && down
@@ -6111,6 +6176,18 @@ mod wasm_app {
                         return;
                     }
 
+                    if let Some(action) = bound_action {
+                        match action {
+                            kr_ui::menu_ui::RacingKeyAction::Drift(bit) => {
+                                self.input.set_drift_bit(bit, down);
+                            }
+                            kr_ui::menu_ui::RacingKeyAction::Item(bit) => {
+                                self.input.set_item_bit(bit, down);
+                            }
+                        }
+                        return;
+                    }
+
                     match code {
                         KeyCode::ArrowUp => self.input.set_throttle_bit(1, down),
                         KeyCode::KeyW => self.input.set_throttle_bit(2, down),
@@ -6120,11 +6197,6 @@ mod wasm_app {
                         KeyCode::KeyA => self.input.set_left_bit(2, down),
                         KeyCode::ArrowRight => self.input.set_right_bit(1, down),
                         KeyCode::KeyD => self.input.set_right_bit(2, down),
-                        KeyCode::ShiftLeft => self.input.set_drift_bit(1, down),
-                        KeyCode::ShiftRight => self.input.set_drift_bit(2, down),
-                        KeyCode::Space => self.input.set_item_bit(1, down),
-                        KeyCode::ControlLeft => self.input.set_item_bit(2, down),
-                KeyCode::ControlRight => self.input.set_item_bit(4, down),
                 KeyCode::KeyC if down => {
                     if let Some(sess) = &mut self.session {
                         if !sess.menu.open {
