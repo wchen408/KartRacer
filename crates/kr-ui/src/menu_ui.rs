@@ -2985,17 +2985,24 @@ impl MenuState {
                 username,
                 best_time_ms,
             } => {
-                if matches!(self.shadow_mode, ShadowMode::Rival { run_id: cur, .. } if cur == run_id) {
-                    self.shadow_mode = ShadowMode::Pb;
-                } else {
-                    self.shadow_mode = ShadowMode::Rival {
-                        run_id,
-                        rank,
-                        username,
-                        best_time_ms,
-                    };
-                }
-                None
+                self.modal = RoomModal::None;
+                self.audio_popup_open = false;
+                self.graphics_popup_open = false;
+                self.status_error = None;
+                self.shadow_mode = ShadowMode::Rival {
+                    run_id,
+                    rank,
+                    username,
+                    best_time_ms,
+                };
+                self.ensure_speed_track_for_time_attack();
+                self.speed_type = clamp_speed_channel_for_license(
+                    self.speed_type,
+                    self.local_license_level(),
+                    self.local_unlock_all(),
+                );
+                self.return_to_time_attack = true;
+                Some(MenuAction::StartRace)
             }
             MenuHitAction::WatchShadowRival {
                 run_id,
@@ -7871,30 +7878,46 @@ fn build_time_attack_screen(
             q,
             tex.hd.panel_sapphire,
             vp.x(134.0),
-            vp.y(304.0),
+            vp.y(282.0),
             vp.l(260.0),
-            vp.l(52.0),
+            vp.l(104.0),
             vp.l(14.0),
             vp.l(14.0),
-            [1.0, 1.0, 1.0, 0.94],
+            [1.0, 1.0, 1.0, 0.96],
         );
         draw_hd_text_center(
             q,
             tex.hd.ui_font,
             vp.x(264.0),
-            vp.y(323.0),
-            vp.l(12.2),
+            vp.y(304.0),
+            vp.l(12.4),
             t(lang, "menu.ta.no_records"),
             [0.90, 0.96, 1.0, 0.98],
+        );
+        draw_pill_button(
+            q,
+            hits,
+            menu,
+            tex,
+            vp,
+            189.0,
+            334.0,
+            150.0,
+            38.0,
+            tex.hd.pill_emerald,
+            t(lang, "menu.ta.start"),
+            13.5,
+            Some(tex.hd.icon_start),
+            MenuHitAction::StartTimeAttack,
         );
     }
 
     // 4) RIGHT ZONE (`x=518..782, y=86..540`, exact bottom alignment with Left Leaderboard):
-    //    Container 2: Map Selector + My Character & Kart Showcase, Container 3: Start Button
+    //    Two balanced cards — Map Selector (`y=86..288`) and Rider & Kart Showcase (`y=296..540`).
     let tx = 518.0;
     let ty = 86.0;
     let tw = 264.0;
-    let th = 186.0;
+    let th = 202.0;
     let track_hovered = no_modal && menu.is_rect_hovered(vp.rect(tx, ty, tw, th));
     q.push(UiQuad::sprite(
         tex.hd.track_card.id,
@@ -8031,11 +8054,12 @@ fn build_time_attack_screen(
         action: MenuHitAction::OpenTrackPicker,
     });
 
-    // 3D Rider & Kart Showcase (`x=518, y=278, w=264, h=192`)
+    // 3D Rider & Kart Showcase (`x=518, y=296, w=264, h=244`, bottom=540 matches Left Leaderboard!)
     let sx = 518.0;
-    let sy = 278.0;
+    let sy = 296.0;
     let sw = 264.0;
-    let sh = 192.0;
+    let sh = 244.0;
+    let showcase_hovered = no_modal && menu.is_rect_hovered(vp.rect(sx, sy, sw, sh));
     draw_nine_slice(
         q,
         tex.hd.panel_sapphire,
@@ -8045,33 +8069,58 @@ fn build_time_attack_screen(
         vp.l(sh),
         vp.l(16.0),
         vp.l(16.0),
-        [1.0, 1.0, 1.0, 0.98],
+        if showcase_hovered {
+            [1.04, 1.05, 1.08, 0.99]
+        } else {
+            [1.0, 1.0, 1.0, 0.98]
+        },
     );
     let my_glove = menu.local_glove();
     let my_char = menu.current_char_name().to_string();
     let my_kart = menu.current_kart_dir().to_string();
-    draw_glove_icon(q, tex, vp, sx + 12.0, sy + 10.0, 20.0, my_glove.glove_asset);
+    draw_glove_icon(q, tex, vp, sx + 13.0, sy + 11.0, 22.0, my_glove.glove_asset);
     draw_hd_text(
         q,
         tex.hd.ui_font,
-        vp.x(sx + 38.0),
-        vp.y(sy + 13.0),
-        vp.l(11.4),
+        vp.x(sx + 41.0),
+        vp.y(sy + 15.5),
+        vp.l(12.0),
         &trunc_str(&menu.rider_name.to_ascii_uppercase(), 14),
         [1.0, 1.0, 1.0, 1.0],
     );
+    q.push(UiQuad::rect(
+        vp.x(sx + 14.0),
+        vp.y(sy + 40.0),
+        vp.l(sw - 28.0),
+        vp.l(1.0),
+        [0.56, 0.80, 1.0, 0.24],
+    ));
     draw_rider_kart_portrait(
         q,
         tex,
         vp,
         sx + sw * 0.5,
-        sy + 101.0,
-        134.0,
-        134.0,
+        sy + 124.0,
+        158.0,
+        158.0,
         &my_char,
         &my_kart,
         false,
     );
+    q.push(UiQuad::rect(
+        vp.x(sx + 14.0),
+        vp.y(sy + sh - 34.0),
+        vp.l(sw - 28.0),
+        vp.l(22.0),
+        [0.04, 0.12, 0.28, 0.48],
+    ));
+    q.push(UiQuad::rect(
+        vp.x(sx + 14.0),
+        vp.y(sy + sh - 34.0),
+        vp.l(sw - 28.0),
+        vp.l(1.0),
+        [0.56, 0.80, 1.0, 0.26],
+    ));
     let loadout_line = format!(
         "{}  |  {}",
         trunc_str(&char_display_name(&my_char, lang), 9),
@@ -8081,33 +8130,15 @@ fn build_time_attack_screen(
         q,
         tex.hd.ui_font,
         vp.x(sx + sw * 0.5),
-        vp.y(sy + sh - 21.0),
-        vp.l(9.8),
+        vp.y(sy + sh - 28.0),
+        vp.l(10.2),
         &loadout_line,
-        [0.86, 0.95, 1.0, 0.98],
+        [0.88, 0.96, 1.0, 0.98],
     );
     hits.push(UiHitBox {
         rect: vp.rect(sx, sy, sw, sh),
         action: MenuHitAction::OpenKartPicker,
     });
-
-    // START BUTTON (`开始` / `START`, `x=518, y=476, w=264, h=64`, bottom=540 matches Left Leaderboard!)
-    draw_pill_button(
-        q,
-        hits,
-        menu,
-        tex,
-        vp,
-        518.0,
-        476.0,
-        264.0,
-        64.0,
-        tex.hd.pill_emerald,
-        t(lang, "menu.ta.start"),
-        16.0,
-        Some(tex.hd.icon_start),
-        MenuHitAction::StartTimeAttack,
-    );
 }
 
 fn build_bottom_taskbar(
@@ -12623,28 +12654,21 @@ mod tests {
         assert_eq!(menu.to_race_config().mode, GameMode::TimeAttack);
         assert_eq!(menu.to_race_config().ai_count, 0);
 
-        // 2) In Time Attack, shadow defaults to own PB (if available); picking any Top 10 rival
-        // switches to `run:<id>`, and clicking the same rival again reverts smoothly to own PB.
+        // 2) In Time Attack, shadow defaults to own PB (if available). Clicking `挑战` on any
+        // Top 10 rival selects `run:<id>` and launches the race directly!
         assert_eq!(menu.shadow_mode, ShadowMode::Pb);
         assert_eq!(menu.shadow_mode.api_target().as_deref(), Some("pb"));
 
-        let _ = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
+        let challenge_act = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
             run_id: 777,
             rank: 2,
             username: "ProRacer".into(),
             best_time_ms: 75_420,
         });
+        assert_eq!(challenge_act, Some(MenuAction::StartRace));
+        assert!(menu.return_to_time_attack);
         assert!(menu.shadow_mode.is_rival());
         assert_eq!(menu.shadow_mode.api_target().as_deref(), Some("run:777"));
-
-        // Clicking the same rival again reverts back to own PB shadow.
-        let _ = menu.dispatch_hit(MenuHitAction::SelectShadowRival {
-            run_id: 777,
-            rank: 2,
-            username: "ProRacer".into(),
-            best_time_ms: 75_420,
-        });
-        assert_eq!(menu.shadow_mode, ShadowMode::Pb);
 
         // Clicking Watch emits `MenuAction::WatchReplay` and sets `return_to_time_attack`.
         let watch_act = menu.dispatch_hit(MenuHitAction::WatchShadowRival {
@@ -12776,23 +12800,46 @@ mod tests {
             recent_runs: Vec::new(),
         });
         let _ = build_menu_quads(&menu, &catalog, &tex, 1280.0, 960.0);
-        let hits = menu.hit_boxes.borrow();
-        // Ghosted row exposes both Challenge (`SelectShadowRival`) and Watch (`WatchShadowRival`)!
-        assert!(hits.iter().any(|h| matches!(
-            h.action,
-            MenuHitAction::SelectShadowRival { run_id: 501, .. }
-        )));
-        assert!(hits.iter().any(|h| matches!(
-            h.action,
-            MenuHitAction::WatchShadowRival { run_id: 501, .. }
-        )));
-        assert!(
-            !hits.iter().any(|h| matches!(
+        {
+            let hits = menu.hit_boxes.borrow();
+            // When records exist, the bottom Start button is gone; ghosted row exposes Challenge & Watch!
+            assert!(
+                !hits.iter().any(|h| h.action == MenuHitAction::StartTimeAttack),
+                "Time Attack must hide the Start button when records exist"
+            );
+            assert!(hits.iter().any(|h| matches!(
                 h.action,
-                MenuHitAction::SelectShadowRival { run_id: 502, .. }
-                    | MenuHitAction::WatchShadowRival { run_id: 502, .. }
-            )),
-            "entries without recorded ghosts must not be selectable as shadow rivals or watchable"
+                MenuHitAction::SelectShadowRival { run_id: 501, .. }
+            )));
+            assert!(hits.iter().any(|h| matches!(
+                h.action,
+                MenuHitAction::WatchShadowRival { run_id: 501, .. }
+            )));
+            assert!(
+                !hits.iter().any(|h| matches!(
+                    h.action,
+                    MenuHitAction::SelectShadowRival { run_id: 502, .. }
+                        | MenuHitAction::WatchShadowRival { run_id: 502, .. }
+                )),
+                "entries without recorded ghosts must not be selectable as shadow rivals or watchable"
+            );
+        }
+
+        // Empty leaderboard shows StartTimeAttack inside the empty-state card so first record can be set.
+        menu.active_leaderboard = Some(kr_store::TrackLeaderboard {
+            track_id: tid,
+            speed_type: SPEED_CHANNEL_L2,
+            personal_best: None,
+            top_records: Vec::new(),
+            recent_runs: Vec::new(),
+        });
+        let _ = build_menu_quads(&menu, &catalog, &tex, 1280.0, 960.0);
+        assert!(
+            menu.hit_boxes
+                .borrow()
+                .iter()
+                .any(|h| h.action == MenuHitAction::StartTimeAttack),
+            "empty Time Attack leaderboard must expose Start inside the empty card"
         );
     }
 }
