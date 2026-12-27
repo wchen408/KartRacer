@@ -975,11 +975,45 @@ function reconcileRacingModifiers(e) {
   }
 }
 
+function clearRacingInputMask() {
+  inputSabMetaDown = false;
+  inputSabMask = 0;
+  inputSabSteerDir = 0;
+  if (inputSabI32) {
+    Atomics.store(inputSabI32, 0, 0);
+    Atomics.store(inputSabI32, 1, 0);
+    Atomics.add(inputSabI32, 5, 1);
+  }
+}
+
 function engOnKey(code, text, down, repeat) {
   const bit = resolveRacingSabBit(code);
   const isDown = Boolean(down);
   if (workerActive) {
     const uiActive = inputSabI32 ? Atomics.load(inputSabI32, 3) !== 0 : false;
+    if (bit !== undefined && inputSabI32 && uiActive && !isDown) {
+      // Never retain a key bit released during pause/menu/loading; otherwise `poll_input_sab`
+      // would re-seed it back into the race when UI closes.
+      const maskBit = 1 << bit;
+      if ((inputSabMask & maskBit) !== 0) {
+        inputSabMask &= ~maskBit;
+        if (
+          (bit === 4 || bit === 5) &&
+          (inputSabMask & ((1 << 4) | (1 << 5))) === 0 &&
+          inputSabSteerDir === -1
+        ) {
+          inputSabSteerDir = 0;
+        } else if (
+          (bit === 6 || bit === 7) &&
+          (inputSabMask & ((1 << 6) | (1 << 7))) === 0 &&
+          inputSabSteerDir === 1
+        ) {
+          inputSabSteerDir = 0;
+        }
+        Atomics.store(inputSabI32, 0, inputSabMask);
+        Atomics.store(inputSabI32, 1, inputSabSteerDir);
+      }
+    }
     if (bit !== undefined && inputSabI32 && !uiActive) {
       // Authentic KartRider DirectInput (`0x5aa680`) has ZERO OS key-repeat!
       // Ignore `repeat` completely during active racing so OS key-repeat on a held
@@ -1016,17 +1050,7 @@ function engOnKey(code, text, down, repeat) {
 }
 
 function engOnBlur() {
-  inputSabMetaDown = false;
-  if (inputSabI32) {
-    inputSabMask = 0;
-    inputSabSteerDir = 0;
-    Atomics.store(inputSabI32, 0, 0);
-    Atomics.store(inputSabI32, 1, 0);
-    Atomics.add(inputSabI32, 5, 1);
-  } else {
-    inputSabMask = 0;
-    inputSabSteerDir = 0;
-  }
+  clearRacingInputMask();
   if (workerActive) postWorkerMsg({ type: "blur" });
   else if (wasmReady) kr_web_on_blur();
 }
@@ -3069,10 +3093,20 @@ function updateRaceTransitionOverlay(st) {
   }
 }
 
+let lastRaceTransitionActive = false;
+
 function handleRustStatus(kind, payload) {
-  if (kind === "race_transition") {
+  if (kind === "clear_input") {
+    clearRacingInputMask();
+  } else if (kind === "race_transition") {
     try {
-      updateRaceTransitionOverlay(JSON.parse(payload));
+      const info = JSON.parse(payload);
+      const isActive = Boolean(info && info.active);
+      if (isActive && !lastRaceTransitionActive) {
+        clearRacingInputMask();
+      }
+      lastRaceTransitionActive = isActive;
+      updateRaceTransitionOverlay(info);
     } catch (_) {}
   } else if (kind === "ready") {
     if (sessionBlocked) {

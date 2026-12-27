@@ -2411,6 +2411,7 @@ impl App {
                 match sess.reload_race(gpu, cfg, aspect) {
                     Ok(()) => {
                         self.race_seq = self.race_seq.wrapping_add(1);
+                        self.input = InputState::default();
                         sess.menu.open = false;
                         sess.menu.race_loaded = true;
                         sess.menu.status_error = None;
@@ -3011,6 +3012,13 @@ impl ApplicationHandler<AppEvent> for App {
                     self.apply_native_surface_scale(new_size.width, new_size.height);
                 }
             }
+            WindowEvent::Focused(false) => {
+                self.input = InputState::default();
+                self.left_mouse_down = false;
+                if let Some(sess) = &mut self.session {
+                    sess.replay_bar_pointer_up();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = (position.x, position.y);
                 let (mx, my) = self.map_cursor_to_overlay(self.cursor_pos);
@@ -3158,6 +3166,40 @@ impl ApplicationHandler<AppEvent> for App {
                     .session
                     .as_ref()
                     .is_some_and(|s| s.is_award_podium_open());
+                let ui_blocks_input = menu_open
+                    || podium_open
+                    || self.session.as_ref().is_some_and(|s| s.menu.race_pause_open);
+                if !down && ui_blocks_input && code != KeyCode::Escape {
+                    if let Some(dom_code) = winit_keycode_to_dom(code) {
+                        if let Some(action) = kr_ui::menu_ui::match_racing_key(
+                            dom_code,
+                            &self.saved_session.drift_key,
+                            &self.saved_session.item_key,
+                        ) {
+                            match action {
+                                kr_ui::menu_ui::RacingKeyAction::Drift(bit) => {
+                                    self.input.set_drift_bit(bit, false);
+                                }
+                                kr_ui::menu_ui::RacingKeyAction::Item(bit) => {
+                                    self.input.set_item_bit(bit, false);
+                                }
+                            }
+                        }
+                    }
+                    match code {
+                        KeyCode::ArrowUp => self.input.set_throttle_bit(1, false),
+                        KeyCode::KeyW => self.input.set_throttle_bit(2, false),
+                        KeyCode::ArrowDown => self.input.set_brake_bit(1, false),
+                        KeyCode::KeyS => self.input.set_brake_bit(2, false),
+                        KeyCode::ArrowLeft => self.input.set_left_bit(1, false),
+                        KeyCode::KeyA => self.input.set_left_bit(2, false),
+                        KeyCode::ArrowRight => self.input.set_right_bit(1, false),
+                        KeyCode::KeyD => self.input.set_right_bit(2, false),
+                        KeyCode::KeyR => self.input.reset = false,
+                        _ => {}
+                    }
+                    return;
+                }
                 if podium_open {
                     if down {
                         match code {
@@ -3556,6 +3598,7 @@ impl ApplicationHandler<AppEvent> for App {
                                     sess.set_bgm_suppressed(false);
                                 } else {
                                     self.race_seq = self.race_seq.wrapping_add(1);
+                                    self.input = InputState::default();
                                     sess.menu.open = false;
                                     sess.menu.race_loaded = true;
                                     sess.world.hold_for_network_sync();

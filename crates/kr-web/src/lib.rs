@@ -3364,6 +3364,7 @@ mod wasm_app {
                 }
             }
             let mut solo_launch_cfg: Option<(RaceConfig, Option<i64>)> = None;
+            let mut need_reset_input = false;
             let mut audio_state_json: Option<String> = None;
             let mut shop_buy_json: Option<String> = None;
             let mut equip_json: Option<String> = None;
@@ -3659,7 +3660,7 @@ mod wasm_app {
                         sess.mixer.stop_booster();
                         sess.mixer.stop_bgm();
                         sess.reset_bgm_state();
-                        self.input = InputState::default();
+                        need_reset_input = true;
                         let sent_net = ROOM_CLIENT.with(|c| {
                             if let Some(rc) = c.borrow().as_ref() {
                                 if rc.snap.is_some() {
@@ -3917,6 +3918,9 @@ mod wasm_app {
                 emit_status(&self.on_status, "open_campaign", payload);
             }
             self.sync_room_chat_ui();
+            if need_reset_input {
+                self.reset_race_input();
+            }
             if let Some((cfg, watch_run_id)) = solo_launch_cfg {
                 self.launch_race_config_with_watch(cfg, watch_run_id);
             }
@@ -4319,6 +4323,7 @@ mod wasm_app {
                 return;
             }
             if need_notify_ready {
+                self.reset_race_input();
                 self.notify_ready();
             }
             if let Some(ref bcfg) = lazy_bgm_cfg {
@@ -4775,6 +4780,23 @@ mod wasm_app {
                 13 => input.reset = down,
                 _ => {}
             }
+        }
+
+        fn reset_race_input(&mut self) {
+            self.input = InputState::default();
+            self.touch_input = InputState::default();
+            INPUT_SAB.with(|cell| {
+                if let Some(sab) = cell.borrow().as_ref() {
+                    let _ = js_sys::Atomics::store(sab, 0, 0);
+                    let _ = js_sys::Atomics::store(sab, 1, 0);
+                    let write_idx = js_sys::Atomics::load(sab, 2).unwrap_or(0);
+                    let _ = js_sys::Atomics::store(sab, 4, write_idx);
+                    let prev_gen = js_sys::Atomics::add(sab, 5, 1).unwrap_or(0);
+                    self.last_input_sab_read_idx = write_idx;
+                    self.last_input_sab_resync_gen = prev_gen.wrapping_add(1);
+                }
+            });
+            emit_status(&self.on_status, "clear_input", "");
         }
 
         fn seed_input_from_sab_mask(&mut self, bits: u32, steer_dir: i8) {
@@ -5454,6 +5476,7 @@ mod wasm_app {
                             if let Some(ref mut tr) = self.race_transition {
                                 tr.scene_compiled = true;
                             }
+                            self.reset_race_input();
                             self.notify_ready();
                             start_lazy_bgm = true;
                         }
@@ -6037,10 +6060,43 @@ mod wasm_app {
                         kr_ui::menu_ui::DEFAULT_ITEM_KEY.to_string(),
                     )
                 });
-            let bound_action = if !menu_open
-                && !self.session.as_ref().is_some_and(|s| s.menu.race_pause_open || s.is_award_podium_open())
-                && code != KeyCode::Escape
-            {
+            let podium_open = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.is_award_podium_open());
+            let ui_blocks_input = menu_open
+                || podium_open
+                || self.session.as_ref().is_some_and(|s| s.menu.race_pause_open);
+            if !down && ui_blocks_input {
+                if code != KeyCode::Escape {
+                    if let Some(action) =
+                        kr_ui::menu_ui::match_racing_key(code_str, &drift_key, &item_key)
+                    {
+                        match action {
+                            kr_ui::menu_ui::RacingKeyAction::Drift(bit) => {
+                                self.input.set_drift_bit(bit, false);
+                            }
+                            kr_ui::menu_ui::RacingKeyAction::Item(bit) => {
+                                self.input.set_item_bit(bit, false);
+                            }
+                        }
+                    }
+                    match code {
+                        KeyCode::ArrowUp => self.input.set_throttle_bit(1, false),
+                        KeyCode::KeyW => self.input.set_throttle_bit(2, false),
+                        KeyCode::ArrowDown => self.input.set_brake_bit(1, false),
+                        KeyCode::KeyS => self.input.set_brake_bit(2, false),
+                        KeyCode::ArrowLeft => self.input.set_left_bit(1, false),
+                        KeyCode::KeyA => self.input.set_left_bit(2, false),
+                        KeyCode::ArrowRight => self.input.set_right_bit(1, false),
+                        KeyCode::KeyD => self.input.set_right_bit(2, false),
+                        KeyCode::KeyR => self.input.reset = false,
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            let bound_action = if !ui_blocks_input && code != KeyCode::Escape {
                 kr_ui::menu_ui::match_racing_key(code_str, &drift_key, &item_key)
             } else {
                 None

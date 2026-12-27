@@ -411,16 +411,18 @@ impl InputState {
 
     #[inline]
     pub fn set_item_bit(&mut self, bit: u8, down: bool) {
-        let was_down = self.item_mask != 0;
+        let bit_was_down = (self.item_mask & bit) != 0;
         if down {
             self.item_mask |= bit;
         } else {
             self.item_mask &= !bit;
         }
         self.item_or_boost = self.item_mask != 0;
-        if self.item_or_boost && !was_down {
+        // Fire on each distinct physical key press (even if a sibling key like Space/R-Ctrl
+        // had a dropped keyup), so a stale bit in `item_mask` can never kill Ctrl N2O.
+        if down && !bit_was_down {
             self.item_press_pending = true;
-        } else if !self.item_or_boost && was_down {
+        } else if !down && !self.item_or_boost && bit_was_down {
             self.item_release_pending = true;
         }
     }
@@ -3086,6 +3088,9 @@ impl KartRiderSession {
         self.last_skid_upload_s = -1.0;
         self.prev_skid_pair = None;
         self.replay_scrubbing = false;
+        self.prev_item_pressed = false;
+        self.prev_reset_pressed = false;
+        self.last_brake_input = 0.0;
         self.drift_smoke_group = Some(drift_smoke_group);
         self.smoke_puffs.clear();
         self.smoke_uploaded_nonempty = false;
@@ -9359,4 +9364,39 @@ fn build_fallback_pedestal_scene(is_team_mode: bool) -> (CompiledScene, Vec<(Str
 /// Ensure `Mat3` import stays usable when converting physics rotations.
 pub fn mat3_cols(right: Vec3, forward: Vec3, up: Vec3) -> Mat3 {
     Mat3::from_cols(right, forward, up)
+}
+
+#[cfg(test)]
+mod input_state_tests {
+    use super::InputState;
+
+    #[test]
+    fn stale_sibling_item_bit_never_suppresses_ctrl_press() {
+        let mut inp = InputState::default();
+        // Simulate Space (bit 1) getting stuck after a dropped keyup.
+        inp.set_item_bit(1, true);
+        inp.clear_events();
+        assert!(inp.item_or_boost);
+
+        // Fresh ControlLeft (bit 2) press must STILL raise `item_press_pending`.
+        inp.set_item_bit(2, true);
+        assert!(
+            inp.item_press_pending,
+            "stale Space bit must not suppress fresh Ctrl N2O press"
+        );
+        inp.clear_events();
+
+        // Repeated down for the same bit must NOT re-trigger.
+        inp.set_item_bit(2, true);
+        assert!(!inp.item_press_pending);
+
+        // Releasing Ctrl while Space is still held must not emit final release;
+        // once both are released, `item_release_pending` fires cleanly.
+        inp.set_item_bit(2, false);
+        assert!(!inp.item_release_pending);
+        assert!(inp.item_or_boost);
+        inp.set_item_bit(1, false);
+        assert!(inp.item_release_pending);
+        assert!(!inp.item_or_boost);
+    }
 }
