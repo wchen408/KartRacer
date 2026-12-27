@@ -359,6 +359,9 @@ pub struct CourseSection {
     pub wp_ups: Vec<Vec3>,
     pub length: f32,
     pub cumulative_dist: f32,
+    /// Shortest remaining road distance from this section's entry to the lap finish line
+    /// (excluding wrap edges). Used for monotonic fork/shortcut ranking via `rank_progress_at`.
+    pub dist_to_finish: f32,
     pub nexts: Vec<usize>,
     pub prevs: Vec<usize>,
     pub finish_targets: Vec<usize>,
@@ -468,6 +471,8 @@ pub struct CourseGraph {
     pub sections: Vec<CourseSection>,
     pub start_section: usize,
     pub primary_loop_length: f32,
+    /// Shortest road distance from `start_section` entry to the lap finish line.
+    pub finish_loop_length: f32,
     pub total_laps: i32,
     /// `ToBlackPlane` occlusion-culling walls from `track.1s` (fed exclusively into `ReScene+0x27c`
     /// in `KartRider.exe` at `0x5bc355`/`0x5c4df0` for camera visibility culling; NEVER respawn triggers).
@@ -847,6 +852,57 @@ impl CourseGraph {
                 .max(100.0);
         }
 
+        // Compute shortest remaining distance to the lap finish line via reverse SPFA/Dijkstra so
+        // merging from a longer main road back onto a shortcut-reachable node never drops progress
+        // backwards in live rankings.
+        let mut dist_to_end = vec![f32::INFINITY; sections.len()];
+        let mut rev_q = VecDeque::new();
+        let has_final = total_laps == 1 && sections.iter().any(|s| s.is_final_portal);
+        if has_final {
+            for (i, s) in sections.iter().enumerate() {
+                if s.is_final_portal {
+                    dist_to_end[i] = 0.0;
+                    rev_q.push_back(i);
+                }
+            }
+        } else {
+            for (i, s) in sections.iter().enumerate() {
+                if !s.finish_targets.is_empty() {
+                    dist_to_end[i] = s.length;
+                    rev_q.push_back(i);
+                }
+            }
+        }
+        while let Some(u) = rev_q.pop_front() {
+            let d_u = dist_to_end[u];
+            for &p in &sections[u].prevs {
+                if sections[p].finish_targets.contains(&u) {
+                    continue;
+                }
+                let cand = d_u + sections[p].length;
+                if cand + 1e-3 < dist_to_end[p] {
+                    dist_to_end[p] = cand;
+                    rev_q.push_back(p);
+                }
+            }
+        }
+        let finish_loop_length = if dist_to_end[start_section].is_finite()
+            && dist_to_end[start_section] > 1.0
+        {
+            dist_to_end[start_section]
+        } else {
+            loop_len
+        };
+        for (i, d) in dist_to_end.iter().enumerate() {
+            sections[i].dist_to_finish = if d.is_finite() {
+                *d
+            } else if !sections[i].finish_targets.is_empty() {
+                sections[i].length
+            } else {
+                (finish_loop_length - sections[i].cumulative_dist).max(0.0)
+            };
+        }
+
         // Collect floor-level portal anchor points for every auxiliary `ToRoad` not referenced by
         // `<course>` XML (such as `ice_R01`'s 3-way ice tunnels `RoadObj02/04/08/10/11`) so tunnel
         // and shortcut lanes are recognized as legitimate drivable track corridors.
@@ -893,6 +949,7 @@ impl CourseGraph {
             sections,
             start_section,
             primary_loop_length: loop_len,
+            finish_loop_length,
             total_laps,
             black_planes,
             aux_road_points,
@@ -1020,6 +1077,7 @@ impl CourseGraph {
             let sec = &self.sections[target_sec];
             state.total_progress =
                 ((state.lap - 1) as f32) * self.primary_loop_length + sec.cumulative_dist;
+            state.rank_progress = self.rank_progress_at(state.lap, target_sec, 0.0);
             state.clear_wrong_way();
         }
         ev
@@ -1402,6 +1460,18 @@ impl CourseGraph {
         }
     }
 
+    /// Shortest-remaining-distance-to-finish ranking coordinate (`lap * L_finish - rem`).
+    /// Continuous across lap boundaries (`lap=1, rem=0` == `lap=2, rem=L_finish`), negative behind
+    /// the start line (`lap=0`), and never drops backwards when exiting a longer branch at a merge.
+    #[inline]
+    pub fn rank_progress_at(&self, lap: i32, sec_id: usize, sec_s: f32) -> f32 {
+        let Some(sec) = self.sections.get(sec_id) else {
+            return (lap - 1) as f32 * self.finish_loop_length;
+        };
+        let rem = (sec.dist_to_finish - sec_s.clamp(0.0, sec.length)).max(0.0);
+        (lap as f32) * self.finish_loop_length - rem
+    }
+
     /// Distance along the primary loop of `(sec_idx, sec_s)`, or `None` for an unknown section.
     pub fn dist_in_lap(&self, sec_idx: usize, sec_s: f32) -> Option<f32> {
         self.sections
@@ -1782,6 +1852,7 @@ impl CourseGraph {
         // `total_progress` instead of falsely jumping to `+primary_loop_length` (1st place)!
         state.total_progress =
             ((state.lap - 1) as f32) * self.primary_loop_length + sec.cumulative_dist + sec_s;
+        state.rank_progress = self.rank_progress_at(state.lap, state.section_id, sec_s);
 
         // Exact decompiled wrong-way state machine (`GoCourse::update` `0x777e19..0x778086` +
         // `Stage::update` `0x4cdc38..0x4cdca6`):
@@ -1839,6 +1910,8 @@ pub struct KartCourseProgress {
     pub section_id: usize,
     pub section_progress: f32,
     pub total_progress: f32,
+    /// Monotonic fork/shortcut-safe ranking progress derived from `dist_to_finish`.
+    pub rank_progress: f32,
     pub lap: i32,
     pub highest_lap_reached: i32,
     pub lap_sector_mask: u8,
@@ -1861,6 +1934,7 @@ impl KartCourseProgress {
             section_id: course.start_section,
             section_progress: 0.0,
             total_progress: 0.0,
+            rank_progress: 0.0,
             lap: 1,
             highest_lap_reached: 1,
             lap_sector_mask: 0,
@@ -2255,6 +2329,7 @@ fn build_section(
         wp_ups,
         length: total_len.max(0.5),
         cumulative_dist: 0.0,
+        dist_to_finish: 0.0,
         nexts: Vec::new(),
         prevs: Vec::new(),
         finish_targets: Vec::new(),

@@ -348,10 +348,15 @@ impl AiKart {
         // Advance course progress to match placed position so gap/rank math starts accurately.
         if lead_m > 0.5 {
             let ev = course.ai_path.sample_at(placed_s);
-            self.progress.section_id = ev.section_id;
-            self.progress.section_progress = ev.section_progress;
-            let frac = (placed_s / course.ai_path.total_length.max(1.0)).clamp(0.0, 1.0);
-            self.progress.total_progress = frac * course.primary_loop_length;
+            let sec_id = ev.section_id.min(course.sections.len().saturating_sub(1));
+            let sec_s = ev.section_progress;
+            self.progress.section_id = sec_id;
+            self.progress.section_progress = sec_s;
+            let sec_cum = course.sections.get(sec_id).map_or(0.0, |s| s.cumulative_dist);
+            self.progress.total_progress =
+                ((self.progress.lap - 1) as f32) * course.primary_loop_length + sec_cum + sec_s;
+            self.progress.rank_progress =
+                course.rank_progress_at(self.progress.lap, sec_id, sec_s);
             self.progress.has_left_start = lead_m > 3.0;
         }
     }
@@ -828,13 +833,20 @@ impl AiKart {
             }
         }
 
-        self.progress.section_id = cur_eval.section_id.min(course.sections.len().saturating_sub(1));
-        self.progress.section_progress = cur_eval.section_progress;
-        let loop_frac = (self.spline_s / path_len).clamp(0.0, 1.0);
-        self.progress.total_progress = ((self.progress.lap - 1).max(0) as f32)
+        let sec_id = cur_eval.section_id.min(course.sections.len().saturating_sub(1));
+        let sec_s = cur_eval.section_progress;
+        self.progress.section_id = sec_id;
+        self.progress.section_progress = sec_s;
+        // Share the exact course-graph progress metric used by the player (not normalized
+        // `ai_path` arc length, which drifts on curves, forks, and overshoot-trimmed sections).
+        let sec_cum = course.sections.get(sec_id).map_or(0.0, |s| s.cumulative_dist);
+        self.progress.total_progress = ((self.progress.lap - 1) as f32)
             * course.primary_loop_length
-            + loop_frac * course.primary_loop_length
+            + sec_cum
+            + sec_s
             + self.start_back_offset_m;
+        self.progress.rank_progress =
+            course.rank_progress_at(self.progress.lap, sec_id, sec_s) + self.start_back_offset_m;
 
         // 7) Sample continuous `AiPath` centerline + smooth, flicker-free, wall-aware containment!
         let center_dir = cur_eval.tangent;

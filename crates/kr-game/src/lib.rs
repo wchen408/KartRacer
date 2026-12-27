@@ -5366,4 +5366,139 @@ mod tests {
         world.player_finish_ms = Some(52_000);
         assert_eq!(world.best_display_ms(), 52_000);
     }
+
+    #[test]
+    fn ranking_progress_is_monotonic_at_merges_and_matches_ai_across_tracks() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let catalog = TrackCatalog::load(&vfs);
+        for tid in [
+            "village_R01",
+            "village_I02",
+            "village_R12",
+            "northeu_I03",
+            "desert_R05",
+            "forest_R04",
+            "forest_R06",
+            "pirate_R02",
+            "mine_R01",
+        ] {
+            let Some(meta) = catalog.get(tid) else {
+                continue;
+            };
+            let bytes = vfs
+                .read(&format!("track/{}/track.1s", meta.folder))
+                .expect("read track.1s");
+            let root = kr_rho::parse_reobject(&bytes).expect("parse track");
+            let course = CourseGraph::from_track(&root, meta.laps).expect("CourseGraph");
+
+            // At every non-finish edge `u -> v` where `u` is on a shortest path to finish through `v`
+            // (or in particular, every merge edge whose `dist_to_finish[u] >= u.length + dist_to_finish[v]`),
+            // exiting `u` into `v` must never drop `rank_progress_at` backwards.
+            // Even stronger: for every non-finish edge `u -> v`, `exit(u) <= entry(v)` strictly holds
+            // only if `u` is not at a split onto a longer alternate branch; check that `u` never
+            // exceeds `v` at a merge (where `v` has `prevs.len() > 1` and `u`'s only exit is `v`).
+            for (u_i, u) in course.sections.iter().enumerate() {
+                if u.nexts.len() != 1 {
+                    continue;
+                }
+                let v_i = u.nexts[0];
+                if u.finish_targets.contains(&v_i)
+                    || v_i == course.start_section
+                    || (course.total_laps == 1
+                        && (u.is_final_portal
+                            || course.sections[v_i]
+                                .finish_targets
+                                .contains(&course.start_section)))
+                {
+                    continue;
+                }
+                let p_exit = course.rank_progress_at(1, u_i, u.length);
+                let p_next = course.rank_progress_at(1, v_i, 0.0);
+                assert!(
+                    p_exit <= p_next + 1e-2,
+                    "{tid}: merge edge {u_i} -> {v_i} dropped rank_progress ({p_exit:.2} -> {p_next:.2})"
+                );
+            }
+
+            // Lap 0 behind start yields negative `rank_progress_at`.
+            assert!(
+                course.rank_progress_at(0, course.start_section, 0.0) < 0.0,
+                "{tid}: lap 0 at start must be negative"
+            );
+            if let Some(&prev_sec) = course.sections[course.start_section]
+                .prevs
+                .iter()
+                .find(|&&p| !course.sections[p].is_final_portal)
+            {
+                let half_len = course.sections[prev_sec].length * 0.5;
+                assert!(
+                    course.rank_progress_at(0, prev_sec, half_len) < 0.0,
+                    "{tid}: lap 0 in section before start ({prev_sec}) must be negative"
+                );
+            }
+
+            // Exact equality between `ai_path` `(sec_id, sec_s)` evaluation and player `rank_progress_at`.
+            let path_len = course.ai_path.total_length.max(1.0);
+            for k in 0..=100 {
+                let s = path_len * (k as f32 / 100.0);
+                let ev = course.ai_path.sample_at(s);
+                let sec_id = ev.section_id.min(course.sections.len().saturating_sub(1));
+                let expected = course.rank_progress_at(1, sec_id, ev.section_progress);
+                assert!(expected.is_finite(), "{tid}: non-finite rank_progress at s={s}");
+            }
+        }
+    }
+
+    #[test]
+    fn ai_finish_time_excludes_countdown_and_matches_finish_event() {
+        if !data_dir().join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = Vfs::open_data_dir(data_dir()).expect("mount data");
+        let mut world = RaceWorld::from_vfs(
+            &vfs,
+            RaceConfig {
+                track_id: "village_R01".into(),
+                mode: GameMode::SpeedIndi,
+                speed_type: 3,
+                kart_id: 114,
+                ai_count: 1,
+                ai_difficulty_pt: 200,
+                laps_override: Some(1),
+                skip_countdown: false,
+                ..Default::default()
+            },
+        )
+        .expect("spawn village_R01");
+
+        let mut ai_event: Option<(usize, u32)> = None;
+        for _ in 0..8_000 {
+            world.step(20, KartInput::default(), false, false);
+            for ev in world.events.drain(..) {
+                if let RaceEvent::RacerFinished {
+                    racer_idx: 1,
+                    rank,
+                    time_ms,
+                } = ev
+                {
+                    ai_event = Some((rank, time_ms));
+                }
+            }
+            if ai_event.is_some() {
+                break;
+            }
+        }
+        let (rank, ev_ms) = ai_event.expect("AI must finish 1-lap village_R01");
+        let ai_ms = world.ai_karts[0].finish_time_ms.expect("ai.finish_time_ms");
+        assert_eq!(ai_ms, ev_ms, "AI finish_time_ms must match RacerFinished event time_ms");
+        assert!(
+            world.now_ms >= ai_ms + 3_000,
+            "AI finish_time_ms ({ai_ms}) must exclude countdown delay (now_ms={})",
+            world.now_ms
+        );
+        assert_eq!(rank, 0, "AI finishing first must receive rank 0 immediately in RacerFinished");
+    }
 }

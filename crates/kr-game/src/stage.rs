@@ -1291,7 +1291,7 @@ impl RaceWorld {
             self.now_ms,
             self.player_progress.lap.max(1) as u32,
             self.player_progress.section_id as u32,
-            self.player_progress.total_progress,
+            self.player_progress.rank_progress,
             is_half,
         );
         let local_n2o: u8 = if self.config.mode.is_item_mode() {
@@ -1345,6 +1345,7 @@ impl RaceWorld {
         let prog = f32::from_bits(pkt.course_state[2]);
         if prog.is_finite() {
             r.progress.total_progress = prog;
+            r.progress.rank_progress = prog;
         }
 
         if (pkt.course_state[3] & 0x8000_0000) != 0 && !r.finished {
@@ -2280,13 +2281,14 @@ impl RaceWorld {
                     finish_time_ms: finish_t,
                     samples: self.ghost_samples.clone(),
                 });
+                self.arm_finish_countdown();
+                self.recompute_rankings();
                 let rank = self.rank_of(0);
                 self.events.push(RaceEvent::RacerFinished {
                     racer_idx: 0,
                     rank,
                     time_ms: finish_t,
                 });
-                self.arm_finish_countdown();
                 self.phase = RacePhase::FinishHold;
                 self.finish_hold_until_ms = self.now_ms + 3200;
             }
@@ -2350,12 +2352,17 @@ impl RaceWorld {
                 });
             }
             if !was_finished && self.ai_karts[i].finished {
+                // Record elapsed race time (excluding countdown delay) so AI finishes compare
+                // fairly against `player_finish_ms` and remote players' `finish_time_ms`.
+                let finish_t = self.elapsed_race_ms();
+                self.ai_karts[i].finish_time_ms = Some(finish_t);
                 self.arm_finish_countdown();
+                self.recompute_rankings();
                 let rank = self.rank_of(idx);
                 self.events.push(RaceEvent::RacerFinished {
                     racer_idx: idx,
                     rank,
-                    time_ms: self.elapsed_race_ms(),
+                    time_ms: finish_t,
                 });
             }
             if can_move && self.config.mode.is_item_mode() {
@@ -2816,8 +2823,8 @@ impl RaceWorld {
             && !self.player_finished
             && !self.ai_karts.is_empty()
         {
-            let rival_prog = self.ai_karts[0].progress.total_progress;
-            let player_prog = self.player_progress.total_progress;
+            let rival_prog = self.ai_karts[0].progress.rank_progress;
+            let player_prog = self.player_progress.rank_progress;
             if m.config.kind == MissionKind::Escape {
                 let lead = player_prog - rival_prog;
                 m.rival_gap_m = Some(lead);
@@ -4500,24 +4507,24 @@ impl RaceWorld {
     fn racer_progress(&self, idx: usize) -> f32 {
         let remote_end = self.ai_base();
         if idx == 0 {
-            self.player_progress.total_progress
+            self.player_progress.rank_progress
         } else if idx < remote_end {
-            self.remote_karts[idx - 1].progress.total_progress
+            self.remote_karts[idx - 1].progress.rank_progress
         } else {
-            self.ai_karts[idx - remote_end].progress.total_progress
+            self.ai_karts[idx - remote_end].progress.rank_progress
         }
     }
 
     fn racer_finish_and_progress(&self, idx: usize) -> (Option<u32>, f32) {
         let remote_end = self.ai_base();
         if idx == 0 {
-            (self.player_finish_ms, self.player_progress.total_progress)
+            (self.player_finish_ms, self.player_progress.rank_progress)
         } else if idx < remote_end {
             let r = &self.remote_karts[idx - 1];
-            (r.finish_time_ms, r.progress.total_progress)
+            (r.finish_time_ms, r.progress.rank_progress)
         } else {
             let a = &self.ai_karts[idx - remote_end];
-            (a.finish_time_ms, a.progress.total_progress)
+            (a.finish_time_ms, a.progress.rank_progress)
         }
     }
 
