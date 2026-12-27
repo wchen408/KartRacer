@@ -665,6 +665,21 @@ let inputSabMask = 0;
 let inputSabSteerDir = 0;
 let inputSabWriteIdx = 0;
 let inputSabMetaDown = false;
+// Per-bit `performance.now()` timestamp of the most recent physical press, preventing stale macOS
+// `NSEventTypeFlagsChanged` snapshots from prematurely releasing a key pressed <40 ms earlier.
+const inputSabLastDownMs = new Float64Array(16);
+const MODIFIER_RECONCILE_GRACE_MS = 40;
+const FULLSCREEN_LOCK_KEYS = [
+  "ControlLeft",
+  "ControlRight",
+  "ShiftLeft",
+  "ShiftRight",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Space",
+];
 let sharedAudioSab = null;
 let workerAudioBgmActive = false;
 let workerAudioVoices = 0;
@@ -860,10 +875,78 @@ function isRacingInputActive() {
   return true;
 }
 
+function resolveDomCode(e) {
+  if (!e) return "";
+  if (e.code) return e.code;
+  // Fallback for macOS IME / Safari modifier events that omit `e.code`.
+  if (e.key === "Shift") return e.location === 2 ? "ShiftRight" : "ShiftLeft";
+  if (e.key === "Control") return e.location === 2 ? "ControlRight" : "ControlLeft";
+  if (e.key === "Meta") return e.location === 2 ? "MetaRight" : "MetaLeft";
+  if (e.key === "Alt") return e.location === 2 ? "AltRight" : "AltLeft";
+  return "";
+}
+
+function shouldPreventRacingKey(e, code, racingNow) {
+  const isBoundRacingKey =
+    code === controlBindings.driftKey || code === controlBindings.itemKey;
+  const metaIsBound =
+    isMetaCode(controlBindings.driftKey) || isMetaCode(controlBindings.itemKey);
+  return (
+    (racingNow && isBoundRacingKey) ||
+    ((!e.metaKey || (racingNow && metaIsBound)) &&
+      (code === "ArrowUp" ||
+        code === "ArrowDown" ||
+        code === "ArrowLeft" ||
+        code === "ArrowRight" ||
+        code === "Space" ||
+        code === "Tab" ||
+        code === "AltLeft" ||
+        code === "AltRight" ||
+        (racingNow &&
+          (code === "ShiftLeft" ||
+            code === "ShiftRight" ||
+            code === "ControlLeft" ||
+            code === "ControlRight" ||
+            code === "KeyW" ||
+            code === "KeyA" ||
+            code === "KeyS" ||
+            code === "KeyD" ||
+            code === "KeyR")) ||
+        (e.ctrlKey &&
+          (code === "KeyW" ||
+            code === "KeyA" ||
+            code === "KeyS" ||
+            code === "KeyD" ||
+            code === "KeyR" ||
+            code === "KeyF" ||
+            code === "KeyZ"))))
+  );
+}
+
+function syncFullscreenKeyboardLock() {
+  const kb = navigator.keyboard;
+  if (!kb || typeof kb.lock !== "function") return;
+  try {
+    if (document.fullscreenElement) {
+      const keys = new Set(FULLSCREEN_LOCK_KEYS);
+      for (const k of [controlBindings.driftKey, controlBindings.itemKey]) {
+        if (k && k !== "Escape") keys.add(k);
+      }
+      kb.lock(Array.from(keys)).catch(() => {});
+    } else if (typeof kb.unlock === "function") {
+      kb.unlock();
+    }
+  } catch (_) {}
+}
+document.addEventListener("fullscreenchange", syncFullscreenKeyboardLock);
+
 function pushSabKeyTransition(bit, isDown) {
   const maskBit = 1 << bit;
   if (isDown) {
     inputSabMask |= maskBit;
+    if (bit >= 0 && bit < inputSabLastDownMs.length) {
+      inputSabLastDownMs[bit] = performance.now();
+    }
     if (bit === 4 || bit === 5) {
       inputSabSteerDir = -1;
     } else if (bit === 6 || bit === 7) {
@@ -920,7 +1003,10 @@ function releaseStuckRacingBit(bit) {
 // toggle, Mission Control `Ctrl+Arrow`, or focus transitions without `window.blur`).
 function reconcileRacingModifiers(e) {
   if (!gameRunning || !e || !isRacingInputActive()) return;
-  const code = e.code || "";
+  const code = resolveDomCode(e);
+  const nowMs = performance.now();
+  const pastGrace = (bit) =>
+    nowMs - inputSabLastDownMs[bit] >= MODIFIER_RECONCILE_GRACE_MS;
   const metaIsBound =
     isMetaCode(controlBindings.driftKey) || isMetaCode(controlBindings.itemKey);
   if (e.metaKey) {
@@ -944,32 +1030,32 @@ function reconcileRacingModifiers(e) {
         releaseStuckRacingBit(bit);
       }
     }
-    if (isMetaCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0) {
+    if (isMetaCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0 && pastGrace(8)) {
       releaseStuckRacingBit(8);
     }
-    if (isMetaCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0) {
+    if (isMetaCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0 && pastGrace(11)) {
       releaseStuckRacingBit(11);
     }
   }
   if (e.shiftKey === false) {
-    if (isShiftCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0) {
+    if (isShiftCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0 && pastGrace(8)) {
       releaseStuckRacingBit(8);
     }
-    if (controlBindings.driftKey === DEFAULT_DRIFT_KEY && code !== "ShiftRight" && (inputSabMask & (1 << 9)) !== 0) {
+    if (controlBindings.driftKey === DEFAULT_DRIFT_KEY && code !== "ShiftRight" && (inputSabMask & (1 << 9)) !== 0 && pastGrace(9)) {
       releaseStuckRacingBit(9);
     }
-    if (isShiftCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0) {
+    if (isShiftCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0 && pastGrace(11)) {
       releaseStuckRacingBit(11);
     }
   }
   if (e.ctrlKey === false) {
-    if (isCtrlCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0) {
+    if (isCtrlCode(controlBindings.driftKey) && code !== controlBindings.driftKey && (inputSabMask & (1 << 8)) !== 0 && pastGrace(8)) {
       releaseStuckRacingBit(8);
     }
-    if (isCtrlCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0) {
+    if (isCtrlCode(controlBindings.itemKey) && code !== controlBindings.itemKey && (inputSabMask & (1 << 11)) !== 0 && pastGrace(11)) {
       releaseStuckRacingBit(11);
     }
-    if (controlBindings.itemKey === DEFAULT_ITEM_KEY && code !== "ControlRight" && (inputSabMask & (1 << 12)) !== 0) {
+    if (controlBindings.itemKey === DEFAULT_ITEM_KEY && code !== "ControlRight" && (inputSabMask & (1 << 12)) !== 0 && pastGrace(12)) {
       releaseStuckRacingBit(12);
     }
   }
@@ -979,6 +1065,7 @@ function clearRacingInputMask() {
   inputSabMetaDown = false;
   inputSabMask = 0;
   inputSabSteerDir = 0;
+  inputSabLastDownMs.fill(0);
   if (inputSabI32) {
     Atomics.store(inputSabI32, 0, 0);
     Atomics.store(inputSabI32, 1, 0);
@@ -1042,8 +1129,14 @@ function engOnKey(code, text, down, repeat) {
       if (isDown && !repeat && wasDown) {
         kr_web_on_key(code, "", false, false);
       }
-      if (isDown) inputSabMask |= maskBit;
-      else inputSabMask &= ~maskBit;
+      if (isDown) {
+        inputSabMask |= maskBit;
+        if (!repeat && bit >= 0 && bit < inputSabLastDownMs.length) {
+          inputSabLastDownMs[bit] = performance.now();
+        }
+      } else {
+        inputSabMask &= ~maskBit;
+      }
     }
     kr_web_on_key(code, text, isDown, Boolean(repeat));
   }
@@ -3200,6 +3293,7 @@ function handleRustStatus(kind, payload) {
           driftKey: parsed.driftKey || DEFAULT_DRIFT_KEY,
           itemKey: parsed.itemKey || DEFAULT_ITEM_KEY,
         };
+        syncFullscreenKeyboardLock();
         inputSabMask &= ~((1 << 8) | (1 << 9) | (1 << 11) | (1 << 12));
         if (inputSabI32) {
           Atomics.store(inputSabI32, 0, inputSabMask);
@@ -4422,42 +4516,9 @@ window.addEventListener(
         targetTag === "INPUT" ||
         targetTag === "TEXTAREA";
       if (!typingInDom) {
-        const code = e.code || "";
+        const code = resolveDomCode(e);
         const racingNow = isRacingInputActive();
-        const isBoundRacingKey =
-          code === controlBindings.driftKey || code === controlBindings.itemKey;
-        const metaIsBound =
-          isMetaCode(controlBindings.driftKey) || isMetaCode(controlBindings.itemKey);
-        if (
-          (racingNow && isBoundRacingKey) ||
-          ((!e.metaKey || (racingNow && metaIsBound)) &&
-            (code === "ArrowUp" ||
-              code === "ArrowDown" ||
-              code === "ArrowLeft" ||
-              code === "ArrowRight" ||
-              code === "Space" ||
-              code === "Tab" ||
-              code === "AltLeft" ||
-              code === "AltRight" ||
-              (racingNow &&
-                (code === "ShiftLeft" ||
-                  code === "ShiftRight" ||
-                  code === "ControlLeft" ||
-                  code === "ControlRight" ||
-                  code === "KeyW" ||
-                  code === "KeyA" ||
-                  code === "KeyS" ||
-                  code === "KeyD" ||
-                  code === "KeyR")) ||
-              (e.ctrlKey &&
-                (code === "KeyW" ||
-                  code === "KeyA" ||
-                  code === "KeyS" ||
-                  code === "KeyD" ||
-                  code === "KeyR" ||
-                  code === "KeyF" ||
-                  code === "KeyZ"))))
-        ) {
+        if (shouldPreventRacingKey(e, code, racingNow)) {
           e.preventDefault();
         }
         if (gameRunning) {
@@ -4484,7 +4545,7 @@ window.addEventListener(
   "keyup",
   (e) => {
     if (!gameRunning) return;
-    const code = e.code || "";
+    const code = resolveDomCode(e);
     reconcileRacingModifiers(e);
     const activeTag = document.activeElement && document.activeElement.tagName;
     const targetTag = e.target && e.target.tagName;
@@ -4500,6 +4561,9 @@ window.addEventListener(
         releaseStuckRacingBit(bit);
       }
       return;
+    }
+    if (shouldPreventRacingKey(e, code, isRacingInputActive())) {
+      e.preventDefault();
     }
     engOnKey(code, "", false, false);
   },
