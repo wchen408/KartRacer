@@ -2386,4 +2386,204 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn nemo_r01_moving_obstacles_collide_dynamically() {
+        let data_dir = kr_rho::default_data_dir();
+        if !data_dir.join("aaa.pk").exists() {
+            return;
+        }
+        let vfs = kr_rho::Vfs::open_data_dir(&data_dir).unwrap();
+        let tb = vfs
+            .read("KartRider/track/nemo_R01/track.1s")
+            .expect("nemo_R01 track.1s");
+        let tobj = kr_rho::parse_reobject(&tb).expect("parse nemo_R01 track.1s");
+        let mut tc = TrackCollisionWorld::from_track(&tobj);
+        tc.update_dynamic_obstacles(0.0);
+
+        // 1) All animated `<object type="obstacle"/>` ToMovableObjects without `<road/>` on their
+        //    child meshes must now be present as live `DynamicObstacle`s.
+        let required_fallback_obstacles = [
+            "#mo_Box00011",
+            "#mo_Box00016",
+            "#mo_Box00012",
+            "#mo_Box000177",
+            "#mo_Box000178",
+            "#mo_Box000179",
+            "#mo_Box17189567",
+            "#mo_Box17189wwe",
+            "#mo_drosera",
+            "#mo_Box1725",
+            "#mo_Box1724",
+            "#mo_Box04",
+        ];
+        for name in required_fallback_obstacles {
+            let obs = tc
+                .dynamic_obstacles()
+                .iter()
+                .find(|o| o.name == name)
+                .unwrap_or_else(|| panic!("missing DynamicObstacle {name} on nemo_R01"));
+            assert!(obs.is_visible(), "{name} should be visible at t=0");
+            let (mn, mx) = obs.aabb();
+            assert!(
+                mx.x > mn.x && mx.y > mn.y && mx.z > mn.z,
+                "{name} should have non-empty AABB at t=0: ({mn:?}, {mx:?})"
+            );
+        }
+
+        // 2) Verify `#mo_Box00011` and `#mo_Box04` move over time and block OBB wall sweeps from
+        //    the kart's approach side with outward-facing normals (never letting a kart drive through).
+        let mut scratch = Vec::new();
+        let mut obb_hits = Vec::new();
+        let b11_0 = tc
+            .dynamic_obstacles()
+            .iter()
+            .find(|o| o.name == "#mo_Box00011")
+            .unwrap()
+            .aabb();
+        let b04_0 = tc
+            .dynamic_obstacles()
+            .iter()
+            .find(|o| o.name == "#mo_Box04")
+            .unwrap()
+            .aabb();
+
+        // Probe `#mo_Box00011` outer faces at t=0 (all 4 horizontal sides must block).
+        let c11_0 = (b11_0.0 + b11_0.1) * 0.5;
+        let h11_0 = (b11_0.1 - b11_0.0) * 0.5;
+        for (lbl, dir, span) in [
+            ("+X", Vec3::X, h11_0.x),
+            ("-X", -Vec3::X, h11_0.x),
+            ("+Y", Vec3::Y, h11_0.y),
+            ("-Y", -Vec3::Y, h11_0.y),
+        ] {
+            obb_hits.clear();
+            tc.query_obb_walls_into(
+                c11_0 - dir * span,
+                Mat3::IDENTITY,
+                Vec3::new(0.8, 0.8, 0.8),
+                &mut scratch,
+                &mut obb_hits,
+            );
+            assert!(
+                obb_hits
+                    .iter()
+                    .any(|h| !h.single_sided || h.normal.dot(dir) < 0.0),
+                "#mo_Box00011 {lbl} face at t=0 must block approach along {dir:?}, got {obb_hits:?}"
+            );
+        }
+
+        // Advance to t=1000ms: both `#mo_Box00011` and `#mo_Box04` slide significantly and block at
+        // their new animated positions.
+        tc.update_dynamic_obstacles(1000.0);
+        let b11_1 = tc
+            .dynamic_obstacles()
+            .iter()
+            .find(|o| o.name == "#mo_Box00011")
+            .unwrap()
+            .aabb();
+        let b04_1 = tc
+            .dynamic_obstacles()
+            .iter()
+            .find(|o| o.name == "#mo_Box04")
+            .unwrap()
+            .aabb();
+        let c11_1 = (b11_1.0 + b11_1.1) * 0.5;
+        let c04_1 = (b04_1.0 + b04_1.1) * 0.5;
+        assert!(
+            (c11_1 - c11_0).length() > 5.0,
+            "#mo_Box00011 should move between t=0 ({c11_0:?}) and t=1000 ({c11_1:?})"
+        );
+        assert!(
+            (c04_1 - (b04_0.0 + b04_0.1) * 0.5).length() > 5.0,
+            "#mo_Box04 should move between t=0 and t=1000"
+        );
+
+        // Old center of `#mo_Box00011` at t=0 is occupied by `#mo_press002`, while the newly slid
+        // `-X` face of `#mo_Box00011` at t=1000 must now block an incoming kart OBB.
+        obb_hits.clear();
+        tc.query_obb_walls_into(
+            Vec3::new(b11_1.0.x, c11_1.y, c11_1.z),
+            Mat3::IDENTITY,
+            Vec3::new(0.8, 0.8, 0.8),
+            &mut scratch,
+            &mut obb_hits,
+        );
+        assert!(
+            obb_hits
+                .iter()
+                .any(|h| !h.single_sided || h.normal.dot(Vec3::X) < 0.0),
+            "#mo_Box00011 moved -X face at t=1000 must block incoming kart, got {obb_hits:?}"
+        );
+
+        // Probe `#mo_Box04`'s exposed `+X` face at t=1000 (it slides out from the `-X` cave wall,
+        // so its 6-tri body covers `+X`, `+Y`, `-Y` and blocks approach along `-X`).
+        obb_hits.clear();
+        tc.query_obb_walls_into(
+            Vec3::new(b04_1.1.x, c04_1.y, c04_1.z),
+            Mat3::IDENTITY,
+            Vec3::new(0.8, 0.8, 0.8),
+            &mut scratch,
+            &mut obb_hits,
+        );
+        assert!(
+            obb_hits
+                .iter()
+                .any(|h| !h.single_sided || h.normal.dot(-Vec3::X) < 0.0),
+            "#mo_Box04 moved +X face at t=1000 must block incoming kart, got {obb_hits:?} (aabb={b04_1:?})"
+        );
+
+        // 3) Drive a real `GoPlayKart` straight into `#mo_Box00011`'s `-X` face at t=1000ms and
+        //    confirm it collides and bounces instead of passing through the block.
+        let mut kart = GoPlayKart::new(KartPhysSpec::rider_school(0).expect("practice kart"));
+        let start = StartPose {
+            name: "probe".into(),
+            pos: Vec3::new(b11_1.0.x - 10.0, c11_1.y, b11_1.0.z + 0.5),
+            rot: Mat3::from_cols(Vec3::Y, Vec3::X, Vec3::Z),
+            right: Vec3::Y,
+            forward: Vec3::X,
+            up: Vec3::Z,
+        };
+        kart.spawn_at(&start, Some(&tc));
+        kart.vel = Vec3::new(40.0, 0.0, 0.0);
+        kart.on_ground = true;
+        let mut hit_obstacle = false;
+        let mut max_x = kart.pos.x;
+        for _ in 0..40 {
+            kart.update(16, KartInput::default(), &tc);
+            max_x = max_x.max(kart.pos.x);
+            if kart.wall_impact_speed > 1.0 {
+                hit_obstacle = true;
+            }
+        }
+        assert!(
+            hit_obstacle && max_x < b11_1.0.x + 2.0,
+            "kart must collide with #mo_Box00011 at x={:.2}, got hit={hit_obstacle} max_x={max_x:.2} pos={:?}",
+            b11_1.0.x,
+            kart.pos
+        );
+
+        // 4) Explicit `<road/>` hull preservation: `mo_box1720` has decorative child meshes
+        //    without `<road/>`, so only its 12-tri `<road/>` collision box should be tracked.
+        let b1720 = tc
+            .dynamic_obstacles()
+            .iter()
+            .find(|o| o.name == "#mo_Box1720")
+            .expect("#mo_Box1720");
+        assert!(b1720.is_visible());
+
+        // 5) Spot-check another affected track (`beach_I01` moving trolley `mo_box1898`).
+        let beach_tb = vfs
+            .read("KartRider/track/beach_I01/track.1s")
+            .expect("beach_I01 track.1s");
+        let beach_obj = kr_rho::parse_reobject(&beach_tb).expect("parse beach_I01 track.1s");
+        let mut beach_tc = TrackCollisionWorld::from_track(&beach_obj);
+        beach_tc.update_dynamic_obstacles(0.0);
+        let trolley = beach_tc
+            .dynamic_obstacles()
+            .iter()
+            .find(|o| o.name == "#mo_Box1898")
+            .expect("beach_I01 trolley #mo_Box1898 should be a DynamicObstacle");
+        assert!(trolley.is_visible());
+    }
 }

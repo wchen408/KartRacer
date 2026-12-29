@@ -729,6 +729,14 @@ pub struct DynamicObstacle {
 }
 
 impl DynamicObstacle {
+    pub fn aabb(&self) -> (Vec3, Vec3) {
+        (self.aabb_min, self.aabb_max)
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     fn new(name: String, node_idx: usize) -> Self {
         Self {
             name,
@@ -1691,7 +1699,20 @@ impl TrackCollisionWorld {
                 } else {
                     local_matrix(*rot_3x3, *trans, *scale)
                 };
-                self.collect_scene(node, parent_xf, None, None, 2);
+                // Many `ToMovableObject` obstacles (e.g. 18 of 41 blocks/presses/plants on `nemo_R01`)
+                // declare `<object type="obstacle"/>` on the root node without tagging their child
+                // geometry with `<road/>`. When no descendant supplies an explicit `<road/>` hull,
+                // fall back to colliding with the obstacle's own meshes so players can't drive through.
+                let fallback_road = if is_obstacle_movable_node(node) && !subtree_has_road_tag(node) {
+                    Some(RoadTagInfo {
+                        tag: "obstacle".to_string(),
+                        movable: false,
+                        is_obstacle_fallback: true,
+                    })
+                } else {
+                    None
+                };
+                self.collect_scene(node, parent_xf, None, fallback_road.as_ref(), 2);
             }
             _ => {}
         }
@@ -1902,7 +1923,11 @@ impl TrackCollisionWorld {
 
             let active_road = if let Some(tag) = local_tag {
                 Some(Rc::new(tag))
-            } else if slot7_tex.is_some() {
+            } else if slot7_tex.is_some()
+                && !inherited_road
+                    .as_deref()
+                    .is_some_and(|r| r.is_obstacle_fallback)
+            {
                 None
             } else {
                 inherited_road
@@ -2039,6 +2064,7 @@ impl TrackCollisionWorld {
 struct RoadTagInfo {
     tag: String,
     movable: bool,
+    is_obstacle_fallback: bool,
 }
 
 fn find_xml_node<'a>(xml: &'a ReXmlNode, name: &str) -> Option<&'a ReXmlNode> {
@@ -2060,6 +2086,44 @@ fn xml_attr<'a>(node: &'a ReXmlNode, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+fn is_obstacle_movable_node(obj: &ReObject) -> bool {
+    let node = match &obj.kind {
+        ReObjectKind::Relement(n)
+        | ReObjectKind::ReTriList { node: n, .. }
+        | ReObjectKind::ReTriStrip { node: n, .. } => n,
+        _ => return false,
+    };
+    let Some(xml) = node.extra_xml.as_ref() else {
+        return false;
+    };
+    find_xml_node(xml, "object")
+        .and_then(|o| xml_attr(o, "type"))
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("obstacle"))
+}
+
+fn subtree_has_road_tag(root: &ReObject) -> bool {
+    let mut stack = vec![root];
+    while let Some(obj) = stack.pop() {
+        let node = match &obj.kind {
+            ReObjectKind::Relement(n)
+            | ReObjectKind::ReTriList { node: n, .. }
+            | ReObjectKind::ReTriStrip { node: n, .. } => n,
+            _ => continue,
+        };
+        if node.extra_xml.as_ref().and_then(parse_road_tag).is_some()
+            || node.properties.iter().flatten().any(|p| {
+                matches!(&p.kind, ReObjectKind::TexProperty(tp) if tp.extra_xml.as_ref().and_then(parse_road_tag).is_some())
+            })
+        {
+            return true;
+        }
+        for c in &node.children {
+            stack.push(c);
+        }
+    }
+    false
+}
+
 fn parse_road_tag(xml: &ReXmlNode) -> Option<RoadTagInfo> {
     let road = find_xml_node(xml, "road")?;
     let rail = xml_attr(road, "rail").unwrap_or("").trim();
@@ -2076,7 +2140,11 @@ fn parse_road_tag(xml: &ReXmlNode) -> Option<RoadTagInfo> {
     } else {
         String::new()
     };
-    Some(RoadTagInfo { tag, movable })
+    Some(RoadTagInfo {
+        tag,
+        movable,
+        is_obstacle_fallback: false,
+    })
 }
 
 #[inline]
